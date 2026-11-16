@@ -1,0 +1,65 @@
+# git-paw configuration (v0.15 era: worktree runtime provisioning)
+default_cli = "claude"
+worktree_placement = "child"
+docs_base_url = "https://example.invalid/docs"
+
+[broker]
+enabled = true
+port = 9300
+wave_stall_minutes = 45
+
+[broker.watcher]
+republish_working_ttl_seconds = 30
+
+[supervisor]
+enabled = true
+no_progress_window_seconds = 1800
+context_bloat_threshold_k = 200
+blocked_on_supervisor_window_seconds = 600
+budget_max_tokens = 1000000
+budget_max_cost = 12.5
+budget_on_exhausted = "abandon"
+
+[supervisor.correction]
+auto_loopback = true
+max_cycles = 4
+on_exhausted = "abandon"
+escalate_after_cycles = 2
+
+[supervisor.escalation]
+enabled = false
+timeout_seconds = 900
+
+[mcp]
+allow_repo_writes = true
+
+[clis.my-agent]
+command = "my-agent"
+family = "claude"
+args = "--model sonnet"
+session_id_args = "--session-id {{SESSION_ID}}"
+resume_args = "--resume {{SESSION_ID}}"
+headless_args = "-p"
+mcp = true
+
+[clis.my-agent.approval_args]
+full-auto = "--yolo"
+
+[profiles.routine]
+kind = "worker"
+description = "Routine implementation"
+cli = "my-agent"
+args = "--model haiku"
+approval = "auto"
+
+[worktree.env]
+copy = [".env"]
+
+[worktree.ports]
+base = 3000
+stride = 10
+vars = ["PORT", "VITE_PORT"]
+
+[worktree.hooks]
+on_create = "scripts/db-branch.sh {worktree_id}"
+on_remove = "scripts/db-drop.sh {worktree_id}"

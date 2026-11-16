@@ -1085,7 +1085,8 @@ mod tests {
         assert!(write_config_if_missing(&config_path, Some(section), None).unwrap());
 
         let content = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig = toml::from_str(&content).unwrap();
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::from_toml(&content).unwrap();
         let supervisor = parsed.supervisor.unwrap();
         assert!(supervisor.enabled);
         assert_eq!(supervisor.test_command.as_deref(), Some("just check"));
@@ -1171,7 +1172,8 @@ mod tests {
     fn supervisor_section_records_and_escapes_test_command() {
         // Trimmed, and round-trips through TOML with quotes/backslashes intact.
         let section = supervisor_section(true, "  just \"check\"\\x  ").unwrap();
-        let parsed: crate::config::PawConfig = toml::from_str(&section).unwrap();
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::from_toml(&section).unwrap();
         let supervisor = parsed.supervisor.unwrap();
         assert!(supervisor.enabled);
         assert_eq!(
@@ -1188,7 +1190,8 @@ mod tests {
         assert!(write_config_if_missing(&config_path, None, Some(specs_section)).unwrap());
 
         let content = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig = toml::from_str(&content).unwrap();
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::from_toml(&content).unwrap();
         let specs = parsed.specs.expect("specs section parsed");
         assert_eq!(specs.spec_type.as_deref(), Some("speckit"));
         assert_eq!(specs.dir.as_deref(), Some(".specify/specs"));
@@ -1202,7 +1205,8 @@ mod tests {
         assert!(write_config_if_missing(&config_path, Some(section), None).unwrap());
 
         let content = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig = toml::from_str(&content).unwrap();
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::from_toml(&content).unwrap();
         let supervisor = parsed.supervisor.unwrap();
         assert!(!supervisor.enabled);
     }
@@ -1373,7 +1377,8 @@ cli = "echo"
         );
 
         // The TOML must still parse to a config with the expected fields.
-        let parsed: crate::config::PawConfig = toml::from_str(&after).unwrap();
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::from_toml(&after).unwrap();
         let supervisor = parsed.supervisor.expect("supervisor present");
         assert!(supervisor.enabled);
         assert_eq!(supervisor.cli.as_deref(), Some("echo"));
@@ -1409,7 +1414,8 @@ cli = "echo"
             "supervisor section must be appended; got:\n{after}"
         );
 
-        let parsed: crate::config::PawConfig = toml::from_str(&after).unwrap();
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::from_toml(&after).unwrap();
         let supervisor = parsed.supervisor.expect("supervisor present");
         assert!(
             !supervisor.enabled,
@@ -1469,7 +1475,7 @@ test_command = "just check"
         );
 
         // Crucially, the file must parse without a duplicate-key error.
-        let parsed: crate::config::PawConfig = toml::from_str(&after).expect(
+        let parsed: crate::config::PawConfig = crate::config::wire::test_support::from_toml(&after).expect(
             "config with uncommented [supervisor] must parse cleanly after migrate (no duplicate key)",
         );
         let supervisor = parsed.supervisor.expect("supervisor present");
@@ -1512,7 +1518,7 @@ test_command = "just check"
         );
 
         // Most importantly: the result parses as valid TOML.
-        let parsed: crate::config::PawConfig = toml::from_str(&after)
+        let parsed: crate::config::PawConfig = crate::config::wire::test_support::from_toml(&after)
             .expect("config with branch_prefix + appended supervisor must parse cleanly");
         assert_eq!(parsed.branch_prefix.as_deref(), Some("feat/"));
     }
@@ -1557,11 +1563,14 @@ test_command = "just check"
         let missing = missing_top_level_keys("", &crate::config::generate_default_config());
         assert_eq!(
             missing,
-            vec![(
-                "worktree_placement".to_string(),
-                "worktree_placement = \"child\"".to_string()
-            )],
-            "the generated template's only top-level default key is worktree_placement"
+            vec![
+                ("version".to_string(), "version = 1".to_string()),
+                (
+                    "worktree_placement".to_string(),
+                    "worktree_placement = \"child\"".to_string()
+                ),
+            ],
+            "the generated template's top-level default keys are version and worktree_placement"
         );
     }
 
@@ -1577,14 +1586,17 @@ test_command = "just check"
 
         let migration = migrate_existing_config(&config_path).unwrap();
         assert!(migration.changed());
-        assert_eq!(migration.keys_added, vec!["worktree_placement".to_string()]);
+        assert_eq!(
+            migration.keys_added,
+            vec!["version".to_string(), "worktree_placement".to_string()]
+        );
         assert!(
             !migration.sections_added,
             "[supervisor] is already present, so no section is appended"
         );
 
         let after = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig = toml::from_str(&after)
+        let parsed: crate::config::PawConfig = crate::config::wire::test_support::from_toml(&after)
             .unwrap_or_else(|e| panic!("backfilled config must parse; {e}\n{after}"));
         assert_eq!(
             parsed.worktree_placement(),
@@ -1598,7 +1610,7 @@ test_command = "just check"
         // Strictly additive: removing the single inserted assignment restores
         // the original file byte-for-byte.
         assert_eq!(
-            after.replace("worktree_placement = \"child\"\n\n", ""),
+            after.replace("version = 1\nworktree_placement = \"child\"\n\n", ""),
             initial,
             "backfill must only ADD the assignment; got:\n{after}"
         );
@@ -1640,10 +1652,13 @@ test_command = "just check"
 
         let migration = migrate_existing_config(&config_path).unwrap();
         assert!(migration.sections_added);
-        assert_eq!(migration.keys_added, vec!["worktree_placement".to_string()]);
+        assert_eq!(
+            migration.keys_added,
+            vec!["version".to_string(), "worktree_placement".to_string()]
+        );
 
         let after = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig = toml::from_str(&after)
+        let parsed: crate::config::PawConfig = crate::config::wire::test_support::from_toml(&after)
             .unwrap_or_else(|e| panic!("seeded config must parse; {e}\n{after}"));
         assert_eq!(
             parsed.worktree_placement(),
@@ -1676,8 +1691,9 @@ test_command = "just check"
         for value in ["child", "sibling"] {
             let dir = TempDir::new().unwrap();
             let config_path = dir.path().join("config.toml");
-            let initial =
-                format!("worktree_placement = \"{value}\"\n\n[supervisor]\nenabled = false\n");
+            let initial = format!(
+                "version = 1\nworktree_placement = \"{value}\"\n\n[supervisor]\nenabled = false\n"
+            );
             fs::write(&config_path, &initial).unwrap();
 
             let migration = migrate_existing_config(&config_path).unwrap();
@@ -1776,7 +1792,7 @@ test_command = "just check"
         let migration = migrate_existing_config(&config_path).unwrap();
         assert_eq!(
             migration.keys_added,
-            vec![WORKTREE_PLACEMENT_KEY.to_string()]
+            vec!["version".to_string(), WORKTREE_PLACEMENT_KEY.to_string()]
         );
 
         let stranded = sibling_layout_worktrees(&repo_root, &recorded);
@@ -1824,10 +1840,11 @@ test_command = "just check"
         let migration = migrate_existing_config(&config_path).unwrap();
         assert_eq!(
             migration.keys_added,
-            vec![WORKTREE_PLACEMENT_KEY.to_string()]
+            vec!["version".to_string(), WORKTREE_PLACEMENT_KEY.to_string()]
         );
         let after = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig = toml::from_str(&after).unwrap();
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::from_toml(&after).unwrap();
         assert_eq!(
             parsed.worktree_placement(),
             crate::config::WorktreePlacement::Child,

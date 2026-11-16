@@ -125,61 +125,43 @@ pub struct CliPromptProfile {
 /// Every field is optional. An absent field falls back to the embedded
 /// Claude Code default field-by-field via [`resolve_prompt_profile`] (D2) —
 /// a partial override can never silently disable detection.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliPromptProfileOverride {
     /// See [`CliPromptProfile::readiness_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::approval_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::live_prompt_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_prompt_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::mid_response_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mid_response_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::prompt_boilerplate_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_boilerplate_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::command_header_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_header_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::file_prompt_pattern`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_prompt_pattern: Option<String>,
     /// See [`CliPromptProfile::option_line_pattern`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option_line_pattern: Option<String>,
     /// See [`CliPromptProfile::broad_grant_marker`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broad_grant_marker: Option<String>,
     /// See [`CliPromptProfile::input_sigils`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_sigils: Option<Vec<String>>,
     /// See [`CliPromptProfile::mode_accept_edits_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_accept_edits_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::mode_interactive_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_interactive_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::stream_error_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_error_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::context_bloat_pattern`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_bloat_pattern: Option<String>,
     /// See [`CliPromptProfile::paste_buffer_pattern`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paste_buffer_pattern: Option<String>,
     /// See [`CliPromptProfile::cli_unavailable_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_unavailable_markers: Option<Vec<String>>,
     /// See [`CliPromptProfile::menu_cursor_glyphs`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu_cursor_glyphs: Option<Vec<String>>,
     /// See [`CliPromptProfile::menu_footer_markers`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu_footer_markers: Option<Vec<String>>,
 }
 

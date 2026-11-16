@@ -233,7 +233,7 @@ fn profiles_round_trip_through_save_and_load() {
          skill = \"explorer\"\ntimeout_seconds = 30\n",
     )
     .expect("loads");
-    let text = toml::to_string_pretty(&cfg).expect("serialize");
+    let text = crate::config::wire::test_support::to_toml_pretty(&cfg).expect("serialize");
     let back = load(&text).expect("reloads");
     assert_eq!(back, cfg);
 }
@@ -247,11 +247,14 @@ fn a_config_without_profiles_serializes_byte_identically() {
     let cfg = load(text).expect("loads");
     assert!(cfg.profiles.is_empty());
     assert!(cfg.default_profile.is_none());
-    let out = toml::to_string_pretty(&cfg).expect("serialize");
+    let out = crate::config::wire::test_support::to_toml_pretty(&cfg).expect("serialize");
     assert!(!out.contains("profile"), "no profile keys emitted: {out}");
     let mut without = cfg.clone();
     without.profiles.clear();
-    assert_eq!(toml::to_string_pretty(&without).expect("serialize"), out);
+    assert_eq!(
+        crate::config::wire::test_support::to_toml_pretty(&without).expect("serialize"),
+        out
+    );
     assert_eq!(load(&out).expect("reload"), cfg);
 }
 
@@ -303,7 +306,8 @@ fn the_template_shows_profile_examples() {
 #[test]
 fn the_examples_are_inert_and_agnostic() {
     let template = super::super::generate_default_config();
-    let cfg: PawConfig = toml::from_str(&template).expect("template loads");
+    let cfg: PawConfig =
+        crate::config::wire::test_support::from_toml(&template).expect("template loads");
     assert!(cfg.profiles.is_empty());
     assert!(cfg.default_profile.is_none());
     let mut stanzas: Vec<&str> = template
@@ -339,7 +343,8 @@ fn profile_keys_match_the_parser() {
          skill = \"explorer\"\napproval = \"auto\"\ntimeout_seconds = 5\n",
     )
     .expect("loads");
-    let value = toml::Value::try_from(cfg.profile("x").expect("x")).expect("serialize");
+    let value = crate::config::wire::test_support::to_value(cfg.profile("x").expect("x"))
+        .expect("serialize");
     let mut keys: Vec<&str> = value
         .as_table()
         .expect("table")

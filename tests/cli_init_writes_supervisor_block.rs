@@ -133,7 +133,7 @@ fn init_commented_supervisor_block_parses_as_valid_config_when_uncommented() {
 
     // Parse the uncommented block as TOML. The `[supervisor]` header
     // re-introduces the section.
-    let parsed: git_paw::config::PawConfig = toml::from_str(&cleaned).unwrap_or_else(|e| {
+    let parsed: git_paw::config::PawConfig = cleaned.parse().unwrap_or_else(|e| {
         panic!(
             "uncommented [supervisor] block should parse as PawConfig; error:\n{e}\nblock:\n{cleaned}"
         )

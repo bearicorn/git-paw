@@ -54,20 +54,17 @@ impl ApprovalLevel {
 /// Supervisor mode puts git-paw in front of the agent CLI as a coordinating
 /// layer that can enforce approval policy and run a verification command
 /// after each agent completes a task.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SupervisorConfig {
     /// Whether supervisor mode is enabled by default for this repo.
-    #[serde(default)]
     pub enabled: bool,
     /// The orchestrator CLI (e.g. `"claude"`): the CLI the unattended drive
     /// loop runs headlessly for a judgment call, and the roster's
     /// `supervisor` row. Not required to launch a session; `None` falls back
     /// to `default_cli`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<String>,
     /// Test command to run after each agent completes (e.g. `"just check"`).
     /// `None` skips the verification step.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_command: Option<String>,
     /// Pre-stage lint invocation for the five-gate verification workflow.
     ///
@@ -76,7 +73,6 @@ pub struct SupervisorConfig {
     /// `"ruff check ."` (Python), `"golangci-lint run"` (Go). When `None`,
     /// the supervisor skill renders the placeholder as `(not configured)`
     /// and the supervisor agent skips the tooling invocation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lint_command: Option<String>,
     /// Compile-step command when build is distinct from test.
     ///
@@ -85,7 +81,6 @@ pub struct SupervisorConfig {
     /// build ./..."` (Go). When `None`, the supervisor skill renders the
     /// placeholder as `(not configured)` and the supervisor agent skips
     /// the tooling invocation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_command: Option<String>,
     /// Documentation-build command for gate 4 (doc audit).
     ///
@@ -94,7 +89,6 @@ pub struct SupervisorConfig {
     /// When `None`, the supervisor skill renders the placeholder as
     /// `(not configured)` and the supervisor agent skips the tooling
     /// invocation; the manual doc-surface review still applies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_build_command: Option<String>,
     /// API-doc generator command used during spec audit.
     ///
@@ -106,7 +100,6 @@ pub struct SupervisorConfig {
     /// `"go doc"` (Go). When `None`, the supervisor skill renders the
     /// `{{DOC_TOOL_COMMAND}}` placeholder as an empty string and the
     /// surrounding prose is authored to read naturally without it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_tool_command: Option<String>,
     /// Spec-validator command for gate 3 (spec audit).
     ///
@@ -117,7 +110,6 @@ pub struct SupervisorConfig {
     /// skill renders the placeholder as `(not configured)` and the
     /// supervisor agent skips the tooling invocation; the manual
     /// scenario-coverage check still applies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_validate_command: Option<String>,
     /// Formatter-check command for gate 1's pre-stage.
     ///
@@ -126,7 +118,6 @@ pub struct SupervisorConfig {
     /// When `None`, the supervisor skill renders the placeholder as
     /// `(not configured)` and the supervisor agent skips the tooling
     /// invocation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fmt_check_command: Option<String>,
     /// Security-audit tooling for gate 5.
     ///
@@ -135,10 +126,8 @@ pub struct SupervisorConfig {
     /// supervisor skill renders the placeholder as `(not configured)`
     /// and the supervisor agent skips the tooling invocation; the manual
     /// OWASP-category diff review still applies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security_audit_command: Option<String>,
     /// Approval policy applied to agent actions.
-    #[serde(default)]
     pub agent_approval: ApprovalLevel,
     /// The orchestrator's own approval level, decoupled from
     /// [`Self::agent_approval`].
@@ -147,7 +136,6 @@ pub struct SupervisorConfig {
     /// invocations (`orchestrator-escalation-handoff`); `None` inherits
     /// `agent_approval`. No pane runs an orchestrator, so it changes no pane
     /// command. Coding agents resolve from `agent_approval` alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<ApprovalLevel>,
     /// **Deprecated: parsed for compatibility; no effect.**
     ///
@@ -157,7 +145,6 @@ pub struct SupervisorConfig {
     /// unchanged; a file declaring it gets one deprecation warning per
     /// process. To stop routine commands prompting, use the agent CLI's own
     /// allow rules, or run `full-auto` inside the documented sandbox.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_approve: Option<AutoApproveConfig>,
     /// Conflict detector configuration.
     ///
@@ -166,7 +153,6 @@ pub struct SupervisorConfig {
     /// ownership conflicts between agents. Active only when
     /// [`SupervisorConfig::enabled`] is `true`; otherwise the detector
     /// subsystem is not started and no auto-warnings fire.
-    #[serde(default)]
     pub conflict: ConflictConfig,
     /// Opt-in flag for the learnings aggregator subsystem (learnings-mode).
     ///
@@ -174,7 +160,6 @@ pub struct SupervisorConfig {
     /// learnings aggregator that observes the session and appends
     /// human-readable summaries to `.git-paw/session-learnings.md`. Defaults
     /// to `false` — pre-v0.5 configs load without producing learnings.
-    #[serde(default)]
     pub learnings: bool,
     /// Tuning knobs for the learnings aggregator.
     ///
@@ -182,7 +167,6 @@ pub struct SupervisorConfig {
     /// back to [`LearningsConfig::default`]. The TOML table key is
     /// `[supervisor.learnings_config]` to avoid colliding with the boolean
     /// `learnings` field.
-    #[serde(default)]
     pub learnings_config: LearningsConfig,
     /// **Deprecated: parsed for compatibility; no effect.**
     ///
@@ -197,7 +181,6 @@ pub struct SupervisorConfig {
     /// `[supervisor]` config emitted an empty
     /// `[supervisor.common_dev_allowlist]`, which would then warn forever.
     /// "Declared" is exactly `is_some()`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub common_dev_allowlist: Option<CommonDevAllowlistConfig>,
     /// Whether the broker emits a `supervisor.verify-now` nudge to the
     /// supervisor inbox when an agent publishes an
@@ -210,7 +193,6 @@ pub struct SupervisorConfig {
     /// resolves to `true`; set `verify_on_commit_nudge = false` to suppress
     /// the nudge and fall back to sweep-cadence verification. Resolve the
     /// effective value with [`Self::verify_on_commit_nudge_enabled`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_on_commit_nudge: Option<bool>,
     /// Whether the per-worktree pre-commit branch guard refuses commits that
     /// would advance a branch other than the worktree's assigned branch.
@@ -222,7 +204,6 @@ pub struct SupervisorConfig {
     /// without enforcement). Guards against cross-worktree contamination where
     /// a commit advances the wrong branch because linked worktrees share
     /// `.git/refs`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict_branch_guard: Option<bool>,
     /// Whether the supervisor reverts an opsx role-gating violation commit
     /// without first confirming with the user.
@@ -233,7 +214,6 @@ pub struct SupervisorConfig {
     /// running `git revert` UNLESS this is `true`. `None` (the default)
     /// resolves to `false` via [`Self::auto_revert`] — confirmation is
     /// required by default so a destructive revert never fires unattended.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_revert: Option<bool>,
     /// Whether manual (user-decided) approval patterns are recorded to the
     /// per-session log at `.git-paw/sessions/<session>.manual-approvals.jsonl`
@@ -246,7 +226,6 @@ pub struct SupervisorConfig {
     /// learnings emission. The opt-out affects writes only; `git paw approvals`
     /// still reads any pre-existing log. See the `approval-pattern-surfacing`
     /// change.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_approvals_log: Option<bool>,
     /// No-progress detection window, in seconds, for the bundled `sweep.sh`
     /// stuck detector.
@@ -257,7 +236,6 @@ pub struct SupervisorConfig {
     /// from `[supervisor]` config); when the field is absent the helper falls
     /// back to its documented default (~1500s / 25 min), longer than the
     /// stuck-on-prompt heartbeat threshold because real edits take minutes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_progress_window_seconds: Option<u64>,
     /// Context-bloat token threshold, in thousands of tokens, for the bundled
     /// `sweep.sh` stuck detector.
@@ -268,7 +246,6 @@ pub struct SupervisorConfig {
     /// Consumed only by `.git-paw/skills/orchestrator/scripts/sweep.sh`; when absent the helper
     /// falls back to its documented default (~250, matching the observed
     /// v0.8.0 freeze point).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_bloat_threshold_k: Option<u64>,
     /// Blocked-on-supervisor timeout window, in seconds, for the bundled
     /// `sweep.sh` stuck detector.
@@ -279,7 +256,6 @@ pub struct SupervisorConfig {
     /// to answer rather than leaving the agent stalled. Consumed only by
     /// `.git-paw/skills/orchestrator/scripts/sweep.sh`; when absent the helper falls back to its
     /// documented default (~900s / 15 min).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_on_supervisor_window_seconds: Option<u64>,
     /// Configuration for the `/tell` user→agent routing command.
     ///
@@ -288,7 +264,6 @@ pub struct SupervisorConfig {
     /// config — loads [`TellConfig::default`] (mode `feedback`, max age 60s)
     /// and round-trips identically because [`TellConfig::is_default`] skips
     /// serialising the all-default table.
-    #[serde(default, skip_serializing_if = "TellConfig::is_default")]
     pub tell: TellConfig,
     /// Correction-loop policy (`[supervisor.correction]`).
     ///
@@ -297,7 +272,6 @@ pub struct SupervisorConfig {
     /// happens once that budget is spent. An absent table loads
     /// [`CorrectionConfig::default`], which leaves `auto_loopback` off — so a
     /// config written before the table existed behaves exactly as it did.
-    #[serde(default)]
     pub correction: CorrectionConfig,
     /// Opt-in for supervisor-side mid-session branch refresh: rebasing an
     /// idle, clean worker branch onto the default branch after a successful
@@ -311,7 +285,6 @@ pub struct SupervisorConfig {
     /// branch that passes every precondition gate (clean, idle, claimed,
     /// conflict-free, behind the default, not already verified and awaiting
     /// merge) — see the `supervisor-branch-refresh` capability.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_refresh: Option<bool>,
     /// Headless orchestrator hand-off policy (`[supervisor.escalation]`).
     ///
@@ -321,26 +294,18 @@ pub struct SupervisorConfig {
     /// that invocation may run. An absent table loads
     /// [`EscalationConfig::default`]; the all-default table is not written
     /// back on save, so older configs round-trip unchanged.
-    #[serde(default, skip_serializing_if = "EscalationConfig::is_default")]
     pub escalation: EscalationConfig,
     /// Token cap for the unattended drive loop: input, output, cache-read and
     /// cache-write tokens. `None` means no cap; `0` is a config error.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_budget_tokens",
-        skip_serializing_if = "Option::is_none"
-    )]
     pub budget_max_tokens: Option<u64>,
     /// Cost cap for the unattended drive loop, in the currency the agent
     /// CLI's own cost figure uses. Evaluated only against CLIs that report
     /// a cost; `None` (absent) means no cap. `0` or a negative value is a
     /// config error.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_max_cost: Option<BudgetCost>,
     /// What a budget breach does: `escalate` (the `None` default) keeps
     /// sweeping, `abandon` ends the run. Separate from
     /// `[supervisor.correction] on_exhausted`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_on_exhausted: Option<OnExhausted>,
 }
 
@@ -383,28 +348,9 @@ impl<'de> Deserialize<'de> for BudgetCost {
     }
 }
 
-/// `deserialize_with` shim for [`SupervisorConfig::budget_max_tokens`]:
-/// rejects `0`, naming the field.
-fn deserialize_budget_tokens<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = i64::deserialize(deserializer)?;
-    u64::try_from(value)
-        .ok()
-        .filter(|v| *v > 0)
-        .map(Some)
-        .ok_or_else(|| {
-            serde::de::Error::custom(format!(
-                "[supervisor] budget_max_tokens must be a positive integer, got {value}"
-            ))
-        })
-}
-
 /// `[supervisor.escalation]`: the headless orchestrator hand-off policy
 /// (`orchestrator-escalation-handoff`).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EscalationConfig {
     /// Whether judgment calls are handed to a headless orchestrator
     /// invocation when one is resolvable. Default: `true`. With `false` the
@@ -413,7 +359,6 @@ pub struct EscalationConfig {
     /// Seconds a headless invocation may run before its process group is
     /// killed and the outcome recorded as `timeout`. Default: `1800`.
     /// Must be positive; `0` is a config error.
-    #[serde(deserialize_with = "deserialize_timeout_seconds")]
     pub timeout_seconds: u64,
 }
 
@@ -432,22 +377,6 @@ impl EscalationConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
-}
-
-/// `deserialize_with` shim for [`EscalationConfig::timeout_seconds`]: rejects
-/// `0`, which would kill every invocation before it could act.
-fn deserialize_timeout_seconds<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = u64::deserialize(deserializer)?;
-    if value == 0 {
-        return Err(serde::de::Error::custom(
-            "[supervisor.escalation] timeout_seconds must be a positive integer (1 or greater), \
-             got 0; to turn the headless hand-off off set enabled = false",
-        ));
-    }
-    Ok(value)
 }
 
 /// Action applied to a branch that has exhausted its correction-cycle budget
@@ -476,13 +405,10 @@ pub enum OnExhausted {
 /// the gate-tagged feedback back into the worker's pane instead of leaving it
 /// in an inbox the blocked worker never polls.
 ///
-/// Embedded as a plain (non-`Option`) field on [`SupervisorConfig`] with
-/// `#[serde(default)]`, and every field is itself defaulted, so a
-/// `[supervisor]` section with no `[supervisor.correction]` table loads the
-/// documented defaults. `skip_serializing_if` is deliberately absent: the
-/// whole table is `default`, so it round-trips cleanly either way.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+/// Embedded as a plain (non-`Option`) field on [`SupervisorConfig`]; the file
+/// format defaults the table and every field, so a `[supervisor]` section
+/// with no `[supervisor.correction]` table loads the documented defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorrectionConfig {
     /// Whether a gate failure automatically re-engages the worker's pane with
     /// the gate-tagged feedback.
@@ -497,7 +423,6 @@ pub struct CorrectionConfig {
     /// Must be a positive integer; `0` is a config error (it would spend the
     /// budget before the first re-engagement, making `auto_loopback` silently
     /// inert — say `auto_loopback = false` instead).
-    #[serde(deserialize_with = "deserialize_max_cycles")]
     pub max_cycles: u32,
     /// What to do with a branch that reaches [`Self::max_cycles`].
     /// Default: [`OnExhausted::Escalate`].
@@ -512,7 +437,6 @@ pub struct CorrectionConfig {
     /// Must be a positive integer; `0` is a config error (the early flag fires
     /// at a cycle count, and no branch is ever at cycle 0 after a failure — to
     /// suppress the flag, set it to or above `max_cycles`).
-    #[serde(deserialize_with = "deserialize_escalate_after_cycles")]
     pub escalate_after_cycles: u32,
     /// Gate names `.git-paw/skills/orchestrator/scripts/sweep.sh feedback-gate` may stamp as a
     /// `[<gate>]` prefix on an `agent.feedback` error line; only a tag naming
@@ -528,7 +452,6 @@ pub struct CorrectionConfig {
     /// Must be non-empty; an empty list is a config error (it would silently
     /// disable the correction loop even with `auto_loopback = true` — to turn
     /// the loop off set `auto_loopback = false` instead).
-    #[serde(deserialize_with = "deserialize_gate_tags")]
     pub gate_tags: Vec<String>,
 }
 
@@ -542,65 +465,6 @@ const DEFAULT_GATE_TAGS: &[&str] = &[
     "security audit",
     "scope",
 ];
-
-/// Rejects a zero cycle count with an actionable message naming the field and
-/// the fix, mirroring the accepted-values message serde produces for an invalid
-/// `on_exhausted`.
-fn positive_cycles<'de, D>(deserializer: D, field: &str, remedy: &str) -> Result<u32, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = u32::deserialize(deserializer)?;
-    if value == 0 {
-        return Err(serde::de::Error::custom(format!(
-            "[supervisor.correction] {field} must be a positive integer (1 or greater), got 0; \
-             {remedy}"
-        )));
-    }
-    Ok(value)
-}
-
-/// `deserialize_with` shim for [`CorrectionConfig::max_cycles`].
-fn deserialize_max_cycles<'de, D>(deserializer: D) -> Result<u32, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    positive_cycles(
-        deserializer,
-        "max_cycles",
-        "to turn the correction loop off set auto_loopback = false",
-    )
-}
-
-/// `deserialize_with` shim for [`CorrectionConfig::escalate_after_cycles`].
-fn deserialize_escalate_after_cycles<'de, D>(deserializer: D) -> Result<u32, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    positive_cycles(
-        deserializer,
-        "escalate_after_cycles",
-        "to suppress the early heads-up set it to max_cycles or higher",
-    )
-}
-
-/// `deserialize_with` shim for [`CorrectionConfig::gate_tags`]. Rejects an
-/// empty list — it would silently disable the correction loop even with
-/// `auto_loopback = true`.
-fn deserialize_gate_tags<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let tags = Vec::<String>::deserialize(deserializer)?;
-    if tags.is_empty() {
-        return Err(serde::de::Error::custom(
-            "[supervisor.correction] gate_tags must not be empty; it would silently disable the \
-             correction loop even with auto_loopback = true; to turn the loop off set \
-             auto_loopback = false instead",
-        ));
-    }
-    Ok(tags)
-}
 
 impl Default for CorrectionConfig {
     fn default() -> Self {
@@ -650,17 +514,15 @@ pub enum TellMode {
 
 /// Configuration for the supervisor `/tell` user→agent routing command.
 ///
-/// Embedded as a plain (non-`Option`) field on [`SupervisorConfig`] with
-/// `#[serde(default)]`, so a `[supervisor]` section with no `[supervisor.tell]`
+/// Embedded as a plain (non-`Option`) field on [`SupervisorConfig`] that the
+/// file format defaults, so a `[supervisor]` section with no `[supervisor.tell]`
 /// table loads the documented defaults.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TellConfig {
     /// Default delivery mode for `/tell`. Default: [`TellMode::Feedback`].
-    #[serde(default)]
     pub mode: TellMode,
     /// Maximum age (seconds) of the cached inventory snapshot before
     /// `/tell` / `/agents` rebuild it on demand. Default: `60`.
-    #[serde(default = "TellConfig::default_inventory_max_age_seconds")]
     pub inventory_max_age_seconds: u64,
 }
 
@@ -769,17 +631,15 @@ impl SupervisorConfig {
 /// Every field is kept, with its type and default, so an existing
 /// configuration loads and round-trips unchanged. To stop routine commands
 /// prompting, add them to the agent CLI's own allow rules.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommonDevAllowlistConfig {
     /// Deprecated: parsed for compatibility; has no effect.
-    #[serde(default = "CommonDevAllowlistConfig::default_enabled")]
     pub enabled: bool,
     /// Named, curated stack presets the repository opts into.
     ///
     /// Deprecated: parsed for compatibility; has no effect. Named a
     /// built-in stack preset (`rust` / `node` / `python` / `go`) whose
     /// curated prefix bundle joined the retired auto-approve whitelist.
-    #[serde(default)]
     pub stacks: Vec<String>,
     /// Additional project-specific prefix patterns appended to the
     /// built-in preset (and to any selected stack presets).
@@ -787,7 +647,6 @@ pub struct CommonDevAllowlistConfig {
     /// Each entry is a raw string consumed by the auto-approve matcher;
     /// it is not validated. Duplicates of preset or stack entries are
     /// silently de-duplicated.
-    #[serde(default)]
     pub extra: Vec<String>,
 }
 
@@ -813,10 +672,9 @@ impl CommonDevAllowlistConfig {
 /// `.git-paw/session-learnings.md` plus one final flush at broker shutdown.
 /// `flush_interval_seconds` controls the periodic cadence; bursts of activity
 /// may flush sooner if the in-memory queue grows past the soft cap.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LearningsConfig {
     /// Interval between periodic flushes to disk. Default: `60`.
-    #[serde(default = "LearningsConfig::default_flush_interval_seconds")]
     pub flush_interval_seconds: u64,
     /// Whether flushed learnings are also published to the broker as
     /// `agent.learning` messages (in addition to the markdown file).
@@ -825,7 +683,6 @@ pub struct LearningsConfig {
     /// when the broker is running, file-only when it is not. Set to
     /// [`BrokerPublish::ForceOff`] to keep file-only output even with an
     /// active broker. See the `agent-learning-variant` change.
-    #[serde(default)]
     pub broker_publish: BrokerPublish,
 }
 
@@ -878,24 +735,21 @@ impl BrokerPublish {
 /// `agent.question` when one of three failure shapes triggers (forward,
 /// in-flight, ownership). All fields have defaults; an entirely absent
 /// `[supervisor.conflict]` section loads [`ConflictConfig::default`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictConfig {
     /// Window after which an unresolved in-flight conflict escalates to
     /// the supervisor inbox via `agent.question`. Default: `120`.
-    #[serde(default = "ConflictConfig::default_window_seconds")]
     pub window_seconds: u64,
     /// Master switch for forward-conflict warnings. When `false`, no
     /// `agent.feedback` is emitted for overlapping `agent.intent`
     /// declarations, but the tracker SHALL still record intents (so
     /// in-flight and ownership detection remain functional). Default:
     /// `true`.
-    #[serde(default = "ConflictConfig::default_true")]
     pub warn_on_intent_overlap: bool,
     /// Whether ownership violations escalate to the supervisor inbox via
     /// `agent.question`. The violator-bound `agent.feedback` always fires
     /// regardless of this flag — only the supervisor follow-up is gated.
     /// Default: `true`.
-    #[serde(default = "ConflictConfig::default_true")]
     pub escalate_on_violation: bool,
 }
 
@@ -912,10 +766,6 @@ impl Default for ConflictConfig {
 impl ConflictConfig {
     fn default_window_seconds() -> u64 {
         120
-    }
-
-    fn default_true() -> bool {
-        true
     }
 }
 
@@ -955,19 +805,16 @@ pub enum ApprovalLevelPreset {
 /// gets one deprecation warning per process. To run prompt-free, use the
 /// agent CLI's own allow rules, or `full-auto` inside the documented
 /// sandbox.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoApproveConfig {
     /// Master enable flag. When `false`, no detection or approval runs.
-    #[serde(default = "AutoApproveConfig::default_enabled")]
     pub enabled: bool,
     /// Deprecated: parsed for compatibility; has no effect. Held
     /// project-specific safe-command prefixes appended to the retired
     /// composed whitelist.
-    #[serde(default)]
     pub safe_commands: Vec<String>,
     /// Threshold (in seconds) of `last_seen` staleness before an agent in
     /// `working` status is treated as stalled by the poll loop.
-    #[serde(default = "AutoApproveConfig::default_stall_threshold_seconds")]
     pub stall_threshold_seconds: u64,
     /// Coarse policy preset applied on top of the explicit fields.
     ///
@@ -975,7 +822,6 @@ pub struct AutoApproveConfig {
     /// [`Self::resolved`]. When the preset is `Conservative`, the effective
     /// whitelist is the built-in defaults minus `git push` and `curl`
     /// entries.
-    #[serde(default)]
     pub approval_level: ApprovalLevelPreset,
     /// Whether filesystem write / edit / create prompts whose target path
     /// resolves *inside* the agent's own worktree are auto-approved.
@@ -986,7 +832,6 @@ pub struct AutoApproveConfig {
     /// construction. Set to `false` to revert to the manual-prompt flow for
     /// all file operations. Out-of-worktree paths always require manual
     /// approval regardless of this flag.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approve_worktree_writes: Option<bool>,
 }
 
@@ -1182,7 +1027,8 @@ mod tests {
     use crate::config::PawConfig;
 
     fn supervisor_from(toml_src: &str) -> SupervisorConfig {
-        let config: PawConfig = toml::from_str(toml_src).expect("config parses");
+        let config: PawConfig =
+            crate::config::wire::test_support::from_toml(toml_src).expect("config parses");
         config.supervisor.expect("[supervisor] section present")
     }
 
@@ -1192,7 +1038,7 @@ mod tests {
         let supervisor = supervisor_from("[supervisor]\nenabled = true\n");
         assert_eq!(supervisor.budget_max_tokens, None);
         assert_eq!(supervisor.budget_max_cost, None);
-        let saved = toml::to_string(&supervisor).unwrap();
+        let saved = crate::config::wire::test_support::to_toml(&supervisor).unwrap();
         assert!(!saved.contains("budget"), "got {saved}");
     }
 
@@ -1205,9 +1051,11 @@ mod tests {
             ("budget_max_cost = 0.0", "budget_max_cost"),
             ("budget_max_cost = -1.5", "budget_max_cost"),
         ] {
-            let err = toml::from_str::<PawConfig>(&format!("[supervisor]\n{src}\n"))
-                .expect_err(src)
-                .to_string();
+            let err = crate::config::wire::test_support::from_toml::<PawConfig>(&format!(
+                "[supervisor]\n{src}\n"
+            ))
+            .expect_err(src)
+            .to_string();
             assert!(err.contains(field), "{src}: {err}");
         }
     }
@@ -1219,8 +1067,9 @@ mod tests {
             supervisor_from("[supervisor]\nbudget_max_tokens = 2000000\nbudget_max_cost = 25.0\n");
         assert_eq!(supervisor.budget_max_tokens, Some(2_000_000));
         assert_eq!(supervisor.budget_max_cost.map(BudgetCost::get), Some(25.0));
-        let saved = toml::to_string(&supervisor).unwrap();
-        let reloaded: SupervisorConfig = toml::from_str(&saved).unwrap();
+        let saved = crate::config::wire::test_support::to_toml(&supervisor).unwrap();
+        let reloaded: SupervisorConfig =
+            crate::config::wire::test_support::from_toml(&saved).unwrap();
         assert_eq!(reloaded, supervisor);
     }
 
@@ -1248,8 +1097,9 @@ mod tests {
         );
         assert_eq!(supervisor.budget_on_exhausted, Some(OnExhausted::Abandon));
         assert_eq!(supervisor.correction.on_exhausted, OnExhausted::Escalate);
-        let saved = toml::to_string(&supervisor).unwrap();
-        let reloaded: SupervisorConfig = toml::from_str(&saved).unwrap();
+        let saved = crate::config::wire::test_support::to_toml(&supervisor).unwrap();
+        let reloaded: SupervisorConfig =
+            crate::config::wire::test_support::from_toml(&saved).unwrap();
         assert_eq!(reloaded, supervisor);
     }
 
@@ -1262,9 +1112,11 @@ mod tests {
     /// Scenario "An unknown budget policy is rejected".
     #[test]
     fn an_unknown_budget_on_exhausted_is_rejected_naming_the_accepted_values() {
-        let err = toml::from_str::<PawConfig>("[supervisor]\nbudget_on_exhausted = \"stop\"\n")
-            .expect_err("an unknown policy is rejected")
-            .to_string();
+        let err = crate::config::wire::test_support::from_toml::<PawConfig>(
+            "[supervisor]\nbudget_on_exhausted = \"stop\"\n",
+        )
+        .expect_err("an unknown policy is rejected")
+        .to_string();
         assert!(err.contains("escalate") && err.contains("abandon"), "{err}");
     }
 
@@ -1325,7 +1177,7 @@ mod tests {
     /// with a message naming the accepted values.
     #[test]
     fn invalid_on_exhausted_is_a_config_error() {
-        let err = toml::from_str::<PawConfig>(
+        let err = crate::config::wire::test_support::from_toml::<PawConfig>(
             "[supervisor]\n\
              enabled = true\n\
              [supervisor.correction]\n\
@@ -1344,7 +1196,7 @@ mod tests {
     /// field and the remedy.
     #[test]
     fn zero_cycle_counts_are_config_errors() {
-        let max_err = toml::from_str::<PawConfig>(
+        let max_err = crate::config::wire::test_support::from_toml::<PawConfig>(
             "[supervisor]\n\
              enabled = true\n\
              [supervisor.correction]\n\
@@ -1359,7 +1211,7 @@ mod tests {
             "the error names the field and the remedy, got: {max_err}"
         );
 
-        let early_err = toml::from_str::<PawConfig>(
+        let early_err = crate::config::wire::test_support::from_toml::<PawConfig>(
             "[supervisor]\n\
              enabled = true\n\
              [supervisor.correction]\n\
@@ -1397,8 +1249,9 @@ mod tests {
             escalate_after_cycles: 2,
             gate_tags: vec!["security".to_string(), "perf".to_string()],
         };
-        let text = toml::to_string(&original).expect("serializes");
-        let parsed: CorrectionConfig = toml::from_str(&text).expect("re-parses");
+        let text = crate::config::wire::test_support::to_toml(&original).expect("serializes");
+        let parsed: CorrectionConfig =
+            crate::config::wire::test_support::from_toml(&text).expect("re-parses");
         assert_eq!(parsed, original);
     }
 
@@ -1442,7 +1295,7 @@ mod tests {
     /// loop invisibly even with `auto_loopback = true`.
     #[test]
     fn empty_gate_tags_is_a_config_error() {
-        let err = toml::from_str::<PawConfig>(
+        let err = crate::config::wire::test_support::from_toml::<PawConfig>(
             "[supervisor]\n\
              enabled = true\n\
              [supervisor.correction]\n\
@@ -1515,7 +1368,7 @@ mod tests {
     #[test]
     fn absent_branch_refresh_is_not_serialized() {
         let supervisor = SupervisorConfig::default();
-        let toml_out = toml::to_string(&supervisor).expect("serializes");
+        let toml_out = crate::config::wire::test_support::to_toml(&supervisor).expect("serializes");
         assert!(
             !toml_out.contains("branch_refresh"),
             "an unset branch_refresh must not appear in serialized output: {toml_out}"

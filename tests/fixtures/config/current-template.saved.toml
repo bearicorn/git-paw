@@ -1,0 +1,12 @@
+worktree_placement = "child"
+
+[broker]
+enabled = false
+port = 9119
+bind = "127.0.0.1"
+
+[broker.watcher]
+
+[governance]
+
+[mcp]

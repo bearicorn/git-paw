@@ -1535,3 +1535,68 @@ fn an_unplanned_allow_value_over_a_tampered_helper_is_reported() {
         );
     }
 }
+
+/// Returns the Config group's `schema version` check as `(status, detail)`.
+fn schema_version_check(document: &serde_json::Value) -> (String, String) {
+    let check = checks(document)
+        .iter()
+        .find(|c| c["group"] == "Config" && c["name"] == "schema version")
+        .unwrap_or_else(|| panic!("the Config group must report the schema version: {document}"));
+    (
+        check["status"].as_str().unwrap_or_default().to_string(),
+        check["detail"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+/// preflight-diagnostics / Config check reports the schema version: a
+/// declared supported version and an unversioned file pass; a newer version
+/// fails, exits non-zero, and leaves the file unchanged.
+#[test]
+fn doctor_reports_the_config_schema_version() {
+    for (body, expected_status, expected_detail) in [
+        ("version = 1\n", "ok", "version 1"),
+        ("default_cli = \"claude\"\n", "ok", "implicit"),
+        ("version = 2\n", "fail", "version 2"),
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.init();
+        let config = sandbox.repo.join(".git-paw/config.toml");
+        let original = std::fs::read_to_string(&config).expect("read config");
+        let rewritten = format!(
+            "{body}{}",
+            original
+                .lines()
+                .filter(|l| !l.starts_with("version ="))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        std::fs::write(&config, &rewritten).expect("write config");
+        let before = snapshot(&sandbox.repo.join(".git-paw"));
+
+        let (code, document) = sandbox.doctor_json();
+        let (status, detail) = schema_version_check(&document);
+
+        assert_eq!(status, expected_status, "{body:?}: {detail}");
+        assert!(detail.contains(expected_detail), "{body:?}: {detail}");
+        if expected_status == "fail" {
+            assert_ne!(code, 0, "a too-new config must fail doctor");
+            assert_eq!(
+                std::fs::read_to_string(&config).expect("read config"),
+                rewritten,
+                "doctor must not modify the config"
+            );
+            assert_eq!(
+                snapshot(&sandbox.repo.join(".git-paw")),
+                before,
+                "doctor must not touch .git-paw/"
+            );
+        }
+        assert!(
+            !checks(&document)
+                .iter()
+                .any(|c| c["name"] == "unknown fields"
+                    && c["detail"].as_str().unwrap_or_default().contains("version")),
+            "{body:?}: `version` must not be reported as an unknown field"
+        );
+    }
+}

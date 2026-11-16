@@ -228,12 +228,12 @@ fn dashboard_configuration_serialization() {
     let config = make_config_with_message_log(true);
 
     // Verify the config can be serialized and deserialized
-    let toml = toml::to_string(&config).expect("should serialize to TOML");
+    let toml = config.to_toml().expect("should serialize to TOML");
     assert!(toml.contains("show_message_log"));
     assert!(toml.contains("true"));
 
     // Verify it can be deserialized back
-    let parsed: PawConfig = toml::from_str(&toml).expect("should deserialize from TOML");
+    let parsed: PawConfig = toml.parse().expect("should deserialize from TOML");
     assert!(parsed.get_dashboard().unwrap().show_message_log);
 }
 

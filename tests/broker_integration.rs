@@ -311,7 +311,7 @@ enabled = true
 port = 8080
 bind = "0.0.0.0"
 "#;
-    let config: git_paw::config::PawConfig = toml::from_str(toml_str).unwrap();
+    let config: git_paw::config::PawConfig = toml_str.parse().unwrap();
     let broker = &config.broker;
     assert!(broker.enabled);
     assert_eq!(broker.port, 8080);
@@ -323,7 +323,7 @@ bind = "0.0.0.0"
 #[serial]
 fn missing_broker_section_defaults_to_disabled() {
     let toml_str = "default_cli = \"claude\"\n";
-    let config: git_paw::config::PawConfig = toml::from_str(toml_str).unwrap();
+    let config: git_paw::config::PawConfig = toml_str.parse().unwrap();
     assert!(!config.broker.enabled);
     assert_eq!(config.broker.port, 9119);
 }

@@ -692,7 +692,7 @@ fn custom_cli_empty_approval_args_omitted_on_serialize() {
         sandbox_args: None,
         inherit_operator_config: false,
     };
-    let serialized = toml::to_string_pretty(&cli).unwrap();
+    let serialized = crate::config::wire::test_support::to_toml_pretty(&cli).unwrap();
     assert!(
         !serialized.contains("approval_args"),
         "empty approval_args must not serialize, got:\n{serialized}"
@@ -808,7 +808,7 @@ fn generated_default_config_is_valid_toml() {
         .collect::<Vec<&str>>()
         .join("\n");
 
-    let parsed: Result<PawConfig, _> = toml::from_str(&stripped);
+    let parsed: Result<PawConfig, _> = crate::config::wire::test_support::from_toml(&stripped);
     assert!(
         parsed.is_ok(),
         "generated config with comments stripped should be valid TOML, got: {:?}",
@@ -862,7 +862,8 @@ fn generated_default_config_contains_child_worktree_placement() {
         "generated config must set child worktree placement for new repos"
     );
     // The line must be active (not commented) so it actually takes effect.
-    let parsed: PawConfig = toml::from_str(&output).expect("generated config parses");
+    let parsed: PawConfig =
+        crate::config::wire::test_support::from_toml(&output).expect("generated config parses");
     assert_eq!(
         parsed.worktree_placement(),
         WorktreePlacement::Child,
@@ -1002,9 +1003,11 @@ fn untouched_generated_template_resolves_to_unchanged_defaults() {
     // must yield exactly the same effective config as its sole active
     // line (worktree_placement) on its own — no new behavior is activated.
     let generated: PawConfig =
-        toml::from_str(&generate_default_config()).expect("generated template parses");
+        crate::config::wire::test_support::from_toml(&generate_default_config())
+            .expect("generated template parses");
     let baseline: PawConfig =
-        toml::from_str("worktree_placement = \"child\"\n").expect("baseline parses");
+        crate::config::wire::test_support::from_toml("worktree_placement = \"child\"\n")
+            .expect("baseline parses");
     assert_eq!(
         generated, baseline,
         "commented stanzas must not change the effective configuration",
@@ -1187,7 +1190,7 @@ fn absent_section_resolves_to_none_or_default() {
             },
         ),
     ] {
-        let config: PawConfig = toml::from_str(fixture)
+        let config: PawConfig = crate::config::wire::test_support::from_toml(fixture)
             .unwrap_or_else(|e| panic!("[{section}] fixture must parse: {e}"));
         assert!(
             check(&config),
@@ -1342,7 +1345,7 @@ fn unset_supervisor_approval_omitted_on_round_trip() {
         enabled: true,
         ..Default::default()
     };
-    let serialized = toml::to_string_pretty(&supervisor).unwrap();
+    let serialized = crate::config::wire::test_support::to_toml_pretty(&supervisor).unwrap();
     assert!(
         !serialized
             .lines()
@@ -1530,7 +1533,7 @@ fn gate_command_fields_omit_from_toml_when_none() {
         security_audit_command: None,
         ..Default::default()
     };
-    let serialized = toml::to_string_pretty(&supervisor).unwrap();
+    let serialized = crate::config::wire::test_support::to_toml_pretty(&supervisor).unwrap();
     for key in [
         "test_command",
         "lint_command",
@@ -1597,7 +1600,7 @@ fn stuck_detection_fields_omit_from_toml_when_none() {
         blocked_on_supervisor_window_seconds: None,
         ..Default::default()
     };
-    let serialized = toml::to_string_pretty(&supervisor).unwrap();
+    let serialized = crate::config::wire::test_support::to_toml_pretty(&supervisor).unwrap();
     for key in [
         "no_progress_window_seconds",
         "context_bloat_threshold_k",
@@ -2332,7 +2335,10 @@ fn declared_deprecated_tables_round_trip_with_values_preserved() {
     let loaded = load_config_file(&path).unwrap().unwrap();
 
     let saved = tmp.path().join("saved.toml");
-    write_file(&saved, &toml::to_string_pretty(&loaded).unwrap());
+    write_file(
+        &saved,
+        &crate::config::wire::test_support::to_toml_pretty(&loaded).unwrap(),
+    );
     let reloaded = load_config_file(&saved).unwrap().unwrap();
 
     let sup = reloaded.supervisor.as_ref().unwrap();
@@ -2363,7 +2369,7 @@ fn undeclared_dev_allowlist_table_is_not_written_on_save() {
     write_file(&path, "[supervisor]\nenabled = true\ncli = \"claude\"\n");
     let loaded = load_config_file(&path).unwrap().unwrap();
 
-    let serialised = toml::to_string_pretty(&loaded).unwrap();
+    let serialised = crate::config::wire::test_support::to_toml_pretty(&loaded).unwrap();
     assert!(
         !serialised.contains("[supervisor.common_dev_allowlist]"),
         "a save must not add a table the user did not declare:\n{serialised}"
@@ -2870,8 +2876,9 @@ fn governance_readme_and_docs_round_trip() {
         docs: Some(PathBuf::from("docs/src")),
         ..Default::default()
     };
-    let toml_str = toml::to_string(&original).unwrap();
-    let reparsed: GovernanceConfig = toml::from_str(&toml_str).unwrap();
+    let toml_str = crate::config::wire::test_support::to_toml(&original).unwrap();
+    let reparsed: GovernanceConfig =
+        crate::config::wire::test_support::from_toml(&toml_str).unwrap();
     assert_eq!(reparsed.readme, original.readme);
     assert_eq!(reparsed.docs, original.docs);
 }
@@ -3139,11 +3146,12 @@ fn load_config_override_does_not_affect_repo_resolution() {
 #[test]
 fn governance_config_rejects_gates_field() {
     let toml_input = "[governance]\ndod = \"docs/dod.md\"\n[governance.gates]\ndod = true\n";
-    let cfg: PawConfig = toml::from_str(toml_input).expect("toml parse");
+    let cfg: PawConfig =
+        crate::config::wire::test_support::from_toml(toml_input).expect("toml parse");
     let gov = cfg.governance;
     assert_eq!(gov.dod.as_deref(), Some(Path::new("docs/dod.md")));
 
-    let round_trip = toml::to_string(&gov).expect("serialise gov");
+    let round_trip = crate::config::wire::test_support::to_toml(&gov).expect("serialise gov");
     assert!(
         !round_trip.contains("gates"),
         "GovernanceConfig must not round-trip a `gates` field; got: {round_trip}"
@@ -3163,7 +3171,8 @@ fn governance_config_rejects_gates_field() {
 /// section resolves to `true`.
 #[test]
 fn border_affordances_defaults_to_true_when_layout_absent() {
-    let cfg: PawConfig = toml::from_str("default_cli = \"claude\"\n").expect("toml parse");
+    let cfg: PawConfig = crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n")
+        .expect("toml parse");
     assert!(
         cfg.layout.is_none(),
         "no [layout] section should parse as None"
@@ -3178,7 +3187,8 @@ fn border_affordances_defaults_to_true_when_layout_absent() {
 /// unset still resolves to `true`.
 #[test]
 fn border_affordances_defaults_to_true_when_field_unset() {
-    let cfg: PawConfig = toml::from_str("[layout]\n").expect("toml parse");
+    let cfg: PawConfig =
+        crate::config::wire::test_support::from_toml("[layout]\n").expect("toml parse");
     assert!(
         cfg.border_affordances_enabled(),
         "border affordances default to on when the field is unset"
@@ -3189,7 +3199,8 @@ fn border_affordances_defaults_to_true_when_field_unset() {
 #[test]
 fn border_affordances_explicit_false_resolves_off() {
     let cfg: PawConfig =
-        toml::from_str("[layout]\nborder_affordances = false\n").expect("toml parse");
+        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = false\n")
+            .expect("toml parse");
     assert_eq!(cfg.layout.as_ref().unwrap().border_affordances, Some(false));
     assert!(
         !cfg.border_affordances_enabled(),
@@ -3201,16 +3212,20 @@ fn border_affordances_explicit_false_resolves_off() {
 #[test]
 fn border_affordances_explicit_true_resolves_on() {
     let cfg: PawConfig =
-        toml::from_str("[layout]\nborder_affordances = true\n").expect("toml parse");
+        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = true\n")
+            .expect("toml parse");
     assert!(cfg.border_affordances_enabled());
 }
 
 /// `merged_with`: an overlay `[layout]` wins over the base layout.
 #[test]
 fn layout_overlay_wins_in_merge() {
-    let base: PawConfig = toml::from_str("[layout]\nborder_affordances = true\n").expect("base");
+    let base: PawConfig =
+        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = true\n")
+            .expect("base");
     let overlay: PawConfig =
-        toml::from_str("[layout]\nborder_affordances = false\n").expect("overlay");
+        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = false\n")
+            .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert!(
         !merged.border_affordances_enabled(),
@@ -3221,8 +3236,12 @@ fn layout_overlay_wins_in_merge() {
 /// `merged_with`: an absent overlay `[layout]` preserves the base layout.
 #[test]
 fn layout_base_preserved_when_overlay_absent() {
-    let base: PawConfig = toml::from_str("[layout]\nborder_affordances = false\n").expect("base");
-    let overlay: PawConfig = toml::from_str("default_cli = \"claude\"\n").expect("overlay");
+    let base: PawConfig =
+        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = false\n")
+            .expect("base");
+    let overlay: PawConfig =
+        crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n")
+            .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert!(
         !merged.border_affordances_enabled(),
@@ -3234,7 +3253,8 @@ fn layout_base_preserved_when_overlay_absent() {
 
 #[test]
 fn role_gating_section_present_but_field_absent_resolves_warn() {
-    let config: PawConfig = toml::from_str("[opsx]\n").expect("parses");
+    let config: PawConfig =
+        crate::config::wire::test_support::from_toml("[opsx]\n").expect("parses");
     assert_eq!(config.role_gating_mode(), RoleGatingMode::Warn);
 }
 
@@ -3246,8 +3266,10 @@ fn role_gating_parses_each_variant() {
         ("block", RoleGatingMode::Block),
         ("off", RoleGatingMode::Off),
     ] {
-        let config: PawConfig = toml::from_str(&format!("[opsx]\nrole_gating = \"{value}\"\n"))
-            .unwrap_or_else(|e| panic!("role_gating = {value:?} must parse: {e}"));
+        let config: PawConfig = crate::config::wire::test_support::from_toml(&format!(
+            "[opsx]\nrole_gating = \"{value}\"\n"
+        ))
+        .unwrap_or_else(|e| panic!("role_gating = {value:?} must parse: {e}"));
         assert_eq!(
             config.role_gating_mode(),
             expected,
@@ -3258,7 +3280,10 @@ fn role_gating_parses_each_variant() {
 
 #[test]
 fn role_gating_invalid_value_is_a_parse_error() {
-    let err = toml::from_str::<PawConfig>("[opsx]\nrole_gating = \"loud\"\n").unwrap_err();
+    let err = crate::config::wire::test_support::from_toml::<PawConfig>(
+        "[opsx]\nrole_gating = \"loud\"\n",
+    )
+    .unwrap_err();
     assert!(
         err.to_string().contains("role_gating") || err.to_string().contains("variant"),
         "got: {err}"
@@ -3273,43 +3298,55 @@ fn role_gating_mode_round_trips_through_toml() {
         }),
         ..Default::default()
     };
-    let serialized = toml::to_string(&config).expect("serializes");
+    let serialized = crate::config::wire::test_support::to_toml(&config).expect("serializes");
     assert!(
         serialized.contains("role_gating = \"block\""),
         "got: {serialized}"
     );
-    let reparsed: PawConfig = toml::from_str(&serialized).expect("re-parses");
+    let reparsed: PawConfig =
+        crate::config::wire::test_support::from_toml(&serialized).expect("re-parses");
     assert_eq!(reparsed.role_gating_mode(), RoleGatingMode::Block);
 }
 
 #[test]
 fn opsx_section_merges_with_overlay_winning() {
-    let base: PawConfig = toml::from_str("[opsx]\nrole_gating = \"warn\"\n").expect("base parses");
+    let base: PawConfig =
+        crate::config::wire::test_support::from_toml("[opsx]\nrole_gating = \"warn\"\n")
+            .expect("base parses");
     let overlay: PawConfig =
-        toml::from_str("[opsx]\nrole_gating = \"block\"\n").expect("overlay parses");
+        crate::config::wire::test_support::from_toml("[opsx]\nrole_gating = \"block\"\n")
+            .expect("overlay parses");
     let merged = base.merged_with(&overlay);
     assert_eq!(merged.role_gating_mode(), RoleGatingMode::Block);
 }
 
 #[test]
 fn opsx_section_base_preserved_when_overlay_absent() {
-    let base: PawConfig = toml::from_str("[opsx]\nrole_gating = \"off\"\n").expect("base parses");
-    let overlay: PawConfig = toml::from_str("default_cli = \"claude\"\n").expect("overlay");
+    let base: PawConfig =
+        crate::config::wire::test_support::from_toml("[opsx]\nrole_gating = \"off\"\n")
+            .expect("base parses");
+    let overlay: PawConfig =
+        crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n")
+            .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert_eq!(merged.role_gating_mode(), RoleGatingMode::Off);
 }
 
 #[test]
 fn supervisor_auto_revert_defaults_false() {
-    let config: PawConfig = toml::from_str("[supervisor]\nenabled = true\n").expect("parses");
+    let config: PawConfig =
+        crate::config::wire::test_support::from_toml("[supervisor]\nenabled = true\n")
+            .expect("parses");
     let sup = config.supervisor.expect("supervisor present");
     assert!(!sup.auto_revert(), "auto_revert defaults to false");
 }
 
 #[test]
 fn supervisor_auto_revert_explicit_true() {
-    let config: PawConfig =
-        toml::from_str("[supervisor]\nenabled = true\nauto_revert = true\n").expect("parses");
+    let config: PawConfig = crate::config::wire::test_support::from_toml(
+        "[supervisor]\nenabled = true\nauto_revert = true\n",
+    )
+    .expect("parses");
     let sup = config.supervisor.expect("supervisor present");
     assert!(sup.auto_revert());
 }
@@ -3320,7 +3357,9 @@ fn supervisor_auto_revert_explicit_true() {
 fn tell_config_defaults_when_table_absent() {
     // A v0.5.0 `[supervisor]` with no `[supervisor.tell]` table loads the
     // documented defaults: feedback mode, 60s inventory max age.
-    let config: PawConfig = toml::from_str("[supervisor]\nenabled = true\n").expect("parses");
+    let config: PawConfig =
+        crate::config::wire::test_support::from_toml("[supervisor]\nenabled = true\n")
+            .expect("parses");
     let sup = config.supervisor.expect("supervisor present");
     assert_eq!(sup.tell.mode, TellMode::Feedback);
     assert_eq!(sup.tell.inventory_max_age_seconds, 60);
@@ -3347,8 +3386,8 @@ fn tell_config_parses_each_mode() {
             false,
         ),
     ] {
-        let config: PawConfig =
-            toml::from_str(fixture).unwrap_or_else(|e| panic!("{fixture:?} must parse: {e}"));
+        let config: PawConfig = crate::config::wire::test_support::from_toml(fixture)
+            .unwrap_or_else(|e| panic!("{fixture:?} must parse: {e}"));
         let tell = config.supervisor.expect("supervisor present").tell;
         assert_eq!(tell.mode, expected_mode, "mode for {fixture:?}");
         assert_eq!(
@@ -3365,7 +3404,7 @@ fn tell_config_parses_each_mode() {
 
 #[test]
 fn tell_config_rejects_unknown_mode() {
-    let err = toml::from_str::<PawConfig>(
+    let err = crate::config::wire::test_support::from_toml::<PawConfig>(
         "[supervisor]\nenabled = true\n[supervisor.tell]\nmode = \"shout\"\n",
     )
     .unwrap_err();
@@ -3387,12 +3426,14 @@ fn tell_config_all_default_table_round_trips_without_emitting_tell() {
         supervisor: Some(sup),
         ..PawConfig::default()
     };
-    let serialized = toml::to_string_pretty(&config).expect("serializes");
+    let serialized =
+        crate::config::wire::test_support::to_toml_pretty(&config).expect("serializes");
     assert!(
         !serialized.contains("[supervisor.tell]"),
         "all-default tell table must be omitted; got:\n{serialized}"
     );
-    let reparsed: PawConfig = toml::from_str(&serialized).expect("re-parses");
+    let reparsed: PawConfig =
+        crate::config::wire::test_support::from_toml(&serialized).expect("re-parses");
     assert_eq!(config, reparsed);
 }
 
@@ -3401,7 +3442,9 @@ fn tell_config_all_default_table_round_trips_without_emitting_tell() {
 // configuration delta — Scenario: Config with [mcp] name parses the field.
 #[test]
 fn mcp_name_parses_to_some() {
-    let config: PawConfig = toml::from_str("[mcp]\nname = \"my-project\"\n").expect("parses");
+    let config: PawConfig =
+        crate::config::wire::test_support::from_toml("[mcp]\nname = \"my-project\"\n")
+            .expect("parses");
     assert_eq!(config.mcp.name, Some("my-project".to_string()));
     assert_eq!(config.mcp_server_name(), "my-project");
 }
@@ -3411,7 +3454,8 @@ fn mcp_name_parses_to_some() {
 #[test]
 fn pre_existing_config_without_mcp_loads() {
     let prior = "default_cli = \"claude\"\nmouse = true\n\n[broker]\nenabled = true\nport = 9119\n\n[supervisor]\nenabled = true\n";
-    let config: PawConfig = toml::from_str(prior).expect("prior config must still parse");
+    let config: PawConfig =
+        crate::config::wire::test_support::from_toml(prior).expect("prior config must still parse");
     assert_eq!(config.mcp, McpConfig::default());
 }
 
@@ -3426,8 +3470,9 @@ fn mcp_config_round_trips_through_toml() {
         },
         ..PawConfig::default()
     };
-    let serialized = toml::to_string(&config).expect("serializes");
-    let reparsed: PawConfig = toml::from_str(&serialized).expect("re-parses");
+    let serialized = crate::config::wire::test_support::to_toml(&config).expect("serializes");
+    let reparsed: PawConfig =
+        crate::config::wire::test_support::from_toml(&serialized).expect("re-parses");
     assert_eq!(reparsed.mcp, config.mcp);
 }
 
@@ -3436,20 +3481,26 @@ fn mcp_config_round_trips_through_toml() {
 #[test]
 fn mcp_default_omits_name_on_serialize() {
     let config = PawConfig::default();
-    let serialized = toml::to_string_pretty(&config).expect("serializes");
+    let serialized =
+        crate::config::wire::test_support::to_toml_pretty(&config).expect("serializes");
     assert!(
         !serialized.contains("name ="),
         "default [mcp] must not emit a name; got:\n{serialized}"
     );
-    let reparsed: PawConfig = toml::from_str(&serialized).expect("re-parses");
+    let reparsed: PawConfig =
+        crate::config::wire::test_support::from_toml(&serialized).expect("re-parses");
     assert_eq!(config, reparsed);
 }
 
 // merged_with: a repo-level [mcp].name wins over the global one.
 #[test]
 fn mcp_overlay_name_wins_in_merge() {
-    let base: PawConfig = toml::from_str("[mcp]\nname = \"global-name\"\n").expect("base");
-    let overlay: PawConfig = toml::from_str("[mcp]\nname = \"repo-name\"\n").expect("overlay");
+    let base: PawConfig =
+        crate::config::wire::test_support::from_toml("[mcp]\nname = \"global-name\"\n")
+            .expect("base");
+    let overlay: PawConfig =
+        crate::config::wire::test_support::from_toml("[mcp]\nname = \"repo-name\"\n")
+            .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert_eq!(merged.mcp.name, Some("repo-name".to_string()));
 }
@@ -3457,8 +3508,12 @@ fn mcp_overlay_name_wins_in_merge() {
 // merged_with: an absent overlay [mcp].name preserves the base name.
 #[test]
 fn mcp_base_name_preserved_when_overlay_absent() {
-    let base: PawConfig = toml::from_str("[mcp]\nname = \"global-name\"\n").expect("base");
-    let overlay: PawConfig = toml::from_str("default_cli = \"claude\"\n").expect("overlay");
+    let base: PawConfig =
+        crate::config::wire::test_support::from_toml("[mcp]\nname = \"global-name\"\n")
+            .expect("base");
+    let overlay: PawConfig =
+        crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n")
+            .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert_eq!(merged.mcp.name, Some("global-name".to_string()));
 }
@@ -3480,7 +3535,8 @@ fn mcp_allow_repo_writes_parses_from_the_repository_config() {
 // Scenario: Config without [mcp] section loads with defaults.
 #[test]
 fn mcp_allow_repo_writes_defaults_to_false() {
-    let config: PawConfig = toml::from_str("default_cli = \"claude\"\n").expect("parses");
+    let config: PawConfig =
+        crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n").expect("parses");
     assert_eq!(config.mcp, McpConfig::default());
     assert!(!config.mcp.allow_repo_writes);
     assert!(config.mcp.name.is_none());
@@ -3511,7 +3567,8 @@ fn false_allow_repo_writes_is_not_serialized() {
         },
         ..PawConfig::default()
     };
-    let serialized = toml::to_string_pretty(&config).expect("serializes");
+    let serialized =
+        crate::config::wire::test_support::to_toml_pretty(&config).expect("serializes");
     assert!(
         !serialized.contains("allow_repo_writes"),
         "got:\n{serialized}"
@@ -3522,7 +3579,8 @@ fn false_allow_repo_writes_is_not_serialized() {
 fn generated_template_documents_allow_repo_writes_commented_out() {
     let template = generate_default_config();
     assert!(template.contains("# allow_repo_writes = false"));
-    let config: PawConfig = toml::from_str(&template).expect("template parses");
+    let config: PawConfig =
+        crate::config::wire::test_support::from_toml(&template).expect("template parses");
     assert!(!config.mcp.allow_repo_writes);
 }
 
@@ -3549,8 +3607,8 @@ fn worktree_placement_parses_and_resolves() {
             WorktreePlacement::Sibling,
         ),
     ] {
-        let cfg: PawConfig =
-            toml::from_str(fixture).unwrap_or_else(|e| panic!("{fixture:?} must parse: {e}"));
+        let cfg: PawConfig = crate::config::wire::test_support::from_toml(fixture)
+            .unwrap_or_else(|e| panic!("{fixture:?} must parse: {e}"));
         assert_eq!(
             cfg.worktree_placement, expected_field,
             "field for {fixture:?}"
@@ -3586,8 +3644,9 @@ fn worktree_placement_survives_round_trip() {
         worktree_placement: Some(WorktreePlacement::Child),
         ..PawConfig::default()
     };
-    let serialized = toml::to_string_pretty(&cfg).expect("serialize");
-    let reparsed: PawConfig = toml::from_str(&serialized).expect("reparse");
+    let serialized = crate::config::wire::test_support::to_toml_pretty(&cfg).expect("serialize");
+    let reparsed: PawConfig =
+        crate::config::wire::test_support::from_toml(&serialized).expect("reparse");
     assert_eq!(reparsed.worktree_placement(), WorktreePlacement::Child);
 }
 
@@ -3596,7 +3655,7 @@ fn worktree_placement_default_skipped_on_serialize() {
     // A default (absent) placement must not appear in serialized output so
     // pre-existing configs round-trip byte-stably.
     let cfg = PawConfig::default();
-    let serialized = toml::to_string_pretty(&cfg).expect("serialize");
+    let serialized = crate::config::wire::test_support::to_toml_pretty(&cfg).expect("serialize");
     assert!(
         !serialized.contains("worktree_placement"),
         "absent placement must not be serialized; got:\n{serialized}"
@@ -3657,7 +3716,7 @@ fn config_without_worktree_tables_loads_with_provisioning_inert() {
 
 #[test]
 fn worktree_hooks_table_parses_both_commands() {
-    let config: PawConfig = toml::from_str(
+    let config: PawConfig = crate::config::wire::test_support::from_toml(
         "[worktree.hooks]\n\
          on_create = \"scripts/branch-db.sh {worktree_id}\"\n\
          on_remove = \"scripts/drop-db.sh {worktree_id}\"\n",
@@ -3681,9 +3740,10 @@ fn worktree_hooks_table_parses_both_commands() {
 #[test]
 fn worktree_hooks_table_accepts_one_command_alone() {
     // Declaring only a teardown hook must not require a create hook.
-    let config: PawConfig =
-        toml::from_str("[worktree.hooks]\non_remove = \"scripts/drop-db.sh {worktree_id}\"\n")
-            .expect("parse");
+    let config: PawConfig = crate::config::wire::test_support::from_toml(
+        "[worktree.hooks]\non_remove = \"scripts/drop-db.sh {worktree_id}\"\n",
+    )
+    .expect("parse");
     let runtime = config.worktree_runtime();
     assert_eq!(runtime.on_create_hook(), None);
     assert_eq!(
@@ -3696,8 +3756,10 @@ fn worktree_hooks_table_accepts_one_command_alone() {
 fn absent_worktree_hooks_table_declares_no_hooks() {
     // "Absent hooks configuration runs nothing" — env/port provisioning alone
     // leaves both hooks unset, so nothing can be executed.
-    let config: PawConfig =
-        toml::from_str("[worktree.ports]\nbase = 3000\nvars = [\"PORT\"]\n").expect("parse");
+    let config: PawConfig = crate::config::wire::test_support::from_toml(
+        "[worktree.ports]\nbase = 3000\nvars = [\"PORT\"]\n",
+    )
+    .expect("parse");
     let runtime = config.worktree_runtime();
     assert!(runtime.hooks.is_none());
     assert_eq!(runtime.on_create_hook(), None);
@@ -3720,7 +3782,7 @@ fn absent_worktree_hooks_skipped_on_serialize() {
         }),
         ..PawConfig::default()
     };
-    let serialized = toml::to_string_pretty(&cfg).expect("serialize");
+    let serialized = crate::config::wire::test_support::to_toml_pretty(&cfg).expect("serialize");
     assert!(
         !serialized.contains("hooks"),
         "absent [worktree.hooks] must not be serialized; got:\n{serialized}"
@@ -3731,8 +3793,10 @@ fn absent_worktree_hooks_skipped_on_serialize() {
 fn worktree_ports_with_empty_vars_assigns_nothing() {
     // "No implicit defaults" — an empty vars list means git-paw supplies no
     // port variables of its own.
-    let config: PawConfig =
-        toml::from_str("[worktree.ports]\nbase = 3000\nstride = 10\n").expect("parse");
+    let config: PawConfig = crate::config::wire::test_support::from_toml(
+        "[worktree.ports]\nbase = 3000\nstride = 10\n",
+    )
+    .expect("parse");
     let ports = config.worktree_runtime().ports.expect("ports table");
     assert!(ports.vars.is_empty());
     assert!(ports.stride_warning().is_none());
@@ -3740,9 +3804,10 @@ fn worktree_ports_with_empty_vars_assigns_nothing() {
 
 #[test]
 fn worktree_ports_stride_below_var_count_warns_and_clamps() {
-    let config: PawConfig =
-        toml::from_str("[worktree.ports]\nbase = 3000\nstride = 1\nvars = [\"A\", \"B\", \"C\"]\n")
-            .expect("parse");
+    let config: PawConfig = crate::config::wire::test_support::from_toml(
+        "[worktree.ports]\nbase = 3000\nstride = 1\nvars = [\"A\", \"B\", \"C\"]\n",
+    )
+    .expect("parse");
     let ports = config.worktree_runtime().ports.expect("ports table");
     assert_eq!(
         ports.effective_stride(),
@@ -3779,14 +3844,16 @@ fn worktree_runtime_survives_round_trip() {
         worktree_placement: Some(WorktreePlacement::Child),
         ..PawConfig::default()
     };
-    let serialized = toml::to_string_pretty(&cfg).expect("serialize");
-    let reparsed: PawConfig = toml::from_str(&serialized).expect("reparse");
+    let serialized = crate::config::wire::test_support::to_toml_pretty(&cfg).expect("serialize");
+    let reparsed: PawConfig =
+        crate::config::wire::test_support::from_toml(&serialized).expect("reparse");
     assert_eq!(reparsed, cfg);
 }
 
 #[test]
 fn absent_worktree_runtime_skipped_on_serialize() {
-    let serialized = toml::to_string_pretty(&PawConfig::default()).expect("serialize");
+    let serialized = crate::config::wire::test_support::to_toml_pretty(&PawConfig::default())
+        .expect("serialize");
     assert!(
         !serialized.contains("[worktree]"),
         "absent [worktree] must not be serialized; got:\n{serialized}"
@@ -4026,28 +4093,31 @@ fn launch_command_quotes_a_command_carrying_shell_metacharacters() {
 #[test]
 fn custom_cli_mcp_field_round_trips_and_is_skipped_when_unset() {
     let mut unset = clis_with_command("plain", "claude");
-    let text = toml::to_string(&unset).unwrap();
+    let text = crate::config::wire::test_support::to_toml(&unset).unwrap();
     assert!(
         !text.contains("mcp"),
         "an unset mcp field must not be serialized: {text}"
     );
-    let back: HashMap<String, CustomCli> = toml::from_str(&text).unwrap();
+    let back: HashMap<String, CustomCli> =
+        crate::config::wire::test_support::from_toml(&text).unwrap();
     assert_eq!(back, unset, "the unset round-trip must be lossless");
 
     if let Some(entry) = unset.get_mut("plain") {
         entry.mcp = Some(true);
     }
-    let text = toml::to_string(&unset).unwrap();
+    let text = crate::config::wire::test_support::to_toml(&unset).unwrap();
     assert!(text.contains("mcp = true"), "expected mcp = true in {text}");
-    let back: HashMap<String, CustomCli> = toml::from_str(&text).unwrap();
+    let back: HashMap<String, CustomCli> =
+        crate::config::wire::test_support::from_toml(&text).unwrap();
     assert_eq!(back, unset);
 
     // And false survives too — it is an explicit opt-OUT, not an absence.
     if let Some(entry) = unset.get_mut("plain") {
         entry.mcp = Some(false);
     }
-    let text = toml::to_string(&unset).unwrap();
-    let back: HashMap<String, CustomCli> = toml::from_str(&text).unwrap();
+    let text = crate::config::wire::test_support::to_toml(&unset).unwrap();
+    let back: HashMap<String, CustomCli> =
+        crate::config::wire::test_support::from_toml(&text).unwrap();
     assert_eq!(back.get("plain").and_then(|c| c.mcp), Some(false));
 }
 
@@ -4056,7 +4126,8 @@ fn a_config_without_mcp_loads_unchanged() {
     // Backward compatibility: a pre-existing [clis] entry parses with mcp
     // absent and behaves exactly as before.
     let parsed: HashMap<String, CustomCli> =
-        toml::from_str("[claude-oss]\ncommand = \"claude\"\n").unwrap();
+        crate::config::wire::test_support::from_toml("[claude-oss]\ncommand = \"claude\"\n")
+            .unwrap();
 
     assert_eq!(parsed.get("claude-oss").and_then(|c| c.mcp), None);
     assert_eq!(launch_command("claude-oss", &parsed), "claude");
@@ -4071,13 +4142,13 @@ fn a_config_without_mcp_loads_unchanged() {
 #[test]
 fn custom_cli_family_and_args_round_trip_and_are_skipped_when_unset() {
     let src = "[clis.claude-oss]\ncommand = \"claude\"\nmcp = true\n";
-    let parsed: PawConfig = toml::from_str(src).unwrap();
-    let text = toml::to_string(&parsed).unwrap();
+    let parsed: PawConfig = crate::config::wire::test_support::from_toml(src).unwrap();
+    let text = crate::config::wire::test_support::to_toml(&parsed).unwrap();
     assert!(!text.contains("family"), "{text}");
     assert!(!text.contains("args"), "{text}");
     let unset = parsed.clis.get("claude-oss").unwrap().clone();
     assert_eq!(
-        toml::to_string(&unset).unwrap(),
+        crate::config::wire::test_support::to_toml(&unset).unwrap(),
         "command = \"claude\"\nmcp = true\n",
         "an entry without the new fields serializes as before"
     );
@@ -4085,10 +4156,10 @@ fn custom_cli_family_and_args_round_trip_and_are_skipped_when_unset() {
     let mut set = unset;
     set.family = Some("claude".to_string());
     set.args = Some("--model sonnet".to_string());
-    let text = toml::to_string(&set).unwrap();
+    let text = crate::config::wire::test_support::to_toml(&set).unwrap();
     assert!(text.contains("family = \"claude\""), "{text}");
     assert!(text.contains("args = \"--model sonnet\""), "{text}");
-    let back: CustomCli = toml::from_str(&text).unwrap();
+    let back: CustomCli = crate::config::wire::test_support::from_toml(&text).unwrap();
     assert_eq!(back, set);
 }
 
@@ -4125,18 +4196,26 @@ fn a_known_cli_family_loads() {
 
 #[test]
 fn a_cli_without_sandbox_keys_serializes_without_them() {
-    let cli: CustomCli = toml::from_str("command = \"claude\"\n").unwrap();
-    let text = toml::to_string(&cli).unwrap();
+    let cli: CustomCli =
+        crate::config::wire::test_support::from_toml("command = \"claude\"\n").unwrap();
+    let text = crate::config::wire::test_support::to_toml(&cli).unwrap();
     assert!(!text.contains("sandbox"), "{text}");
-    assert_eq!(toml::from_str::<CustomCli>(&text).unwrap(), cli);
+    assert_eq!(
+        crate::config::wire::test_support::from_toml::<CustomCli>(&text).unwrap(),
+        cli
+    );
 }
 
 #[test]
 fn sandbox_keys_round_trip() {
-    let cli: CustomCli =
-        toml::from_str("command = \"foo\"\nsandbox = \"native\"\nsandbox_args = \"--confine .\"\n")
-            .unwrap();
-    let back: CustomCli = toml::from_str(&toml::to_string(&cli).unwrap()).unwrap();
+    let cli: CustomCli = crate::config::wire::test_support::from_toml(
+        "command = \"foo\"\nsandbox = \"native\"\nsandbox_args = \"--confine .\"\n",
+    )
+    .unwrap();
+    let back: CustomCli = crate::config::wire::test_support::from_toml(
+        &crate::config::wire::test_support::to_toml(&cli).unwrap(),
+    )
+    .unwrap();
     assert_eq!(back.sandbox.as_deref(), Some("native"));
     assert_eq!(back.sandbox_args.as_deref(), Some("--confine ."));
 }
@@ -4193,7 +4272,8 @@ fn native_and_wrapper_sandboxes_with_resolvable_arguments_load() {
 /// Spec scenario "Absent section yields defaults".
 #[test]
 fn escalation_absent_section_yields_defaults() {
-    let config: PawConfig = toml::from_str("[supervisor]\nenabled = true\n").unwrap();
+    let config: PawConfig =
+        crate::config::wire::test_support::from_toml("[supervisor]\nenabled = true\n").unwrap();
     let escalation = config.supervisor.unwrap().escalation;
     assert!(escalation.enabled);
     assert_eq!(escalation.timeout_seconds, 1800);
@@ -4221,8 +4301,9 @@ fn escalation_section_round_trips_through_save_and_load() {
 /// config round-trips without gaining a table.
 #[test]
 fn escalation_default_table_is_not_serialized() {
-    let config: PawConfig = toml::from_str("[supervisor]\nenabled = true\n").unwrap();
-    let serialized = toml::to_string(&config).unwrap();
+    let config: PawConfig =
+        crate::config::wire::test_support::from_toml("[supervisor]\nenabled = true\n").unwrap();
+    let serialized = crate::config::wire::test_support::to_toml(&config).unwrap();
     assert!(
         !serialized.contains("escalation"),
         "default escalation table must not serialize, got:\n{serialized}"
@@ -4262,7 +4343,7 @@ fn headless_args_built_in_rows_for_claude_and_codex() {
 /// Spec scenario "Override wins over the built-in row".
 #[test]
 fn headless_args_override_wins_over_built_in_row() {
-    let config: PawConfig = toml::from_str(
+    let config: PawConfig = crate::config::wire::test_support::from_toml(
         "[clis.claude]\ncommand = \"claude\"\nheadless_args = \"-p --output-format text\"\n",
     )
     .unwrap();
@@ -4299,16 +4380,40 @@ fn headless_args_empty_override_is_rejected_naming_the_key() {
 /// `agent_approval`.
 #[test]
 fn orchestrator_approval_falls_back_to_agent_approval() {
-    let inherit: PawConfig =
-        toml::from_str("[supervisor]\nagent_approval = \"full-auto\"\n").unwrap();
+    let inherit: PawConfig = crate::config::wire::test_support::from_toml(
+        "[supervisor]\nagent_approval = \"full-auto\"\n",
+    )
+    .unwrap();
     assert_eq!(
         inherit.supervisor.unwrap().orchestrator_approval(),
         ApprovalLevel::FullAuto
     );
-    let own: PawConfig =
-        toml::from_str("[supervisor]\nagent_approval = \"auto\"\napproval = \"manual\"\n").unwrap();
+    let own: PawConfig = crate::config::wire::test_support::from_toml(
+        "[supervisor]\nagent_approval = \"auto\"\napproval = \"manual\"\n",
+    )
+    .unwrap();
     assert_eq!(
         own.supervisor.unwrap().orchestrator_approval(),
         ApprovalLevel::Manual
+    );
+}
+
+/// Scenario: The template declares the version — an active `version = 1`
+/// line before the first `[section]` header.
+#[test]
+fn default_template_declares_the_current_version_before_any_section() {
+    let template = generate_default_config();
+    let lines: Vec<&str> = template.lines().collect();
+    let version = lines
+        .iter()
+        .position(|l| *l == format!("version = {}", migrate::CURRENT_CONFIG_VERSION))
+        .expect("template must carry an active version line");
+    let first_section = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .unwrap_or(lines.len());
+    assert!(
+        version < first_section,
+        "version must precede the first section"
     );
 }

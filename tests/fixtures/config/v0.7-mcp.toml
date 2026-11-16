@@ -1,0 +1,29 @@
+# git-paw configuration (v0.7 era: mcp and opsx)
+default_cli = "claude"
+
+[specs]
+type = "openspec"
+
+[supervisor]
+enabled = true
+spec_validate_command = "openspec validate {{CHANGE_ID}} --strict"
+verify_on_commit_nudge = false
+strict_branch_guard = true
+
+[supervisor.tell]
+mode = "send-keys"
+inventory_max_age_seconds = 30
+
+[supervisor.learnings_config]
+flush_interval_seconds = 120
+broker_publish = "force_off"
+
+[opsx]
+role_gating = "block"
+
+[mcp]
+name = "my-repo"
+
+[dashboard.broker_log]
+max_messages = 200
+height_lines = 12
