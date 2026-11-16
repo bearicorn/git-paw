@@ -17,6 +17,12 @@ ignore = [
     # (RUSTSEC-2026-0462). git-paw uses only the stdio and server features,
     # not the reqwest or unix-socket clients. Remove when rmcp is 3.9 or later.
     "RUSTSEC-2026-0462",
+
+    # chrono is unmaintained (RUSTSEC-2026-0543, 2026-11): an unmaintained
+    # notice, not a vulnerability, and no upgrade fixes it. git-paw uses it
+    # directly, and rmcp and schemars pull it in. Remove when rmcp and
+    # schemars no longer depend on chrono and git-paw has moved to jiff or time.
+    "RUSTSEC-2026-0543",
 ]
 
 [licenses]
