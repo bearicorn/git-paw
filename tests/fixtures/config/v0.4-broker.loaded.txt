@@ -1,0 +1,74 @@
+PawConfig {
+    default_cli: Some(
+        "claude",
+    ),
+    default_spec_cli: None,
+    default_profile: None,
+    branch_prefix: None,
+    mouse: Some(
+        false,
+    ),
+    clis: {
+        "my-agent": CustomCli {
+            command: "/usr/local/bin/my-agent",
+            display_name: None,
+            submit_delay_ms: Some(
+                250,
+            ),
+            settings_path: None,
+            approval_args: {},
+            prompt_profile: None,
+            session_id_args: None,
+            resume_args: None,
+            mcp: None,
+            headless_args: None,
+            family: None,
+            args: None,
+            sandbox: None,
+            sandbox_args: None,
+            inherit_operator_config: false,
+        },
+    },
+    presets: {},
+    profiles: {},
+    specs: None,
+    logging: None,
+    dashboard: Some(
+        DashboardConfig {
+            show_message_log: true,
+            broker_log: BrokerLogConfig {
+                max_messages: 500,
+                default_visible: true,
+                height_lines: 20,
+            },
+        },
+    ),
+    broker: BrokerConfig {
+        enabled: true,
+        port: 9200,
+        bind: "127.0.0.1",
+        watcher: WatcherConfig {
+            republish_working_ttl_seconds: None,
+        },
+        wave_stall_minutes: None,
+    },
+    supervisor: None,
+    governance: GovernanceConfig {
+        adr: None,
+        test_strategy: None,
+        security: None,
+        dod: None,
+        constitution: None,
+        readme: None,
+        docs: None,
+    },
+    layout: None,
+    opsx: None,
+    mcp: McpConfig {
+        name: None,
+        allow_repo_writes: false,
+    },
+    worktree_placement: None,
+    docs_base_url: None,
+    worktree: None,
+}

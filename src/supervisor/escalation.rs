@@ -1119,7 +1119,7 @@ mod tests {
     // --- resolution -------------------------------------------------------
 
     fn config(toml_src: &str) -> PawConfig {
-        toml::from_str(toml_src).unwrap()
+        crate::config::wire::test_support::from_toml(toml_src).unwrap()
     }
 
     fn resolve(cfg: &PawConfig) -> HandoffResolution {

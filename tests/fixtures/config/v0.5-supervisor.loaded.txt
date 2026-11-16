@@ -1,0 +1,131 @@
+PawConfig {
+    default_cli: Some(
+        "claude",
+    ),
+    default_spec_cli: None,
+    default_profile: None,
+    branch_prefix: None,
+    mouse: None,
+    clis: {},
+    presets: {},
+    profiles: {},
+    specs: None,
+    logging: None,
+    dashboard: None,
+    broker: BrokerConfig {
+        enabled: true,
+        port: 9119,
+        bind: "127.0.0.1",
+        watcher: WatcherConfig {
+            republish_working_ttl_seconds: None,
+        },
+        wave_stall_minutes: None,
+    },
+    supervisor: Some(
+        SupervisorConfig {
+            enabled: true,
+            cli: Some(
+                "claude",
+            ),
+            test_command: Some(
+                "just check",
+            ),
+            lint_command: Some(
+                "cargo clippy -- -D warnings",
+            ),
+            build_command: None,
+            doc_build_command: None,
+            doc_tool_command: None,
+            spec_validate_command: None,
+            fmt_check_command: None,
+            security_audit_command: None,
+            agent_approval: FullAuto,
+            approval: None,
+            auto_approve: Some(
+                AutoApproveConfig {
+                    enabled: true,
+                    safe_commands: [
+                        "cargo test",
+                    ],
+                    stall_threshold_seconds: 30,
+                    approval_level: Conservative,
+                    approve_worktree_writes: None,
+                },
+            ),
+            conflict: ConflictConfig {
+                window_seconds: 300,
+                warn_on_intent_overlap: false,
+                escalate_on_violation: true,
+            },
+            learnings: true,
+            learnings_config: LearningsConfig {
+                flush_interval_seconds: 60,
+                broker_publish: Auto,
+            },
+            common_dev_allowlist: None,
+            verify_on_commit_nudge: None,
+            strict_branch_guard: None,
+            auto_revert: None,
+            manual_approvals_log: None,
+            no_progress_window_seconds: None,
+            context_bloat_threshold_k: None,
+            blocked_on_supervisor_window_seconds: None,
+            tell: TellConfig {
+                mode: Feedback,
+                inventory_max_age_seconds: 60,
+            },
+            correction: CorrectionConfig {
+                auto_loopback: false,
+                max_cycles: 5,
+                on_exhausted: Escalate,
+                escalate_after_cycles: 3,
+                gate_tags: [
+                    "testing",
+                    "regression",
+                    "spec audit",
+                    "doc audit",
+                    "security audit",
+                    "scope",
+                ],
+            },
+            branch_refresh: None,
+            escalation: EscalationConfig {
+                enabled: true,
+                timeout_seconds: 1800,
+            },
+            budget_max_tokens: None,
+            budget_max_cost: None,
+            budget_on_exhausted: None,
+        },
+    ),
+    governance: GovernanceConfig {
+        adr: Some(
+            "docs/adr",
+        ),
+        test_strategy: Some(
+            "docs/test-strategy.md",
+        ),
+        security: None,
+        dod: Some(
+            "docs/dod.md",
+        ),
+        constitution: None,
+        readme: None,
+        docs: None,
+    },
+    layout: Some(
+        LayoutConfig {
+            border_affordances: Some(
+                false,
+            ),
+        },
+    ),
+    opsx: None,
+    mcp: McpConfig {
+        name: None,
+        allow_repo_writes: false,
+    },
+    worktree_placement: None,
+    docs_base_url: None,
+    worktree: None,
+}

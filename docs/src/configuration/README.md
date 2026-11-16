@@ -23,6 +23,10 @@ on Linux (`$XDG_CONFIG_HOME/git-paw/agent-skills/` when that is set) or
 ## Full Config Example
 
 ```toml
+# Schema version of this file's layout (absent means 1; see
+# "Compatibility and versioning")
+version = 1
+
 # CLI pre-selected in the interactive picker when --cli is not provided
 default_cli = "my-cli"
 
@@ -146,7 +150,9 @@ defaults. The migration is **strictly additive** — it appends
   supervisor mode in an interactive terminal, and writes `enabled = false`
   otherwise), and
 - any **top-level default key** the file is missing, written with its
-  generated-default value (for example `worktree_placement`, added in v0.8.0).
+  generated-default value (for example `worktree_placement`, added in v0.8.0,
+  and the schema [`version`](#version)). A key you already declared is never
+  changed.
 
 An existing but empty `config.toml` is instead seeded with the full generated
 template. The other sections appear in the template only as commented examples,
@@ -172,6 +178,23 @@ One backfilled key can change behaviour — see
 case.
 
 ## Settings Reference
+
+### `version`
+
+The schema version of the file's layout: a positive integer, written as the
+first top-level key. A file without it is read as version 1, which is the
+layout every git-paw release before this key accepted, so existing configs
+need no change. git-paw writes `version = 1` whenever it saves a config
+(`git paw add-cli`, `git paw remove-cli`), the `git paw init` template declares
+it, and `init` adds it to an existing config that lacks it.
+
+```toml
+version = 1
+```
+
+A file declaring a version newer than the running git-paw supports fails to
+load with an error naming the file and both versions — upgrade git-paw. A
+version of `0`, a negative number, or a non-integer fails to load too.
 
 ### `default_cli`
 
@@ -1519,6 +1542,43 @@ When both global and repo configs exist, they merge with these rules:
 
 **Example:** If global config defines `[clis.my-agent]` and repo config defines `[clis.my-agent]` with a different command, the repo version wins. But a `[clis.other-tool]` in global config still appears — maps are merged, not replaced.
 
+## Compatibility and versioning
+
+The `config.toml` layout is a contract. These rules govern how it changes:
+
+- **Absent means 1.** A file with no [`version`](#version) key is version 1,
+  exactly the layout git-paw accepted before the key existed.
+- **Additive keys do not bump the version.** A new optional key with a default
+  is added within the current version; an older git-paw ignores it, and
+  `git paw doctor` lists it under unknown fields.
+- **Only an incompatible change bumps it.** Renaming, moving, or changing the
+  meaning of a key raises the version. git-paw then reads every older version
+  by migrating it in memory as it loads; any notes the migration prints go to
+  stderr as `note: <path>: …`.
+- **git-paw never rewrites a file to migrate it.** Loading never writes,
+  renames, or touches the file on disk. Only commands that already save the
+  config (`add-cli`, `remove-cli`) write it, and they write the current
+  version.
+- **A newer version is refused.** A file declaring a version this git-paw does
+  not know fails to load with an error telling you to upgrade git-paw, rather
+  than being misread.
+
+### Script-read keys
+
+The bundled helper scripts read these keys straight from `config.toml`, so their
+names and places are part of the contract too:
+
+- `[broker] port`
+- `[broker] bind`
+- `docs_base_url` (top level)
+- `[supervisor] test_command`
+- `[supervisor] no_progress_window_seconds`
+- `[supervisor] context_bloat_threshold_k`
+- `[supervisor] blocked_on_supervisor_window_seconds`
+
+Renaming or moving any of them requires a schema version bump and an updated
+script in the same release.
+
 ## Graceful Absence
 
 If no config files exist, git-paw uses defaults:
@@ -1530,7 +1590,8 @@ If no config files exist, git-paw uses defaults:
 ## Checking your configuration
 
 `git paw doctor` reports what git-paw actually resolved from the files above —
-whether `.git-paw/config.toml` parses, the effective `worktree_placement`, the
+whether `.git-paw/config.toml` parses, its schema [`version`](#version), the
+effective `worktree_placement`, the
 resolved spec system and its spec count, the `[broker]` bind/port state, and
 whether each `[supervisor]` gate command's binary is on `PATH`. It also flags
 keys this version does not recognise, which is the quickest way to catch a

@@ -169,8 +169,9 @@ impl Fixture {
     /// Parses the repo config as it stands on disk, returning the raw text too.
     fn parsed_config(&self) -> (String, git_paw::config::PawConfig) {
         let text = fs::read_to_string(&self.config_path).expect("read config");
-        let parsed =
-            toml::from_str(&text).unwrap_or_else(|e| panic!("config must parse: {e}\n{text}"));
+        let parsed = text
+            .parse()
+            .unwrap_or_else(|e| panic!("config must parse: {e}\n{text}"));
         (text, parsed)
     }
 }
@@ -186,15 +187,20 @@ fn init_backfills_placement_and_warns_about_existing_sibling_worktree() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    // The backfill is reported in init's action summary.
+    // The backfill is reported in init's action summary; the schema version
+    // is backfilled alongside the placement.
     assert!(
-        stdout.contains("added missing keys: worktree_placement"),
+        stdout.contains("added missing keys: version, worktree_placement"),
         "init should report the backfilled key; stdout:\n{stdout}"
     );
 
     // The key is written with its generated-default value, and the existing
     // section survives.
     let (after, parsed) = fx.parsed_config();
+    assert!(
+        after.lines().any(|l| l == "version = 1"),
+        "init backfills the schema version; got:\n{after}"
+    );
     assert_eq!(
         parsed.worktree_placement(),
         git_paw::config::WorktreePlacement::Child,

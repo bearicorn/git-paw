@@ -1,0 +1,133 @@
+PawConfig {
+    default_cli: Some(
+        "claude",
+    ),
+    default_spec_cli: None,
+    default_profile: None,
+    branch_prefix: None,
+    mouse: None,
+    clis: {},
+    presets: {},
+    profiles: {},
+    specs: Some(
+        SpecsConfig {
+            dir: None,
+            spec_type: Some(
+                "openspec",
+            ),
+        },
+    ),
+    logging: None,
+    dashboard: Some(
+        DashboardConfig {
+            show_message_log: false,
+            broker_log: BrokerLogConfig {
+                max_messages: 200,
+                default_visible: true,
+                height_lines: 12,
+            },
+        },
+    ),
+    broker: BrokerConfig {
+        enabled: false,
+        port: 9119,
+        bind: "127.0.0.1",
+        watcher: WatcherConfig {
+            republish_working_ttl_seconds: None,
+        },
+        wave_stall_minutes: None,
+    },
+    supervisor: Some(
+        SupervisorConfig {
+            enabled: true,
+            cli: None,
+            test_command: None,
+            lint_command: None,
+            build_command: None,
+            doc_build_command: None,
+            doc_tool_command: None,
+            spec_validate_command: Some(
+                "openspec validate {{CHANGE_ID}} --strict",
+            ),
+            fmt_check_command: None,
+            security_audit_command: None,
+            agent_approval: Auto,
+            approval: None,
+            auto_approve: None,
+            conflict: ConflictConfig {
+                window_seconds: 120,
+                warn_on_intent_overlap: true,
+                escalate_on_violation: true,
+            },
+            learnings: false,
+            learnings_config: LearningsConfig {
+                flush_interval_seconds: 120,
+                broker_publish: ForceOff,
+            },
+            common_dev_allowlist: None,
+            verify_on_commit_nudge: Some(
+                false,
+            ),
+            strict_branch_guard: Some(
+                true,
+            ),
+            auto_revert: None,
+            manual_approvals_log: None,
+            no_progress_window_seconds: None,
+            context_bloat_threshold_k: None,
+            blocked_on_supervisor_window_seconds: None,
+            tell: TellConfig {
+                mode: SendKeys,
+                inventory_max_age_seconds: 30,
+            },
+            correction: CorrectionConfig {
+                auto_loopback: false,
+                max_cycles: 5,
+                on_exhausted: Escalate,
+                escalate_after_cycles: 3,
+                gate_tags: [
+                    "testing",
+                    "regression",
+                    "spec audit",
+                    "doc audit",
+                    "security audit",
+                    "scope",
+                ],
+            },
+            branch_refresh: None,
+            escalation: EscalationConfig {
+                enabled: true,
+                timeout_seconds: 1800,
+            },
+            budget_max_tokens: None,
+            budget_max_cost: None,
+            budget_on_exhausted: None,
+        },
+    ),
+    governance: GovernanceConfig {
+        adr: None,
+        test_strategy: None,
+        security: None,
+        dod: None,
+        constitution: None,
+        readme: None,
+        docs: None,
+    },
+    layout: None,
+    opsx: Some(
+        OpsxConfig {
+            role_gating: Some(
+                Block,
+            ),
+        },
+    ),
+    mcp: McpConfig {
+        name: Some(
+            "my-repo",
+        ),
+        allow_repo_writes: false,
+    },
+    worktree_placement: None,
+    docs_base_url: None,
+    worktree: None,
+}

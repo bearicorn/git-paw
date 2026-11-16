@@ -1,0 +1,31 @@
+# git-paw configuration (v0.5 era: supervisor, governance, layout)
+default_cli = "claude"
+
+[broker]
+enabled = true
+port = 9119
+
+[supervisor]
+enabled = true
+cli = "claude"
+test_command = "just check"
+lint_command = "cargo clippy -- -D warnings"
+agent_approval = "full-auto"
+learnings = true
+
+[supervisor.conflict]
+window_seconds = 300
+warn_on_intent_overlap = false
+
+[supervisor.auto_approve]
+enabled = true
+safe_commands = ["cargo test"]
+approval_level = "conservative"
+
+[governance]
+adr = "docs/adr"
+test_strategy = "docs/test-strategy.md"
+dod = "docs/dod.md"
+
+[layout]
+border_affordances = false

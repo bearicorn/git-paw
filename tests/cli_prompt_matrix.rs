@@ -48,8 +48,9 @@ fn init_non_tty_bypasses_prompts_and_writes_commented_template() {
     let config_path = repo.path().join(".git-paw").join("config.toml");
     let content = std::fs::read_to_string(&config_path)
         .unwrap_or_else(|e| panic!("non-TTY init must still write config: {e}"));
-    let cfg: git_paw::config::PawConfig =
-        toml::from_str(&content).unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
+    let cfg: git_paw::config::PawConfig = content
+        .parse()
+        .unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
 
     assert!(
         cfg.specs.is_none(),
@@ -125,8 +126,9 @@ fn init_non_tty_migrates_supervisor_as_opt_out() {
         content.contains("default_cli = \"echo\""),
         "migration must preserve the pre-existing config:\n{content}"
     );
-    let cfg: git_paw::config::PawConfig =
-        toml::from_str(&content).unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
+    let cfg: git_paw::config::PawConfig = content
+        .parse()
+        .unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
     let supervisor = cfg.supervisor.unwrap_or_else(|| {
         panic!("non-TTY migrate must append a [supervisor] opt-out section:\n{content}")
     });

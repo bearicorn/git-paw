@@ -1,0 +1,203 @@
+PawConfig {
+    default_cli: Some(
+        "claude",
+    ),
+    default_spec_cli: None,
+    default_profile: None,
+    branch_prefix: None,
+    mouse: None,
+    clis: {
+        "my-agent": CustomCli {
+            command: "my-agent",
+            display_name: None,
+            submit_delay_ms: None,
+            settings_path: None,
+            approval_args: {
+                "full-auto": "--yolo",
+            },
+            prompt_profile: None,
+            session_id_args: Some(
+                "--session-id {{SESSION_ID}}",
+            ),
+            resume_args: Some(
+                "--resume {{SESSION_ID}}",
+            ),
+            mcp: Some(
+                true,
+            ),
+            headless_args: Some(
+                "-p",
+            ),
+            family: Some(
+                "claude",
+            ),
+            args: Some(
+                "--model sonnet",
+            ),
+            sandbox: None,
+            sandbox_args: None,
+            inherit_operator_config: false,
+        },
+    },
+    presets: {},
+    profiles: {
+        ProfileName(
+            "routine",
+        ): ProfileEntry {
+            kind: Worker,
+            description: "Routine implementation",
+            cli: "my-agent",
+            args: Some(
+                "--model haiku",
+            ),
+            skill: None,
+            approval: Some(
+                Auto,
+            ),
+            timeout_seconds: None,
+        },
+    },
+    specs: None,
+    logging: None,
+    dashboard: None,
+    broker: BrokerConfig {
+        enabled: true,
+        port: 9300,
+        bind: "127.0.0.1",
+        watcher: WatcherConfig {
+            republish_working_ttl_seconds: Some(
+                30,
+            ),
+        },
+        wave_stall_minutes: Some(
+            45,
+        ),
+    },
+    supervisor: Some(
+        SupervisorConfig {
+            enabled: true,
+            cli: None,
+            test_command: None,
+            lint_command: None,
+            build_command: None,
+            doc_build_command: None,
+            doc_tool_command: None,
+            spec_validate_command: None,
+            fmt_check_command: None,
+            security_audit_command: None,
+            agent_approval: Auto,
+            approval: None,
+            auto_approve: None,
+            conflict: ConflictConfig {
+                window_seconds: 120,
+                warn_on_intent_overlap: true,
+                escalate_on_violation: true,
+            },
+            learnings: false,
+            learnings_config: LearningsConfig {
+                flush_interval_seconds: 60,
+                broker_publish: Auto,
+            },
+            common_dev_allowlist: None,
+            verify_on_commit_nudge: None,
+            strict_branch_guard: None,
+            auto_revert: None,
+            manual_approvals_log: None,
+            no_progress_window_seconds: Some(
+                1800,
+            ),
+            context_bloat_threshold_k: Some(
+                200,
+            ),
+            blocked_on_supervisor_window_seconds: Some(
+                600,
+            ),
+            tell: TellConfig {
+                mode: Feedback,
+                inventory_max_age_seconds: 60,
+            },
+            correction: CorrectionConfig {
+                auto_loopback: true,
+                max_cycles: 4,
+                on_exhausted: Abandon,
+                escalate_after_cycles: 2,
+                gate_tags: [
+                    "testing",
+                    "regression",
+                    "spec audit",
+                    "doc audit",
+                    "security audit",
+                    "scope",
+                ],
+            },
+            branch_refresh: None,
+            escalation: EscalationConfig {
+                enabled: false,
+                timeout_seconds: 900,
+            },
+            budget_max_tokens: Some(
+                1000000,
+            ),
+            budget_max_cost: Some(
+                BudgetCost(
+                    12.5,
+                ),
+            ),
+            budget_on_exhausted: Some(
+                Abandon,
+            ),
+        },
+    ),
+    governance: GovernanceConfig {
+        adr: None,
+        test_strategy: None,
+        security: None,
+        dod: None,
+        constitution: None,
+        readme: None,
+        docs: None,
+    },
+    layout: None,
+    opsx: None,
+    mcp: McpConfig {
+        name: None,
+        allow_repo_writes: true,
+    },
+    worktree_placement: Some(
+        Child,
+    ),
+    docs_base_url: Some(
+        "https://example.invalid/docs",
+    ),
+    worktree: Some(
+        WorktreeConfig {
+            env: Some(
+                WorktreeEnvConfig {
+                    copy: [
+                        ".env",
+                    ],
+                },
+            ),
+            ports: Some(
+                WorktreePortsConfig {
+                    base: 3000,
+                    stride: 10,
+                    vars: [
+                        "PORT",
+                        "VITE_PORT",
+                    ],
+                },
+            ),
+            hooks: Some(
+                WorktreeHooksConfig {
+                    on_create: Some(
+                        "scripts/db-branch.sh {worktree_id}",
+                    ),
+                    on_remove: Some(
+                        "scripts/db-drop.sh {worktree_id}",
+                    ),
+                },
+            ),
+        },
+    ),
+}

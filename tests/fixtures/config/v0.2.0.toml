@@ -1,0 +1,20 @@
+# git-paw configuration (v0.2.0 era)
+default_cli = "claude"
+default_spec_cli = "claude"
+branch_prefix = "spec/"
+mouse = true
+
+[clis.my-agent]
+command = "/usr/local/bin/my-agent"
+display_name = "My Agent"
+
+[presets.backend]
+branches = ["feat/api", "fix/db"]
+cli = "claude"
+
+[specs]
+dir = "openspec"
+type = "openspec"
+
+[logging]
+enabled = true

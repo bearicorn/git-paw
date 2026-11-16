@@ -100,7 +100,7 @@ impl ProfileKind {
 }
 
 /// One `[profiles.<name>]` entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileEntry {
     /// Worker or delegate.
     pub kind: ProfileKind,
@@ -109,17 +109,13 @@ pub struct ProfileEntry {
     /// A detected CLI id or a `[clis.<name>]` key.
     pub cli: String,
     /// Launch arguments appended after the CLI's own `args`.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub args: Option<String>,
     /// Role skill name, resolved through the skill resolver on use.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub skill: Option<String>,
     /// Approval level; unset means the worker default (workers) or `manual`
     /// (delegates).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<ApprovalLevel>,
     /// Delegate run time limit in seconds (delegates only).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
 }
 

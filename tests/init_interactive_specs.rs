@@ -68,8 +68,9 @@ fn interactive_init_records_chosen_spec_system_in_config() {
     let content = std::fs::read_to_string(&config_path).expect("read config");
     kill_session(&session);
 
-    let cfg: git_paw::config::PawConfig =
-        toml::from_str(&content).unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
+    let cfg: git_paw::config::PawConfig = content
+        .parse()
+        .unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
     let specs = cfg.specs.unwrap_or_else(|| {
         panic!("interactive init must record an active [specs] section:\n{content}")
     });
@@ -130,8 +131,9 @@ fn interactive_init_records_supervisor_choice_in_config() {
     let content = std::fs::read_to_string(&config_path).expect("read config");
     kill_session(&session);
 
-    let cfg: git_paw::config::PawConfig =
-        toml::from_str(&content).unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
+    let cfg: git_paw::config::PawConfig = content
+        .parse()
+        .unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
     let supervisor = cfg.supervisor.unwrap_or_else(|| {
         panic!("interactive init must record a [supervisor] section:\n{content}")
     });
@@ -196,8 +198,9 @@ fn interactive_init_migrates_supervisor_into_existing_config() {
         content.contains("default_cli = \"claude\""),
         "migration must preserve the pre-existing config, got:\n{content}"
     );
-    let cfg: git_paw::config::PawConfig =
-        toml::from_str(&content).unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
+    let cfg: git_paw::config::PawConfig = content
+        .parse()
+        .unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
     let supervisor = cfg
         .supervisor
         .unwrap_or_else(|| panic!("migrate path must append a [supervisor] section:\n{content}"));

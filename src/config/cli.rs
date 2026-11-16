@@ -4,20 +4,17 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-
 use crate::error::PawError;
 
 use super::prompt_profile::CliPromptProfileOverride;
 use super::{global_config_path, load_config_file, save_config_to};
 
 /// A custom CLI definition from config.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CustomCli {
     /// Command or path to the CLI binary.
     pub command: String,
     /// Optional human-readable display name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     /// Optional override for the boot-prompt settle delay (milliseconds)
     /// before the submit `Enter`.
@@ -27,7 +24,6 @@ pub struct CustomCli {
     /// ([`crate::DEFAULT_SUBMIT_DELAY_MS`]) suits most CLIs; raise it for a
     /// CLI whose large-paste handling needs longer before the submit lands.
     /// Set per-CLI rather than hardcoded so the launcher stays CLI-agnostic.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submit_delay_ms: Option<u64>,
     /// Optional path to this CLI's claude-format settings file.
     ///
@@ -43,7 +39,6 @@ pub struct CustomCli {
     /// that set and its derivation are gone. The field is kept because
     /// config keys are a frozen surface: an existing config must still load
     /// and round-trip.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_path: Option<String>,
     /// Per-approval-level flag overrides, consulted BEFORE the built-in
     /// table by [`resolve_approval_flags`].
@@ -54,7 +49,6 @@ pub struct CustomCli {
     /// (e.g. a claude-oss entry launched via `CLAUDE_CONFIG_DIR`) to get
     /// native permission flags without a built-in table row. Unknown level
     /// keys are rejected at config load with an error naming the key.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub approval_args: HashMap<String, String>,
     /// Per-field prompt-shape overrides, consulted BEFORE the embedded
     /// Claude Code default by [`super::resolve_prompt_profile`].
@@ -64,7 +58,6 @@ pub struct CustomCli {
     /// rather than resolving empty (D2 in the `cli-prompt-profiles`
     /// capability). This describes how the CLI's terminal *looks* only; it
     /// carries no permission decision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_profile: Option<CliPromptProfileOverride>,
     /// Template for the flag(s) that assign a fresh session identifier at
     /// launch, consulted BEFORE the built-in table by
@@ -74,7 +67,6 @@ pub struct CustomCli {
     /// is rejected at config load, naming the key. Mirrors the shape and
     /// resolution order of [`Self::approval_args`] — see
     /// `worker-session-id-capture` design D2.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id_args: Option<String>,
     /// Template for the flag(s) that resume a previously assigned session,
     /// consulted BEFORE the built-in table by
@@ -82,7 +74,6 @@ pub struct CustomCli {
     ///
     /// MUST contain the `{{SESSION_ID}}` placeholder; a template lacking it
     /// is rejected at config load, naming the key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_args: Option<String>,
     /// Whether this CLI speaks git-paw's MCP protocol, overriding its
     /// provider family's default ([`crate::agent_cli::CliProfile::mcp_capable`]).
@@ -100,7 +91,6 @@ pub struct CustomCli {
     /// Capability is deliberately resolved from the CLI identity, never from
     /// the resolved launch command, so `command = "claude"` on a variant that
     /// reads a different config dir does not silently inherit `claude`'s form.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<bool>,
     /// The arguments that make this CLI run one non-interactive turn reading
     /// its prompt from stdin, consulted BEFORE the built-in table by
@@ -109,7 +99,6 @@ pub struct CustomCli {
     /// Used by the drive loop's headless orchestrator hand-off
     /// (`orchestrator-escalation-handoff`). An empty string is rejected at
     /// config load, naming the key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headless_args: Option<String>,
     /// The provider family this CLI is a variant of (`cli-provider`):
     /// `claude`, `codex`, `agy`, `qwen`, `cursor-agent` or `generic`.
@@ -119,7 +108,6 @@ pub struct CustomCli {
     /// override. Unset, a known CLI name keeps its own family and any other
     /// name resolves `generic`; the family is never inferred from `command`.
     /// An unknown value is rejected at config load.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
     /// Arguments appended verbatim after the executable on every launch of
     /// this CLI, before the approval flags (`cli-provider`).
@@ -127,16 +115,13 @@ pub struct CustomCli {
     /// Per-worker variation (model, effort) is one `[clis.*]` entry per worker
     /// profile, each with its own `args`. Put permission flags in
     /// [`Self::approval_args`], not here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<String>,
     /// Sandbox mode: `native` or `wrapper`. Unset means no sandbox. git-paw
     /// does not verify it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
     /// The CLI's native sandbox arguments, overriding its provider family's
     /// built-in row; passed only when `sandbox = "native"`, after
     /// [`Self::args`] and before the approval flags.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_args: Option<String>,
     /// Launch this CLI's workers with the operator's full agent-CLI
     /// configuration, skipping its provider family's operator isolation
@@ -145,7 +130,6 @@ pub struct CustomCli {
     /// Set it for a setup that needs the operator's user-level settings to
     /// work at all, such as a proxy endpoint or model provider in the user
     /// settings' `env` block.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inherit_operator_config: bool,
 }
 
@@ -174,7 +158,7 @@ pub fn resolve_headless_args<S: std::hash::BuildHasher>(
 }
 
 /// A named preset defining branches and a CLI to use.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
     /// Branches to open in this preset.
     pub branches: Vec<String>,

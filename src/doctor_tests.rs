@@ -206,6 +206,7 @@ fn every_non_ok_check_carries_a_remedy() {
             parse_error: Some("expected `=`".into()),
             placement: WorktreePlacement::Sibling,
             unknown_keys: vec!["bogus".into()],
+            ..ConfigProbe::default()
         },
         spec_system: SpecSystemProbe::default(),
         spec_cli: SpecCliProbe {
@@ -448,6 +449,7 @@ fn config_check_grades_presence_and_parseability() {
         parse_error: None,
         placement: WorktreePlacement::Child,
         unknown_keys: Vec::new(),
+        ..ConfigProbe::default()
     };
 
     for (probe, expected) in [
@@ -496,6 +498,55 @@ fn config_check_reports_the_resolved_worktree_placement() {
             check.detail
         );
     }
+}
+
+/// preflight-diagnostics / Config check reports the schema version.
+#[test]
+fn config_check_grades_the_schema_version() {
+    use crate::config::migrate::VersionError;
+    for (version, version_error, expected, detail_has) in [
+        (Some(1), None, CheckStatus::Ok, "version 1"),
+        (None, None, CheckStatus::Ok, "implicit"),
+        (
+            None,
+            Some(VersionError::Unsupported(2)),
+            CheckStatus::Fail,
+            "version 2",
+        ),
+        (
+            None,
+            Some(VersionError::Invalid("\"one\"".into())),
+            CheckStatus::Fail,
+            "\"one\"",
+        ),
+    ] {
+        let checks = check_config(&ConfigProbe {
+            path: ".git-paw/config.toml".into(),
+            present: true,
+            version,
+            version_error: version_error.clone(),
+            ..ConfigProbe::default()
+        });
+        let check = named(&checks, "schema version");
+        assert_eq!(check.status, expected, "{version:?} / {version_error:?}");
+        assert!(
+            check.detail.contains(detail_has),
+            "{version:?} / {version_error:?}: {}",
+            check.detail
+        );
+        if let Some(VersionError::Unsupported(_)) = version_error {
+            let remedy = check.remedy.as_deref().unwrap_or_default();
+            assert!(remedy.contains("upgrade git-paw"), "remedy: {remedy}");
+        }
+    }
+}
+
+#[test]
+fn unknown_config_keys_treat_version_as_known() {
+    assert!(
+        unknown_config_keys("version = 1\ndefault_cli = \"claude\"\n").is_empty(),
+        "`version` is a recognised key"
+    );
 }
 
 #[test]
@@ -1317,7 +1368,8 @@ fn missing_gate_binary_fails_with_a_remedy() {
 fn the_probe_flags_a_cost_cap_over_a_claude_fleet() {
     let repo = tempfile::tempdir().unwrap();
     let probe = |src: &str| {
-        let config: crate::config::PawConfig = toml::from_str(src).unwrap();
+        let config: crate::config::PawConfig =
+            crate::config::wire::test_support::from_toml(src).unwrap();
         probe_supervisor(&config, repo.path()).unenforceable_cost_cap
     };
     assert!(probe(
@@ -1332,8 +1384,10 @@ fn the_probe_flags_a_cost_cap_over_a_claude_fleet() {
 #[test]
 fn no_worker_cli_configured_raises_no_cost_cap_warning() {
     let repo = tempfile::tempdir().unwrap();
-    let config: crate::config::PawConfig =
-        toml::from_str("[supervisor]\nenabled = true\nbudget_max_cost = 25.0\n").unwrap();
+    let config: crate::config::PawConfig = crate::config::wire::test_support::from_toml(
+        "[supervisor]\nenabled = true\nbudget_max_cost = 25.0\n",
+    )
+    .unwrap();
     let probe = probe_supervisor(&config, repo.path());
     assert!(!probe.unenforceable_cost_cap);
     assert!(

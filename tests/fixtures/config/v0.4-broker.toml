@@ -1,0 +1,15 @@
+# git-paw configuration (v0.4 era: broker and dashboard)
+default_cli = "claude"
+mouse = false
+
+[clis.my-agent]
+command = "/usr/local/bin/my-agent"
+submit_delay_ms = 250
+
+[dashboard]
+show_message_log = true
+
+[broker]
+enabled = true
+port = 9200
+bind = "127.0.0.1"

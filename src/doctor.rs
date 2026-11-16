@@ -257,6 +257,12 @@ pub struct ConfigProbe {
     pub placement: WorktreePlacement,
     /// Dotted key paths present in the file that git-paw does not recognise.
     pub unknown_keys: Vec<String>,
+    /// The schema `version` the file declares, when it declares a supported
+    /// one. `None` for an unversioned (implicit version 1) or absent file.
+    pub version: Option<u32>,
+    /// Why the declared `version` cannot be loaded: newer than this binary
+    /// supports, or not a positive integer.
+    pub version_error: Option<crate::config::migrate::VersionError>,
 }
 
 /// Spec-system resolution facts.
@@ -861,6 +867,10 @@ pub fn check_config(probe: &ConfigProbe) -> Vec<CheckResult> {
         },
     ));
 
+    if probe.present {
+        checks.push(check_schema_version(probe));
+    }
+
     if !probe.unknown_keys.is_empty() {
         checks.push(CheckResult::warn(
             GROUP_CONFIG,
@@ -876,6 +886,40 @@ pub fn check_config(probe: &ConfigProbe) -> Vec<CheckResult> {
     }
 
     checks
+}
+
+/// Schema-version check for the repo config: the declared or implicit
+/// version, or a failure with a remedy when the binary cannot read it.
+fn check_schema_version(probe: &ConfigProbe) -> CheckResult {
+    use crate::config::migrate::{CURRENT_CONFIG_VERSION, VersionError};
+    match (&probe.version_error, probe.version) {
+        (Some(VersionError::Unsupported(v)), _) => CheckResult::fail(
+            GROUP_CONFIG,
+            "schema version",
+            format!(
+                "{} declares version {v}; this git-paw supports up to version \
+                 {CURRENT_CONFIG_VERSION}",
+                probe.path
+            ),
+            "upgrade git-paw to a release that reads this config version",
+        ),
+        (Some(VersionError::Invalid(raw)), _) => CheckResult::fail(
+            GROUP_CONFIG,
+            "schema version",
+            format!("{} declares an invalid version {raw}", probe.path),
+            format!(
+                "set `version = {CURRENT_CONFIG_VERSION}` in {} (a positive integer), \
+                 or remove the key",
+                probe.path
+            ),
+        ),
+        (None, Some(v)) => CheckResult::ok(GROUP_CONFIG, "schema version", format!("version {v}")),
+        (None, None) => CheckResult::ok(
+            GROUP_CONFIG,
+            "schema version",
+            "version 1 (implicit — no `version` key)",
+        ),
+    }
 }
 
 /// Spec-system check: the explicitly resolved format and how many specs it
@@ -1783,10 +1827,14 @@ pub fn unknown_config_keys(raw_toml: &str) -> Vec<String> {
     let Ok(raw) = toml::from_str::<toml::Value>(raw_toml) else {
         return Vec::new();
     };
-    let Ok(parsed) = toml::from_str::<PawConfig>(raw_toml) else {
+    let Ok(parsed) = raw_toml.parse::<PawConfig>() else {
         return Vec::new();
     };
-    let Ok(recognised) = toml::Value::try_from(&parsed) else {
+    let Some(recognised) = parsed
+        .to_toml()
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+    else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -1814,6 +1862,24 @@ fn collect_unknown_keys(
     }
 }
 
+/// Reads the schema version `raw_toml` declares: the supported version when
+/// one is declared, or the reason it cannot be loaded. Text that is not TOML
+/// reports neither — the parse check covers it.
+fn probe_schema_version(
+    raw_toml: &str,
+) -> (Option<u32>, Option<crate::config::migrate::VersionError>) {
+    let Ok(table) = toml::from_str::<toml::Table>(raw_toml) else {
+        return (None, None);
+    };
+    if !table.contains_key("version") {
+        return (None, None);
+    }
+    match crate::config::migrate::declared_version(&toml::Value::Table(table)) {
+        Ok(v) => (Some(v), None),
+        Err(e) => (None, Some(e)),
+    }
+}
+
 /// Gathers every probed input for the repository rooted at `repo_root`.
 ///
 /// Read-only: every operation here is a lookup, a read, or a connect-probe.
@@ -1825,6 +1891,9 @@ fn collect_probes(repo_root: &Path, environment: EnvironmentProbe) -> Probes {
         Err(e) => (PawConfig::default(), Some(e.to_string())),
     };
 
+    let (version, version_error) = raw_config
+        .as_deref()
+        .map_or((None, None), probe_schema_version);
     let config_probe = ConfigProbe {
         path: display_relative(repo_root, &config_path),
         present: raw_config.is_some(),
@@ -1834,6 +1903,8 @@ fn collect_probes(repo_root: &Path, environment: EnvironmentProbe) -> Probes {
             .as_deref()
             .map(unknown_config_keys)
             .unwrap_or_default(),
+        version,
+        version_error,
     };
 
     let spec_cli = probe_spec_cli(&config, repo_root);

@@ -1,0 +1,33 @@
+default_cli = "claude"
+default_spec_cli = "claude"
+branch_prefix = "spec/"
+mouse = true
+
+[clis.my-agent]
+command = "/usr/local/bin/my-agent"
+display_name = "My Agent"
+
+[presets.backend]
+branches = [
+    "feat/api",
+    "fix/db",
+]
+cli = "claude"
+
+[specs]
+dir = "openspec"
+type = "openspec"
+
+[logging]
+enabled = true
+
+[broker]
+enabled = false
+port = 9119
+bind = "127.0.0.1"
+
+[broker.watcher]
+
+[governance]
+
+[mcp]

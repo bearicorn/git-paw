@@ -1,0 +1,89 @@
+default_cli = "claude"
+worktree_placement = "child"
+docs_base_url = "https://example.invalid/docs"
+
+[clis.my-agent]
+command = "my-agent"
+session_id_args = "--session-id {{SESSION_ID}}"
+resume_args = "--resume {{SESSION_ID}}"
+mcp = true
+headless_args = "-p"
+family = "claude"
+args = "--model sonnet"
+
+[clis.my-agent.approval_args]
+full-auto = "--yolo"
+
+[profiles.routine]
+kind = "worker"
+description = "Routine implementation"
+cli = "my-agent"
+args = "--model haiku"
+approval = "auto"
+
+[broker]
+enabled = true
+port = 9300
+bind = "127.0.0.1"
+wave_stall_minutes = 45
+
+[broker.watcher]
+republish_working_ttl_seconds = 30
+
+[supervisor]
+enabled = true
+agent_approval = "auto"
+learnings = false
+no_progress_window_seconds = 1800
+context_bloat_threshold_k = 200
+blocked_on_supervisor_window_seconds = 600
+budget_max_tokens = 1000000
+budget_max_cost = 12.5
+budget_on_exhausted = "abandon"
+
+[supervisor.conflict]
+window_seconds = 120
+warn_on_intent_overlap = true
+escalate_on_violation = true
+
+[supervisor.learnings_config]
+flush_interval_seconds = 60
+broker_publish = "auto"
+
+[supervisor.correction]
+auto_loopback = true
+max_cycles = 4
+on_exhausted = "abandon"
+escalate_after_cycles = 2
+gate_tags = [
+    "testing",
+    "regression",
+    "spec audit",
+    "doc audit",
+    "security audit",
+    "scope",
+]
+
+[supervisor.escalation]
+enabled = false
+timeout_seconds = 900
+
+[governance]
+
+[mcp]
+allow_repo_writes = true
+
+[worktree.env]
+copy = [".env"]
+
+[worktree.ports]
+base = 3000
+stride = 10
+vars = [
+    "PORT",
+    "VITE_PORT",
+]
+
+[worktree.hooks]
+on_create = "scripts/db-branch.sh {worktree_id}"
+on_remove = "scripts/db-drop.sh {worktree_id}"

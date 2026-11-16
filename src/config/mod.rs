@@ -16,10 +16,12 @@ mod broker;
 mod cli;
 mod dashboard;
 mod layout;
+pub mod migrate;
 mod profiles;
 mod prompt_profile;
 mod specs;
 mod supervisor;
+pub(crate) mod wire;
 
 #[cfg(test)]
 mod tests;
@@ -63,38 +65,31 @@ pub use supervisor::{
 /// This struct is storage-only: nothing in `git_paw::config` reads the
 /// referenced documents or enforces any rubric against them. The runtime
 /// consumer lives in the parallel `governance-context` capability.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GovernanceConfig {
     /// Directory containing ADR files. Project chooses the convention
     /// (Nygard, MADR, `adr-tools`, custom). git-paw does not dictate one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adr: Option<PathBuf>,
     /// Single Markdown file describing the project's test strategy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_strategy: Option<PathBuf>,
     /// Single Markdown file containing the project's security checklist.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<PathBuf>,
     /// Single Markdown file containing the project's Definition of Done.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dod: Option<PathBuf>,
     /// Single Markdown file containing the project's constitution
     /// (`Spec Kit`'s `constitution.md` or any project's equivalent). May
     /// be auto-populated from `.specify/memory/constitution.md` when the
     /// `SpecKit` backend is active and the user has not set this field
     /// explicitly.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub constitution: Option<PathBuf>,
     /// Path to the repository README (e.g. `README.md`). Bring-your-own
     /// pointer surfaced by the MCP documentation tools; `None` by default,
     /// degrading the `get_readme` tool to a null result.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readme: Option<PathBuf>,
     /// Path to the documentation root directory (e.g. `docs/src`).
     /// Bring-your-own pointer surfaced by the MCP documentation tools
     /// (`list_docs`/`get_doc`); `None` by default, degrading those tools to
     /// empty results.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs: Option<PathBuf>,
 }
 
@@ -105,12 +100,12 @@ pub struct GovernanceConfig {
 /// handshake's `serverInfo.name`, and the repository's `allow_repo_writes`
 /// consent for the MCP tools that write spec files.
 ///
-/// Embedded as a plain (non-`Option`) field on [`PawConfig`] with
-/// `#[serde(default)]`, so a config with no `[mcp]` section loads
+/// Embedded as a plain (non-`Option`) field on [`PawConfig`] that the file
+/// format defaults, so a config with no `[mcp]` section loads
 /// [`McpConfig::default`] (`name: None`, `allow_repo_writes: false`) and
 /// pre-existing configs round-trip
 /// identically.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpConfig {
     /// Per-repo override for the MCP server's advertised identity
     /// (`serverInfo.name`). When `Some`, the server advertises this name in
@@ -118,7 +113,6 @@ pub struct McpConfig {
     /// `"git-paw"`. This is independent of the client-side `mcpServers` key the
     /// user controls in their MCP client config — it lets multi-repo setups
     /// distinguish instances by the server's own identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Repository consent for MCP tools that write file content into the
     /// working tree (the spec-authoring tools). Defaults to `false`. Honoured
@@ -126,7 +120,6 @@ pub struct McpConfig {
     /// [`PawConfig::merged_with`] takes the repository value alone, so a
     /// user-level value never applies. The MCP server reads it once at
     /// startup.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_repo_writes: bool,
 }
 
@@ -156,12 +149,11 @@ pub enum RoleGatingMode {
 /// Currently carries the single `role_gating` knob. Embedded as
 /// `Option<OpsxConfig>` on [`PawConfig`] so configs without an `[opsx]`
 /// section round-trip identically.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpsxConfig {
     /// Enforcement mode for the role-gating guard. `None` (the absent
     /// default) resolves to [`RoleGatingMode::Warn`] via
     /// [`OpsxConfig::role_gating_mode`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_gating: Option<RoleGatingMode>,
 }
 
@@ -175,10 +167,9 @@ impl OpsxConfig {
 }
 
 /// Session logging configuration.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoggingConfig {
     /// Whether session logging is enabled.
-    #[serde(default)]
     pub enabled: bool,
 }
 
@@ -218,14 +209,13 @@ pub enum WorktreePlacement {
 ///
 /// git-paw supplies no default filename — an absent table (or an empty `copy`)
 /// copies nothing.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorktreeEnvConfig {
     /// Repository-root-relative paths to copy into each new worktree.
     ///
     /// An entry with no matching source file is skipped with a warning; the
     /// worktree creation still succeeds. Absolute paths and paths escaping the
     /// repository root (`..`) are rejected with a warning.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copy: Vec<String>,
 }
 
@@ -239,20 +229,17 @@ pub struct WorktreeEnvConfig {
 /// Assignment is deterministic, not probed — git-paw does not scan the host for
 /// free ports, so an allocated port can still be occupied by an unrelated
 /// process. Resolve that by changing `base` or `stride`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorktreePortsConfig {
     /// First port of the first worktree's block.
-    #[serde(default)]
     pub base: u16,
     /// Block size per worktree. SHOULD be at least `vars.len()`, otherwise
     /// adjacent worktrees' blocks would overlap; see
     /// [`WorktreePortsConfig::effective_stride`].
-    #[serde(default)]
     pub stride: u16,
     /// Environment-variable names that receive sequential ports within the
     /// block. Empty (the default) writes no port lines — git-paw supplies no
     /// default port variables.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vars: Vec<String>,
 }
 
@@ -303,7 +290,7 @@ impl WorktreePortsConfig {
 /// The commands run with the operator's own privileges, exactly like
 /// [`CustomCli::command`] and the `[supervisor]` commands. git-paw never builds a
 /// hook command from broker, network, or agent input — only from this config.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorktreeHooksConfig {
     /// Command run in a freshly provisioned worktree, before the agent starts.
     ///
@@ -311,14 +298,12 @@ pub struct WorktreeHooksConfig {
     /// `.env.local` managed block port allocation writes, so a hook that
     /// provisions an isolated resource can hand its connection details to the
     /// agent. A non-zero exit fails that worktree's provisioning.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_create: Option<String>,
     /// Command run at `git paw remove` / `git paw purge`, before the worktree
     /// directory is deleted, so per-worktree resources are torn down.
     ///
     /// A non-zero exit is surfaced as a warning and does NOT block removal — a
     /// failed teardown must never strand a worktree.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_remove: Option<String>,
 }
 
@@ -331,16 +316,13 @@ pub struct WorktreeHooksConfig {
 /// This table is independent of the top-level `worktree_placement` field, which
 /// is deliberately left where it is so pre-existing configs keep parsing
 /// unchanged.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorktreeConfig {
     /// Env files copied into each new worktree.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<WorktreeEnvConfig>,
     /// Per-worktree port block allocation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ports: Option<WorktreePortsConfig>,
     /// Consumer commands run at worktree create and remove.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<WorktreeHooksConfig>,
 }
 
@@ -370,67 +352,46 @@ impl WorktreeConfig {
 /// Top-level git-paw configuration.
 ///
 /// All fields are optional — absent config files produce empty defaults.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PawConfig {
     /// Default CLI to use when none is specified.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_cli: Option<String>,
 
     /// Default CLI for `--from-specs` (bypasses picker when set).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_spec_cli: Option<String>,
 
     /// Default worker profile: pre-selected in the picker ahead of
     /// `default_cli`, and the session-wide fallback before `default_cli`.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "profiles::deserialize_default_profile"
-    )]
     pub default_profile: Option<ProfileName>,
 
     /// Prefix for spec-derived branch names (default: `"spec/"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_prefix: Option<String>,
 
     /// Whether to enable tmux mouse mode for sessions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mouse: Option<bool>,
 
     /// Custom CLI definitions keyed by name.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub clis: HashMap<String, CustomCli>,
 
     /// Named presets keyed by name.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub presets: HashMap<String, Preset>,
 
     /// Agent profiles keyed by name (`[profiles.<name>]`), validated at load.
-    #[serde(
-        default,
-        skip_serializing_if = "BTreeMap::is_empty",
-        deserialize_with = "profiles::deserialize_profiles"
-    )]
     pub profiles: BTreeMap<ProfileName, ProfileEntry>,
 
     /// Spec scanning configuration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specs: Option<SpecsConfig>,
 
     /// Session logging configuration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logging: Option<LoggingConfig>,
 
     /// Dashboard configuration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dashboard: Option<DashboardConfig>,
 
     /// HTTP broker configuration.
-    #[serde(default)]
     pub broker: BrokerConfig,
 
     /// Supervisor mode configuration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<SupervisorConfig>,
 
     /// Governance document path pointers.
@@ -438,7 +399,6 @@ pub struct PawConfig {
     /// All sub-fields are optional. Absence is equivalent to an empty
     /// `[governance]` section; v0.4 configs (no `[governance]` at all) load
     /// with `GovernanceConfig::default()` here.
-    #[serde(default)]
     pub governance: GovernanceConfig,
 
     /// Layout configuration for git-paw-managed tmux sessions.
@@ -446,7 +406,6 @@ pub struct PawConfig {
     /// Absent `[layout]` (v0.5.0 and earlier configs) loads as `None`, which
     /// [`PawConfig::border_affordances_enabled`] resolves to the default
     /// (affordances on).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<LayoutConfig>,
 
     /// opsx (`OpenSpec`) integration configuration.
@@ -454,7 +413,6 @@ pub struct PawConfig {
     /// Absent `[opsx]` (v0.5.0 and earlier configs) loads as `None`, which
     /// [`PawConfig::role_gating_mode`] resolves to the default
     /// ([`RoleGatingMode::Warn`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opsx: Option<OpsxConfig>,
 
     /// MCP server configuration.
@@ -463,7 +421,6 @@ pub struct PawConfig {
     /// [`McpConfig::default`] (`name: None`), so the MCP server advertises the
     /// default `"git-paw"` identity and pre-existing configs round-trip
     /// unchanged.
-    #[serde(default)]
     pub mcp: McpConfig,
 
     /// Placement of agent worktrees relative to the repository
@@ -475,7 +432,6 @@ pub struct PawConfig {
     /// `"child"` for new repos. Serialised with `skip_serializing_if` so a
     /// default value never appears in round-tripped configs, keeping
     /// pre-existing configs byte-stable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_placement: Option<WorktreePlacement>,
 
     /// Base URL of the documentation site the bundled `docs-fetch` helper
@@ -487,7 +443,6 @@ pub struct PawConfig {
     /// the helper. Serialised with `skip_serializing_if` so the default never
     /// appears in round-tripped configs, keeping pre-existing configs
     /// byte-stable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs_base_url: Option<String>,
 
     /// Per-worktree runtime provisioning (`[worktree.env]` /
@@ -498,7 +453,6 @@ pub struct PawConfig {
     /// [`WorktreeConfig::default`] — no files copied, no `.env.local`
     /// generated. Declared last in the struct so the TOML serializer emits this
     /// table after every scalar key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeConfig>,
 }
 
@@ -723,8 +677,11 @@ pub fn repo_config_path(repo_root: &Path) -> PathBuf {
 pub(crate) fn load_config_file(path: &Path) -> Result<Option<PawConfig>, PawError> {
     match fs::read_to_string(path) {
         Ok(contents) => {
-            let config: PawConfig = toml::from_str(&contents)
+            let (config, notes) = parse_config_str(&contents)
                 .map_err(|e| PawError::ConfigError(format!("{}: {e}", path.display())))?;
+            for note in notes {
+                eprintln!("note: {}: {note}", path.display());
+            }
             validate_cli_commands(&config, path)?;
             validate_approval_args(&config, path)?;
             validate_session_templates(&config, path)?;
@@ -745,6 +702,50 @@ pub(crate) fn load_config_file(path: &Path) -> Result<Option<PawConfig>, PawErro
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(PawError::ConfigError(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Parses config text through the load pipeline: generic TOML document,
+/// declared version, in-memory migration to [`migrate::CURRENT_CONFIG_VERSION`],
+/// then the typed deserialize into [`wire::ConfigFile`] and the mapping to the
+/// model. Returns the model and any migration notes.
+///
+/// When no migration step ran the typed deserialize reads the original text,
+/// so parse errors keep their line and column.
+fn parse_config_str(contents: &str) -> Result<(PawConfig, Vec<migrate::MigrationNote>), String> {
+    let doc =
+        toml::Value::Table(toml::from_str::<toml::Table>(contents).map_err(|e| e.to_string())?);
+    let from = migrate::declared_version(&doc).map_err(|e| e.to_string())?;
+    if from == migrate::CURRENT_CONFIG_VERSION {
+        let file = toml::from_str::<wire::ConfigFile>(contents).map_err(|e| e.to_string())?;
+        return Ok((file.into(), Vec::new()));
+    }
+    let (doc, notes) = migrate::to_current(doc, from, migrate::STEPS);
+    let file = doc
+        .try_into::<wire::ConfigFile>()
+        .map_err(|e| e.to_string())?;
+    Ok((file.into(), notes))
+}
+
+impl std::str::FromStr for PawConfig {
+    type Err = PawError;
+
+    /// Parses `config.toml` text exactly as loading a file does — version
+    /// check, migration and the typed deserialize — without the
+    /// cross-field validation [`load_repo_config`] adds.
+    fn from_str(contents: &str) -> Result<Self, Self::Err> {
+        parse_config_str(contents)
+            .map(|(config, _)| config)
+            .map_err(PawError::ConfigError)
+    }
+}
+
+impl PawConfig {
+    /// Serializes this configuration in the `config.toml` format git-paw
+    /// writes.
+    pub fn to_toml(&self) -> Result<String, PawError> {
+        toml::to_string_pretty(&wire::ConfigFile::from(self))
+            .map_err(|e| PawError::ConfigError(e.to_string()))
     }
 }
 
@@ -1110,8 +1111,7 @@ pub(crate) fn save_config_to(path: &Path, config: &PawConfig) -> Result<(), PawE
     fs::create_dir_all(dir)
         .map_err(|e| PawError::ConfigError(format!("create config dir: {e}")))?;
 
-    let contents =
-        toml::to_string_pretty(config).map_err(|e| PawError::ConfigError(e.to_string()))?;
+    let contents = config.to_toml()?;
 
     // Atomic write: temp file + rename
     let tmp = path.with_extension("toml.tmp");
@@ -1128,6 +1128,10 @@ pub(crate) fn save_config_to(path: &Path, config: &PawConfig) -> Result<(), PawE
 pub fn generate_default_config() -> String {
     r#"# git-paw configuration
 # See https://github.com/bearicorn/git-paw for documentation.
+
+# Schema version of this file's layout. git-paw reads older versions and
+# refuses newer ones; leave it as written.
+version = 1
 
 # Pre-select a CLI in the interactive picker (user can still change).
 # Omit to show the full picker with no default.

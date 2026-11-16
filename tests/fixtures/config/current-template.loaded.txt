@@ -1,0 +1,43 @@
+PawConfig {
+    default_cli: None,
+    default_spec_cli: None,
+    default_profile: None,
+    branch_prefix: None,
+    mouse: None,
+    clis: {},
+    presets: {},
+    profiles: {},
+    specs: None,
+    logging: None,
+    dashboard: None,
+    broker: BrokerConfig {
+        enabled: false,
+        port: 9119,
+        bind: "127.0.0.1",
+        watcher: WatcherConfig {
+            republish_working_ttl_seconds: None,
+        },
+        wave_stall_minutes: None,
+    },
+    supervisor: None,
+    governance: GovernanceConfig {
+        adr: None,
+        test_strategy: None,
+        security: None,
+        dod: None,
+        constitution: None,
+        readme: None,
+        docs: None,
+    },
+    layout: None,
+    opsx: None,
+    mcp: McpConfig {
+        name: None,
+        allow_repo_writes: false,
+    },
+    worktree_placement: Some(
+        Child,
+    ),
+    docs_base_url: None,
+    worktree: None,
+}
