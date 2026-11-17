@@ -66,7 +66,8 @@ pub const MIN_TMUX_VERSION: (u32, u32) = (1, 8);
 /// Status of a single diagnostic check.
 ///
 /// The ordering is severity ordering (`Ok` < `Warn` < `Fail`), so the report's
-/// overall status is the maximum over its checks.
+/// overall status is the maximum over its evaluated checks; a `Skipped` check
+/// is left out of that verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
@@ -76,6 +77,8 @@ pub enum CheckStatus {
     Warn,
     /// The check found a hard blocker.
     Fail,
+    /// The check was not evaluated. Never a report's overall status.
+    Skipped,
 }
 
 impl CheckStatus {
@@ -86,6 +89,7 @@ impl CheckStatus {
             Self::Ok => "\u{2713}",
             Self::Warn => "\u{26a0}",
             Self::Fail => "\u{2717}",
+            Self::Skipped => "\u{2013}",
         }
     }
 }
@@ -93,6 +97,10 @@ impl CheckStatus {
 /// The outcome of one diagnostic check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CheckResult {
+    /// Stable machine identifier, `<group>.<check>` in lowercase letters,
+    /// digits and hyphens. Declared beside the check (see
+    /// [`CheckResult::with_id`]), never derived from display text.
+    pub id: String,
     /// Report heading this check is printed under (one of the `GROUP_*`
     /// constants).
     pub group: &'static str,
@@ -112,6 +120,7 @@ impl CheckResult {
     #[must_use]
     pub fn ok(group: &'static str, name: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
+            id: String::new(),
             group,
             name: name.into(),
             status: CheckStatus::Ok,
@@ -129,6 +138,7 @@ impl CheckResult {
         remedy: impl Into<String>,
     ) -> Self {
         Self {
+            id: String::new(),
             group,
             name: name.into(),
             status: CheckStatus::Warn,
@@ -146,6 +156,7 @@ impl CheckResult {
         remedy: impl Into<String>,
     ) -> Self {
         Self {
+            id: String::new(),
             group,
             name: name.into(),
             status: CheckStatus::Fail,
@@ -153,6 +164,48 @@ impl CheckResult {
             remedy: Some(remedy.into()),
         }
     }
+
+    /// Builds a check that was not evaluated.
+    #[must_use]
+    pub fn skipped(
+        group: &'static str,
+        name: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: String::new(),
+            group,
+            name: name.into(),
+            status: CheckStatus::Skipped,
+            detail: detail.into(),
+            remedy: None,
+        }
+    }
+
+    /// Sets the check's stable machine identifier.
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = id.into();
+        self
+    }
+}
+
+/// Turns a data value (a CLI id, a package name, a config field) into the
+/// check part of a [`CheckResult::id`]: lowercase letters, digits and hyphens.
+#[must_use]
+pub fn id_slug(value: &str) -> String {
+    let mut slug = String::new();
+    for c in value.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
 }
 
 // ---------------------------------------------------------------------------
@@ -583,6 +636,7 @@ pub fn parse_version(raw: &str) -> Option<(u32, u32)> {
 
 /// Judges one required external tool against its minimum version.
 fn check_tool(
+    id: &'static str,
     name: &'static str,
     probe: &ToolProbe,
     minimum: (u32, u32),
@@ -595,19 +649,22 @@ fn check_tool(
             name,
             format!("{name} is not on PATH"),
             install_hint.to_string(),
-        );
+        )
+        .with_id(id);
     };
     let banner = probe.version.as_deref().unwrap_or("");
     match parse_version(banner) {
         Some(version) if version >= minimum => {
             CheckResult::ok(GROUP_ENVIRONMENT, name, format!("{banner} ({path})"))
+.with_id(id)
         }
         Some((major, minor)) => CheckResult::fail(
             GROUP_ENVIRONMENT,
             name,
             format!("{name} {major}.{minor} is older than the required {min_major}.{min_minor}"),
             format!("upgrade {name} to {min_major}.{min_minor} or newer — {install_hint}"),
-        ),
+        )
+.with_id(id),
         None => CheckResult::warn(
             GROUP_ENVIRONMENT,
             name,
@@ -615,7 +672,8 @@ fn check_tool(
             format!(
                 "check that `{name} --version` prints a version — git-paw needs {name} {min_major}.{min_minor} or newer"
             ),
-        ),
+        )
+.with_id(id),
     }
 }
 
@@ -625,12 +683,14 @@ fn check_tool(
 pub fn check_environment(probe: &EnvironmentProbe) -> Vec<CheckResult> {
     vec![
         check_tool(
+            "environment.git",
             "git",
             &probe.git,
             MIN_GIT_VERSION,
             "install git from https://git-scm.com/downloads",
         ),
         check_tool(
+            "environment.tmux",
             "tmux",
             &probe.tmux,
             MIN_TMUX_VERSION,
@@ -642,6 +702,7 @@ pub fn check_environment(probe: &EnvironmentProbe) -> Vec<CheckResult> {
                 "git repository",
                 "the working directory is inside a git repository",
             )
+            .with_id("environment.git-repository")
         } else {
             CheckResult::fail(
                 GROUP_ENVIRONMENT,
@@ -649,6 +710,7 @@ pub fn check_environment(probe: &EnvironmentProbe) -> Vec<CheckResult> {
                 "the working directory is not inside a git repository",
                 "run git-paw from inside a git project, or `git init` here first",
             )
+            .with_id("environment.git-repository")
         },
     ]
 }
@@ -669,7 +731,8 @@ pub fn check_sandbox(probe: &SandboxProbe) -> CheckResult {
             "sandbox",
             "no known FS-scoped sandbox backend for this platform".to_string(),
             format!("optional worker confinement is unavailable here — {DOCS}"),
-        );
+        )
+        .with_id("environment.sandbox");
     }
     if probe.available {
         CheckResult::ok(
@@ -680,6 +743,7 @@ pub fn check_sandbox(probe: &SandboxProbe) -> CheckResult {
                 probe.backend
             ),
         )
+        .with_id("environment.sandbox")
     } else {
         CheckResult::warn(
             GROUP_ENVIRONMENT,
@@ -690,6 +754,7 @@ pub fn check_sandbox(probe: &SandboxProbe) -> CheckResult {
                 probe.backend
             ),
         )
+        .with_id("environment.sandbox")
     }
 }
 
@@ -699,17 +764,26 @@ pub fn check_sandbox(probe: &SandboxProbe) -> CheckResult {
 pub fn check_sandbox_mode(probe: &SandboxModeProbe) -> Vec<CheckResult> {
     const GUIDE: &str = "see the FS-scoped sandbox guide (Sandboxed full-auto workers)";
     if probe.workers.is_empty() {
-        return vec![CheckResult::ok(
-            GROUP_CLIS,
-            "sandbox mode",
-            "no default_cli, spec or preset worker CLI configured to report",
-        )];
+        return vec![
+            CheckResult::ok(
+                GROUP_CLIS,
+                "sandbox mode",
+                "no default_cli, spec or preset worker CLI configured to report",
+            )
+            .with_id("clis.sandbox-mode"),
+        ];
     }
     probe
         .workers
         .iter()
         .map(|worker| {
             let cli = &worker.cli;
+            let row_id = match &worker.profile {
+                Some(profile) => {
+                    format!("clis.sandbox-mode-{}-{}", id_slug(cli), id_slug(profile))
+                }
+                None => format!("clis.sandbox-mode-{}", id_slug(cli)),
+            };
             let name = match &worker.profile {
                 Some(profile) => format!("sandbox mode: {cli} (profile {profile})"),
                 None => format!("sandbox mode: {cli}"),
@@ -720,7 +794,8 @@ pub fn check_sandbox_mode(probe: &SandboxModeProbe) -> Vec<CheckResult> {
                     name,
                     format!("{cli}: a launch would be refused — {refusal}"),
                     format!("set [clis.{cli}].approval_args to flags that keep the sandbox on — {GUIDE}"),
-                );
+                )
+.with_id(&row_id);
             }
             let full_auto = worker.full_auto.unwrap_or(probe.full_auto);
             let runs_at = match &worker.profile {
@@ -736,7 +811,8 @@ pub fn check_sandbox_mode(probe: &SandboxModeProbe) -> Vec<CheckResult> {
                          CLI `{binary}` itself, not a sandbox wrapper"
                     ),
                     format!("point [clis.{cli}] command at the wrapper script — {GUIDE}"),
-                ),
+                )
+.with_id(&row_id),
                 (Some(mode), None, true) => CheckResult::warn(
                     GROUP_CLIS,
                     name,
@@ -745,11 +821,14 @@ pub fn check_sandbox_mode(probe: &SandboxModeProbe) -> Vec<CheckResult> {
                          that sandbox confines them"
                     ),
                     format!("confirm the sandbox actually confines `{cli}`; git-paw does not check it — {GUIDE}"),
-                ),
+                )
+.with_id(&row_id),
                 (Some(mode), None, false) => {
                     CheckResult::ok(GROUP_CLIS, name, format!("{cli}: {mode} (declared)"))
+.with_id(&row_id)
                 }
-                (None, _, false) => CheckResult::ok(GROUP_CLIS, name, format!("{cli}: none")),
+                (None, _, false) => CheckResult::ok(GROUP_CLIS, name, format!("{cli}: none"))
+.with_id(&row_id),
                 (None, _, true) => CheckResult::warn(
                     GROUP_CLIS,
                     name,
@@ -758,7 +837,8 @@ pub fn check_sandbox_mode(probe: &SandboxModeProbe) -> Vec<CheckResult> {
                         "confine `{cli}` and declare it with [clis.{cli}] sandbox = \"wrapper\" \
                          or \"native\" — {GUIDE}"
                     ),
-                ),
+                )
+.with_id(&row_id),
             }
         })
         .collect()
@@ -769,13 +849,16 @@ pub fn check_sandbox_mode(probe: &SandboxModeProbe) -> Vec<CheckResult> {
 #[must_use]
 pub fn check_clis(clis: &[CliProbe]) -> Vec<CheckResult> {
     if clis.is_empty() {
-        return vec![CheckResult::warn(
-            GROUP_CLIS,
-            "detected CLIs",
-            "no AI CLI resolved on PATH — a launch would fail with `No AI CLIs found`",
-            "install an AI CLI (claude, codex, agy, …), or register one with \
+        return vec![
+            CheckResult::warn(
+                GROUP_CLIS,
+                "detected CLIs",
+                "no AI CLI resolved on PATH — a launch would fail with `No AI CLIs found`",
+                "install an AI CLI (claude, codex, agy, …), or register one with \
              `git paw add-cli <name> <command>` / a `[clis.<name>]` config entry",
-        )];
+            )
+            .with_id("clis.detected"),
+        ];
     }
     let listed = clis
         .iter()
@@ -788,11 +871,14 @@ pub fn check_clis(clis: &[CliProbe]) -> Vec<CheckResult> {
         })
         .collect::<Vec<_>>()
         .join(", ");
-    vec![CheckResult::ok(
-        GROUP_CLIS,
-        "detected CLIs",
-        format!("{} available: {listed}", clis.len()),
-    )]
+    vec![
+        CheckResult::ok(
+            GROUP_CLIS,
+            "detected CLIs",
+            format!("{} available: {listed}", clis.len()),
+        )
+        .with_id("clis.detected"),
+    ]
 }
 
 /// One row per `[clis.*]` entry: ✗ when a launch would refuse it as an
@@ -803,8 +889,11 @@ pub fn check_cli_identities(entries: &[CliIdentityProbe]) -> Vec<CheckResult> {
         .iter()
         .map(|entry| {
             let name = format!("[clis.{}]", entry.id);
+            let row_id = format!("clis.identity-{}", id_slug(&entry.id));
             match &entry.ambiguity {
-                None => CheckResult::ok(GROUP_CLIS, name, "launches unambiguously"),
+                None => {
+                    CheckResult::ok(GROUP_CLIS, name, "launches unambiguously").with_id(&row_id)
+                }
                 Some(error) => CheckResult::fail(
                     GROUP_CLIS,
                     name,
@@ -814,7 +903,8 @@ pub fn check_cli_identities(entries: &[CliIdentityProbe]) -> Vec<CheckResult> {
                          path of the executable you mean",
                         id = entry.id
                     ),
-                ),
+                )
+                .with_id(&row_id),
             }
         })
         .collect()
@@ -835,54 +925,67 @@ pub fn check_config(probe: &ConfigProbe) -> Vec<CheckResult> {
                 "fix the TOML syntax in {} (or move it aside to fall back to built-in defaults)",
                 probe.path
             ),
-        ));
+        )
+.with_id("config.file"));
     } else if probe.present {
-        checks.push(CheckResult::ok(
-            GROUP_CONFIG,
-            "config.toml",
-            format!("{} parses", probe.path),
-        ));
+        checks.push(
+            CheckResult::ok(
+                GROUP_CONFIG,
+                "config.toml",
+                format!("{} parses", probe.path),
+            )
+            .with_id("config.file"),
+        );
     } else {
-        checks.push(CheckResult::warn(
-            GROUP_CONFIG,
-            "config.toml",
-            format!(
-                "{} does not exist — running on built-in defaults",
-                probe.path
-            ),
-            "run `git paw init` to create it",
-        ));
+        checks.push(
+            CheckResult::warn(
+                GROUP_CONFIG,
+                "config.toml",
+                format!(
+                    "{} does not exist — running on built-in defaults",
+                    probe.path
+                ),
+                "run `git paw init` to create it",
+            )
+            .with_id("config.file"),
+        );
     }
 
-    checks.push(CheckResult::ok(
-        GROUP_CONFIG,
-        "worktree placement",
-        match probe.placement {
-            WorktreePlacement::Child => {
-                "child — worktrees live in <repo>/.git-paw/worktrees/".to_string()
-            }
-            WorktreePlacement::Sibling => {
-                "sibling — worktrees live beside the repository".to_string()
-            }
-        },
-    ));
+    checks.push(
+        CheckResult::ok(
+            GROUP_CONFIG,
+            "worktree placement",
+            match probe.placement {
+                WorktreePlacement::Child => {
+                    "child — worktrees live in <repo>/.git-paw/worktrees/".to_string()
+                }
+                WorktreePlacement::Sibling => {
+                    "sibling — worktrees live beside the repository".to_string()
+                }
+            },
+        )
+        .with_id("config.worktree-placement"),
+    );
 
     if probe.present {
         checks.push(check_schema_version(probe));
     }
 
     if !probe.unknown_keys.is_empty() {
-        checks.push(CheckResult::warn(
-            GROUP_CONFIG,
-            "unknown fields",
-            format!(
-                "{} ignored by this version: {}",
-                probe.unknown_keys.len(),
-                probe.unknown_keys.join(", ")
-            ),
-            "remove the keys, correct the spelling, or upgrade git-paw if they \
+        checks.push(
+            CheckResult::warn(
+                GROUP_CONFIG,
+                "unknown fields",
+                format!(
+                    "{} ignored by this version: {}",
+                    probe.unknown_keys.len(),
+                    probe.unknown_keys.join(", ")
+                ),
+                "remove the keys, correct the spelling, or upgrade git-paw if they \
              belong to a newer version",
-        ));
+            )
+            .with_id("config.unknown-fields"),
+        );
     }
 
     checks
@@ -927,32 +1030,41 @@ fn check_schema_version(probe: &ConfigProbe) -> CheckResult {
 #[must_use]
 pub fn check_spec_system(probe: &SpecSystemProbe) -> Vec<CheckResult> {
     let Some(spec_type) = probe.resolved_type.as_deref() else {
-        return vec![CheckResult::warn(
-            GROUP_SPEC_SYSTEM,
-            "spec system",
-            "no spec system configured — spec-driven launch is unavailable",
-            "add a [specs] section to .git-paw/config.toml \
+        return vec![
+            CheckResult::warn(
+                GROUP_SPEC_SYSTEM,
+                "spec system",
+                "no spec system configured — spec-driven launch is unavailable",
+                "add a [specs] section to .git-paw/config.toml \
              (type = \"openspec\" | \"markdown\" | \"speckit\" | \"superpowers\") \
              or pass --specs-format",
-        )];
+            )
+            .with_id("spec-system.format"),
+        ];
     };
 
     if let Some(error) = &probe.scan_error {
-        return vec![CheckResult::warn(
-            GROUP_SPEC_SYSTEM,
-            "spec system",
-            format!("{spec_type} is configured but could not be scanned: {error}"),
-            "correct the [specs] `dir`/`type` in .git-paw/config.toml so the \
+        return vec![
+            CheckResult::warn(
+                GROUP_SPEC_SYSTEM,
+                "spec system",
+                format!("{spec_type} is configured but could not be scanned: {error}"),
+                "correct the [specs] `dir`/`type` in .git-paw/config.toml so the \
              spec directory resolves",
-        )];
+            )
+            .with_id("spec-system.format"),
+        ];
     }
 
     let count = probe.spec_count.unwrap_or(0);
-    vec![CheckResult::ok(
-        GROUP_SPEC_SYSTEM,
-        "spec system",
-        format!("{spec_type} — {count} spec(s) discovered"),
-    )]
+    vec![
+        CheckResult::ok(
+            GROUP_SPEC_SYSTEM,
+            "spec system",
+            format!("{spec_type} — {count} spec(s) discovered"),
+        )
+        .with_id("spec-system.format"),
+    ]
 }
 
 /// Spec-worker CLI check (GP-10): surfaces the CLI spec-driven worker panes
@@ -971,7 +1083,8 @@ pub fn check_spec_cli(probe: &SpecCliProbe) -> CheckResult {
             "spec-worker CLI",
             "no default_spec_cli configured — spec workers fall back to default_cli \
              or the interactive picker",
-        );
+        )
+        .with_id("spec-system.spec-worker-cli");
     };
 
     if probe.discovered_spec_count == 0 {
@@ -981,7 +1094,8 @@ pub fn check_spec_cli(probe: &SpecCliProbe) -> CheckResult {
             format!(
                 "default_spec_cli = \"{default_spec_cli}\" (no specs discovered to verify against)"
             ),
-        );
+        )
+        .with_id("spec-system.spec-worker-cli");
     }
 
     if probe
@@ -996,6 +1110,7 @@ pub fn check_spec_cli(probe: &SpecCliProbe) -> CheckResult {
                 "spec-driven worker panes resolve to \"{default_spec_cli}\", matching default_spec_cli"
             ),
         )
+.with_id("spec-system.spec-worker-cli")
     } else {
         CheckResult::warn(
             GROUP_SPEC_SYSTEM,
@@ -1009,6 +1124,7 @@ pub fn check_spec_cli(probe: &SpecCliProbe) -> CheckResult {
              confirm this is intentional, or drop the per-spec overrides so default_spec_cli \
              applies",
         )
+        .with_id("spec-system.spec-worker-cli")
     }
 }
 
@@ -1104,7 +1220,7 @@ pub fn check_spec_workflow(probe: &SpecWorkflowProbe) -> CheckResult {
             None => "no spec system configured — the format declares no workflow entry point"
                 .to_string(),
         };
-        return CheckResult::ok(GROUP_SPEC_SYSTEM, NAME, detail);
+        return CheckResult::ok(GROUP_SPEC_SYSTEM, NAME, detail).with_id("spec-system.workflow");
     };
 
     if probe.clis.is_empty() {
@@ -1112,7 +1228,8 @@ pub fn check_spec_workflow(probe: &SpecWorkflowProbe) -> CheckResult {
             GROUP_SPEC_SYSTEM,
             NAME,
             format!("{command} is instructed, but no spec-driven worker CLI resolves to check"),
-        );
+        )
+        .with_id("spec-system.workflow");
     }
 
     let mut reachable = Vec::new();
@@ -1150,7 +1267,8 @@ pub fn check_spec_workflow(probe: &SpecWorkflowProbe) -> CheckResult {
                      tool, and commit them so every new worktree checks them out"
                 ),
             },
-        );
+        )
+        .with_id("spec-system.workflow");
     }
 
     // Name the CLIs the verdict actually covers: "reachable from every
@@ -1165,7 +1283,7 @@ pub fn check_spec_workflow(probe: &SpecWorkflowProbe) -> CheckResult {
         )
     };
     if unverified.is_empty() {
-        return CheckResult::ok(GROUP_SPEC_SYSTEM, NAME, detail);
+        return CheckResult::ok(GROUP_SPEC_SYSTEM, NAME, detail).with_id("spec-system.workflow");
     }
     let _ = write!(
         detail,
@@ -1184,6 +1302,7 @@ pub fn check_spec_workflow(probe: &SpecWorkflowProbe) -> CheckResult {
              (one entry per file), or commit them"
         ),
     )
+    .with_id("spec-system.workflow")
 }
 
 /// The adjective for a placement, for the warning's prose.
@@ -1209,6 +1328,7 @@ pub fn check_bundled_scripts(probe: &BundledScriptsProbe) -> Vec<CheckResult> {
     if probe.initialised {
         for package in &probe.packages {
             let dir = format!("{}/{}", crate::skills::INSTALL_DIR, package.name);
+            let package_id = format!("bundled-scripts.package-{}", id_slug(package.name));
             checks.push(if !package.skill_md_present {
                 CheckResult::fail(
                     GROUP_BUNDLED_SCRIPTS,
@@ -1216,6 +1336,7 @@ pub fn check_bundled_scripts(probe: &BundledScriptsProbe) -> Vec<CheckResult> {
                     format!("{dir}/SKILL.md is missing"),
                     REINSTALL,
                 )
+                .with_id(&package_id)
             } else if !package.stale.is_empty() {
                 CheckResult::warn(
                     GROUP_BUNDLED_SCRIPTS,
@@ -1226,49 +1347,60 @@ pub fn check_bundled_scripts(probe: &BundledScriptsProbe) -> Vec<CheckResult> {
                     ),
                     RERENDER,
                 )
+                .with_id(&package_id)
             } else {
                 CheckResult::ok(
                     GROUP_BUNDLED_SCRIPTS,
                     package.name,
                     format!("installed at {dir}/, rendered from the current config"),
                 )
+                .with_id(&package_id)
             });
-            checks.extend(
-                package
-                    .scripts
-                    .iter()
-                    .map(|script| script_check(script, script.name, REINSTALL, true)),
-            );
+            checks.extend(package.scripts.iter().map(|script| {
+                script_check(
+                    script,
+                    &format!("bundled-scripts.script-{}", id_slug(script.name)),
+                    script.name,
+                    REINSTALL,
+                    true,
+                )
+            }));
         }
         // Nothing bundled invokes the compatibility path, so a missing or
         // stale copy only warns.
         checks.extend(probe.compatibility.iter().map(|script| {
             script_check(
                 script,
+                &format!("bundled-scripts.compat-{}", id_slug(script.name)),
                 &format!("{} (compatibility copy)", script.name),
                 REINSTALL,
                 false,
             )
         }));
     } else {
-        checks.push(CheckResult::warn(
-            GROUP_BUNDLED_SCRIPTS,
-            "packages",
-            "not initialised — no .git-paw/config.toml, so the bundled skill packages \
+        checks.push(
+            CheckResult::warn(
+                GROUP_BUNDLED_SCRIPTS,
+                "packages",
+                "not initialised — no .git-paw/config.toml, so the bundled skill packages \
              and helpers were not checked",
-            "run `git paw init`",
-        ));
+                "run `git paw init`",
+            )
+            .with_id("bundled-scripts.packages"),
+        );
     }
 
     checks.push(match &probe.python3 {
-        Some(found) => CheckResult::ok(GROUP_BUNDLED_SCRIPTS, "python3", found.clone()),
+        Some(found) => CheckResult::ok(GROUP_BUNDLED_SCRIPTS, "python3", found.clone())
+            .with_id("bundled-scripts.python3"),
         None => CheckResult::warn(
             GROUP_BUNDLED_SCRIPTS,
             "python3",
             "no Python 3 interpreter on PATH — the bundled helper scripts need one",
             "install Python 3 (`brew install python` on macOS, `apt install python3` \
              on Linux); core start/add/remove keeps working without it",
-        ),
+        )
+        .with_id("bundled-scripts.python3"),
     });
 
     checks
@@ -1279,15 +1411,16 @@ pub fn check_bundled_scripts(probe: &BundledScriptsProbe) -> Vec<CheckResult> {
 /// a stale one is always ⚠.
 fn script_check(
     script: &ScriptProbe,
+    id: &str,
     name: &str,
     remedy: &str,
     missing_fails: bool,
 ) -> CheckResult {
     let missing = |detail: String| {
         if missing_fails {
-            CheckResult::fail(GROUP_BUNDLED_SCRIPTS, name, detail, remedy)
+            CheckResult::fail(GROUP_BUNDLED_SCRIPTS, name, detail, remedy).with_id(id)
         } else {
-            CheckResult::warn(GROUP_BUNDLED_SCRIPTS, name, detail, remedy)
+            CheckResult::warn(GROUP_BUNDLED_SCRIPTS, name, detail, remedy).with_id(id)
         }
     };
     if !script.present {
@@ -1303,6 +1436,7 @@ fn script_check(
                 script.path
             ),
         )
+        .with_id(id)
     } else {
         CheckResult::warn(
             GROUP_BUNDLED_SCRIPTS,
@@ -1313,6 +1447,7 @@ fn script_check(
             ),
             remedy,
         )
+        .with_id(id)
     }
 }
 
@@ -1358,7 +1493,8 @@ pub fn check_skill_sources(probe: &SkillSourcesProbe) -> CheckResult {
                 "fix or remove the skill override ({}) — `git paw start` fails on it too",
                 broken.join(", ")
             ),
-        );
+        )
+        .with_id("bundled-scripts.skill-sources");
     }
     if !probe.ignored_overrides.is_empty() {
         let dirs = probe
@@ -1372,9 +1508,10 @@ pub fn check_skill_sources(probe: &SkillSourcesProbe) -> CheckResult {
             NAME,
             format!("{listing}; ignored cli-setup override: {dirs} (cli-setup is not overridable)"),
             format!("remove {dirs} — it has no effect"),
-        );
+        )
+        .with_id("bundled-scripts.skill-sources");
     }
-    CheckResult::ok(GROUP_BUNDLED_SCRIPTS, NAME, listing)
+    CheckResult::ok(GROUP_BUNDLED_SCRIPTS, NAME, listing).with_id("bundled-scripts.skill-sources")
 }
 
 /// Broker check: the configured address is free or already serving a broker,
@@ -1382,11 +1519,14 @@ pub fn check_skill_sources(probe: &SkillSourcesProbe) -> CheckResult {
 #[must_use]
 pub fn check_broker(probe: &BrokerProbe) -> Vec<CheckResult> {
     if !probe.enabled {
-        return vec![CheckResult::ok(
-            GROUP_BROKER,
-            "broker",
-            "disabled — the pure-manual baseline (no agent coordination, no dashboard feed)",
-        )];
+        return vec![
+            CheckResult::ok(
+                GROUP_BROKER,
+                "broker",
+                "disabled — the pure-manual baseline (no agent coordination, no dashboard feed)",
+            )
+            .with_id("broker.port"),
+        ];
     }
 
     let address = format!("{}:{}", probe.bind, probe.port);
@@ -1395,30 +1535,35 @@ pub fn check_broker(probe: &BrokerProbe) -> Vec<CheckResult> {
             GROUP_BROKER,
             "broker",
             format!("enabled — {address} is free to bind"),
-        ),
+        )
+        .with_id("broker.port"),
         PortState::LiveBroker => CheckResult::ok(
             GROUP_BROKER,
             "broker",
             format!("enabled — a git-paw broker is already reachable at {address}"),
-        ),
+        )
+        .with_id("broker.port"),
         PortState::OtherRepo => CheckResult::warn(
             GROUP_BROKER,
             "broker",
             format!("enabled — {address} is held by another repository's git-paw broker"),
             "set a distinct `[broker] port` in .git-paw/config.toml for one of the repositories",
-        ),
+        )
+        .with_id("broker.port"),
         PortState::Foreign => CheckResult::warn(
             GROUP_BROKER,
             "broker",
             format!("enabled — {address} is held by another service"),
             "stop that service, or set a free `[broker] port` in .git-paw/config.toml",
-        ),
+        )
+        .with_id("broker.port"),
         PortState::Unknown => CheckResult::warn(
             GROUP_BROKER,
             "broker",
             format!("enabled — the probe of {address} timed out"),
             "re-run doctor; if it keeps timing out, set a different `[broker] port`",
-        ),
+        )
+        .with_id("broker.port"),
     }]
 }
 
@@ -1436,40 +1581,53 @@ fn sweep_helper_path() -> String {
 #[must_use]
 pub fn check_supervisor(probe: &SupervisorProbe) -> Vec<CheckResult> {
     if !probe.enabled {
-        return vec![CheckResult::ok(
-            GROUP_SUPERVISOR,
-            "supervisor",
-            "disabled — agents run without a supervising pane",
-        )];
+        return vec![
+            CheckResult::ok(
+                GROUP_SUPERVISOR,
+                "supervisor",
+                "disabled — agents run without a supervising pane",
+            )
+            .with_id("supervisor.enabled"),
+        ];
     }
 
     let mut checks = Vec::new();
 
     if probe.gates.is_empty() {
-        checks.push(CheckResult::ok(
-            GROUP_SUPERVISOR,
-            "gate commands",
-            "none configured — the five-gate verification runs its manual steps only",
-        ));
+        checks.push(
+            CheckResult::ok(
+                GROUP_SUPERVISOR,
+                "gate commands",
+                "none configured — the five-gate verification runs its manual steps only",
+            )
+            .with_id("supervisor.gate-commands"),
+        );
     } else {
         for gate in &probe.gates {
+            let gate_id = format!("supervisor.gate-{}", id_slug(gate.label));
             if gate.on_path {
-                checks.push(CheckResult::ok(
-                    GROUP_SUPERVISOR,
-                    gate.label,
-                    format!("`{}` — `{}` is on PATH", gate.command, gate.binary),
-                ));
+                checks.push(
+                    CheckResult::ok(
+                        GROUP_SUPERVISOR,
+                        gate.label,
+                        format!("`{}` — `{}` is on PATH", gate.command, gate.binary),
+                    )
+                    .with_id(&gate_id),
+                );
             } else {
-                checks.push(CheckResult::fail(
-                    GROUP_SUPERVISOR,
-                    gate.label,
-                    format!("`{}` — `{}` is not on PATH", gate.command, gate.binary),
-                    format!(
-                        "install `{}`, or point `[supervisor] {}` at a command this \
+                checks.push(
+                    CheckResult::fail(
+                        GROUP_SUPERVISOR,
+                        gate.label,
+                        format!("`{}` — `{}` is not on PATH", gate.command, gate.binary),
+                        format!(
+                            "install `{}`, or point `[supervisor] {}` at a command this \
                          machine has",
-                        gate.binary, gate.label
-                    ),
-                ));
+                            gate.binary, gate.label
+                        ),
+                    )
+                    .with_id(&gate_id),
+                );
             }
         }
     }
@@ -1480,6 +1638,7 @@ pub fn check_supervisor(probe: &SupervisorProbe) -> Vec<CheckResult> {
             "sweep.sh",
             format!("{} is installed", sweep_helper_path()),
         )
+        .with_id("supervisor.sweep")
     } else {
         CheckResult::fail(
             GROUP_SUPERVISOR,
@@ -1490,6 +1649,7 @@ pub fn check_supervisor(probe: &SupervisorProbe) -> Vec<CheckResult> {
             ),
             "run `git paw init` to install it",
         )
+        .with_id("supervisor.sweep")
     });
 
     if probe.unenforceable_cost_cap {
@@ -1499,7 +1659,8 @@ pub fn check_supervisor(probe: &SupervisorProbe) -> Vec<CheckResult> {
             "budget_max_cost is set, but not every configured worker CLI reports cost — the cap \
              can never be reached",
             "cap the run with `budget_max_tokens` instead, or remove `budget_max_cost`",
-        ));
+        )
+.with_id("supervisor.budget-max-cost"));
     }
 
     checks
@@ -1519,6 +1680,7 @@ pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
             ".gitignore",
             "every git-paw entry is ignored",
         )
+        .with_id("hygiene.gitignore")
     } else {
         CheckResult::warn(
             GROUP_HYGIENE,
@@ -1530,6 +1692,7 @@ pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
             ),
             "run `git paw init` to add the missing entries",
         )
+        .with_id("hygiene.gitignore")
     });
 
     // A session whose tmux session is gone and one whose tmux session is up
@@ -1546,6 +1709,7 @@ pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
             ),
             PURGE_STALE,
         )
+        .with_id("hygiene.session-state")
     } else if !probe.exited_agent_sessions.is_empty() {
         CheckResult::warn(
             GROUP_HYGIENE,
@@ -1557,8 +1721,10 @@ pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
             ),
             "run `git paw start` to recover the session",
         )
+        .with_id("hygiene.session-state")
     } else {
         CheckResult::ok(GROUP_HYGIENE, "session state", "no stale session receipt")
+            .with_id("hygiene.session-state")
     });
 
     checks.push(if probe.orphaned_worktrees.is_empty() {
@@ -1567,6 +1733,7 @@ pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
             "worktree registrations",
             "every registered worktree exists on disk",
         )
+        .with_id("hygiene.worktree-registrations")
     } else {
         CheckResult::warn(
             GROUP_HYGIENE,
@@ -1578,24 +1745,31 @@ pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
             ),
             PURGE_STALE,
         )
+        .with_id("hygiene.worktree-registrations")
     });
 
     // Only `git paw init` rewrites the section, so a repository initialised by
     // an earlier binary keeps telling worktree agents they are the orchestrator.
     if probe.stale_orchestrator_pointer {
-        checks.push(CheckResult::warn(
-            GROUP_HYGIENE,
-            "orchestrator pointer",
-            "the git-paw orchestrator section in AGENTS.md is out of date (it may not scope \
+        checks.push(
+            CheckResult::warn(
+                GROUP_HYGIENE,
+                "orchestrator pointer",
+                "the git-paw orchestrator section in AGENTS.md is out of date (it may not scope \
              itself to the root session, so worktree agents can read it as theirs)",
-            "run `git paw init` to rewrite the section",
-        ));
+                "run `git paw init` to rewrite the section",
+            )
+            .with_id("hygiene.orchestrator-pointer"),
+        );
     } else {
-        checks.push(CheckResult::ok(
-            GROUP_HYGIENE,
-            "orchestrator pointer",
-            "AGENTS.md carries the current orchestrator section, or none",
-        ));
+        checks.push(
+            CheckResult::ok(
+                GROUP_HYGIENE,
+                "orchestrator pointer",
+                "AGENTS.md carries the current orchestrator section, or none",
+            )
+            .with_id("hygiene.orchestrator-pointer"),
+        );
     }
 
     checks
@@ -1624,20 +1798,23 @@ pub fn check_live_smoke(probe: &LiveSmokeProbe) -> Vec<CheckResult> {
             "session lifecycle",
             "start \u{2192} add \u{2192} remove \u{2192} stop completed against an isolated \
              throwaway repository",
-        ),
+        )
+        .with_id("live-smoke.session-lifecycle"),
         LiveSmokeProbe::Skipped(reason) => CheckResult::warn(
             GROUP_LIVE_SMOKE,
             "session lifecycle",
             format!("not run: {reason}"),
             "resolve the Environment findings above, then re-run `git paw doctor --live`",
-        ),
+        )
+        .with_id("live-smoke.session-lifecycle"),
         LiveSmokeProbe::Failed(detail) => CheckResult::fail(
             GROUP_LIVE_SMOKE,
             "session lifecycle",
             detail.clone(),
             "re-run `git paw selftest` for the full step-by-step output, then file the \
              failing step",
-        ),
+        )
+        .with_id("live-smoke.session-lifecycle"),
     }]
 }
 
@@ -1678,6 +1855,7 @@ pub fn worst_status(checks: &[CheckResult]) -> CheckStatus {
     checks
         .iter()
         .map(|c| c.status)
+        .filter(|s| *s != CheckStatus::Skipped)
         .max()
         .unwrap_or(CheckStatus::Ok)
 }
@@ -1688,17 +1866,8 @@ pub fn worst_status(checks: &[CheckResult]) -> CheckStatus {
 pub fn exit_code(checks: &[CheckResult]) -> i32 {
     match worst_status(checks) {
         CheckStatus::Fail => crate::error::exit_code::ERROR,
-        CheckStatus::Ok | CheckStatus::Warn => 0,
+        CheckStatus::Ok | CheckStatus::Warn | CheckStatus::Skipped => 0,
     }
-}
-
-/// The JSON document `--json` emits.
-#[derive(Debug, Serialize)]
-struct Report<'a> {
-    /// The worst status across every check.
-    status: CheckStatus,
-    /// Every check, in report order.
-    checks: &'a [CheckResult],
 }
 
 /// Renders the grouped human-readable report.
@@ -1757,12 +1926,12 @@ pub fn render_human(checks: &[CheckResult]) -> String {
 ///
 /// Returns [`PawError::SessionError`] if the report cannot be serialised.
 pub fn render_json(checks: &[CheckResult]) -> Result<String, PawError> {
-    let report = Report {
+    let report = crate::output::DoctorOutput {
+        schema_version: crate::output::SCHEMA_VERSION,
         status: worst_status(checks),
         checks,
     };
-    serde_json::to_string_pretty(&report)
-        .map_err(|e| PawError::SessionError(format!("could not serialise the doctor report: {e}")))
+    crate::output::render_json(&report, true)
 }
 
 // ---------------------------------------------------------------------------

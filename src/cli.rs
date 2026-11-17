@@ -352,7 +352,8 @@ pub enum Command {
                       git paw add feat/api --cli codex\n  \
                       git paw add --from-spec add-export\n  \
                       git paw add feat/api --cli codex --no-rebase\n  \
-                      git paw add feat/api --profile routine   # worker profile from [profiles.routine]"
+                      git paw add feat/api --profile routine   # worker profile from [profiles.routine]\n  \
+                      git paw add feat/api --json              # report the added agent as JSON"
     )]
     Add {
         /// Branch to attach. Omit when using --from-spec (the branch is
@@ -397,6 +398,10 @@ pub enum Command {
             help = "Skip rebasing the existing branch onto the default branch before opening its worktree"
         )]
         no_rebase: bool,
+
+        /// Emit machine-readable JSON instead of the confirmation line.
+        #[arg(long, help = "Emit machine-readable JSON")]
+        json: bool,
     },
 
     /// Detach a single agent from a running session
@@ -422,7 +427,8 @@ pub enum Command {
                       Examples:\n  \
                       git paw remove feat/done-thing\n  \
                       git paw remove feat/wip --force\n  \
-                      git paw remove feat/keep --keep-worktree"
+                      git paw remove feat/keep --keep-worktree\n  \
+                      git paw remove feat/done-thing --json    # report the removal as JSON"
     )]
     Remove {
         /// Branch of the agent to remove.
@@ -443,6 +449,10 @@ pub enum Command {
             help = "Remove even with uncommitted changes (bypass the safety check)"
         )]
         force: bool,
+
+        /// Emit machine-readable JSON instead of the confirmation line.
+        #[arg(long, help = "Emit machine-readable JSON")]
+        json: bool,
     },
 
     /// Pause the session (detaches client, stops broker, leaves CLIs running)
@@ -579,9 +589,17 @@ pub enum Command {
         about = "List detected and custom AI CLIs",
         long_about = "Shows all AI CLIs found on PATH (auto-detected) and any custom CLIs \
                       registered in your config.\n\n\
-                      Example:\n  git paw list-clis"
+                      With --json, prints one versioned JSON document listing each CLI's \
+                      name, display name, source (detected or custom) and path.\n\n\
+                      Examples:\n  \
+                      git paw list-clis\n  \
+                      git paw list-clis --json"
     )]
-    ListClis,
+    ListClis {
+        /// Emit machine-readable JSON instead of the human-readable list.
+        #[arg(long, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
 
     /// Register a custom AI CLI
     #[command(
@@ -1686,6 +1704,7 @@ mod tests {
                 branch,
                 keep_worktree,
                 force,
+                ..
             } => {
                 assert_eq!(branch, "feat/done");
                 assert!(!keep_worktree);
@@ -1846,6 +1865,15 @@ mod tests {
 
     // -- Status subcommand --
 
+    #[test]
+    fn status_parses() {
+        let cli = parse(&["status"]);
+        assert!(matches!(
+            cli.command.unwrap(),
+            Command::Status { json: false }
+        ));
+    }
+
     /// One row per `git paw status` invocation -> the parsed `json` flag.
     #[test]
     fn status_json_flag_parses() {
@@ -1862,7 +1890,19 @@ mod tests {
     #[test]
     fn list_clis_parses() {
         let cli = parse(&["list-clis"]);
-        assert!(matches!(cli.command.unwrap(), Command::ListClis));
+        assert!(matches!(
+            cli.command.unwrap(),
+            Command::ListClis { json: false }
+        ));
+    }
+
+    #[test]
+    fn list_clis_json_flag_parses() {
+        let cli = parse(&["list-clis", "--json"]);
+        assert!(matches!(
+            cli.command.unwrap(),
+            Command::ListClis { json: true }
+        ));
     }
 
     // -- Add-CLI subcommand --

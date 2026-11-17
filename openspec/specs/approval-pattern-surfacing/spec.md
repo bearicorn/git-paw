@@ -2,7 +2,9 @@
 
 ## Purpose
 Records every command the auto-approve loop forwards for a manual human decision to a per-session JSONL log, and provides the `git paw approvals` subcommand to aggregate those patterns by frequency with a promotion-target hint (project allowlist vs bundled preset candidate). First-seen patterns can also emit a `permission_pattern` learning record, surfacing which prompts recur so they can be promoted into the allowlist. The whole channel is opt-out via config.
+
 ## Requirements
+
 ### Requirement: Manual-decision log file
 
 The system SHALL append one JSON object per line to
@@ -228,3 +230,19 @@ the slice does not yield a value that parses as a command, the system SHALL prod
 - **WHEN** the learning extractor runs
 - **THEN** it SHALL produce no `permission_pattern` learning for that observation
 
+### Requirement: Approvals JSON is a versioned document
+
+`git paw approvals --json` SHALL follow the `cli-machine-output` contract. The document SHALL contain `schema_version`, `session`, and `approvals`, and each `approvals` entry SHALL keep `pattern`, `count`, `suggested_target`, `first_seen`, and `last_seen` with their current meanings. An empty or absent log SHALL yield an empty `approvals` array.
+
+#### Scenario: The approvals document is versioned
+
+- **GIVEN** a session whose manual-approvals log has entries
+- **WHEN** `git paw approvals --json` is run
+- **THEN** the document SHALL contain `"schema_version": 1`
+- **AND** each `approvals` entry SHALL carry `pattern`, `count`, `suggested_target`, `first_seen`, and `last_seen`
+
+#### Scenario: An empty log yields an empty array
+
+- **GIVEN** a session with no manual-approvals log
+- **WHEN** `git paw approvals --json` is run
+- **THEN** the document SHALL contain `"approvals": []` and the command SHALL exit 0

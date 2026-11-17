@@ -1,0 +1,275 @@
+//! The `--json` documents (the `cli-machine-output` contract).
+//!
+//! Every command that takes `--json` renders one of these typed documents
+//! through [`print_json`], so a schema change is a compile-visible edit rather
+//! than a `json!` literal. Key order is declaration order; whitespace is not
+//! part of the contract.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+use crate::broker::WaveStatus;
+use crate::commands::Output;
+use crate::doctor::{CheckResult, CheckStatus};
+use crate::error::PawError;
+
+/// The `schema_version` every document carries. Bumped only for an
+/// incompatible change; added keys never bump it.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Serialises `doc`, compact or pretty.
+///
+/// # Errors
+///
+/// Returns [`PawError::SessionError`] if `doc` cannot be serialised.
+pub fn render_json<T: Serialize>(doc: &T, pretty: bool) -> Result<String, PawError> {
+    let text = if pretty {
+        serde_json::to_string_pretty(doc)
+    } else {
+        serde_json::to_string(doc)
+    };
+    text.map_err(|e| PawError::SessionError(format!("failed to serialize JSON: {e}")))
+}
+
+/// Writes `doc` as the command's one stdout document. The caller's output
+/// adapter adds the trailing newline.
+///
+/// # Errors
+///
+/// Returns [`PawError::SessionError`] if `doc` cannot be serialised.
+pub fn print_json<T: Serialize>(
+    out: &mut dyn Output,
+    doc: &T,
+    pretty: bool,
+) -> Result<(), PawError> {
+    out.line(&render_json(doc, pretty)?);
+    Ok(())
+}
+
+/// The output adapter a command runs under in JSON mode: its progress lines
+/// go to stderr with its warnings, so stdout carries only the document.
+pub struct ProgressToStderr<'a>(pub &'a mut dyn Output);
+
+impl Output for ProgressToStderr<'_> {
+    fn line(&mut self, text: &str) {
+        self.0.warn(text);
+    }
+
+    fn warn(&mut self, text: &str) {
+        self.0.warn(text);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// status
+// ---------------------------------------------------------------------------
+
+/// `git paw status --json` when the repository has no session.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NoSessionOutput {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// Always `null`.
+    pub session: Option<String>,
+}
+
+/// `git paw status --json` for a session.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatusOutput {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// The session name.
+    pub session: String,
+    /// `active`, `paused`, `stopped` or `stale`.
+    pub status: &'static str,
+    /// Whether the session's terminal session exists, even when its agent
+    /// CLIs have all exited.
+    pub terminal_alive: bool,
+    /// The session's broker, `null` when it recorded none.
+    pub broker: Option<BrokerOutput>,
+    /// One entry per worktree, in receipt order.
+    pub worktrees: Vec<StatusWorktree>,
+    /// Usage summed over the current workers.
+    pub usage_total: UsageTotalOutput,
+    /// Usage grouped by profile, keyed by profile name.
+    pub usage_by_profile: BTreeMap<String, ProfileUsageOutput>,
+    /// The wave state, `null` unless the session's own broker answered.
+    pub wave: Option<WaveStatus>,
+}
+
+/// `broker` of [`StatusOutput`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrokerOutput {
+    /// The recorded broker URL.
+    pub url: String,
+    /// `running`, `paused`, `not_responding` or `foreign`.
+    pub state: &'static str,
+}
+
+/// One `worktrees` entry of [`StatusOutput`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatusWorktree {
+    /// The branch.
+    pub branch: String,
+    /// The CLI running in it.
+    pub cli: String,
+    /// The recorded profile, if any.
+    pub profile: Option<String>,
+    /// The worktree directory.
+    pub worktree_path: PathBuf,
+    /// The CLI's own session id, if recorded.
+    pub cli_session_id: Option<String>,
+    /// The worker's usage, `null` when unknown.
+    pub usage: Option<UsageOutput>,
+}
+
+/// Token usage. Scripts parse it: keep the key names and order stable.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UsageOutput {
+    /// Input tokens not served from the prompt cache.
+    pub input_tokens: u64,
+    /// Output tokens.
+    pub output_tokens: u64,
+    /// Input tokens read from the prompt cache.
+    pub cache_read_tokens: u64,
+    /// Input tokens written to the prompt cache.
+    pub cache_write_tokens: u64,
+    /// The cost the CLI reported, `null` when it reported none.
+    pub cost: Option<f64>,
+}
+
+/// `usage_total` of [`StatusOutput`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UsageTotalOutput {
+    /// The summed usage.
+    #[serde(flatten)]
+    pub usage: UsageOutput,
+    /// Input, output, cache-read and cache-write tokens together.
+    pub tokens: u64,
+    /// Workers whose usage is unknown.
+    pub unknown_workers: usize,
+}
+
+/// One `usage_by_profile` value of [`StatusOutput`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProfileUsageOutput {
+    /// The profile kind.
+    pub kind: &'static str,
+    /// Workers recorded with this profile.
+    pub workers: usize,
+    /// Delegate runs with this profile since the session started.
+    pub delegate_runs: usize,
+    /// Their summed known usage, `null` when none is known.
+    pub usage: Option<UsageOutput>,
+    /// How many of them have unknown usage.
+    pub unknown: usize,
+}
+
+// ---------------------------------------------------------------------------
+// approvals
+// ---------------------------------------------------------------------------
+
+/// `git paw approvals --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApprovalsOutput {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// The session reported on.
+    pub session: String,
+    /// The approved patterns, most frequent first.
+    pub approvals: Vec<ApprovalEntry>,
+}
+
+/// One `approvals` entry of [`ApprovalsOutput`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApprovalEntry {
+    /// The approved command pattern.
+    pub pattern: String,
+    /// How many times it was approved.
+    pub count: u64,
+    /// `project-allowlist` or `user-allowlist`.
+    pub suggested_target: &'static str,
+    /// Earliest approval (ISO-8601 UTC).
+    pub first_seen: String,
+    /// Latest approval (ISO-8601 UTC).
+    pub last_seen: String,
+}
+
+// ---------------------------------------------------------------------------
+// doctor
+// ---------------------------------------------------------------------------
+
+/// `git paw doctor --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorOutput<'a> {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// The worst status across the checks.
+    pub status: CheckStatus,
+    /// Every check, in report order.
+    pub checks: &'a [CheckResult],
+}
+
+// ---------------------------------------------------------------------------
+// add / remove / list-clis
+// ---------------------------------------------------------------------------
+
+/// `git paw add --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddOutput {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// The session the agent joined.
+    pub session: String,
+    /// The branch attached.
+    pub branch: String,
+    /// The agent's broker id (the branch's slug).
+    pub agent_id: String,
+    /// The CLI launched for it.
+    pub cli: String,
+    /// Its worktree directory, lossily converted so a non-UTF-8 path cannot
+    /// fail the command after the agent was added.
+    pub worktree_path: String,
+    /// Whether the session is paused, so the agent starts on `git paw start`.
+    pub paused: bool,
+}
+
+/// `git paw remove --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemoveOutput {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// The session the agent left.
+    pub session: String,
+    /// The branch removed.
+    pub branch: String,
+    /// Its worktree directory, lossily converted so a non-UTF-8 path cannot
+    /// fail the command after the agent was removed.
+    pub worktree_path: String,
+    /// Whether `--keep-worktree` left the worktree on disk.
+    pub worktree_kept: bool,
+}
+
+/// `git paw list-clis --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClisOutput {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// Every detected and custom CLI.
+    pub clis: Vec<CliEntry>,
+}
+
+/// One `clis` entry of [`ClisOutput`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CliEntry {
+    /// The binary name.
+    pub name: String,
+    /// The human-readable name.
+    pub display_name: String,
+    /// `detected` or `custom`.
+    pub source: &'static str,
+    /// The resolved path.
+    pub path: PathBuf,
+}

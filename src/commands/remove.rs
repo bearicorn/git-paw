@@ -5,6 +5,7 @@
 use crate::agents;
 use crate::error::PawError;
 use crate::git;
+use crate::output::{self, RemoveOutput};
 use crate::session;
 use crate::surface::SessionLayout;
 use crate::terminal::tmux::TmuxBackend;
@@ -26,6 +27,9 @@ pub struct RemoveOptions {
     pub keep_worktree: bool,
     /// `--force`: remove despite uncommitted changes.
     pub force: bool,
+    /// `--json`: print the result as a JSON document instead of the
+    /// confirmation lines.
+    pub json: bool,
 }
 
 /// What [`remove`] did.
@@ -38,6 +42,10 @@ pub struct RemoveOutcome {
     /// The fate of the branch when git-paw created it and the worktree was
     /// removed; `None` with `--keep-worktree` or for a pre-existing branch.
     pub branch_fate: Option<BranchFate>,
+    /// The agent's worktree directory.
+    pub worktree_path: std::path::PathBuf,
+    /// Whether `--keep-worktree` left the worktree on disk.
+    pub worktree_kept: bool,
 }
 
 /// `git paw remove <branch>` — detach a single agent from a running session
@@ -48,8 +56,32 @@ pub struct RemoveOutcome {
 /// Returns an error when the branch is the supervisor or not an agent, the
 /// worktree has uncommitted changes (without `force` / `keep_worktree`), or a
 /// tmux or session-state operation fails.
-#[allow(clippy::too_many_lines)]
+///
+/// With `--json` the progress lines go to stderr, the "Keeping worktree on
+/// disk" and confirmation lines are suppressed, and the result is printed as
+/// a [`RemoveOutput`] document.
 pub fn remove(
+    ctx: &CommandContext,
+    opts: RemoveOptions,
+    out: &mut dyn Output,
+) -> Result<RemoveOutcome, PawError> {
+    if !opts.json {
+        return detach_agent(ctx, opts, out);
+    }
+    let outcome = detach_agent(ctx, opts, &mut output::ProgressToStderr(out))?;
+    let doc = RemoveOutput {
+        schema_version: output::SCHEMA_VERSION,
+        session: outcome.session_name.clone(),
+        branch: outcome.branch.clone(),
+        worktree_path: outcome.worktree_path.to_string_lossy().into_owned(),
+        worktree_kept: outcome.worktree_kept,
+    };
+    output::print_json(out, &doc, true)?;
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_lines)]
+fn detach_agent(
     ctx: &CommandContext,
     opts: RemoveOptions,
     out: &mut dyn Output,
@@ -58,6 +90,7 @@ pub fn remove(
         branch,
         keep_worktree,
         force,
+        json,
     } = opts;
     let branch = branch.as_str();
     let repo_root = ctx.repo_root().to_path_buf();
@@ -186,10 +219,12 @@ pub fn remove(
     // `--keep-worktree` skips both, since the worktree — and so whatever the
     // hook would tear down — is deliberately being left in place.
     let branch_fate = if keep_worktree {
-        out.line(&format!(
-            "Keeping worktree on disk: {}",
-            target.worktree_path.display()
-        ));
+        if !json {
+            out.line(&format!(
+                "Keeping worktree on disk: {}",
+                target.worktree_path.display()
+            ));
+        }
         None
     } else {
         let worktree_runtime = ctx.config_or_default().worktree_runtime();
@@ -213,13 +248,17 @@ pub fn remove(
         out,
     );
 
-    out.line(&format!(
-        "Removed '{branch}' from session '{}'.",
-        updated.session_name
-    ));
+    if !json {
+        out.line(&format!(
+            "Removed '{branch}' from session '{}'.",
+            updated.session_name
+        ));
+    }
     Ok(RemoveOutcome {
         session_name: updated.session_name,
         branch: branch.to_string(),
         branch_fate,
+        worktree_path: target.worktree_path,
+        worktree_kept: keep_worktree,
     })
 }

@@ -8,6 +8,7 @@ use crate::config::SupervisorConfig;
 use crate::detect;
 use crate::error::PawError;
 use crate::git;
+use crate::output::{self, AddOutput};
 use crate::session::{self, SessionStatus};
 use crate::surface::SessionLayout;
 use crate::terminal::tmux::TmuxBackend;
@@ -38,6 +39,9 @@ pub struct AddOptions {
     pub from_spec: Option<String>,
     /// `--no-rebase`: do not rebase an existing branch onto the default branch.
     pub no_rebase: bool,
+    /// `--json`: print the result as a JSON document instead of the
+    /// confirmation line.
+    pub json: bool,
 }
 
 /// What [`add`] attached.
@@ -49,6 +53,10 @@ pub struct AddOutcome {
     pub branch: String,
     /// The new agent's pane index.
     pub pane_index: usize,
+    /// The CLI launched for it.
+    pub cli: String,
+    /// Its worktree directory.
+    pub worktree_path: std::path::PathBuf,
     /// Whether the session is paused (the agent starts on `git paw start`).
     pub paused: bool,
 }
@@ -56,12 +64,37 @@ pub struct AddOutcome {
 /// `git paw add <branch>` — hot-attach a worktree + agent pane to a running
 /// session (capability `add-branch`).
 ///
+/// With `--json` the progress lines go to stderr, the confirmation line is
+/// suppressed, and the result is printed as an [`AddOutput`] document.
+///
 /// # Errors
 ///
 /// Returns an error when the repository has no running session, the branch
 /// is already an agent, no CLI can be resolved, or a launch step fails.
-#[allow(clippy::too_many_lines)]
 pub fn add(
+    ctx: &CommandContext,
+    opts: AddOptions,
+    out: &mut dyn Output,
+) -> Result<AddOutcome, PawError> {
+    if !opts.json {
+        return attach_new_agent(ctx, opts, out);
+    }
+    let outcome = attach_new_agent(ctx, opts, &mut output::ProgressToStderr(out))?;
+    let doc = AddOutput {
+        schema_version: output::SCHEMA_VERSION,
+        session: outcome.session_name.clone(),
+        branch: outcome.branch.clone(),
+        agent_id: broker::messages::slugify_branch(&outcome.branch),
+        cli: outcome.cli.clone(),
+        worktree_path: outcome.worktree_path.to_string_lossy().into_owned(),
+        paused: outcome.paused,
+    };
+    output::print_json(out, &doc, true)?;
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_lines)]
+fn attach_new_agent(
     ctx: &CommandContext,
     opts: AddOptions,
     out: &mut dyn Output,
@@ -72,6 +105,7 @@ pub fn add(
         profile: profile_flag,
         from_spec,
         no_rebase,
+        json,
     } = opts;
     let branch_arg = branch_arg.as_deref();
     let cli_flag = cli_flag.as_deref();
@@ -418,11 +452,13 @@ pub fn add(
     }
 
     if paused {
-        out.line(&format!(
-            "Added '{branch}' to paused session '{}' (pane {new_pane_idx}); it will start on \
-             `git paw start`.",
-            updated.session_name
-        ));
+        if !json {
+            out.line(&format!(
+                "Added '{branch}' to paused session '{}' (pane {new_pane_idx}); it will start \
+                 on `git paw start`.",
+                updated.session_name
+            ));
+        }
     } else {
         // Gate boot-block injection on observed CLI readiness, matching the
         // start path (design D1, G1): poll the new pane for its CLI's
@@ -460,10 +496,12 @@ pub fn add(
                 out,
             );
         }
-        out.line(&format!(
-            "Added '{branch}' to session '{}' (pane {new_pane_idx}).",
-            updated.session_name
-        ));
+        if !json {
+            out.line(&format!(
+                "Added '{branch}' to session '{}' (pane {new_pane_idx}).",
+                updated.session_name
+            ));
+        }
     }
 
     // Reconcile the session JSON against the live panes after the re-tile and
@@ -490,6 +528,8 @@ pub fn add(
         session_name: updated.session_name,
         branch,
         pane_index: new_pane_idx,
+        cli: agent_cli,
+        worktree_path: new_worktree_path,
         paused,
     })
 }

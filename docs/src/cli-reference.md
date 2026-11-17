@@ -290,6 +290,7 @@ Options:
       --profile <NAME>         Worker profile from [profiles.<name>] for the new pane
       --from-spec <FROM_SPEC>  Derive branch + CLI from a spec (OpenSpec change, Markdown spec, Spec Kit feature, or Superpowers plan)
       --no-rebase              Skip rebasing the existing branch onto the default branch before opening its worktree
+      --json                   Emit machine-readable JSON
   -h, --help                   Print help
 ```
 
@@ -300,7 +301,12 @@ git paw add feat/api --cli codex
 git paw add --from-spec add-export
 git paw add feat/api --cli codex --no-rebase
 git paw add feat/api --profile routine   # worker profile from [profiles.routine]
+git paw add feat/api --json              # report the added agent as JSON
 ```
+
+With `--json`, `add` prints the [`add` document](#git-paw-add---json) instead of
+its confirmation line. Progress and warnings stay on stderr, and nothing else changes:
+no prompt is added, and a failed `add` leaves stdout empty.
 
 **Worker choice on add.** `--profile` or `--cli` (mutually exclusive); with
 `--from-spec`, the spec's `paw_profile` or `paw_cli`; then the session's first
@@ -337,6 +343,7 @@ Arguments:
 Options:
       --keep-worktree  Leave the worktree + branch on disk; only detach the pane and session entry
       --force          Remove even with uncommitted changes (bypass the safety check)
+      --json           Emit machine-readable JSON
   -h, --help           Print help
 ```
 
@@ -345,7 +352,12 @@ Options:
 git paw remove feat/done-thing
 git paw remove feat/wip --force
 git paw remove feat/keep --keep-worktree
+git paw remove feat/done-thing --json    # report the removal as JSON
 ```
+
+With `--json`, `remove` prints the [`remove` document](#git-paw-remove---json)
+instead of its confirmation lines (including "Keeping worktree on disk"). The
+uncommitted-work refusal still applies, and a refused or failed removal leaves stdout empty.
 
 > Both `add` and `remove` operate on every session git-paw builds — every one uses the agent grid, which is the layout that can be re-tiled incrementally. One branch per invocation.
 >
@@ -502,7 +514,7 @@ When every agent pane has exited — the CLIs died and the panes fell back to a
 bare shell — the session is `🟡 stopped`, not stale: the tmux session itself is
 still running. Status says so with a hint under the status line
 (`agent panes exited — run 'git paw start' to recover them`), reports
-`Tmux: running`, and sets `"tmux_running": true` in JSON. `git paw start`
+`Tmux: running`, and sets `"terminal_alive": true` in JSON. `git paw start`
 recovers such a session; `git paw purge --stale` deliberately leaves it alone.
 
 A session with **no agent pane at all** — every agent removed with
@@ -512,11 +524,23 @@ run, so it stays `🟢 active` and `git paw add` refills it.
 `🔴 stale` (and the JSON `"stale"` value) means only that the tmux session is
 gone. When the status is `🔴 stale`, run `git paw start` to self-heal (the stale
 receipt is invalidated automatically before launching) or `git paw purge --stale`
-to clear it. The `--json` output is an object with `session`, `status`,
-`tmux_running`, `worktrees` and `usage_total` fields, plus `wave` when the session's own
-broker is reachable (just `{ "session": null }` when the repository has no
+to clear it. The `--json` output is the [`status` document](#git-paw-status---json):
+an object with `schema_version`, `session`, `status`, `terminal_alive`, `broker`,
+`worktrees`, `usage_total`, `usage_by_profile` and `wave` fields, where `wave` is `null`
+unless the session's own broker is reachable (just `{ "schema_version": 1, "session": null }` when the repository has no
 session); its `status` field carries the matching lowercase value (`active`,
 `paused`, `stopped`, or `stale`).
+
+`terminal_alive` reports whether the session's terminal session exists. It is
+`true` for a session whose agent CLIs have all exited while the terminal session
+is still up. **`tmux_running` was removed in 0.21.0** and `terminal_alive`
+replaces it, with the same value.
+
+`broker` is `null` when the session recorded no broker. Otherwise it is
+`{ "url", "state" }`, where `state` is `running`, `paused`, `not_responding`, or
+`foreign` (the port is held by another repository's git-paw broker). The same
+probe decides it as the human `Broker:` line, so a leftover broker
+answering after `git paw stop` is `not_responding`, never `running`.
 
 When the session's broker reports the wave as **stalled**, status prints one
 extra line under the `Broker:` line naming how long nothing has progressed:
@@ -532,7 +556,7 @@ and `[broker] wave_stall_minutes` for the threshold.
 
 `--json` is not conditional: whenever a broker is reachable, its `wave` object
 (`last_progress_unix_secs`, `idle_seconds`, `stall_threshold_seconds`,
-`stalled`) is always included, stalled or not.
+`stalled`) is always included, stalled or not. Otherwise `wave` is `null`.
 
 Each entry in `--json`'s `worktrees` array carries:
 
@@ -546,23 +570,23 @@ Each entry in `--json`'s `worktrees` array carries:
 | `usage` | object or `null` | The worker's attributed token usage, or `null` when it is unknown (the CLI declares no usage source, the session has no assigned id, or its report cannot be read). Unknown is not zero. |
 
 A `usage` object carries `input_tokens`, `output_tokens`, `cache_read_tokens`
-and `cache_write_tokens` (integers), plus `cost` (a number, in the CLI's own
-currency) only when the CLI itself reports one.
+and `cache_write_tokens` (integers), plus `cost`: a number in the CLI's own
+currency when the CLI itself reports one, otherwise `null`.
 
 `usage_total` has the same fields, summed over the workers currently in the
 session whose usage is known, plus `tokens` — `input + output + cache-read +
 cache-write`, computed with the same formula as `[supervisor]
 budget_max_tokens` but over the current workers only (the drive loop's cap also
 keeps the spend of removed workers and of its headless runs) — and
-`unknown_workers`: how many workers it does not cover. Its `cost` is present
-only when every known worker reports one. The totals exclude your own
+`unknown_workers`: how many workers it does not cover. Its `cost` is `null`
+unless every known worker reports one. The totals exclude your own
 interactive session; see
 [Usage and the budget guardrail](user-guide/supervisor.md#usage-and-the-budget-guardrail).
 Each `--json` call reads every worker's transcripts in full.
 
 ```json
-"usage": {"input_tokens": 5, "output_tokens": 150, "cache_read_tokens": 2500, "cache_write_tokens": 520},
-"usage_total": {"input_tokens": 5, "output_tokens": 150, "cache_read_tokens": 2500, "cache_write_tokens": 520, "tokens": 3175, "unknown_workers": 1}
+"usage": {"input_tokens": 5, "output_tokens": 150, "cache_read_tokens": 2500, "cache_write_tokens": 520, "cost": null},
+"usage_total": {"input_tokens": 5, "output_tokens": 150, "cache_read_tokens": 2500, "cache_write_tokens": 520, "cost": null, "tokens": 3175, "unknown_workers": 1}
 ```
 
 `usage_by_profile` breaks the spend down by [agent profile](user-guide/agent-profiles.md):
@@ -657,16 +681,22 @@ Note the distinction from session revival: `attach` reattaches to an already-run
 Shows all AI CLIs found on PATH (auto-detected) and any custom CLIs registered in your config.
 
 ```
-Usage: git-paw list-clis
+Usage: git-paw list-clis [OPTIONS]
 
 Options:
+      --json  Emit machine-readable JSON
   -h, --help  Print help
 ```
 
-**Example:**
+**Examples:**
 ```bash
 git paw list-clis
+git paw list-clis --json
 ```
+
+With `--json`, `list-clis` prints the [`list-clis` document](#git-paw-list-clis---json).
+When no CLI is found, its `clis` array is empty and the command exits 0. The
+human output's install hint is not part of the JSON.
 
 ## `git paw add-cli`
 
@@ -847,9 +877,10 @@ git paw approvals --session paw-my-project
 git paw approvals --limit 5
 ```
 
-The `--json` output is a `{ "session", "approvals": [...] }` object where each
+The `--json` output is the [`approvals` document](#git-paw-approvals---json):
+a `{ "schema_version", "session", "approvals": [...] }` object where each
 entry carries `pattern`, `count`, `suggested_target`, `first_seen`, and
-`last_seen`. An empty or missing log yields `{ "session": "...", "approvals": [] }`.
+`last_seen`. An empty or missing log yields an empty `approvals` array.
 
 ## `git paw mcp`
 
@@ -943,9 +974,12 @@ persistent state is created, modified, or deleted. There is deliberately no
   blocks, so doctor works as a pre-launch or CI gate that fails only on true
   blockers.
 - `--json` shares the identical exit-code contract and suppresses the human
-  rendering; stdout is a single JSON document with a top-level `status` and a
-  `checks` array whose entries carry `group`, `name`, `status`, `detail`, and
-  `remedy`.
+  rendering; stdout is the [`doctor` document](#git-paw-doctor---json), with a
+  top-level `schema_version` and `status` and a `checks` array whose entries
+  carry `id`, `group`, `name`, `status`, `detail`, and `remedy`. A check's
+  `status` is `ok`, `warn`, `fail`, or `skipped` (not evaluated). The overall
+  `status` is computed over the evaluated checks only, so a skipped check never
+  changes it or the exit code.
 
 `--live` appends a **Live smoke** group carrying the verdict of the full
 session lifecycle (`start` → `add` → `remove` → `stop`) run against an isolated
@@ -1035,6 +1069,99 @@ git paw selftest
 See the [Selftest chapter](user-guide/selftest.md) for the full isolation recipe
 and how the harness closes the deferred live-verification of add/remove roster
 transitions.
+
+## Machine-readable output
+
+The commands below accept `--json`, and they all follow one contract, so scripts, CI and
+external orchestrators can read git-paw's results across releases:
+
+- stdout carries exactly one JSON object followed by a newline, and nothing
+  else. Progress, hints and warnings go to stderr or are suppressed.
+- The object has a top-level integer `schema_version`, currently `1`.
+- Keys are snake_case. A key the document names is `null` when it has no value,
+  not left out.
+- The output never contains ANSI or other terminal escape sequences, whatever
+  the terminal, `NO_COLOR` or TTY state.
+- The exit code is the same as in human mode. A failing command prints nothing
+  on stdout and its usual error on stderr. `doctor` is the exception: a failing
+  check is data, so it prints its full document and then exits non-zero.
+- Whitespace is not part of the contract.
+
+**Additive evolution.** Within a `schema_version`, a document only gains keys.
+An existing key is never removed or renamed, and its type and meaning never change. An
+incompatible change bumps `schema_version`. Consumers must ignore keys they do
+not recognise.
+
+The `--json` roster is `status`, `doctor`, `approvals`, `add`, `remove`, and
+`list-clis`. `config check` joins it under the same contract.
+
+### `git paw status --json`
+
+```json
+{"schema_version": 1, "session": "paw-my-project", "status": "active",
+ "terminal_alive": true, "broker": {"url": "http://127.0.0.1:9119", "state": "running"},
+ "worktrees": [{"branch": "feat/x", "cli": "claude", "profile": null,
+   "worktree_path": "/path/to/my-project-feat-x", "cli_session_id": null, "usage": null}],
+ "usage_total": {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
+   "cache_write_tokens": 0, "cost": null, "tokens": 0, "unknown_workers": 1},
+ "usage_by_profile": {}, "wave": null}
+```
+
+With no session it is `{"schema_version": 1, "session": null}`. See
+[`git paw status`](#git-paw-status) for every field. `tmux_running` was removed
+in 0.21.0; read `terminal_alive` instead.
+
+### `git paw doctor --json`
+
+```json
+{"schema_version": 1, "status": "warn",
+ "checks": [{"id": "environment.tmux", "group": "Environment", "name": "tmux",
+   "status": "ok", "detail": "tmux 3.4 (/usr/bin/tmux)", "remedy": null}]}
+```
+
+Each check's `id` is a stable `<group>.<check>` identifier (lowercase letters,
+digits and hyphens), unique within the report. Rewording a check's `name`,
+`detail` or `remedy` never changes it. A check's `status` is `ok`, `warn`, `fail`, or
+`skipped`; the overall `status` is never `skipped`.
+
+### `git paw approvals --json`
+
+```json
+{"schema_version": 1, "session": "paw-my-project",
+ "approvals": [{"pattern": "cargo test", "count": 3,
+   "suggested_target": "user-allowlist",
+   "first_seen": "2026-11-01T10:00:00Z", "last_seen": "2026-11-02T09:00:00Z"}]}
+```
+
+### `git paw add --json`
+
+```json
+{"schema_version": 1, "session": "paw-my-project", "branch": "feat/x",
+ "agent_id": "feat-x", "cli": "claude",
+ "worktree_path": "/path/to/my-project-feat-x", "paused": false}
+```
+
+`agent_id` is the branch's broker id. `paused` is `true` when the agent joined a
+paused session and starts on `git paw start`.
+
+### `git paw remove --json`
+
+```json
+{"schema_version": 1, "session": "paw-my-project", "branch": "feat/x",
+ "worktree_path": "/path/to/my-project-feat-x", "worktree_kept": false}
+```
+
+`worktree_kept` is `true` when `--keep-worktree` left the worktree on disk.
+
+### `git paw list-clis --json`
+
+```json
+{"schema_version": 1,
+ "clis": [{"name": "my-agent", "display_name": "My Agent", "source": "custom",
+   "path": "/usr/local/bin/my-agent"}]}
+```
+
+`source` is `detected` or `custom`. With no CLI found, `clis` is `[]`.
 
 ## Exit Codes
 

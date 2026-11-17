@@ -156,6 +156,7 @@ fn run(command: Command) -> Result<(), PawError> {
             profile,
             from_spec,
             no_rebase,
+            json,
         } => {
             let opts = commands::add::AddOptions {
                 branch,
@@ -163,6 +164,7 @@ fn run(command: Command) -> Result<(), PawError> {
                 profile,
                 from_spec,
                 no_rebase,
+                json,
             };
             commands::add::add(&repo_context()?, opts, &mut CliOutput)?;
             Ok(())
@@ -171,11 +173,13 @@ fn run(command: Command) -> Result<(), PawError> {
             branch,
             keep_worktree,
             force,
+            json,
         } => {
             let opts = commands::remove::RemoveOptions {
                 branch,
                 keep_worktree,
                 force,
+                json,
             };
             commands::remove::remove(&repo_context()?, opts, &mut CliOutput)?;
             Ok(())
@@ -214,8 +218,12 @@ fn run(command: Command) -> Result<(), PawError> {
             )?;
             tmux::attach(&outcome.session_name)
         }
-        Command::ListClis => {
-            commands::clis::list_clis(&repo_context()?, &mut CliOutput)?;
+        Command::ListClis { json } => {
+            commands::clis::list_clis(
+                &repo_context()?,
+                commands::clis::ListClisOptions { json },
+                &mut CliOutput,
+            )?;
             Ok(())
         }
         Command::AddCli {

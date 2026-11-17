@@ -131,7 +131,7 @@ fn status_reports_stale_for_active_receipt_with_dead_tmux() {
         "JSON status should be stale; got:\n{stdout}"
     );
     assert!(
-        stdout.contains("\"tmux_running\":false") || stdout.contains("\"tmux_running\": false"),
+        stdout.contains("\"terminal_alive\":false") || stdout.contains("\"terminal_alive\": false"),
         "an absent tmux session is not running; got:\n{stdout}"
     );
 
