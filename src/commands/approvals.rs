@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::error::PawError;
 use crate::git;
+use crate::output::{self, ApprovalEntry, ApprovalsOutput};
 use crate::session;
 
 use super::{CommandContext, Output};
@@ -100,26 +101,21 @@ pub fn approvals(
     };
 
     if json {
-        let approvals: Vec<serde_json::Value> = classified
-            .iter()
-            .map(|(r, s)| {
-                serde_json::json!({
-                    "pattern": r.pattern,
-                    "count": r.count,
-                    "suggested_target": s.json_value(),
-                    "first_seen": r.first_seen,
-                    "last_seen": r.last_seen,
+        let doc = ApprovalsOutput {
+            schema_version: output::SCHEMA_VERSION,
+            session: session_name,
+            approvals: classified
+                .iter()
+                .map(|(r, s)| ApprovalEntry {
+                    pattern: r.pattern.clone(),
+                    count: r.count,
+                    suggested_target: s.json_value(),
+                    first_seen: r.first_seen.clone(),
+                    last_seen: r.last_seen.clone(),
                 })
-            })
-            .collect();
-        let body = serde_json::json!({
-            "session": session_name,
-            "approvals": approvals,
-        });
-        out.line(
-            &serde_json::to_string_pretty(&body)
-                .map_err(|e| PawError::SessionError(format!("failed to serialize JSON: {e}")))?,
-        );
+                .collect(),
+        };
+        output::print_json(out, &doc, true)?;
         return Ok(outcome);
     }
 

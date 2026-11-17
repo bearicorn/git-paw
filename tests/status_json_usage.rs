@@ -163,7 +163,7 @@ fn a_worker_with_a_usage_report_shows_its_token_totals() {
     assert_eq!(usage["output_tokens"], 150, "got {usage}");
     assert_eq!(usage["cache_read_tokens"], 2500, "got {usage}");
     assert_eq!(usage["cache_write_tokens"], 520, "got {usage}");
-    assert!(usage.get("cost").is_none(), "no cost is reported: {usage}");
+    assert!(usage["cost"].is_null(), "no cost is reported: {usage}");
     assert_eq!(json["usage_total"]["output_tokens"], 150);
     assert_eq!(
         json["usage_total"]["tokens"],

@@ -259,9 +259,9 @@ fn every_non_ok_check_carries_a_remedy() {
     assert!(!checks.is_empty(), "the report should not be empty");
     for check in &checks {
         match check.status {
-            CheckStatus::Ok => assert!(
+            CheckStatus::Ok | CheckStatus::Skipped => assert!(
                 check.remedy.is_none(),
-                "a ✓ check should carry no remedy: {check:?}"
+                "a ✓ or skipped check should carry no remedy: {check:?}"
             ),
             CheckStatus::Warn | CheckStatus::Fail => {
                 let remedy = check.remedy.as_deref().unwrap_or("");
@@ -1674,6 +1674,125 @@ fn exit_code_reflects_the_worst_check() {
     ] {
         assert_eq!(worst_status(&checks), expected_status);
         assert_eq!(exit_code(&checks), expected_code, "checks: {checks:?}");
+    }
+}
+
+#[test]
+fn a_skipped_check_never_decides_the_verdict_or_the_exit_code() {
+    let ok = CheckResult::ok(GROUP_CONFIG, "a", "fine");
+    let warn = CheckResult::warn(GROUP_CONFIG, "b", "iffy", "fix it");
+    let skipped = CheckResult::skipped(GROUP_CONFIG, "c", "not evaluated");
+
+    for (checks, expected_status, expected_code) in [
+        (
+            vec![ok.clone(), warn.clone(), skipped.clone()],
+            CheckStatus::Warn,
+            0,
+        ),
+        (vec![ok.clone(), skipped.clone()], CheckStatus::Ok, 0),
+        (vec![skipped.clone()], CheckStatus::Ok, 0),
+    ] {
+        assert_eq!(worst_status(&checks), expected_status, "checks: {checks:?}");
+        assert_eq!(exit_code(&checks), expected_code, "checks: {checks:?}");
+    }
+
+    let rendered = render_json(&[warn, skipped]).expect("serialise");
+    let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("parse");
+    assert_eq!(
+        parsed["status"], "warn",
+        "the overall status is never skipped"
+    );
+    assert_eq!(parsed["checks"][1]["status"], "skipped");
+    assert!(parsed["checks"][1]["remedy"].is_null());
+}
+
+/// Every check a report can produce, so every declared id is seen.
+fn every_check() -> Vec<CheckResult> {
+    let mut checks = run_checks(&Probes {
+        environment: healthy_environment(),
+        sandbox_mode: mixed_workers(true),
+        cli_identities: vec![
+            CliIdentityProbe {
+                id: "fast".into(),
+                ambiguity: None,
+            },
+            CliIdentityProbe {
+                id: "slow".into(),
+                ambiguity: Some("ambiguous".into()),
+            },
+        ],
+        bundled_scripts: failing_bundled_scripts(),
+        supervisor: SupervisorProbe {
+            enabled: true,
+            gates: vec![
+                GateCommandProbe {
+                    label: "test_command",
+                    command: "cargo test".into(),
+                    binary: "cargo".into(),
+                    on_path: true,
+                },
+                GateCommandProbe {
+                    label: "lint_command",
+                    command: "nope".into(),
+                    binary: "nope".into(),
+                    on_path: false,
+                },
+            ],
+            sweep_installed: true,
+            unenforceable_cost_cap: true,
+        },
+        ..Probes::default()
+    });
+    checks.extend(check_live_smoke(&LiveSmokeProbe::Passed));
+    checks
+}
+
+#[test]
+fn every_check_id_is_well_formed_and_unique() {
+    let checks = every_check();
+    let well_formed = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for check in &checks {
+        let (group, name) = check
+            .id
+            .split_once('.')
+            .unwrap_or_else(|| panic!("id without a group: {check:?}"));
+        assert!(
+            well_formed(group) && well_formed(name),
+            "malformed id: {check:?}"
+        );
+        assert!(seen.insert(check.id.clone()), "duplicate id: {check:?}");
+    }
+}
+
+#[test]
+fn json_report_carries_the_schema_version_and_check_ids() {
+    let rendered = render_json(&every_check()).expect("serialise");
+    let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("parse");
+    assert_eq!(parsed["schema_version"], 1);
+    for entry in parsed["checks"].as_array().expect("checks") {
+        assert!(
+            entry["id"].as_str().is_some_and(|id| !id.is_empty()),
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn id_slug_keeps_lowercase_letters_digits_and_single_hyphens() {
+    for (value, slug) in [
+        ("test_command", "test-command"),
+        ("Claude Code", "claude-code"),
+        ("[clis.fast]", "clis-fast"),
+        ("a--b", "a-b"),
+        ("x2", "x2"),
+    ] {
+        assert_eq!(id_slug(value), slug, "{value}");
     }
 }
 

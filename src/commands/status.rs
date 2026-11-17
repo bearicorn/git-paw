@@ -1,9 +1,15 @@
 //! `git paw status` — shows session state for the current repo (human or
 //! `--json`).
 
+use std::collections::BTreeMap;
+
 use crate::agent_cli::{CliProfile, UsageReport, UsageSummary, UsageTotals};
 use crate::broker;
 use crate::error::PawError;
+use crate::output::{
+    self, BrokerOutput, NoSessionOutput, ProfileUsageOutput, StatusOutput, StatusWorktree,
+    UsageOutput, UsageTotalOutput,
+};
 use crate::session;
 use crate::terminal::TerminalBackend;
 use crate::terminal::tmux::TmuxBackend;
@@ -30,37 +36,36 @@ pub enum StatusOutcome {
         session_name: String,
         /// Its displayed status.
         status: session::DisplayStatus,
-        /// Whether its tmux session is running.
-        tmux_running: bool,
+        /// Whether its terminal session exists.
+        terminal_alive: bool,
     },
 }
 
 /// Builds the `--json` body.
 ///
-/// `wave` is present only when the session's own broker answered (see
-/// [`status`]), so the key is simply absent otherwise rather than a
-/// zeroed object a script could mistake for "idle since the epoch".
+/// `wave` is set only when the session's own broker answered (see
+/// [`status`]), so it is `null` otherwise rather than a zeroed object a
+/// script could mistake for "idle since the epoch".
 fn status_json(
     ctx: &CommandContext,
     existing: &session::Session,
     display: session::DisplayStatus,
-    tmux_running: bool,
+    terminal_alive: bool,
+    broker: Option<BrokerOutput>,
     wave: Option<broker::WaveStatus>,
-) -> serde_json::Value {
+) -> StatusOutput {
     let usage = &worker_usage(ctx, existing);
-    let worktrees: Vec<_> = existing
+    let worktrees = existing
         .worktrees
         .iter()
         .zip(usage)
-        .map(|(e, usage)| {
-            serde_json::json!({
-                "branch": e.branch,
-                "cli": e.cli,
-                "profile": e.profile,
-                "worktree_path": e.worktree_path,
-                "cli_session_id": e.cli_session_id,
-                "usage": usage.known().map_or(serde_json::Value::Null, usage_json),
-            })
+        .map(|(e, usage)| StatusWorktree {
+            branch: e.branch.clone(),
+            cli: e.cli.clone(),
+            profile: e.profile.clone(),
+            worktree_path: e.worktree_path.clone(),
+            cli_session_id: e.cli_session_id.clone(),
+            usage: usage.known().map(usage_json),
         })
         .collect();
     let summary = UsageSummary::from_reports(
@@ -70,33 +75,24 @@ fn status_json(
             .zip(usage)
             .map(|(e, u)| (e.cli.as_str(), e.branch.as_str(), u)),
     );
-    let mut usage_total = usage_json(&summary.total);
-    if let Some(map) = usage_total.as_object_mut() {
-        // Same formula as `budget_max_tokens` (`UsageTotals::tokens`), over
-        // current workers only.
-        map.insert(
-            "tokens".to_string(),
-            serde_json::json!(summary.total.tokens()),
-        );
-        map.insert(
-            "unknown_workers".to_string(),
-            serde_json::json!(summary.unknown.len()),
-        );
+    // `tokens` uses the same formula as `budget_max_tokens`
+    // (`UsageTotals::tokens`), over current workers only.
+    let usage_total = UsageTotalOutput {
+        usage: usage_json(&summary.total),
+        tokens: summary.total.tokens(),
+        unknown_workers: summary.unknown.len(),
+    };
+    StatusOutput {
+        schema_version: output::SCHEMA_VERSION,
+        session: existing.session_name.clone(),
+        status: display.as_str(),
+        terminal_alive,
+        broker,
+        worktrees,
+        usage_total,
+        usage_by_profile: usage_by_profile(ctx, existing, usage),
+        wave,
     }
-    let mut obj = serde_json::json!({
-        "session": existing.session_name,
-        "status": display.as_str(),
-        "tmux_running": tmux_running,
-        "worktrees": worktrees,
-        "usage_total": usage_total,
-        "usage_by_profile": usage_by_profile(ctx, existing, usage),
-    });
-    if let Some(wave) = wave
-        && let Some(map) = obj.as_object_mut()
-    {
-        map.insert("wave".to_string(), serde_json::json!(wave));
-    }
-    obj
 }
 
 /// One profile's share of `usage_by_profile`.
@@ -127,15 +123,14 @@ fn usage_by_profile(
     ctx: &CommandContext,
     existing: &session::Session,
     worker_usage: &[UsageReport],
-) -> serde_json::Value {
+) -> BTreeMap<String, ProfileUsageOutput> {
     let config = ctx.config().ok();
     let kind_of = |name: &str, fallback: &'static str| {
         config
             .and_then(|c| c.profile(name))
             .map_or(fallback, |p| p.kind.as_str())
     };
-    let mut by: std::collections::BTreeMap<String, ProfileUsage> =
-        std::collections::BTreeMap::new();
+    let mut by: BTreeMap<String, ProfileUsage> = BTreeMap::new();
     for (entry, report) in existing.worktrees.iter().zip(worker_usage) {
         let Some(profile) = &entry.profile else {
             continue;
@@ -162,41 +157,31 @@ fn usage_by_profile(
         acc.delegate_runs += 1;
         acc.add(&report);
     }
-    let map: serde_json::Map<String, serde_json::Value> = by
-        .into_iter()
+    by.into_iter()
         .map(|(name, acc)| {
-            let usage = if acc.known.is_empty() {
-                serde_json::Value::Null
-            } else {
-                usage_json(&UsageTotals::sum(&acc.known))
-            };
+            let usage = (!acc.known.is_empty()).then(|| usage_json(&UsageTotals::sum(&acc.known)));
             (
                 name,
-                serde_json::json!({
-                    "kind": acc.kind,
-                    "workers": acc.workers,
-                    "delegate_runs": acc.delegate_runs,
-                    "usage": usage,
-                    "unknown": acc.unknown,
-                }),
+                ProfileUsageOutput {
+                    kind: acc.kind,
+                    workers: acc.workers,
+                    delegate_runs: acc.delegate_runs,
+                    usage,
+                    unknown: acc.unknown,
+                },
             )
         })
-        .collect();
-    serde_json::Value::Object(map)
+        .collect()
 }
 
-/// Scripts parse this output: keep the key names and order stable.
-fn usage_json(t: &UsageTotals) -> serde_json::Value {
-    let mut v = serde_json::json!({
-        "input_tokens": t.input,
-        "output_tokens": t.output,
-        "cache_read_tokens": t.cache_read,
-        "cache_write_tokens": t.cache_write,
-    });
-    if let (Some(cost), Some(map)) = (t.cost, v.as_object_mut()) {
-        map.insert("cost".to_string(), serde_json::json!(cost));
+fn usage_json(t: &UsageTotals) -> UsageOutput {
+    UsageOutput {
+        input_tokens: t.input,
+        output_tokens: t.output,
+        cache_read_tokens: t.cache_read,
+        cache_write_tokens: t.cache_write,
+        cost: t.cost,
     }
-    v
 }
 
 /// Read only for `--json`. An unreadable config resolves every CLI without
@@ -232,15 +217,48 @@ fn uptime_human(seconds: u64) -> String {
     .idle_human()
 }
 
-/// The `Broker:` line for `url`.
+/// What the broker probe says about the session's broker.
 ///
-/// The broker is "running" only when the probe finds this repository's
-/// broker AND the session's broker host is alive: a process still answering
-/// on the port after `git paw stop` is a leftover, not this session's broker
-/// (PP-27). A broker serving a *different* repository is reported as such.
+/// The broker is running only when the probe finds this repository's broker
+/// AND the session's broker host is alive: a process still answering on the
+/// port after `git paw stop` is a leftover, not this session's broker
+/// (PP-27). A broker serving a *different* repository is foreign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrokerState {
+    Running,
+    Leftover,
+    Foreign,
+    Paused,
+    NotResponding,
+}
+
+impl BrokerState {
+    fn of(view: &BrokerView, display: session::DisplayStatus) -> Self {
+        match &view.probe {
+            broker::ProbeResult::LiveBroker if view.host_alive => Self::Running,
+            broker::ProbeResult::LiveBroker => Self::Leftover,
+            broker::ProbeResult::OtherRepoBroker { .. } => Self::Foreign,
+            _ if display == session::DisplayStatus::Paused => Self::Paused,
+            _ => Self::NotResponding,
+        }
+    }
+
+    /// The `--json` `broker.state` value. A leftover is not this session's
+    /// broker, so to a script the session's broker is not responding.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Foreign => "foreign",
+            Self::Paused => "paused",
+            Self::Leftover | Self::NotResponding => "not_responding",
+        }
+    }
+}
+
+/// The `Broker:` line for `url`.
 fn broker_line(url: &str, view: &BrokerView, display: session::DisplayStatus) -> String {
-    match &view.probe {
-        broker::ProbeResult::LiveBroker if view.host_alive => {
+    match BrokerState::of(view, display) {
+        BrokerState::Running => {
             let detail = view.status.as_ref().map_or_else(String::new, |st| {
                 format!(
                     ", {} agents, up {}",
@@ -250,17 +268,17 @@ fn broker_line(url: &str, view: &BrokerView, display: session::DisplayStatus) ->
             });
             format!("Broker:  {url} (running{detail})")
         }
-        broker::ProbeResult::LiveBroker => format!(
+        BrokerState::Leftover => format!(
             "Broker:  {url} (leftover broker answering with no live session host \u{2014} \
              not this session's broker)"
         ),
-        broker::ProbeResult::OtherRepoBroker { .. } => {
+        BrokerState::Foreign => {
             format!("Broker:  {url} (held by another repository's git-paw broker)")
         }
-        _ if display == session::DisplayStatus::Paused => {
+        BrokerState::Paused => {
             format!("Broker:  {url} (paused \u{2014} run 'git paw start' to resume)")
         }
-        _ => format!("Broker:  {url} (not responding)"),
+        BrokerState::NotResponding => format!("Broker:  {url} (not responding)"),
     }
 }
 
@@ -288,6 +306,54 @@ fn print_broker_block(
     out.line("");
 }
 
+/// Whether the session's broker host is alive: its `broker` service surface
+/// is, or — for a session started before the host split, which has no such
+/// surface — its terminal session is. Either way a dead terminal session
+/// means no live host.
+fn broker_host_alive(session_name: &str, terminal_alive: bool) -> bool {
+    let backend = TmuxBackend::new();
+    backend
+        .service_alive(&backend.service(session_name, BROKER_SERVICE))
+        .unwrap_or(false)
+        || terminal_alive
+}
+
+/// The `Session:`, `Status:` and `Tmux:` lines, with their hints.
+fn print_session_header(
+    session_name: &str,
+    display: session::DisplayStatus,
+    liveness: tmux::SessionLiveness,
+    terminal_alive: bool,
+    out: &mut dyn Output,
+) {
+    out.line(&format!("Session: {session_name}"));
+    out.line(&format!("Status:  {} {display}", display.icon()));
+    match display {
+        session::DisplayStatus::Paused => {
+            out.line("  \u{21b3} run 'git paw start' to resume");
+        }
+        session::DisplayStatus::Stale => {
+            out.line(
+                "  \u{21b3} tmux session no longer exists — run 'git paw start' to \
+                 self-heal, or 'git paw purge --stale' to clear it",
+            );
+        }
+        _ => {}
+    }
+    if matches!(liveness, tmux::SessionLiveness::AgentsExited) {
+        out.line("  \u{21b3} agent panes exited — run 'git paw start' to recover them");
+    }
+    out.line(&format!(
+        "Tmux:    {}",
+        if terminal_alive {
+            "running"
+        } else {
+            "not running"
+        }
+    ));
+    out.line("");
+}
+
 /// Shows session state for the repository.
 ///
 /// # Errors
@@ -301,7 +367,14 @@ pub fn status(
     let json = opts.json;
     let Some(existing) = session::find_session_for_repo(ctx.repo_root())? else {
         if json {
-            out.line(&serde_json::json!({ "session": null }).to_string());
+            output::print_json(
+                out,
+                &NoSessionOutput {
+                    schema_version: output::SCHEMA_VERSION,
+                    session: None,
+                },
+                false,
+            )?;
         } else {
             out.line("No session for this repo.");
         }
@@ -323,7 +396,7 @@ pub fn status(
         existing.agent_pane_offset(),
     ));
     let display = session::DisplayStatus::from_receipt(&existing.status, liveness);
-    let tmux_running = matches!(
+    let terminal_alive = matches!(
         liveness,
         tmux::SessionLiveness::Alive | tmux::SessionLiveness::AgentsExited
     );
@@ -363,58 +436,39 @@ pub fn status(
     // extra is shown.
     let wave = broker_status.as_ref().and_then(|st| st.wave);
 
+    let broker = broker_endpoint.zip(broker_probe).map(|(url, probe)| {
+        let view = BrokerView {
+            probe,
+            host_alive: broker_host_alive(&existing.session_name, terminal_alive),
+            status: broker_status,
+        };
+        (url, view)
+    });
+
     if json {
-        out.line(&status_json(ctx, &existing, display, tmux_running, wave).to_string());
+        let broker = broker.as_ref().map(|(url, view)| BrokerOutput {
+            url: url.clone(),
+            state: BrokerState::of(view, display).as_str(),
+        });
+        let doc = status_json(ctx, &existing, display, terminal_alive, broker, wave);
+        output::print_json(out, &doc, false)?;
         return Ok(StatusOutcome::Session {
             session_name: existing.session_name,
             status: display,
-            tmux_running,
+            terminal_alive,
         });
     }
 
-    out.line(&format!("Session: {}", existing.session_name));
-    out.line(&format!("Status:  {} {display}", display.icon()));
-    match display {
-        session::DisplayStatus::Paused => {
-            out.line("  \u{21b3} run 'git paw start' to resume");
-        }
-        session::DisplayStatus::Stale => {
-            out.line(
-                "  \u{21b3} tmux session no longer exists — run 'git paw start' to \
-                 self-heal, or 'git paw purge --stale' to clear it",
-            );
-        }
-        _ => {}
-    }
-    if matches!(liveness, tmux::SessionLiveness::AgentsExited) {
-        out.line("  \u{21b3} agent panes exited — run 'git paw start' to recover them");
-    }
-    out.line(&format!(
-        "Tmux:    {}",
-        if tmux_running {
-            "running"
-        } else {
-            "not running"
-        }
-    ));
-    out.line("");
+    print_session_header(
+        &existing.session_name,
+        display,
+        liveness,
+        terminal_alive,
+        out,
+    );
 
-    if let (Some(url), Some(probe)) = (&broker_endpoint, broker_probe) {
-        // The session's broker host is alive when its `broker` service
-        // surface is; a session started before the host split has no such
-        // surface, so its terminal session's liveness stands in. Either way a
-        // dead terminal session means no live host.
-        let backend = TmuxBackend::new();
-        let host_alive = backend
-            .service_alive(&backend.service(&existing.session_name, BROKER_SERVICE))
-            .unwrap_or(false)
-            || tmux_running;
-        let view = BrokerView {
-            probe,
-            host_alive,
-            status: broker_status,
-        };
-        print_broker_block(url, &view, display, wave, out);
+    if let Some((url, view)) = &broker {
+        print_broker_block(url, view, display, wave, out);
     }
 
     if existing.worktrees.is_empty() {
@@ -433,7 +487,7 @@ pub fn status(
     Ok(StatusOutcome::Session {
         session_name: existing.session_name,
         status: display,
-        tmux_running,
+        terminal_alive,
     })
 }
 
@@ -486,7 +540,15 @@ mod tests {
             worktree("feat/a", "beta", Some("routine")),
             worktree("feat/b", "alpha", None),
         ]);
-        let json = status_json(&ctx, &existing, session::DisplayStatus::Active, false, None);
+        let json = serde_json::to_value(status_json(
+            &ctx,
+            &existing,
+            session::DisplayStatus::Active,
+            false,
+            None,
+            None,
+        ))
+        .unwrap();
         assert_eq!(json["worktrees"][0]["profile"], "routine");
         assert_eq!(json["worktrees"][1]["profile"], serde_json::Value::Null);
         assert!(
@@ -612,12 +674,12 @@ mod tests {
             cost: None,
         };
         assert_eq!(
-            usage_json(&t).to_string(),
-            r#"{"input_tokens":5,"output_tokens":150,"cache_read_tokens":2500,"cache_write_tokens":520}"#
+            serde_json::to_string(&usage_json(&t)).unwrap(),
+            r#"{"input_tokens":5,"output_tokens":150,"cache_read_tokens":2500,"cache_write_tokens":520,"cost":null}"#
         );
         t.cost = Some(1.25);
         assert_eq!(
-            usage_json(&t).to_string(),
+            serde_json::to_string(&usage_json(&t)).unwrap(),
             r#"{"input_tokens":5,"output_tokens":150,"cache_read_tokens":2500,"cache_write_tokens":520,"cost":1.25}"#
         );
     }

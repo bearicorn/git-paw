@@ -4,6 +4,7 @@
 use crate::config;
 use crate::detect;
 use crate::error::PawError;
+use crate::output::{self, CliEntry, ClisOutput};
 
 use super::helpers::config_to_custom_defs;
 use super::{CommandContext, Output};
@@ -17,29 +18,58 @@ pub struct ListedCli {
     pub source: String,
 }
 
-/// Lists all detected and custom AI CLIs, and returns them.
+/// Options for [`list_clis`]: the `git paw list-clis` flags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListClisOptions {
+    /// `--json`: render JSON instead of the text list.
+    pub json: bool,
+}
+
+/// Lists all detected and custom AI CLIs, and returns them. With `--json` the
+/// list is printed as a [`ClisOutput`] document (an empty roster is an empty
+/// array), without the human output's install hint.
 ///
 /// # Errors
 ///
 /// Returns an error when the repository's config cannot be loaded.
-pub fn list_clis(ctx: &CommandContext, out: &mut dyn Output) -> Result<Vec<ListedCli>, PawError> {
+pub fn list_clis(
+    ctx: &CommandContext,
+    opts: ListClisOptions,
+    out: &mut dyn Output,
+) -> Result<Vec<ListedCli>, PawError> {
     let custom_defs = config_to_custom_defs(ctx.config()?);
     let clis = detect::detect_clis(&custom_defs);
 
-    if clis.is_empty() {
+    if opts.json {
+        let doc = ClisOutput {
+            schema_version: output::SCHEMA_VERSION,
+            clis: clis
+                .iter()
+                .map(|cli| CliEntry {
+                    name: cli.binary_name.clone(),
+                    display_name: cli.display_name.clone(),
+                    source: match cli.source {
+                        detect::CliSource::Detected => "detected",
+                        detect::CliSource::Custom => "custom",
+                    },
+                    path: cli.path.clone(),
+                })
+                .collect(),
+        };
+        output::print_json(out, &doc, true)?;
+    } else if clis.is_empty() {
         out.line("No AI CLIs found.");
         out.line("Install one or use `git paw add-cli` to register a custom CLI.");
-        return Ok(Vec::new());
-    }
-
-    out.line(&format!("{:<15} {:<10} PATH", "NAME", "SOURCE"));
-    for cli in &clis {
-        out.line(&format!(
-            "{:<15} {:<10} {}",
-            cli.binary_name,
-            cli.source,
-            cli.path.display()
-        ));
+    } else {
+        out.line(&format!("{:<15} {:<10} PATH", "NAME", "SOURCE"));
+        for cli in &clis {
+            out.line(&format!(
+                "{:<15} {:<10} {}",
+                cli.binary_name,
+                cli.source,
+                cli.path.display()
+            ));
+        }
     }
 
     Ok(clis

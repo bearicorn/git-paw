@@ -6,7 +6,7 @@
 //! reverts to its underlying interactive shell rather than closing).
 //!
 //! `🔴 stale` is reserved for an absent tmux session: here tmux IS running, so
-//! status reports `Tmux: running` / `"tmux_running": true`, doctor's remedy is
+//! status reports `Tmux: running` / `"terminal_alive": true`, doctor's remedy is
 //! `git paw start` rather than `purge --stale`, and `purge --stale` leaves the
 //! receipt alone.
 //!
@@ -190,8 +190,8 @@ fn status_reports_a_session_whose_panes_reverted_to_shells_as_stopped_with_tmux_
         "a session with no live agent-pane CLI must report stopped; got:\n{stdout}"
     );
     assert!(
-        stdout.contains("\"tmux_running\":true") || stdout.contains("\"tmux_running\": true"),
-        "its tmux session is still running, so tmux_running must be true; got:\n{stdout}"
+        stdout.contains("\"terminal_alive\":true") || stdout.contains("\"terminal_alive\": true"),
+        "its tmux session is still running, so terminal_alive must be true; got:\n{stdout}"
     );
     assert!(
         !stdout.contains("stale"),

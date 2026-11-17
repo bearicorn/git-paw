@@ -52,6 +52,7 @@ pub mod lock;
 pub mod logging;
 pub mod mcp;
 pub mod opsx;
+pub mod output;
 pub mod random;
 pub mod replay;
 pub mod selftest;

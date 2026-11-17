@@ -242,7 +242,7 @@ fn golden_status_without_a_session() {
     f.check(
         &f.run(&["status", "--json"]),
         0,
-        "{\"session\":null}\n",
+        "{\"schema_version\":1,\"session\":null}\n",
         "",
         &[],
     );
@@ -291,11 +291,11 @@ fn golden_status_of_a_live_session() {
     f.check(
         &f.run(&["status", "--json"]),
         0,
-        "{\"session\":\"{SESSION}\",\"status\":\"active\",\"tmux_running\":true,\
-         \"worktrees\":[{\"branch\":\"feat/alpha\",\"cli\":\"sleep\",\"profile\":null,\
+        "{\"schema_version\":1,\"session\":\"{SESSION}\",\"status\":\"active\",\
+         \"terminal_alive\":true,\"broker\":null,\"worktrees\":[{\"branch\":\"feat/alpha\",\"cli\":\"sleep\",\"profile\":null,\
          \"worktree_path\":\"{SANDBOX}/wt-feat-alpha\",\"cli_session_id\":null,\"usage\":null}],\
          \"usage_total\":{\"input_tokens\":0,\"output_tokens\":0,\"cache_read_tokens\":0,\
-         \"cache_write_tokens\":0,\"tokens\":0,\"unknown_workers\":1},\"usage_by_profile\":{}}\n",
+         \"cache_write_tokens\":0,\"cost\":null,\"tokens\":0,\"unknown_workers\":1},\"usage_by_profile\":{},\"wave\":null}\n",
         "",
         &[],
     );

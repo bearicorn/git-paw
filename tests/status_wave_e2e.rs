@@ -234,7 +234,7 @@ fn another_repositorys_broker_does_not_supply_this_sessions_wave() {
     let json = run_status(repo.path(), fake_home.path(), true);
     let parsed: serde_json::Value = serde_json::from_str(json.trim()).expect("status --json");
     assert!(
-        parsed.get("wave").is_none(),
+        parsed["wave"].is_null(),
         "--json must carry no wave from a foreign broker; got:\n{json}"
     );
 }

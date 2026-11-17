@@ -323,9 +323,11 @@ git paw doctor --json
 
 ```json
 {
+  "schema_version": 1,
   "status": "warn",
   "checks": [
     {
+      "id": "environment.git",
       "group": "Environment",
       "name": "git",
       "status": "ok",
@@ -333,6 +335,7 @@ git paw doctor --json
       "remedy": null
     },
     {
+      "id": "spec-system.format",
       "group": "Spec system",
       "name": "spec system",
       "status": "warn",
@@ -343,9 +346,12 @@ git paw doctor --json
 }
 ```
 
-Every entry carries `group`, `name`, `status` (`"ok"` / `"warn"` / `"fail"`),
-`detail`, and `remedy` (`null` on a ✓). The top-level `status` is the worst
-check.
+Every entry carries `id`, `group`, `name`, `status` (`"ok"` / `"warn"` /
+`"fail"` / `"skipped"`), `detail`, and `remedy` (`null` on a ✓). `id` is a stable
+`<group>.<check>` identifier that scripts can match on; rewording a check never
+changes it. `skipped` marks a check that was not evaluated. The top-level
+`status` is the worst evaluated check, so it is never `skipped`. The document
+follows the [machine-readable output contract](../cli-reference.md#machine-readable-output).
 
 ## Live smoke check
 

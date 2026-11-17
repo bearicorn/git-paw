@@ -1,8 +1,9 @@
-## Purpose
+# cli-machine-output Specification
 
+## Purpose
 The contract every git-paw command's `--json` output follows, so scripts, CI, and external orchestrators can consume git-paw programmatically across releases. A command in JSON mode prints exactly one JSON object on stdout carrying a top-level `schema_version`, keeps snake_case keys and `null` for absent values, emits no terminal escape sequences, preserves its human-mode exit code, and prints nothing on stdout when it fails. Within a schema version the documents evolve additively only. The capability also fixes the roster of commands that provide `--json` and the standing guard that keeps the roster, the code, and the CLI reference in step.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: JSON mode prints exactly one versioned JSON object on stdout
 

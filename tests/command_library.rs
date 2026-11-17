@@ -262,7 +262,7 @@ fn child_status() {
         StatusOutcome::Session {
             session_name: session.clone(),
             status: DisplayStatus::Active,
-            tmux_running: true,
+            terminal_alive: true,
         }
     );
     assert_eq!(sink.lines[0], format!("Session: {session}"));
@@ -397,5 +397,5 @@ fn every_command_family_is_a_library_function() {
     let _: fn(Ctx, recover::RecoverOptions, Sink) -> _ = recover::recover;
     let _: fn(Ctx, approvals::ApprovalsOptions, Sink) -> _ = approvals::approvals;
     let _: fn(Ctx, replay::ReplayOptions, Sink) -> _ = replay::replay;
-    let _: fn(Ctx, Sink) -> _ = clis::list_clis;
+    let _: fn(Ctx, clis::ListClisOptions, Sink) -> _ = clis::list_clis;
 }

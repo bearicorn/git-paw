@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Features
+
+- *(cli)* Version every json document and replace tmux_running with terminal_alive **BREAKING**: `git paw status --json` no longer carries `tmux_running`; read `terminal_alive`, which carries the same value
+- *(cli)* Add --json to add, remove and list-clis
+
 ## [0.20.0] - 2026-11-13
 
 ### Features

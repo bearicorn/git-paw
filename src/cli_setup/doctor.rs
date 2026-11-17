@@ -81,11 +81,12 @@ pub fn check_cli_setup(probe: &SetupProbe) -> Vec<CheckResult> {
 /// Reports one identity's setup state.
 fn check_one(identity: &str, probe: &SetupProbe) -> CheckResult {
     let name = format!("{identity} setup");
+    let setup_id = format!("clis.setup-{}", crate::doctor::id_slug(identity));
     let row = facts::row_for(identity);
     let recorded: Vec<&RecordEntry> = probe.entries.iter().filter(|e| e.cli == identity).collect();
 
     if recorded.is_empty() {
-        return CheckResult::ok(GROUP_CLIS, name, available_items(row));
+        return CheckResult::ok(GROUP_CLIS, name, available_items(row)).with_id(&setup_id);
     }
 
     // A recorded entry that is gone from its file, or no longer equal to what
@@ -117,7 +118,8 @@ fn check_one(identity: &str, probe: &SetupProbe) -> CheckResult {
                 "run `git paw setup-cli {identity} --undo` to drop what git-paw still claims, \
                  then re-apply the item if you want it back"
             ),
-        );
+        )
+        .with_id(&setup_id);
     }
 
     if let Some(warning) = check_against_current_plan(identity, &name, row, &recorded, probe) {
@@ -133,6 +135,7 @@ fn check_one(identity: &str, probe: &SetupProbe) -> CheckResult {
             if recorded.len() == 1 { "y" } else { "ies" }
         ),
     )
+    .with_id(&setup_id)
 }
 
 /// Reports an applied setup that no longer matches what this binary would
@@ -145,6 +148,7 @@ fn check_against_current_plan(
     probe: &SetupProbe,
 ) -> Option<CheckResult> {
     let row = row?;
+    let setup_id = format!("clis.setup-{}", crate::doctor::id_slug(identity));
 
     // Whether the item was applied at all, which is what decides if its plan
     // is worth checking — NOT whether any permission entry was recorded. When
@@ -213,18 +217,21 @@ fn check_against_current_plan(
                     if withdrawn == 1 { "y" } else { "ies" }
                 ));
             }
-            return Some(CheckResult::warn(
-                GROUP_CLIS,
-                name.to_string(),
-                format!(
-                    "the applied allowlist is out of date — {}",
-                    reasons.join("; ")
-                ),
-                format!(
-                    "run `git paw setup-cli {identity} --undo`, then \
+            return Some(
+                CheckResult::warn(
+                    GROUP_CLIS,
+                    name.to_string(),
+                    format!(
+                        "the applied allowlist is out of date — {}",
+                        reasons.join("; ")
+                    ),
+                    format!(
+                        "run `git paw setup-cli {identity} --undo`, then \
                      `git paw setup-cli {identity} --allowlist` to re-apply the current set"
-                ),
-            ));
+                    ),
+                )
+                .with_id(&setup_id),
+            );
         }
     }
 
@@ -238,23 +245,26 @@ fn check_against_current_plan(
     if modified.is_empty() {
         return None;
     }
-    Some(CheckResult::warn(
-        GROUP_CLIS,
-        name.to_string(),
-        format!(
-            "a granted helper script differs from the copy this binary bundles: {}",
-            modified
-                .iter()
-                .map(|h| h.path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        format!(
-            "the allowlist lets that script run without a prompt — restore it with \
+    Some(
+        CheckResult::warn(
+            GROUP_CLIS,
+            name.to_string(),
+            format!(
+                "a granted helper script differs from the copy this binary bundles: {}",
+                modified
+                    .iter()
+                    .map(|h| h.path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            format!(
+                "the allowlist lets that script run without a prompt — restore it with \
              `git paw init` (main checkout) or by restarting the session (a worktree copy), \
              or run `git paw setup-cli {identity} --undo`"
-        ),
-    ))
+            ),
+        )
+        .with_id(&setup_id),
+    )
 }
 
 /// Describes the items an identity offers and whether they are verified.
@@ -370,13 +380,16 @@ pub fn check_broad_grants(probe: &BroadGrantProbe) -> Vec<CheckResult> {
     let name = "project CLI grants".to_string();
 
     let Ok(root) = serde_json::from_str::<serde_json::Value>(content) else {
-        return vec![CheckResult::warn(
-            GROUP_CLIS,
-            name,
-            format!("{} was not inspected: it is not valid JSON", path.display()),
-            "fix the file if you want git-paw to report the broad permission grants in it"
-                .to_string(),
-        )];
+        return vec![
+            CheckResult::warn(
+                GROUP_CLIS,
+                name,
+                format!("{} was not inspected: it is not valid JSON", path.display()),
+                "fix the file if you want git-paw to report the broad permission grants in it"
+                    .to_string(),
+            )
+            .with_id("clis.broad-grants"),
+        ];
     };
 
     let mut ours = facts::planned_allow_entries();
@@ -399,24 +412,30 @@ pub fn check_broad_grants(probe: &BroadGrantProbe) -> Vec<CheckResult> {
         .unwrap_or_default();
 
     if broad.is_empty() {
-        return vec![CheckResult::ok(
+        return vec![
+            CheckResult::ok(
+                GROUP_CLIS,
+                name,
+                format!("no broad allow rules in {}", path.display()),
+            )
+            .with_id("clis.broad-grants"),
+        ];
+    }
+    vec![
+        CheckResult::warn(
             GROUP_CLIS,
             name,
-            format!("no broad allow rules in {}", path.display()),
-        )];
-    }
-    vec![CheckResult::warn(
-        GROUP_CLIS,
-        name,
-        format!(
-            "{} grants more than one specific command: {}",
-            path.display(),
-            broad.join(", ")
-        ),
-        "git-paw does not edit these entries — review them and remove the ones you did not \
+            format!(
+                "{} grants more than one specific command: {}",
+                path.display(),
+                broad.join(", ")
+            ),
+            "git-paw does not edit these entries — review them and remove the ones you did not \
          intend to grant"
-            .to_string(),
-    )]
+                .to_string(),
+        )
+        .with_id("clis.broad-grants"),
+    ]
 }
 
 /// Splits a rule into its tool name and its specifier.
@@ -676,27 +695,33 @@ pub fn check_grant_residue(probe: &ResidueProbe) -> Vec<CheckResult> {
     }
 
     if findings.is_empty() {
-        return vec![CheckResult::ok(
+        return vec![
+            CheckResult::ok(
+                GROUP_CLIS,
+                name,
+                format!(
+                    "no dangerous grant residue in {}",
+                    probe
+                        .files
+                        .iter()
+                        .map(|(path, _)| path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+            .with_id("clis.grant-residue"),
+        ];
+    }
+    vec![
+        CheckResult::warn(
             GROUP_CLIS,
             name,
-            format!(
-                "no dangerous grant residue in {}",
-                probe
-                    .files
-                    .iter()
-                    .map(|(path, _)| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        )];
-    }
-    vec![CheckResult::warn(
-        GROUP_CLIS,
-        name,
-        findings.join("; "),
-        "git-paw never rewrites a grant it did not write — remove these entries by hand"
-            .to_string(),
-    )]
+            findings.join("; "),
+            "git-paw never rewrites a grant it did not write — remove these entries by hand"
+                .to_string(),
+        )
+        .with_id("clis.grant-residue"),
+    ]
 }
 
 /// Returns each residue entry in one parsed settings file, abbreviated.
