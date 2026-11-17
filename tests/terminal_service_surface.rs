@@ -102,6 +102,8 @@ fn tmux_service_is_a_detached_window() {
     assert_eq!(panes_before.lines().count(), 2);
 
     let backend = TmuxBackend::new();
+    // git-paw-test: stand-in-without-liveness-read — the test checks the
+    // window's start command, never what the pane is running.
     let handle = backend
         .spawn_service(SESSION, "broker", "sleep 300", dir.path())
         .expect("spawn service");

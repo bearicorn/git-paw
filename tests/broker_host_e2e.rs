@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use git_paw::broker::{BrokerHandle, BrokerState, start_broker};
 use git_paw::config::BrokerConfig;
-use helpers::{TmuxTestEnv, setup_test_repo, tmux_test_env};
+use helpers::{PawChild, TmuxTestEnv, setup_test_repo, spawn_paw_child, tmux_test_env, wait_until};
 use serial_test::serial;
 use tempfile::TempDir;
 
@@ -106,10 +106,10 @@ impl Fixture {
 
 /// Spawns `git-paw __broker` for `session` with `$TMUX` unset and state
 /// isolated under the fixture's fake home.
-fn spawn_host(fx: &Fixture, session: &str) -> Child {
+fn spawn_host(fx: &Fixture, session: &str) -> PawChild {
     fs::create_dir_all(sessions_dir_for(fx.home.path())).expect("sessions dir");
-    Command::new(BIN)
-        .current_dir(&fx.root)
+    let mut cmd = Command::new(BIN);
+    cmd.current_dir(&fx.root)
         .env("HOME", fx.home.path())
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
@@ -119,9 +119,8 @@ fn spawn_host(fx: &Fixture, session: &str) -> Child {
         .arg(fx.log_path(session))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn git-paw __broker")
+        .stderr(Stdio::piped());
+    spawn_paw_child(&mut cmd)
 }
 
 /// Raw HTTP/1.1 request; returns `(status, body)`, or `None` when nothing
@@ -154,18 +153,6 @@ fn http(port: u16, method: &str, path: &str, body: &str) -> Option<(u16, String)
 fn status(port: u16) -> Option<serde_json::Value> {
     let (code, body) = http(port, "GET", "/status", "")?;
     (code == 200).then(|| serde_json::from_str(&body).ok())?
-}
-
-/// Waits up to `budget` for `cond`.
-fn wait_until(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < budget {
-        if cond() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    cond()
 }
 
 fn publish_status(port: u16, agent: &str, message: &str) {
@@ -583,7 +570,7 @@ fn dashboard_started_before_the_receipt_connects_once_it_is_saved() {
 }
 
 /// Spawns a real host for `session` and waits for it to serve.
-fn serving_host(fx: &Fixture, session: &str) -> Child {
+fn serving_host(fx: &Fixture, session: &str) -> PawChild {
     save_session(fx.home.path(), &fx.root, session, fx.port, "active");
     let host = spawn_host(fx, session);
     assert!(

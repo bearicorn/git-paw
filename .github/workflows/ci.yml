@@ -58,6 +58,24 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+  # Builds every target on the declared MSRV (`rust-version` in Cargo.toml).
+  # The `+1.96` override wins over rust-toolchain.toml's `stable`; `--locked`
+  # catches a dependency resolved to a release that needs a newer rustc.
+  # tests/ci_workflow_conventions.rs fails when this and rust-version differ.
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.96
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # A 1.96 target/ cannot share artifacts with stable's.
+          shared-key: msrv
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check all targets on the MSRV
+        run: cargo +1.96 check --all-targets --locked
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

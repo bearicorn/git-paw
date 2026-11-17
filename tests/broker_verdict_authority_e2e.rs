@@ -16,14 +16,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
 use tempfile::TempDir;
 
 mod helpers;
-use helpers::{TestRepo, TmuxTestEnv, setup_test_repo, tmux_test_env};
+use helpers::{TestRepo, TmuxTestEnv, setup_test_repo, tmux_test_env, wait_until};
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -222,19 +222,6 @@ fn http(
         .map(|(_, b)| b.to_string())
         .unwrap_or_default();
     Some((code, body))
-}
-
-fn wait_until(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + budget;
-    loop {
-        if cond() {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 fn port_refuses(port: u16) -> bool {

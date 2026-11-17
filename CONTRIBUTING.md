@@ -145,6 +145,41 @@ See `openspec/specs/core-ci-hygiene/spec.md` for the requirements, and
 `tests/home_xdg_override_conventions.rs` for the standing test that
 enforces this pattern across every file in `tests/`.
 
+A fixture that starts a stand-in process in a pane (such as `sleep 3600`)
+MUST call `helpers::wait_for_pane_command` before the first liveness read:
+until the pane's shell execs the stand-in, liveness reads report the agents
+as exited. Long-lived `git-paw` children a test spawns directly (`__broker`,
+`start --unattended`, `mcp`) go through `helpers::spawn_paw_child`, so a run
+killed before `Drop` has its processes reaped by the next run.
+
+### Known flaky tests
+
+`tests/known_flakes.toml` lists tests known to fail intermittently under
+load. Each entry names the test as `<file>::<fn>`, with the observed
+`symptom` and the date it was `first_seen`. `tests/flake_register.rs` fails
+when an entry names a test that no longer exists.
+
+When a registered test fails, check the failure against its `symptom`. If it
+matches, re-run it alone to confirm, and do not spend the change on it. If it
+fails some other way, treat it as a real failure. Do not add automatic
+retries: a retry hides the flake the register keeps visible.
+
+A test leaves the register only when both hold:
+
+1. Every wait in it polls the condition it asserts. No fixed sleep stands in
+   for that condition.
+2. It has passed ten consecutive runs of its test binary while the rest of
+   the suite runs in parallel.
+
+The commit that removes the entry records those ten runs. Review keeps an
+entry whose test still sleeps a fixed time before reading a pane.
+
+### MSRV
+
+The `msrv` CI job runs `cargo +1.96 check --all-targets --locked` on the
+toolchain named by `rust-version` in `Cargo.toml`. Raise the two together:
+`tests/ci_workflow_conventions.rs` fails when they differ.
+
 ### Cleaning up stale session files from a past regression
 
 If this convention regressed on your machine before the standing test

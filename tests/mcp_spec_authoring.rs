@@ -13,11 +13,14 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+mod helpers;
+use helpers::{PawChild, spawn_paw_child};
 
 const WRITE_TOOLS: [&str; 2] = ["create_spec", "write_spec_artifact"];
 
@@ -135,7 +138,7 @@ const OPENSPEC_OFF: &str = "[specs]\ntype = \"openspec\"\ndir = \"openspec/chang
 /// A line-delimited JSON-RPC client driving a spawned MCP server. Every line
 /// the server writes to stdout must parse as JSON-RPC.
 struct McpClient {
-    child: Child,
+    child: PawChild,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next_id: i64,
@@ -145,7 +148,7 @@ struct McpClient {
 
 impl McpClient {
     fn spawn(mut cmd: Command) -> Self {
-        let mut child = cmd.spawn().expect("spawn git paw mcp");
+        let mut child = spawn_paw_child(&mut cmd);
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
         let mut client = Self {

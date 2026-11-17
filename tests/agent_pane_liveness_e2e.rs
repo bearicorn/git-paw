@@ -59,19 +59,6 @@ fn init_git_repo(dir: &Path) {
     run(&["commit", "-q", "-m", "init"]);
 }
 
-/// Polls `condition` until it holds or `timeout` elapses. Returns whether it
-/// held — the tests assert on that rather than on a fixed sleep.
-fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = std::time::Instant::now() + timeout;
-    while std::time::Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    condition()
-}
-
 fn tmux_available() -> bool {
     StdCommand::new("tmux")
         .arg("-V")
@@ -311,17 +298,12 @@ fn set_up_paused_layout(tmux_env: &helpers::TmuxTestEnv, session_name: &str) {
         "sleep 600",
         "Enter",
     ]);
-    let agent_started = wait_until(Duration::from_secs(10), || {
-        let out = tmux(&[
-            "list-panes",
-            "-t",
-            session_name,
-            "-F",
-            "#{pane_current_command}",
-        ]);
-        String::from_utf8_lossy(&out.stdout).contains("sleep")
-    });
-    assert!(agent_started, "the stand-in agent process never started");
+    helpers::wait_for_pane_command(
+        tmux_env,
+        &format!("{session_name}:0.1"),
+        "sleep",
+        Duration::from_secs(10),
+    );
 
     tmux(&["kill-pane", "-t", &format!("{session_name}:0.0")]);
 }

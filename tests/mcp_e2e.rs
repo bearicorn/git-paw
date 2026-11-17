@@ -14,10 +14,13 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+mod helpers;
+use helpers::{PawChild, spawn_paw_child};
 
 /// Allocates an OS-assigned ephemeral broker port (`bind 127.0.0.1:0`, read
 /// back, release), matching `tests/e2e_supervisor_stop.rs::pick_broker_port`.
@@ -56,7 +59,7 @@ fn run_git(dir: &Path, args: &[&str]) {
 struct McpClient {
     /// The server's isolated `HOME` when [`McpClient::spawn`] made one.
     _home: Option<tempfile::TempDir>,
-    child: Child,
+    child: PawChild,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: i64,
@@ -85,16 +88,15 @@ impl McpClient {
         let bin = env!("CARGO_BIN_EXE_git-paw");
         let mut command = Command::new(bin);
         customize(&mut command);
-        let mut child = command
+        command
             .env("HOME", home)
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .args(["mcp", "--repo", repo.to_str().unwrap()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn git paw mcp");
+            .stderr(Stdio::null());
+        let mut child = spawn_paw_child(&mut command);
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         Self {

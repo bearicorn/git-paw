@@ -1,0 +1,25 @@
+# Tests known to fail intermittently under load, each passing when run alone.
+#
+# A test leaves this register only when every wait in it polls the condition
+# it asserts (no fixed sleep standing in for that condition) and it has passed
+# ten consecutive runs of its test binary while the rest of the suite runs in
+# parallel. The commit that removes the entry records those ten runs.
+# See CONTRIBUTING.md, "Known flaky tests". Checked by tests/flake_register.rs.
+
+[[flake]]
+test = "tests/e2e_supervisor_approval_flags.rs::coding_agents_resolve_flags_from_agent_approval"
+symptom = "an agent pane never shows its sentinel flag within capture_pane_until's fixed 10 s deadline while two agent CLIs and the supervisor boot under load"
+first_seen = "2026-11-11"
+tracking = "v0.19.0 release review"
+
+[[flake]]
+test = "tests/e2e_supervisor_stop.rs::stop_revokes_the_drive_loop_binding"
+symptom = "the unattended drive loop's binding file does not appear within the 60 s wait under parallel load"
+first_seen = "2026-11-11"
+tracking = "v0.19.0 release review"
+
+[[flake]]
+test = "tests/agent_pane_liveness_e2e.rs::doctor_warns_that_the_agent_panes_exited_with_the_start_remedy"
+symptom = "doctor does not report the agent panes as exited; a login shell still starting can briefly show a non-shell command (likely a prompt's git call), read as a live agent"
+first_seen = "2026-11-13"
+tracking = "DV-18, v0.20.0 dogfood"
