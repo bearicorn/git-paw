@@ -400,13 +400,13 @@ fn spawn_unattended(
     branches: &str,
     poll_ms: &str,
     heartbeat_ms: &str,
-) -> (Child, PathBuf) {
+) -> (PawChild, PathBuf) {
     let stdout_path = out_dir.join("stdout.log");
     let stdout = fs::File::create(&stdout_path).expect("create stdout log");
     let stderr = fs::File::create(out_dir.join("stderr.log")).expect("create stderr log");
 
-    let child = StdCommand::new(BIN)
-        .current_dir(repo)
+    let mut cmd = StdCommand::new(BIN);
+    cmd.current_dir(repo)
         .args(["start", "--unattended", "--branches", branches])
         .env("TMUX_TMPDIR", socket_dir)
         .env("HOME", home)
@@ -418,10 +418,8 @@ fn spawn_unattended(
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn()
-        .expect("spawn git paw start --unattended");
-    (child, stdout_path)
+        .stderr(Stdio::from(stderr));
+    (spawn_paw_child(&mut cmd), stdout_path)
 }
 
 /// [`spawn_unattended`], fully detached: stdin is null as well, so the run has
@@ -435,13 +433,13 @@ fn spawn_unattended_detached(
     branches: &str,
     poll_ms: &str,
     heartbeat_ms: &str,
-) -> (Child, PathBuf) {
+) -> (PawChild, PathBuf) {
     let stdout_path = out_dir.join("stdout.log");
     let stdout = fs::File::create(&stdout_path).expect("create stdout log");
     let stderr = fs::File::create(out_dir.join("stderr.log")).expect("create stderr log");
 
-    let child = StdCommand::new(BIN)
-        .current_dir(repo)
+    let mut cmd = StdCommand::new(BIN);
+    cmd.current_dir(repo)
         .args(["start", "--unattended", "--branches", branches])
         .env("TMUX_TMPDIR", socket_dir)
         .env("HOME", home)
@@ -454,10 +452,8 @@ fn spawn_unattended_detached(
         .env_remove("TMUX_PANE")
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn()
-        .expect("spawn detached git paw start --unattended");
-    (child, stdout_path)
+        .stderr(Stdio::from(stderr));
+    (spawn_paw_child(&mut cmd), stdout_path)
 }
 
 /// Counts the commits on `branch` in `repo`, or 0 when it cannot be read.
@@ -724,20 +720,6 @@ fn broker_log_hits(home: &Path, needles: &[&str]) -> usize {
         .lines()
         .filter(|l| needles.iter().all(|n| l.contains(n)))
         .count()
-}
-
-/// Polls `cond` until it holds or the budget elapses.
-fn wait_until(mut cond: impl FnMut() -> bool, budget: Duration) -> bool {
-    let deadline = Instant::now() + budget;
-    loop {
-        if cond() {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(150));
-    }
 }
 
 /// Every session name on the test-owned socket — diagnostic only.
@@ -1197,10 +1179,9 @@ fn unattended_rebind_uses_the_recorded_broker_endpoint() {
     // written by the broker the SESSION started, on `recorded_port`. Nothing
     // listens on the reconfigured port at all, so an escalation sent there
     // would simply never arrive.
-    let escalated = wait_until(
-        || broker_log_hits(home.path(), &["question:", "rm -rf /tmp/x"]) > before,
-        Duration::from_secs(40),
-    );
+    let escalated = wait_until(Duration::from_secs(40), || {
+        broker_log_hits(home.path(), &["question:", "rm -rf /tmp/x"]) > before
+    });
     let second_status = wait_child(&mut second, Duration::from_secs(45));
     let second_stdout = read_to_string(&second_stdout_path);
 
@@ -2391,19 +2372,15 @@ fn unattended_hands_an_ambiguous_question_to_a_headless_one_shot() {
     let spawned = wait_for_path(&runs_log, Duration::from_secs(20));
     let detail = {
         let mut found = None;
-        wait_until(
-            || {
-                found = handoff_outcome_detail(&url);
-                found.is_some()
-            },
-            Duration::from_secs(15),
-        );
+        wait_until(Duration::from_secs(15), || {
+            found = handoff_outcome_detail(&url);
+            found.is_some()
+        });
         found
     };
-    let phase_seen = wait_until(
-        || supervisor_phase(&url).as_deref() == Some("escalation"),
-        Duration::from_secs(10),
-    );
+    let phase_seen = wait_until(Duration::from_secs(10), || {
+        supervisor_phase(&url).as_deref() == Some("escalation")
+    });
 
     // The sweep went on: the wave still completes.
     publish_terminal(&url, "feat-beta", "done");
@@ -2586,8 +2563,8 @@ fn a_budget_breach_under_abandon_exits_non_zero_and_leaves_the_worker_running() 
     .expect("write config");
 
     let stdout_path = out.path().join("stdout.log");
-    let mut child = StdCommand::new(BIN)
-        .current_dir(tr.path())
+    let mut cmd = StdCommand::new(BIN);
+    cmd.current_dir(tr.path())
         .args(["start", "--unattended", "--branches", "feat/alpha"])
         .env("TMUX_TMPDIR", tmux_env.socket_dir())
         .env("HOME", home.path())
@@ -2605,9 +2582,8 @@ fn a_budget_breach_under_abandon_exits_non_zero_and_leaves_the_worker_running() 
         ))
         .stderr(Stdio::from(
             fs::File::create(out.path().join("stderr.log")).expect("stderr log"),
-        ))
-        .spawn()
-        .expect("spawn git paw start --unattended");
+        ));
+    let mut child = spawn_paw_child(&mut cmd);
 
     let status = wait_child(&mut child, Duration::from_secs(45));
     let stdout = read_to_string(&stdout_path);
@@ -2615,7 +2591,7 @@ fn a_budget_breach_under_abandon_exits_non_zero_and_leaves_the_worker_running() 
 
     // The worker is still running after the loop exited: its counter moves.
     let before = read_to_string(&alive);
-    let moved = wait_until(|| read_to_string(&alive) != before, Duration::from_secs(5));
+    let moved = wait_until(Duration::from_secs(5), || read_to_string(&alive) != before);
     let session = session_name_in(&stdout);
     let still_there = session
         .as_deref()

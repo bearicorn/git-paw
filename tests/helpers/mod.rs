@@ -77,9 +77,20 @@ pub struct TmuxTestEnv {
 }
 
 impl TmuxTestEnv {
-    /// Creates a fresh tmux socket directory under [`std::env::temp_dir`].
+    /// Creates a fresh tmux socket directory under [`std::env::temp_dir`],
+    /// after reaping the servers and children of test processes that died
+    /// without running their `Drop`.
+    ///
+    /// The directory is named `git-paw-tmux-*` and holds an `owner.pid`
+    /// marker, so a later run can tell whether its owner is still alive.
     pub fn new() -> Self {
-        let socket_dir = TempDir::new().expect("create tmux socket tempdir");
+        reap_dead_owners();
+        let socket_dir = tempfile::Builder::new()
+            .prefix(TMUX_DIR_PREFIX)
+            .tempdir()
+            .expect("create tmux socket tempdir");
+        std::fs::write(socket_dir.path().join(OWNER_MARKER), own_marker())
+            .expect("write tmux socket owner marker");
         Self { socket_dir }
     }
 
@@ -162,6 +173,255 @@ impl Drop for TmuxTestEnv {
             .arg("kill-server")
             .output();
     }
+}
+
+/// Name prefix of every [`TmuxTestEnv`] socket directory under the temp dir.
+const TMUX_DIR_PREFIX: &str = "git-paw-tmux-";
+
+/// File in a [`TmuxTestEnv`] socket directory naming the owning test process.
+const OWNER_MARKER: &str = "owner.pid";
+
+/// Directory under the temp dir holding one record per [`spawn_paw_child`]
+/// child, named by the child's pid (which is also its process group id).
+const CHILDREN_DIR: &str = "git-paw-test-children";
+
+/// How long a reaped child group gets between `SIGTERM` and `SIGKILL`.
+const REAP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Start time of `pid` as `ps` prints it. `None` when `ps` cannot run (a
+/// sandbox can refuse the setuid binary); `Some("")` when no such process.
+///
+/// A pid alone cannot identify an owner: once it exits, the pid can be reused.
+fn process_start(pid: u32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    // `ps -p` exits 1 for a missing pid; any other failure means it never ran.
+    (out.status.success() || out.status.code() == Some(1)).then_some(text)
+}
+
+/// `"<pid>\n<start time>\n"` for this test process, written into every marker.
+fn own_marker() -> String {
+    static MARKER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MARKER
+        .get_or_init(|| {
+            let pid = std::process::id();
+            format!("{pid}\n{}\n", process_start(pid).unwrap_or_default())
+        })
+        .clone()
+}
+
+/// Whether the owner recorded at the start of `marker` is gone: its pid no
+/// longer runs, or now runs a process with a different start time. An owner
+/// that cannot be checked counts as alive, so nothing is reaped on a guess.
+fn owner_is_dead(marker: &str) -> bool {
+    let mut lines = marker.lines();
+    let (Some(pid), Some(start)) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    let Ok(pid) = pid.trim().parse::<u32>() else {
+        return false;
+    };
+    if pid == std::process::id() {
+        return false;
+    }
+    match process_start(pid) {
+        Some(now) => now.is_empty() || (!start.is_empty() && now != start),
+        None => false,
+    }
+}
+
+/// Kills the tmux servers and child process groups recorded by test processes
+/// that no longer exist, then removes their records.
+///
+/// Selection is by owner marker only, never by process name: a developer's
+/// live `git-paw` session, and a concurrent test run, are never signalled.
+/// The user's default tmux socket is never addressed.
+fn reap_dead_owners() {
+    let tmp = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&tmp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let is_socket_dir = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(TMUX_DIR_PREFIX));
+        if !is_socket_dir || !owned_by_me(&dir) {
+            continue;
+        }
+        // A directory without a marker is still being created by its owner.
+        let Ok(marker) = std::fs::read_to_string(dir.join(OWNER_MARKER)) else {
+            continue;
+        };
+        if owner_is_dead(&marker) {
+            reap_socket_dir(&dir);
+        }
+    }
+
+    // Under a shared /tmp another user could plant this directory or a record.
+    let records_dir = tmp.join(CHILDREN_DIR);
+    if !owned_by_me(&records_dir) {
+        return;
+    }
+    let Ok(records) = std::fs::read_dir(&records_dir) else {
+        return;
+    };
+    for record in records.flatten() {
+        let path = record.path();
+        if !owned_by_me(&path) {
+            continue;
+        }
+        let Some(pgid) = record
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if owner_is_dead(&text) {
+            // Signal only a group whose leader is provably the recorded child:
+            // the same pid with the same start time. A group whose leader is
+            // gone, or whose start time was never recorded, is left alone.
+            let child_start = text.lines().nth(2).unwrap_or_default().trim();
+            let proven = !child_start.is_empty()
+                && process_start(pgid).is_some_and(|now| now == child_start);
+            if proven {
+                kill_group(pgid, REAP_GRACE);
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Whether `path` is a real file or directory (not a symlink) owned by the
+/// user running this test.
+fn owned_by_me(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let uid = UID.get_or_init(|| {
+        let out = Command::new("id").arg("-u").output().ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    });
+    let Some(uid) = *uid else {
+        return false;
+    };
+    std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == uid)
+}
+
+/// Kills every tmux server under a dead owner's socket directory, then removes it.
+fn reap_socket_dir(dir: &Path) {
+    if let Ok(uid_dirs) = std::fs::read_dir(dir) {
+        for uid_dir in uid_dirs.flatten() {
+            let socket = uid_dir.path().join("default");
+            if socket.exists() {
+                let _ = Command::new("tmux")
+                    .env_remove("TMUX")
+                    .env_remove("TMUX_PANE")
+                    .arg("-S")
+                    .arg(&socket)
+                    .arg("kill-server")
+                    .output();
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Whether any process in group `pgid` is still running.
+fn group_alive(pgid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", "--", &format!("-{pgid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Sends `SIGTERM` to process group `pgid`, then `SIGKILL` if any member is
+/// still running after `grace`.
+fn kill_group(pgid: u32, grace: std::time::Duration) {
+    let signal = |sig: &str| {
+        let _ = Command::new("kill")
+            .args([sig, "--", &format!("-{pgid}")])
+            .stderr(std::process::Stdio::null())
+            .status();
+    };
+    signal("-TERM");
+    if !wait_until(grace, || !group_alive(pgid)) {
+        signal("-KILL");
+    }
+}
+
+/// A long-lived `git-paw` child started by [`spawn_paw_child`]. Dereferences
+/// to its [`std::process::Child`]; dropping it kills the child's whole process
+/// group and removes its record.
+pub struct PawChild {
+    child: std::process::Child,
+    record: PathBuf,
+}
+
+impl std::ops::Deref for PawChild {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for PawChild {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.child
+    }
+}
+
+impl Drop for PawChild {
+    fn drop(&mut self) {
+        // Once the child is reaped its pid, and so the group id, can be reused.
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", self.child.id())])
+                .stderr(std::process::Stdio::null())
+                .status();
+            let _ = self.child.wait();
+        }
+        let _ = std::fs::remove_file(&self.record);
+    }
+}
+
+/// Spawns a long-lived child (a `git-paw __broker`, `start --unattended` or
+/// `mcp` process) in its own process group, recorded under
+/// `$TMPDIR/git-paw-test-children/` with this test process as its owner.
+///
+/// If the test is killed before the returned [`PawChild`] drops, the next
+/// [`TmuxTestEnv::new`] or `spawn_paw_child` in any run kills the group.
+/// Reaping of earlier dead owners runs first.
+pub fn spawn_paw_child(cmd: &mut Command) -> PawChild {
+    use std::os::unix::process::CommandExt as _;
+
+    reap_dead_owners();
+    let dir = std::env::temp_dir().join(CHILDREN_DIR);
+    let _ =
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir);
+    assert!(
+        owned_by_me(&dir),
+        "{} must be a directory owned by this user",
+        dir.display()
+    );
+    let child = cmd
+        .process_group(0)
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn {}: {e}", cmd.get_program().display()));
+    let record = dir.join(child.id().to_string());
+    let child_start = process_start(child.id()).unwrap_or_default();
+    std::fs::write(&record, format!("{}{child_start}\n", own_marker()))
+        .expect("write test-child record");
+    PawChild { child, record }
 }
 
 /// RAII guard returned by [`TmuxTestEnv::apply_to_process`]. Restores the
@@ -409,6 +669,57 @@ pub fn setup_test_repo() -> TestRepo {
     }
 }
 
+/// Poll interval shared by [`wait_until`] and [`wait_for_pane_command`].
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Polls `cond` every 50 ms until it returns `true` or `budget` passes.
+/// Returns whether the condition held; it is checked once more at the deadline.
+pub fn wait_until(budget: std::time::Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    while std::time::Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    cond()
+}
+
+/// Waits until pane `target` on `env`'s socket runs `expected`
+/// (`#{pane_current_command}`), and panics naming the pane and the last
+/// command seen when `timeout` passes first.
+///
+/// A pane typed or launched with a stand-in such as `sleep 3600` shows a shell
+/// until that shell execs the command, and liveness reads during that window
+/// report the agents as exited. Call this before the first liveness read.
+pub fn wait_for_pane_command(
+    env: &TmuxTestEnv,
+    target: &str,
+    expected: &str,
+    timeout: std::time::Duration,
+) {
+    let mut last = String::new();
+    let reached = wait_until(timeout, || {
+        let mut probe = Command::new("tmux");
+        env.apply(&mut probe).args([
+            "display-message",
+            "-p",
+            "-t",
+            target,
+            "#{pane_current_command}",
+        ]);
+        last = probe.output().map_or_else(
+            |e| format!("<tmux failed: {e}>"),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        );
+        last == expected
+    });
+    assert!(
+        reached,
+        "pane `{target}` never ran `{expected}` within {timeout:?}; last command seen: `{last}`"
+    );
+}
+
 /// Agent CLI stub that prints `marker` and its arguments once, then discards
 /// input. Use it instead of a shell: a shell parses the injected boot block as
 /// commands, and its errors mix with the echoed text. Prepend `bin_dir` to
@@ -604,5 +915,178 @@ mod tests {
         let _ = Command::new("tmux")
             .args(["kill-session", "-t", "paw-guard-escape"])
             .status();
+    }
+
+    /// A process that runs only while the test sets up, so its marker names an
+    /// owner that is gone by the time the reaper looks.
+    fn dead_owner_marker() -> String {
+        let mut owner = Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn owner");
+        let marker = format!(
+            "{}\n{}\n",
+            owner.id(),
+            process_start(owner.id()).expect("ps runs")
+        );
+        owner.kill().expect("kill owner");
+        owner.wait().expect("reap owner");
+        marker
+    }
+
+    /// A leaked socket directory owned by `marker`, with a tmux server running
+    /// one pane. Returns the directory, the socket and the pane's pid.
+    fn leaked_tmux_server(marker: &str, tag: &str) -> (PathBuf, PathBuf, u32) {
+        let dir =
+            std::env::temp_dir().join(format!("{TMUX_DIR_PREFIX}{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tmux-test")).expect("create socket dir");
+        let socket = dir.join("tmux-test").join("default");
+        let tmux = |args: &[&str]| {
+            Command::new("tmux")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .arg("-S")
+                .arg(&socket)
+                .args(args)
+                .output()
+                .expect("run tmux")
+        };
+        assert!(
+            tmux(&["new-session", "-d", "-s", "leaked", "sleep", "600"])
+                .status
+                .success(),
+            "start the leaked server"
+        );
+        let pane_pid = String::from_utf8_lossy(
+            &tmux(&["display-message", "-p", "-t", "leaked", "#{pane_pid}"]).stdout,
+        )
+        .trim()
+        .parse()
+        .expect("pane pid");
+        // Written last: any reaper running in parallel skips a directory
+        // without a marker, so it cannot tear the server down mid-setup.
+        std::fs::write(dir.join(OWNER_MARKER), marker).expect("write marker");
+        (dir, socket, pane_pid)
+    }
+
+    fn server_alive(socket: &Path) -> bool {
+        Command::new("tmux")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .arg("-S")
+            .arg(socket)
+            .arg("has-session")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn a_dead_owners_tmux_server_is_reaped() {
+        if !tmux_available() {
+            eprintln!("skipping: tmux not available");
+            return;
+        }
+        let (dir, socket, pane_pid) = leaked_tmux_server(&dead_owner_marker(), "dead");
+
+        let _env = TmuxTestEnv::new();
+
+        assert!(
+            !server_alive(&socket),
+            "the dead owner's server must be killed"
+        );
+        assert!(!dir.exists(), "the dead owner's socket dir must be removed");
+        assert!(
+            wait_until(std::time::Duration::from_secs(5), || {
+                process_start(pane_pid).is_some_and(|s| s.is_empty())
+            }),
+            "the dead owner's pane process must exit"
+        );
+    }
+
+    #[test]
+    fn a_dead_owners_child_is_reaped() {
+        use std::os::unix::process::CommandExt as _;
+
+        let mut orphan = Command::new("sleep")
+            .arg("600")
+            .process_group(0)
+            .spawn()
+            .expect("spawn orphan");
+        let dir = std::env::temp_dir().join(CHILDREN_DIR);
+        std::fs::create_dir_all(&dir).expect("create test-children dir");
+        let record = dir.join(orphan.id().to_string());
+        let orphan_start = process_start(orphan.id()).expect("ps runs");
+        std::fs::write(&record, format!("{}{orphan_start}\n", dead_owner_marker()))
+            .expect("write record");
+
+        drop(spawn_paw_child(&mut Command::new("true")));
+
+        let exited = wait_until(std::time::Duration::from_secs(5), || {
+            orphan.try_wait().ok().flatten().is_some()
+        });
+        if !exited {
+            let _ = orphan.kill();
+            let _ = orphan.wait();
+        }
+        assert!(exited, "the dead owner's child must be killed");
+        assert!(!record.exists(), "the dead owner's record must be removed");
+    }
+
+    #[test]
+    fn a_dead_owners_child_without_a_recorded_start_is_left_alone() {
+        use std::os::unix::process::CommandExt as _;
+
+        let mut orphan = Command::new("sleep")
+            .arg("600")
+            .process_group(0)
+            .spawn()
+            .expect("spawn orphan");
+        let dir = std::env::temp_dir().join(CHILDREN_DIR);
+        std::fs::create_dir_all(&dir).expect("create test-children dir");
+        let record = dir.join(orphan.id().to_string());
+        std::fs::write(&record, format!("{}\n", dead_owner_marker())).expect("write record");
+
+        drop(spawn_paw_child(&mut Command::new("true")));
+
+        let alive = matches!(orphan.try_wait(), Ok(None));
+        let _ = orphan.kill();
+        let _ = orphan.wait();
+        let _ = std::fs::remove_file(&record);
+        assert!(
+            alive,
+            "a group the reaper cannot prove it started must not be signalled"
+        );
+    }
+
+    #[test]
+    fn a_live_owners_tmux_server_is_left_alone() {
+        if !tmux_available() {
+            eprintln!("skipping: tmux not available");
+            return;
+        }
+        let mut owner = Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn owner");
+        let marker = format!(
+            "{}\n{}\n",
+            owner.id(),
+            process_start(owner.id()).expect("ps runs")
+        );
+        let (dir, socket, _) = leaked_tmux_server(&marker, "live");
+
+        let _env = TmuxTestEnv::new();
+        let alive = server_alive(&socket);
+
+        let _ = Command::new("tmux")
+            .arg("-S")
+            .arg(&socket)
+            .arg("kill-server")
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = owner.kill();
+        let _ = owner.wait();
+        assert!(alive, "a live owner's server must not be signalled");
     }
 }

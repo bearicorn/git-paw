@@ -68,6 +68,33 @@ Tests are organized as:
 - **Integration tests** — `tests/` directory (CLI binary tests, worktree lifecycle, session round-trips)
 - **Tmux-dependent tests** — run normally (tmux is a hard dependency)
 
+A fixture that starts a stand-in process in a pane (such as `sleep 3600`) calls
+`helpers::wait_for_pane_command` before the first liveness read. Long-lived
+`git-paw` children a test spawns directly go through `helpers::spawn_paw_child`,
+so a run killed before `Drop` has its processes reaped by the next run.
+
+### Known flaky tests
+
+`tests/known_flakes.toml` lists tests known to fail intermittently under load,
+each with the observed `symptom` and the date it was `first_seen`.
+`tests/flake_register.rs` fails when an entry names a test that no longer exists.
+
+When a registered test fails, check the failure against its `symptom`. If it
+matches, re-run it alone to confirm. If it fails some other way, treat it as a
+real failure. Automatic retries are not used: they hide the flake the register
+keeps visible.
+
+A test leaves the register only when every wait in it polls the condition it
+asserts, with no fixed sleep standing in for that condition, and it has passed
+ten consecutive runs of its test binary while the rest of the suite runs in
+parallel. The commit that removes the entry records those ten runs.
+
+### MSRV
+
+The `msrv` CI job runs `cargo +1.96 check --all-targets --locked` on the
+toolchain named by `rust-version` in `Cargo.toml`. Raise the two together:
+`tests/ci_workflow_conventions.rs` fails when they differ.
+
 ## Code Style
 
 - **Formatting:** `cargo fmt` (config in `rustfmt.toml`)

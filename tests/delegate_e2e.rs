@@ -343,7 +343,8 @@ fn an_interrupted_delegate_kills_its_process_group() {
     for (signal, code) in [("INT", 130), ("TERM", 143), ("HUP", 129)] {
         let fx = Fixture::new("");
         let home = tempfile::TempDir::new().expect("home");
-        let mut parent = std::process::Command::new(env!("CARGO_BIN_EXE_git-paw"))
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_git-paw"));
+        command
             .current_dir(fx.root())
             .env("HOME", home.path())
             .env_remove("XDG_CONFIG_HOME")
@@ -353,9 +354,8 @@ fn an_interrupted_delegate_kills_its_process_group() {
             .env("STUB_DIR", fx.stub_dir.path())
             .args(["delegate", "explorer", "--task", "x"])
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn delegate");
+            .stderr(std::process::Stdio::null());
+        let mut parent = spawn_paw_child(&mut command);
         let child = wait_for(&fx.stub_file("child.pid"), 20);
         std::thread::sleep(Duration::from_millis(300));
         std::process::Command::new("kill")

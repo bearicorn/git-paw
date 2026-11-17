@@ -110,6 +110,8 @@ fn build_session_with_broker_window_selected(env: &TmuxTestEnv, repo: &Path, nam
             .status
             .success()
     );
+    // git-paw-test: stand-in-without-liveness-read — the `sleep` only fills the
+    // broker window; `sweep.sh snapshot` selects panes by index and title.
     assert!(
         tmux(
             env,

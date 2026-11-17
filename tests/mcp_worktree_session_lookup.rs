@@ -20,10 +20,13 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+mod helpers;
+use helpers::{PawChild, spawn_paw_child};
 
 fn git(args: &[&str], cwd: &Path) {
     let out = Command::new("git")
@@ -54,7 +57,7 @@ fn sessions_dir_under(home: &Path) -> PathBuf {
 
 /// A line-delimited JSON-RPC client driving a spawned `git paw mcp` server.
 struct McpClient {
-    child: Child,
+    child: PawChild,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: i64,
@@ -79,7 +82,7 @@ impl McpClient {
         for (key, value) in extra_env {
             command.env(key, value);
         }
-        let mut child = command.spawn().expect("spawn git paw mcp");
+        let mut child = spawn_paw_child(&mut command);
         let stdin = child.stdin.take().expect("child stdin");
         let stdout = BufReader::new(child.stdout.take().expect("child stdout"));
         Self {

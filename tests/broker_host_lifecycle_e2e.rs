@@ -21,7 +21,7 @@ use serial_test::serial;
 use tempfile::TempDir;
 
 mod helpers;
-use helpers::{TestRepo, TmuxTestEnv, setup_test_repo, tmux_test_env};
+use helpers::{TestRepo, TmuxTestEnv, setup_test_repo, tmux_test_env, wait_until};
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -238,20 +238,6 @@ fn publish_status(port: u16, agent: &str) {
     );
     let (code, _) = http(port, "POST", "/publish", &body).expect("broker answers /publish");
     assert_eq!(code, 202, "publish for {agent} accepted");
-}
-
-/// Polls `cond` every 100ms until it holds or `budget` elapses.
-fn wait_until(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + budget;
-    loop {
-        if cond() {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 fn port_refuses(port: u16) -> bool {
@@ -933,6 +919,12 @@ fn pause_of_a_session_started_before_the_split_falls_back() {
         "pre-split session created"
     );
     sb.tmux(&["split-window", "-t", &format!("{session}:0"), "sleep 3600"]);
+    helpers::wait_for_pane_command(
+        &sb.tmux,
+        &format!("{session}:0.1"),
+        "sleep",
+        Duration::from_secs(10),
+    );
     assert!(
         wait_until(Duration::from_secs(10), || status_json(sb.port).is_some()),
         "precondition: pane 0 hosts the broker"

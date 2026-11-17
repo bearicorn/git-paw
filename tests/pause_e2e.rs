@@ -101,6 +101,7 @@ fn wait_until_port_free(port: u16, timeout: Duration) -> bool {
 /// pane 0 = dashboard (running `git-paw __dashboard`), pane 1 = a
 /// long-lived `sleep` agent stand-in.
 fn build_simulated_session(
+    tmux_env: &TmuxTestEnv,
     session_name: &str,
     repo_path: &std::path::Path,
     broker_url: &str,
@@ -121,7 +122,8 @@ fn build_simulated_session(
 
     // Pane 0: dashboard (runs the broker subprocess).
     // -x/-y required when tmux runs without an attached client (CI).
-    let st = StdCommand::new("tmux")
+    let st = tmux_env
+        .apply(&mut StdCommand::new("tmux"))
         .args([
             "new-session",
             "-d",
@@ -142,25 +144,29 @@ fn build_simulated_session(
     );
 
     let pane0_target = format!("{session_name}:0.0");
-    let st = StdCommand::new("tmux")
+    let st = tmux_env
+        .apply(&mut StdCommand::new("tmux"))
         .args(["send-keys", "-t", &pane0_target, &dashboard_cmd, "Enter"])
         .status()
         .expect("tmux send-keys pane 0");
     assert!(st.success());
 
     // Pane 1: long-lived agent stand-in.
-    let st = StdCommand::new("tmux")
+    let st = tmux_env
+        .apply(&mut StdCommand::new("tmux"))
         .args(["split-window", "-t", session_name])
         .status()
         .expect("tmux split-window");
     assert!(st.success());
 
     let pane1_target = format!("{session_name}:0.1");
-    let st = StdCommand::new("tmux")
+    let st = tmux_env
+        .apply(&mut StdCommand::new("tmux"))
         .args(["send-keys", "-t", &pane1_target, "sleep 3600", "Enter"])
         .status()
         .expect("tmux send-keys pane 1");
     assert!(st.success());
+    wait_for_pane_command(tmux_env, &pane1_target, "sleep", Duration::from_secs(10));
 }
 
 /// Writes a Session JSON to the simulated sessions dir.
@@ -262,7 +268,9 @@ fn pause_detaches_and_stops_broker() {
     )
     .expect("write config");
 
+    let tmux_env = tmux_test_env();
     build_simulated_session(
+        &tmux_env,
         &session_name,
         &repo,
         &broker_url,
@@ -287,7 +295,9 @@ fn pause_detaches_and_stops_broker() {
     }
 
     // Drive pause.
-    let out = cmd()
+    let mut pause = cmd();
+    tmux_env.apply_assert(&mut pause);
+    let out = pause
         .current_dir(&repo)
         .env("HOME", fake_home.path())
         .env_remove("XDG_DATA_HOME")
@@ -318,7 +328,8 @@ fn pause_detaches_and_stops_broker() {
     );
 
     // Assertion 3: tmux session is still alive.
-    let alive = StdCommand::new("tmux")
+    let alive = tmux_env
+        .apply(&mut StdCommand::new("tmux"))
         .args(["has-session", "-t", &session_name])
         .status()
         .expect("tmux has-session")
@@ -335,7 +346,7 @@ fn pause_detaches_and_stops_broker() {
     // returns the instant the port frees, so a wider 30s bound costs nothing
     // in the common case and absorbs the slow-release tail.
     let port_free = wait_until_port_free(broker_port, Duration::from_secs(30));
-    kill_tmux_session(&session_name);
+    drop(tmux_env);
 
     assert!(alive, "tmux session should still be alive after pause");
 

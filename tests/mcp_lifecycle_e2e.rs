@@ -17,14 +17,14 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod helpers;
-use helpers::{TestRepo, TmuxTestEnv, setup_test_repo, tmux_test_env};
+use helpers::{PawChild, TestRepo, TmuxTestEnv, setup_test_repo, spawn_paw_child, tmux_test_env};
 
 use git_paw::broker::messages::BrokerMessage;
 use git_paw::broker::publish::fetch_log_over_http;
@@ -175,7 +175,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// A line-delimited JSON-RPC client driving a spawned MCP server.
 struct McpClient {
-    child: Child,
+    child: PawChild,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next_id: i64,
@@ -183,7 +183,7 @@ struct McpClient {
 
 impl McpClient {
     fn spawn(mut cmd: Command) -> Self {
-        let mut child = cmd.spawn().expect("spawn git paw mcp");
+        let mut child = spawn_paw_child(&mut cmd);
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
         let mut client = Self {

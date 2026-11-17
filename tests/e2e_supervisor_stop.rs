@@ -328,13 +328,13 @@ fn spawn_unattended(
     branches: &str,
     poll_ms: &str,
     heartbeat_ms: &str,
-) -> (Child, PathBuf) {
+) -> (PawChild, PathBuf) {
     let stdout_path = out_dir.join("stdout.log");
     let stdout = fs::File::create(&stdout_path).expect("create stdout log");
     let stderr = fs::File::create(out_dir.join("stderr.log")).expect("create stderr log");
 
-    let child = StdCommand::new(BIN)
-        .current_dir(repo)
+    let mut cmd = StdCommand::new(BIN);
+    cmd.current_dir(repo)
         .args(["start", "--unattended", "--branches", branches])
         .env("TMUX_TMPDIR", socket_dir)
         .env("HOME", home)
@@ -347,29 +347,13 @@ fn spawn_unattended(
         .env_remove("TMUX_PANE")
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn()
-        .expect("spawn detached git paw start --unattended");
-    (child, stdout_path)
+        .stderr(Stdio::from(stderr));
+    (spawn_paw_child(&mut cmd), stdout_path)
 }
 
 /// Polls until `path` exists, or the budget elapses.
 fn wait_for_path(path: &Path, budget: Duration) -> bool {
     wait_until(budget, || path.exists())
-}
-
-/// Polls until `cond` holds, or the budget elapses.
-fn wait_until(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + budget;
-    loop {
-        if cond() {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 /// Waits up to `budget` for `child` to exit, returning its status (or `None` on
