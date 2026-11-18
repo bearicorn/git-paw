@@ -68,6 +68,21 @@ Tests are organized as:
 - **Integration tests** — `tests/` directory (CLI binary tests, worktree lifecycle, session round-trips)
 - **Tmux-dependent tests** — run normally (tmux is a hard dependency)
 
+`cargo test` runs every test binary through `scripts/test-runner.sh` (set in
+`.cargo/config.toml`). The runner removes `TMUX`, `TMUX_PANE` and
+`GIT_PAW_BROKER_URL`, gives the binary a private tmux server under `/tmp`, and
+removes that server when the binary exits. So `cargo test --no-fail-fast` is
+safe inside a live git-paw session and in a worker pane, with no variable to
+set. A test binary run by hand, outside `cargo test`, refuses to start tmux; run
+it as:
+
+```bash
+env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$(mktemp -d /tmp/git-paw-tmux-XXXXXX)" <binary>
+```
+
+Integration tests still apply `helpers::tmux_test_env()` to every command that
+starts tmux, so each test gets its own server.
+
 A fixture that starts a stand-in process in a pane (such as `sleep 3600`) calls
 `helpers::wait_for_pane_command` before the first liveness read. Long-lived
 `git-paw` children a test spawns directly go through `helpers::spawn_paw_child`,

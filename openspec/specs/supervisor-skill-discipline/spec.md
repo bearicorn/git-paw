@@ -465,19 +465,15 @@ across all supported spec backends.
 
 ### Requirement: git-paw provides a trustworthy verification recipe
 
-The repository SHALL provide a `just verify` recipe that runs the WHOLE
-test suite the correct way for git-paw — `cargo test --no-fail-fast` with
-the no-tmux-server guard neutralised via `GIT_PAW_ALLOW_LIVE_SESSION=1`
-(the suite is socket-isolated) — alongside the fmt, clippy, deny, and audit
-gates, exiting non-zero on any real (non-guard) failure.
+The repository SHALL provide a `just verify` recipe that runs the WHOLE test suite with `cargo test --no-fail-fast`, alongside the fmt, clippy, deny, and audit gates, and exits non-zero on any failure. The recipe SHALL NOT need any opt-out variable: the test runner isolates every test process from the live session, so the recipe is safe to run inside a live session and in a worker pane.
 
 #### Scenario: just verify runs the full guard-neutralised suite
 
 - **WHEN** `just verify` is invoked
-- **THEN** it SHALL run `cargo test --no-fail-fast` with
-  `GIT_PAW_ALLOW_LIVE_SESSION=1` plus fmt/clippy/deny/audit, so a single
-  environmental guard failure can neither abort the run nor be mistaken for
-  a code failure
+- **THEN** it SHALL run `cargo test --no-fail-fast` with no `GIT_PAW_ALLOW_LIVE_SESSION` or other opt-out variable, plus fmt/clippy/deny/audit
+- **AND** no test SHALL abort the run because a `paw-*` session is live
+
+Test: `tests/ci_workflow_conventions.rs::verify_recipe_runs_the_suite_without_an_opt_out`
 
 ### Requirement: git-paw routes verification through the recipe
 

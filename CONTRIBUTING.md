@@ -124,14 +124,28 @@ The helper points the child process at a per-test tmux socket
 directory (`TMUX_TMPDIR`) so a test-induced server crash cannot kill
 the user's live `paw-git-paw` supervisor session.
 
-The collision-guard `helpers::guard_against_live_session()` runs as
-the first action of `helpers::setup_test_repo()` and panics fast if a
-`paw-*` session is live on the user's default tmux socket. Export
-`GIT_PAW_ALLOW_LIVE_SESSION=1` to opt out of the guard for targeted
-runs where you have verified every test is socket-isolated. **The
-escape hatch disables the safety check** — only use it when you have
-already confirmed the test set you are running honours the
-`tmux_test_env` invariant.
+Underneath that per-command rule, `.cargo/config.toml` runs every test
+and bench binary through `scripts/test-runner.sh`. The runner removes
+`TMUX`, `TMUX_PANE` and `GIT_PAW_BROKER_URL`, points `TMUX_TMPDIR` at a
+new private directory under `/tmp`, and kills that directory's tmux
+server and removes it when the binary exits or is interrupted. So a
+plain `cargo test --no-fail-fast` is safe inside a live git-paw session
+and in a worker pane, with no variable to set: no test can reach the
+server named in `TMUX` or your default socket, including the in-crate
+unit tests that cannot use `tests/helpers`. Socket paths stay short
+whatever `TMPDIR` you have. `cargo run` binaries are not affected.
+
+`helpers::setup_test_repo()`, `helpers::tmux_test_env()` and the
+in-crate tmux test helpers check that the process was isolated, and
+panic before starting tmux if it was not. To run a test binary by hand,
+outside `cargo test`:
+
+```bash
+env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$(mktemp -d /tmp/git-paw-tmux-XXXXXX)" <binary>
+```
+
+The runner does not replace `tmux_test_env`: apply it to every
+tmux-spawning `Command` so each test gets its own server.
 
 Tests that invoke `git paw` subcommands against the binary (via the
 test-helper `cmd()` function) MUST also chain
@@ -252,7 +266,7 @@ What each recipe does:
 
 | Recipe | Runs |
 |---|---|
-| `just smoke` | Host integration tests with `TMUX=""` and `GIT_PAW_ALLOW_LIVE_SESSION` unset. Refuses to start if any `paw-*` tmux session is live. |
+| `just smoke` | Host integration tests with `TMUX=""`. Refuses to start if any `paw-*` tmux session is live. |
 | `just smoke-container` | Same tests inside an `ubuntu:24.04` container that matches GitHub Actions' Linux runner. macOS dev boxes only. Requires `podman` or `docker`. |
 | `just smoke-all` | `smoke` on Linux; `smoke` + `smoke-container` on macOS. |
 

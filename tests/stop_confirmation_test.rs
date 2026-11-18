@@ -36,10 +36,21 @@ fn skip_if_no_tmux() -> bool {
     false
 }
 
-fn kill_tmux_session(name: &str) {
-    let _ = StdCommand::new("tmux")
+fn kill_tmux_session(tmux_env: &TmuxTestEnv, name: &str) {
+    let mut kill = StdCommand::new("tmux");
+    let _ = tmux_env
+        .apply(&mut kill)
         .args(["kill-session", "-t", name])
         .status();
+}
+
+fn has_tmux_session(tmux_env: &TmuxTestEnv, name: &str) -> bool {
+    let mut has = StdCommand::new("tmux");
+    tmux_env
+        .apply(&mut has)
+        .args(["has-session", "-t", name])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn rename_repo_basename(tr: &TestRepo, new_basename: &str) -> std::path::PathBuf {
@@ -71,6 +82,7 @@ fn sessions_dir_for(fake_home: &std::path::Path) -> std::path::PathBuf {
 fn setup_active_session(
     tag: &str,
 ) -> (
+    TmuxTestEnv,
     TestRepo,
     TempDir,
     std::path::PathBuf,
@@ -90,7 +102,10 @@ fn setup_active_session(
 
     // Spawn a real tmux session so stop has something to kill.
     // -x/-y are required when tmux runs without an attached client (CI).
-    let st = StdCommand::new("tmux")
+    let tmux_env = tmux_test_env();
+    let mut new_session = StdCommand::new("tmux");
+    let st = tmux_env
+        .apply(&mut new_session)
         .args([
             "new-session",
             "-d",
@@ -121,7 +136,7 @@ fn setup_active_session(
     )
     .expect("write session json");
 
-    (tr, fake_home, repo, session_name, sessions_dir)
+    (tmux_env, tr, fake_home, repo, session_name, sessions_dir)
 }
 
 // ---------------------------------------------------------------------------
@@ -135,9 +150,12 @@ fn stop_kills_session() {
         return;
     }
 
-    let (_tr, fake_home, repo, session_name, _sessions_dir) = setup_active_session("stop");
+    let (tmux_env, _tr, fake_home, repo, session_name, _sessions_dir) =
+        setup_active_session("stop");
 
-    let out = cmd()
+    let mut stop = cmd();
+    let out = tmux_env
+        .apply_assert(&mut stop)
         .current_dir(&repo)
         .env("HOME", fake_home.path())
         .env_remove("XDG_DATA_HOME")
@@ -147,11 +165,8 @@ fn stop_kills_session() {
         .output()
         .expect("run stop");
 
-    let alive_after = StdCommand::new("tmux")
-        .args(["has-session", "-t", &session_name])
-        .status()
-        .is_ok_and(|s| s.success());
-    kill_tmux_session(&session_name);
+    let alive_after = has_tmux_session(&tmux_env, &session_name);
+    kill_tmux_session(&tmux_env, &session_name);
 
     assert!(
         out.status.success(),
@@ -172,9 +187,12 @@ fn stop_never_prompts() {
         return;
     }
 
-    let (_tr, fake_home, repo, session_name, _sessions_dir) = setup_active_session("notty");
+    let (tmux_env, _tr, fake_home, repo, session_name, _sessions_dir) =
+        setup_active_session("notty");
 
-    let out = cmd()
+    let mut stop = cmd();
+    let out = tmux_env
+        .apply_assert(&mut stop)
         .current_dir(&repo)
         .env("HOME", fake_home.path())
         .env_remove("XDG_DATA_HOME")
@@ -184,11 +202,8 @@ fn stop_never_prompts() {
         .output()
         .expect("run stop");
 
-    let alive_after = StdCommand::new("tmux")
-        .args(["has-session", "-t", &session_name])
-        .status()
-        .is_ok_and(|s| s.success());
-    kill_tmux_session(&session_name);
+    let alive_after = has_tmux_session(&tmux_env, &session_name);
+    kill_tmux_session(&tmux_env, &session_name);
 
     assert!(
         out.status.success(),

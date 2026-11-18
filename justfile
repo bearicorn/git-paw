@@ -7,14 +7,14 @@ check: lint test
 test:
     cargo test
 
-# Trustworthy full verification: runs the WHOLE test suite (no fail-fast) with
-# the no-tmux-server guard neutralised, plus lint + supply-chain gates. Use
-# this for verification instead of `check`/`test`: plain `cargo test` is
-# fail-fast across binaries, so the env-guard test (tripped by any live `paw-*`
-# tmux session, in an early-alphabetical binary) can abort the run and mask
-# every later suite. The suite is socket-isolated, so the opt-out is safe.
+# Trustworthy full verification: runs the WHOLE test suite (no fail-fast) plus
+# lint + supply-chain gates. Use this for verification instead of
+# `check`/`test`: plain `cargo test` is fail-fast across binaries, so one early
+# failure masks every later suite. The test runner (scripts/test-runner.sh)
+# isolates every test process from the live session, so this is safe to run
+# inside a session and in a worker pane.
 verify: lint deny
-    GIT_PAW_ALLOW_LIVE_SESSION=1 cargo test --no-fail-fast
+    cargo test --no-fail-fast
     cargo audit
 
 # Generate HTML coverage report (same output location as CI)
@@ -76,7 +76,7 @@ smoke:
         echo "Kill it or pause it before running cold-start smoke." >&2
         exit 2
     fi
-    env TMUX="" -u GIT_PAW_ALLOW_LIVE_SESSION cargo test --tests
+    env TMUX="" cargo test --tests
 
 # Cold-start integration tests inside an Ubuntu 24.04 container (podman → docker)
 smoke-container:

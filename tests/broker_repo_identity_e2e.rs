@@ -15,10 +15,6 @@
 //!    shared `broker.log` name.
 //! 4. `git paw status` in the second repository reports the port as held by
 //!    another repository rather than as its own broker running.
-//!
-//! NOTE: Run with `GIT_PAW_ALLOW_LIVE_SESSION=1` if there is a live `paw-*`
-//! tmux session on the default socket (e.g. during dogfooding) —
-//! `setup_test_repo` otherwise refuses to run.
 
 use std::fs;
 use std::time::Duration;

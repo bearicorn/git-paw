@@ -59,7 +59,7 @@ impl TestRepo {
 }
 
 fn setup_test_repo() -> TestRepo {
-    helpers::guard_against_live_session();
+    helpers::assert_isolated();
 
     let sandbox = TempDir::new().expect("create temp dir");
     let repo = sandbox.path().join("test-repo");

@@ -31,8 +31,7 @@ fn tmux_available() -> bool {
 
 /// Lists sessions on the user's **default** tmux socket, with `TMUX_TMPDIR`,
 /// `TMUX`, and `TMUX_PANE` stripped so the probe inspects the real default
-/// socket rather than any inherited isolated one (mirrors
-/// `helpers::guard_against_live_session`).
+/// socket rather than the test runner's private one.
 fn default_socket_sessions() -> String {
     let out = StdCommand::new("tmux")
         .arg("ls")

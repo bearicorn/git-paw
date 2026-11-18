@@ -6,10 +6,6 @@
 //! JSON (so the test does not need to actually `stop` a live session). The
 //! recovered tmux session is inspected via `tmux display-message -p
 //! "#{pane_current_path}"`.
-//!
-//! NOTE: Run with `GIT_PAW_ALLOW_LIVE_SESSION=1` if there is a live
-//! `paw-*` tmux session on the default socket (e.g. during dogfooding).
-//! The test uses `setup_test_repo`, which otherwise refuses to run.
 
 use std::fs;
 use std::process::Command as StdCommand;

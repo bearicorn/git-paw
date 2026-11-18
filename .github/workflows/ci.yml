@@ -163,10 +163,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install tmux
         run: sudo apt-get update && sudo apt-get install -y tmux
-      - name: Run integration tests cold (no inherited TMUX, no live-session opt-out)
+      - name: Run integration tests cold (no inherited TMUX)
         run: |
           unset TMUX
-          unset GIT_PAW_ALLOW_LIVE_SESSION
           cargo test --tests
 
   audit:
