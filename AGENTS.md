@@ -88,7 +88,7 @@ Anything the binary EXPORTS to a consumer — bundled skills (`assets/agent-skil
 ### Supervisor verification is a five-gate framework
 
 `/opsx:verify` is supervisor-only (coding agents never invoke it), and `agent.verified` is published only after ALL five gates pass, in order:
-1. **Testing** — the change's own tests pass (`cargo test --no-fail-fast`, so the env-guard test can't abort the run early and mask failures).
+1. **Testing** — the change's own tests pass (`cargo test --no-fail-fast`, so one early failure can't abort the run and mask later ones; no variable needed, and safe in a worker pane because the test runner isolates every test process from the live tmux server).
 2. **Regression** — the full suite is green diffed against the merge-base, not a stale branch tip.
 3. **Spec audit** — every OpenSpec scenario maps to a test; no SHALL/MUST requirement left unimplemented or contradicted.
 4. **Doc audit** — `--help`, README, mdBook, and the configuration reference updated to match the change.

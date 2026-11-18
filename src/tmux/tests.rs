@@ -887,6 +887,7 @@ fn mouse_mode_can_be_disabled() {
 
 /// Helper to create a detached tmux session for testing.
 fn create_test_session(name: &str) {
+    crate::test_support::assert_isolated();
     let output = std::process::Command::new("tmux")
         .args(["new-session", "-d", "-s", name, "-x", "200", "-y", "50"])
         .output()
@@ -1509,6 +1510,7 @@ struct PausePaneSession {
 
 impl PausePaneSession {
     fn new(label: &str) -> Self {
+        crate::test_support::assert_isolated();
         let pid = std::process::id();
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1600,6 +1602,7 @@ fn kill_pane_is_noop_for_missing_pane() {
 #[test]
 #[serial_test::serial]
 fn built_session_can_be_executed_and_killed() {
+    crate::test_support::assert_isolated();
     let project = "unit-test-execute";
     let session_name = format!("paw-{project}");
     cleanup_session(&session_name);
@@ -3910,6 +3913,7 @@ fn a_session_for_an_awkward_project_name_resolves_its_pane_targets() {
     // session `paw-my` + pane `app`, so `split-window`/`select-layout`
     // fail with "can't find pane: app" and the second pane is never
     // created. Sanitizing the name to `paw-my-app` fixes it.
+    crate::test_support::assert_isolated();
     for project in ["my.app", "My Project"] {
         let session = TmuxSessionBuilder::new(project)
             .add_pane(make_pane("main", "/tmp", "echo one"))
@@ -3972,6 +3976,7 @@ fn pipe_pane_quotes_a_log_path_containing_a_space() {
 #[test]
 #[serial_test::serial]
 fn pipe_pane_captures_into_a_log_path_containing_a_space() {
+    crate::test_support::assert_isolated();
     let tmp = tempfile::tempdir().unwrap();
     // A repo path with a space: unquoted, the shell appended to `<tmp>/My`
     // and the capture never reached this file.

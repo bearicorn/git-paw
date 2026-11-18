@@ -163,3 +163,98 @@ fn the_msrv_job_checks_all_targets_on_the_declared_rust_version() {
     let problems = msrv_drift(rust_version, &ci);
     assert!(problems.is_empty(), "{problems:#?}");
 }
+
+/// The retired live-session opt-out, spelled so this file does not match it.
+const OPT_OUT_VAR: &str = concat!("GIT_PAW_", "ALLOW_LIVE_SESSION");
+
+/// The body lines of `recipe` in `justfile`, without their indentation.
+fn recipe_lines<'a>(justfile: &'a str, recipe: &str) -> Vec<&'a str> {
+    let header = format!("{recipe}:");
+    justfile
+        .lines()
+        .skip_while(|l| !l.starts_with(&header))
+        .skip(1)
+        .take_while(|l| l.starts_with([' ', '\t']) || l.is_empty())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// Problems with a `verify` recipe: it must run the whole suite with no
+/// opt-out variable.
+fn verify_recipe_problems(justfile: &str) -> Vec<String> {
+    let lines = recipe_lines(justfile, "verify");
+    let mut problems = Vec::new();
+    if !lines.contains(&"cargo test --no-fail-fast") {
+        problems.push(format!(
+            "verify must run `cargo test --no-fail-fast`: {lines:?}"
+        ));
+    }
+    problems.extend(
+        lines
+            .iter()
+            .filter(|l| l.contains(OPT_OUT_VAR))
+            .map(|l| format!("verify names {OPT_OUT_VAR}: {l}")),
+    );
+    problems
+}
+
+/// Spec: "just verify runs the full guard-neutralised suite".
+#[test]
+fn verify_recipe_runs_the_suite_without_an_opt_out() {
+    let good =
+        "verify: lint deny\n    cargo test --no-fail-fast\n    cargo audit\n\nnext:\n    x\n";
+    assert!(verify_recipe_problems(good).is_empty());
+    let opted_out = format!("verify: lint\n    {OPT_OUT_VAR}=1 cargo test --no-fail-fast\n");
+    assert!(
+        verify_recipe_problems(&opted_out)
+            .iter()
+            .any(|p| p.contains(OPT_OUT_VAR)),
+        "an opt-out fails"
+    );
+    assert_eq!(
+        verify_recipe_problems("verify: lint\n    cargo test\n").len(),
+        1,
+        "a fail-fast run fails"
+    );
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let justfile = fs::read_to_string(root.join("justfile")).expect("read justfile");
+    let problems = verify_recipe_problems(&justfile);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// Every `.rs` file under `dir`, recursively.
+fn rust_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).expect("read dir").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(rust_files(&path));
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// Spec: no test refuses to run because a `paw-*` session is live, so no
+/// test or crate source reads the retired opt-out.
+#[test]
+fn no_test_or_source_reads_the_live_session_opt_out() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let offenders: Vec<String> = ["tests", "src"]
+        .iter()
+        .flat_map(|d| rust_files(&root.join(d)))
+        .filter(|p| {
+            fs::read_to_string(p)
+                .expect("read source file")
+                .contains(OPT_OUT_VAR)
+        })
+        .map(|p| p.strip_prefix(root).unwrap_or(&p).display().to_string())
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "{OPT_OUT_VAR} is still named in {offenders:?}"
+    );
+}

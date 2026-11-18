@@ -17,6 +17,9 @@ use assert_cmd::Command;
 use serial_test::serial;
 use tempfile::TempDir;
 
+mod helpers;
+use helpers::{TmuxTestEnv, tmux_test_env};
+
 fn cmd() -> Command {
     Command::cargo_bin("git-paw").expect("binary exists")
 }
@@ -37,8 +40,10 @@ fn skip_if_no_tmux() -> bool {
     false
 }
 
-fn kill_session(name: &str) {
-    let _ = StdCommand::new("tmux")
+fn kill_session(tmux_env: &TmuxTestEnv, name: &str) {
+    let mut kill = StdCommand::new("tmux");
+    let _ = tmux_env
+        .apply(&mut kill)
         .args(["kill-session", "-t", name])
         .status();
 }
@@ -146,12 +151,14 @@ fn start_default_rebases_feat_branch_onto_main() {
     advance_main(&sandbox.repo, 3);
     let home = TempDir::new().expect("home tempdir");
 
+    let tmux_env = tmux_test_env();
     let session_name = format!("paw-{project}");
-    kill_session(&session_name);
+    kill_session(&tmux_env, &session_name);
 
     // Exit code is ignored — tmux attach will fail without a TTY, but the
     // worktree-creation (including the rebase) happens before attach.
-    let _ = cmd()
+    let _ = tmux_env
+        .apply_assert(&mut cmd())
         .current_dir(&sandbox.repo)
         .env("HOME", home.path())
         .env_remove("XDG_DATA_HOME")
@@ -180,7 +187,7 @@ fn start_default_rebases_feat_branch_onto_main() {
         "feat/example must include all main commits after default rebase"
     );
 
-    kill_session(&session_name);
+    kill_session(&tmux_env, &session_name);
 }
 
 #[test]
@@ -198,10 +205,12 @@ fn start_with_no_rebase_preserves_old_baseline() {
     let pre = capture_git(&sandbox.repo, &["rev-parse", "feat/example"]);
     let home = TempDir::new().expect("home tempdir");
 
+    let tmux_env = tmux_test_env();
     let session_name = format!("paw-{project}");
-    kill_session(&session_name);
+    kill_session(&tmux_env, &session_name);
 
-    let _ = cmd()
+    let _ = tmux_env
+        .apply_assert(&mut cmd())
         .current_dir(&sandbox.repo)
         .env("HOME", home.path())
         .env_remove("XDG_DATA_HOME")
@@ -233,5 +242,5 @@ fn start_with_no_rebase_preserves_old_baseline() {
         "feat/example must remain 3 commits behind main when --no-rebase is passed"
     );
 
-    kill_session(&session_name);
+    kill_session(&tmux_env, &session_name);
 }

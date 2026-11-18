@@ -19,6 +19,9 @@ use assert_cmd::Command;
 use serial_test::serial;
 use tempfile::TempDir;
 
+mod helpers;
+use helpers::{TmuxTestEnv, tmux_test_env};
+
 fn cmd() -> Command {
     Command::cargo_bin("git-paw").expect("binary exists")
 }
@@ -39,8 +42,10 @@ fn skip_if_no_tmux() -> bool {
     false
 }
 
-fn kill_session(name: &str) {
-    let _ = StdCommand::new("tmux")
+fn kill_session(tmux_env: &TmuxTestEnv, name: &str) {
+    let mut kill = StdCommand::new("tmux");
+    let _ = tmux_env
+        .apply(&mut kill)
         .args(["kill-session", "-t", name])
         .status();
 }
@@ -105,14 +110,16 @@ fn start_rebases_an_existing_branch_without_origin_head() {
     let sandbox = setup_local_only_sandbox(&project);
     let home = TempDir::new().expect("home tempdir");
 
+    let tmux_env = tmux_test_env();
     let session_name = format!("paw-{project}");
-    kill_session(&session_name);
+    kill_session(&tmux_env, &session_name);
 
     // `feat/example` already exists locally (no remote in this repo at all),
     // so `create_worktree` takes the rebase-onto-default path on this very
     // first `git paw start` call. Pre-fix this aborted with "git
     // symbolic-ref failed"; post-fix it falls back to the local `main`.
-    let output = cmd()
+    let output = tmux_env
+        .apply_assert(&mut cmd())
         .current_dir(&sandbox.repo)
         .env("HOME", home.path())
         .env_remove("XDG_DATA_HOME")
@@ -135,5 +142,5 @@ fn start_rebases_an_existing_branch_without_origin_head() {
         wt_path.display()
     );
 
-    kill_session(&session_name);
+    kill_session(&tmux_env, &session_name);
 }

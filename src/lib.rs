@@ -69,6 +69,8 @@ pub mod supervisor;
 pub mod surface;
 pub mod task_prompts;
 pub mod terminal;
+#[cfg(test)]
+mod test_support;
 pub mod tmux;
 pub mod worker;
 pub mod worktree_provision;

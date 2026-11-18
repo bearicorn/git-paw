@@ -5,10 +5,6 @@
 //! Each test hosts a broker on a free port, seeds a session receipt pointing
 //! at it, and ages the broker's last-progress stamp so the wave is stalled by
 //! a known amount — no sleeping, and no dependence on how long the test took.
-//!
-//! NOTE: Run with `GIT_PAW_ALLOW_LIVE_SESSION=1` if there is a live `paw-*`
-//! tmux session on the default socket (e.g. during dogfooding) —
-//! `setup_test_repo` otherwise refuses to run.
 
 use std::fs;
 use std::time::Duration;

@@ -586,6 +586,7 @@ mod tests {
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
+        crate::test_support::assert_isolated();
         let session = "paw-dashboard-send-probe";
         let target = format!("{session}:0.0");
         let _ = std::process::Command::new("tmux")

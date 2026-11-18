@@ -259,7 +259,6 @@ fn non_loopback_bind_skips_the_host_check_and_warns() {
             "--test-threads=1",
         ])
         .env("GIT_PAW_GUARD_NON_LOOPBACK_CHILD", "1")
-        .env("GIT_PAW_ALLOW_LIVE_SESSION", "1")
         .output()
         .expect("re-run test binary as child");
 

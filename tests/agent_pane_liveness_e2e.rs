@@ -175,7 +175,6 @@ impl DeadPanes {
 /// status for exited agent panes reports stopped with tmux running".
 #[test]
 fn status_reports_a_session_whose_panes_reverted_to_shells_as_stopped_with_tmux_running() {
-    helpers::guard_against_live_session();
     if !tmux_available() {
         eprintln!("skipping: tmux not available");
         return;
@@ -225,7 +224,6 @@ fn status_reports_a_session_whose_panes_reverted_to_shells_as_stopped_with_tmux_
 /// Spec scenario "purge --stale leaves a session whose agent panes exited".
 #[test]
 fn purge_stale_leaves_a_session_whose_agent_panes_exited() {
-    helpers::guard_against_live_session();
     if !tmux_available() {
         eprintln!("skipping: tmux not available");
         return;
@@ -315,7 +313,6 @@ fn set_up_paused_layout(tmux_env: &helpers::TmuxTestEnv, session_name: &str) {
 /// relaunch) a session whose agent is still running.
 #[test]
 fn a_paused_session_with_a_live_agent_is_not_reported_as_exited() {
-    helpers::guard_against_live_session();
     if !tmux_available() {
         eprintln!("skipping: tmux not available");
         return;
@@ -389,7 +386,6 @@ fn a_paused_session_with_a_live_agent_is_not_reported_as_exited() {
 /// Spec scenario "Session whose agent panes exited" (preflight-diagnostics).
 #[test]
 fn doctor_warns_that_the_agent_panes_exited_with_the_start_remedy() {
-    helpers::guard_against_live_session();
     if !tmux_available() {
         eprintln!("skipping: tmux not available");
         return;

@@ -1451,13 +1451,11 @@ test group, so a single early failure — typically an environment-specific
 produce a false PASS. A run that aborted early is **incomplete, not a pass**;
 a testing PASS requires the full suite to have executed.
 
-For git-paw itself, the no-tmux-server guard test trips whenever any `paw-*`
-tmux session exists (which it always does mid-session) and sits in an
-early-alphabetical test binary, so a plain `cargo test` / `just check` stops
-there. The **`just verify`** recipe runs the trustworthy gate —
-`GIT_PAW_ALLOW_LIVE_SESSION=1 cargo test --no-fail-fast` (the suite is
-socket-isolated, so the opt-out is safe) plus lint, deny, and audit — and
-the dogfood config sets `[supervisor].test_command = "just verify"` so the
+For git-paw itself, the **`just verify`** recipe runs the trustworthy gate —
+`cargo test --no-fail-fast` plus lint, deny, and audit — and needs no opt-out
+variable: the repository's test runner isolates every test process from the
+live session's tmux server, so the gate is safe to run mid-session and in a
+worker pane. The dogfood config sets `[supervisor].test_command = "just verify"` so the
 supervisor uses it automatically.
 
 ## Audit-gate references and delegation

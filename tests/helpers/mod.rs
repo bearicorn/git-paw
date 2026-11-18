@@ -18,16 +18,15 @@
 //! `kill-session` collision can destroy the live `paw-git-paw` supervisor
 //! session.
 //!
-//! The collision-guard [`guard_against_live_session`] runs as the first
-//! statement of [`setup_test_repo`] and panics fast if a `paw-*` session is
-//! live on the default socket. Export `GIT_PAW_ALLOW_LIVE_SESSION=1` to opt
-//! out (e.g. when you have verified that every test in the targeted run is
-//! already socket-isolated).
+//! The Cargo target runner (`scripts/test-runner.sh`) already starts every
+//! test process with `TMUX` removed and a private `TMUX_TMPDIR`; the helper
+//! still gives each test its own server. [`setup_test_repo`] and
+//! [`TmuxTestEnv::new`] call [`assert_isolated`], so a test binary run without
+//! the runner fails before it spawns tmux.
 //!
 //! see openspec/changes/test-tmux-isolation
 
 use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -77,18 +76,26 @@ pub struct TmuxTestEnv {
 }
 
 impl TmuxTestEnv {
-    /// Creates a fresh tmux socket directory under [`std::env::temp_dir`],
-    /// after reaping the servers and children of test processes that died
-    /// without running their `Drop`.
+    /// Creates a fresh tmux socket directory under [`socket_base`], after
+    /// reaping the servers and children of test processes that died without
+    /// running their `Drop`.
     ///
     /// The directory is named `git-paw-tmux-*` and holds an `owner.pid`
     /// marker, so a later run can tell whether its owner is still alive.
     pub fn new() -> Self {
+        assert_isolated();
         reap_dead_owners();
+        Self::new_in(&socket_base())
+    }
+
+    /// Creates the socket directory under `base`, panicking before any tmux
+    /// process starts when its socket path would exceed [`MAX_SOCKET_PATH`].
+    fn new_in(base: &Path) -> Self {
         let socket_dir = tempfile::Builder::new()
             .prefix(TMUX_DIR_PREFIX)
-            .tempdir()
+            .tempdir_in(base)
             .expect("create tmux socket tempdir");
+        check_socket_path(socket_dir.path());
         std::fs::write(socket_dir.path().join(OWNER_MARKER), own_marker())
             .expect("write tmux socket owner marker");
         Self { socket_dir }
@@ -175,8 +182,72 @@ impl Drop for TmuxTestEnv {
     }
 }
 
-/// Name prefix of every [`TmuxTestEnv`] socket directory under the temp dir.
+/// Name prefix of every test socket directory under [`socket_base`], from a
+/// [`TmuxTestEnv`] or from `scripts/test-runner.sh`.
 const TMUX_DIR_PREFIX: &str = "git-paw-tmux-";
+
+/// Longest socket path a test may use: under macOS's 104-byte and Linux's
+/// 108-byte `sun_path`, with a margin.
+pub const MAX_SOCKET_PATH: usize = 100;
+
+/// Directory every test socket directory is created in: `/tmp` when it is a
+/// writable directory, else [`std::env::temp_dir`]. A long `TMPDIR` or
+/// `TMUX_TMPDIR` set by the caller does not lengthen socket paths.
+/// `scripts/test-runner.sh` picks the same base.
+pub fn socket_base() -> PathBuf {
+    static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BASE.get_or_init(|| {
+        let tmp = Path::new("/tmp");
+        if tmp.is_dir() && tempfile::tempfile_in(tmp).is_ok() {
+            tmp.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        }
+    })
+    .clone()
+}
+
+/// Path of the default tmux socket for `TMUX_TMPDIR = dir`.
+pub fn socket_path(dir: &Path) -> PathBuf {
+    dir.join(format!("tmux-{}", uid().expect("read uid")))
+        .join("default")
+}
+
+/// Panics, naming the path, its length and the limit, when the tmux socket
+/// under `dir` would be longer than [`MAX_SOCKET_PATH`] bytes.
+fn check_socket_path(dir: &Path) {
+    let socket = socket_path(dir);
+    let len = socket.as_os_str().len();
+    assert!(
+        len <= MAX_SOCKET_PATH,
+        "tmux socket path {} is {len} bytes, over the {MAX_SOCKET_PATH}-byte limit",
+        socket.display()
+    );
+}
+
+/// Panics unless this process is isolated from the user's tmux server: `TMUX`
+/// unset or empty, and `TMUX_TMPDIR` naming a test socket directory under
+/// [`socket_base`]. `cargo test` runs every test binary through
+/// `scripts/test-runner.sh`, which sets both.
+pub fn assert_isolated() {
+    let tmux = std::env::var_os("TMUX").unwrap_or_default();
+    let tmpdir = std::env::var_os("TMUX_TMPDIR").map(PathBuf::from);
+    let in_test_dir = tmpdir.as_deref().is_some_and(|dir| {
+        dir.parent() == Some(socket_base().as_path())
+            && dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(TMUX_DIR_PREFIX))
+    });
+    assert!(
+        tmux.is_empty() && in_test_dir,
+        "this test process is not isolated from your tmux server (TMUX={}).\n\
+         Run tests with `cargo test`: the repository's test runner isolates them.\n\
+         To run a test binary by hand:\n  \
+         env -u TMUX -u TMUX_PANE TMUX_TMPDIR=\"$(mktemp -d /tmp/git-paw-tmux-XXXXXX)\" <binary>",
+        tmux.to_string_lossy()
+    );
+}
 
 /// File in a [`TmuxTestEnv`] socket directory naming the owning test process.
 const OWNER_MARKER: &str = "owner.pid";
@@ -240,11 +311,8 @@ fn owner_is_dead(marker: &str) -> bool {
 /// live `git-paw` session, and a concurrent test run, are never signalled.
 /// The user's default tmux socket is never addressed.
 fn reap_dead_owners() {
-    let tmp = std::env::temp_dir();
-    let Ok(entries) = std::fs::read_dir(&tmp) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let entries = std::fs::read_dir(socket_base());
+    for entry in entries.into_iter().flatten().flatten() {
         let dir = entry.path();
         let is_socket_dir = entry
             .file_name()
@@ -263,7 +331,7 @@ fn reap_dead_owners() {
     }
 
     // Under a shared /tmp another user could plant this directory or a record.
-    let records_dir = tmp.join(CHILDREN_DIR);
+    let records_dir = std::env::temp_dir().join(CHILDREN_DIR);
     if !owned_by_me(&records_dir) {
         return;
     }
@@ -305,15 +373,19 @@ fn reap_dead_owners() {
 fn owned_by_me(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
 
-    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    let uid = UID.get_or_init(|| {
-        let out = Command::new("id").arg("-u").output().ok()?;
-        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
-    });
-    let Some(uid) = *uid else {
+    let Some(uid) = uid() else {
         return false;
     };
     std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == uid)
+}
+
+/// The user id running this test, as `id -u` prints it.
+fn uid() -> Option<u32> {
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| {
+        let out = Command::new("id").arg("-u").output().ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    })
 }
 
 /// Kills every tmux server under a dead owner's socket directory, then removes it.
@@ -496,132 +568,12 @@ pub fn tmux_test_env() -> TmuxTestEnv {
     TmuxTestEnv::new()
 }
 
-/// Fails fast if a `paw-*` tmux session is live on the user's **default**
-/// tmux socket.
-///
-/// The check runs `tmux ls` without applying [`TmuxTestEnv`], so it inspects
-/// the real default socket (the same socket the user's supervisor session
-/// lives on). If any session whose name starts with `paw-` is present, the
-/// function panics with a message naming the offending session(s) and
-/// recommending one of:
-///
-/// - `tmux kill-session -t <name>` — kill the live session before re-running
-///   the test suite.
-/// - `cargo test --test <name>` — run a targeted test that does not depend
-///   on `setup_test_repo()`.
-/// - `GIT_PAW_ALLOW_LIVE_SESSION=1 cargo test ...` — explicitly opt out of
-///   the guard (only safe when you have verified every test in the run is
-///   socket-isolated).
-///
-/// Returns silently if:
-///
-/// - `GIT_PAW_ALLOW_LIVE_SESSION=1` is set (escape hatch).
-/// - `tmux ls` exits non-zero with the "no server running" message
-///   (the expected state on a fresh dev machine or in CI).
-/// - `tmux ls` succeeds but no session name starts with `paw-`.
-///
-/// see openspec/changes/test-tmux-isolation
-pub fn guard_against_live_session() {
-    if std::env::var_os("GIT_PAW_ALLOW_LIVE_SESSION").is_some() {
-        return;
-    }
-
-    // Strip `TMUX_TMPDIR`, `TMUX`, and `TMUX_PANE` before running `tmux ls`.
-    // The guard's contract is to inspect the user's REAL default socket —
-    // but a parallel `#[serial]` test elsewhere in the binary may have set
-    // `TMUX_TMPDIR` on the process via `apply_to_process()`, and Rust's
-    // test runner shares `std::env` across parallel test threads. Without
-    // stripping these, the guard inspects whatever isolated socket the
-    // parallel test happens to be using mid-execution and reports its
-    // in-flight sessions as "live default-socket sessions" — the exact
-    // false-positive that caused the v0.5.0 CI failure with
-    // `paw-test-repo` showing up across non-serial `from_specs_*` tests.
-    let Ok(output) = Command::new("tmux")
-        .arg("ls")
-        .env_remove("TMUX_TMPDIR")
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .output()
-    else {
-        // tmux not installed → nothing to guard against
-        return;
-    };
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("no server running") || output.stdout.is_empty() {
-            return;
-        }
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some(msg) = build_offending_session_message(&stdout) {
-        panic!("{msg}");
-    }
-}
-
-/// Pure parser: given the stdout of `tmux ls`, find any session whose name
-/// starts with `paw-` and build the guard's panic message. Returns `None`
-/// when no `paw-*` session is present.
-///
-/// Split out from [`guard_against_live_session`] so the matcher logic is
-/// testable without spawning a real tmux session on the default socket —
-/// previously, the integration test for the guard created `paw-guard-test`
-/// on the default socket, which then leaked across the test-binary
-/// boundary (cargo test compiles each `tests/*.rs` into its own binary
-/// and runs them in parallel, all sharing the same default socket).
-pub(crate) fn build_offending_session_message(tmux_ls_stdout: &str) -> Option<String> {
-    let offending: Vec<&str> = tmux_ls_stdout
-        .lines()
-        .filter_map(|line| {
-            // `tmux ls` format: "<name>: <windows> windows (created ...) ..."
-            let name = line.split(':').next()?.trim();
-            if name.starts_with("paw-") {
-                Some(name)
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    if offending.is_empty() {
-        return None;
-    }
-
-    let mut msg = String::from(
-        "Refusing to run integration tests while a paw-* tmux session is live on the default socket.\n\n\
-         The test suite spawns tmux against the default socket by default; running it concurrently with a live\n\
-         supervisor session has crashed the tmux server in the past, killing every pane.\n\n\
-         Offending session(s):\n",
-    );
-    for name in &offending {
-        let _ = writeln!(msg, "  - {name}");
-    }
-    msg.push_str(
-        "\nRemediation options:\n\
-         \n\
-         1. Kill the live session(s) and re-run:\n",
-    );
-    for name in &offending {
-        let _ = writeln!(msg, "       tmux kill-session -t {name}");
-    }
-    msg.push_str(
-        "\n\
-         2. Run a targeted test file that does not depend on setup_test_repo():\n\
-                cargo test --test <name>\n\
-         \n\
-         3. Opt out (only when every test in the run is socket-isolated):\n\
-                GIT_PAW_ALLOW_LIVE_SESSION=1 cargo test ...\n",
-    );
-    Some(msg)
-}
-
 /// Creates a temporary git repository with an initial commit.
 ///
 /// The repo is nested inside a sandbox directory so worktrees land as siblings
 /// and are cleaned up automatically.
 pub fn setup_test_repo() -> TestRepo {
-    guard_against_live_session();
+    assert_isolated();
 
     let sandbox = TempDir::new().expect("create sandbox dir");
     let repo = sandbox.path().join("repo");
@@ -737,41 +689,6 @@ pub fn write_input_sink_cli(bin_dir: &Path, name: &str, marker: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serial_test::serial;
-    use std::panic;
-
-    struct AllowLiveSessionGuard {
-        previous: Option<OsString>,
-    }
-
-    impl AllowLiveSessionGuard {
-        fn set(value: &str) -> Self {
-            let previous = std::env::var_os("GIT_PAW_ALLOW_LIVE_SESSION");
-            unsafe {
-                std::env::set_var("GIT_PAW_ALLOW_LIVE_SESSION", value);
-            }
-            Self { previous }
-        }
-
-        fn unset() -> Self {
-            let previous = std::env::var_os("GIT_PAW_ALLOW_LIVE_SESSION");
-            unsafe {
-                std::env::remove_var("GIT_PAW_ALLOW_LIVE_SESSION");
-            }
-            Self { previous }
-        }
-    }
-
-    impl Drop for AllowLiveSessionGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match &self.previous {
-                    Some(v) => std::env::set_var("GIT_PAW_ALLOW_LIVE_SESSION", v),
-                    None => std::env::remove_var("GIT_PAW_ALLOW_LIVE_SESSION"),
-                }
-            }
-        }
-    }
 
     fn tmux_available() -> bool {
         Command::new("tmux")
@@ -815,108 +732,6 @@ mod tests {
         );
     }
 
-    #[test]
-    #[serial]
-    fn guard_returns_when_no_tmux_server() {
-        if !tmux_available() {
-            eprintln!("skipping: tmux not available");
-            return;
-        }
-        let socket_env = tmux_test_env();
-        let _tmpdir_guard = socket_env.apply_to_process();
-
-        // Sanity: no server on this freshly-created socket dir.
-        let ls = Command::new("tmux")
-            .arg("ls")
-            .output()
-            .expect("run tmux ls");
-        assert!(
-            !ls.status.success(),
-            "tmux ls should fail on an empty socket dir"
-        );
-
-        guard_against_live_session();
-    }
-
-    /// Test the matcher logic via the pure-function helper instead of
-    /// creating a real `paw-*` session on the default tmux socket.
-    ///
-    /// Previously this test created `paw-guard-test` on the default socket,
-    /// which leaked across the test-binary boundary: cargo test compiles
-    /// each `tests/*.rs` into its own binary process, and those processes
-    /// run in parallel against the same default tmux socket. While the
-    /// guard test was mid-flight, other test binaries' `setup_test_repo()`
-    /// guards would see `paw-guard-test` and panic. Switching to a pure-
-    /// function test removes any default-socket footprint.
-    #[test]
-    fn build_offending_session_message_detects_paw_sessions() {
-        // No paw-* session → returns None
-        let stdout = "0: 1 windows (created Wed May 21 14:00:00 2026) [80x24]\n\
-                      other-thing: 2 windows (created Wed May 21 14:00:00 2026)\n";
-        assert!(build_offending_session_message(stdout).is_none());
-
-        // Single paw-* session → message names it
-        let stdout = "paw-test-fixture: 1 windows (created Wed May 21 14:00:00 2026) [80x24]\n";
-        let msg = build_offending_session_message(stdout)
-            .expect("paw-* session should produce a panic message");
-        assert!(
-            msg.contains("paw-test-fixture"),
-            "message should name the offending session, got:\n{msg}"
-        );
-        assert!(
-            msg.contains("kill-session -t paw-test-fixture"),
-            "message should include the kill-session command, got:\n{msg}"
-        );
-        assert!(
-            msg.contains("GIT_PAW_ALLOW_LIVE_SESSION=1"),
-            "message should mention the escape hatch, got:\n{msg}"
-        );
-
-        // Multiple paw-* sessions → both named
-        let stdout = "paw-fixture-a: 1 windows\n\
-                      ignored-session: 1 windows\n\
-                      paw-fixture-b: 2 windows\n";
-        let msg = build_offending_session_message(stdout)
-            .expect("paw-* sessions should produce a panic message");
-        assert!(msg.contains("paw-fixture-a") && msg.contains("paw-fixture-b"));
-        assert!(!msg.contains("ignored-session"));
-    }
-
-    #[test]
-    #[serial]
-    fn guard_honours_allow_live_session_env() {
-        if !tmux_available() {
-            eprintln!("skipping: tmux not available");
-            return;
-        }
-        let socket_env = tmux_test_env();
-        let _tmpdir_guard = socket_env.apply_to_process();
-        let _allow_guard = AllowLiveSessionGuard::set("1");
-
-        let status = Command::new("tmux")
-            .args([
-                "new-session",
-                "-d",
-                "-s",
-                "paw-guard-escape",
-                "-x",
-                "200",
-                "-y",
-                "50",
-                "sh",
-            ])
-            .status()
-            .expect("tmux new-session");
-        assert!(status.success(), "create paw-guard-escape session");
-
-        // No panic expected.
-        guard_against_live_session();
-
-        let _ = Command::new("tmux")
-            .args(["kill-session", "-t", "paw-guard-escape"])
-            .status();
-    }
-
     /// A process that runs only while the test sets up, so its marker names an
     /// owner that is gone by the time the reaper looks.
     fn dead_owner_marker() -> String {
@@ -937,8 +752,7 @@ mod tests {
     /// A leaked socket directory owned by `marker`, with a tmux server running
     /// one pane. Returns the directory, the socket and the pane's pid.
     fn leaked_tmux_server(marker: &str, tag: &str) -> (PathBuf, PathBuf, u32) {
-        let dir =
-            std::env::temp_dir().join(format!("{TMUX_DIR_PREFIX}{tag}-{}", std::process::id()));
+        let dir = socket_base().join(format!("{TMUX_DIR_PREFIX}{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("tmux-test")).expect("create socket dir");
         let socket = dir.join("tmux-test").join("default");
@@ -979,6 +793,34 @@ mod tests {
             .arg("has-session")
             .output()
             .is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn an_over_long_socket_path_fails_before_tmux_starts() {
+        let sandbox = TempDir::new_in(socket_base()).expect("create sandbox");
+        let base = sandbox.path().join("d".repeat(MAX_SOCKET_PATH));
+        std::fs::create_dir(&base).expect("create long base");
+
+        let Err(panic) = std::panic::catch_unwind(|| TmuxTestEnv::new_in(&base)) else {
+            panic!("an over-long socket path must panic");
+        };
+        let msg = panic
+            .downcast_ref::<String>()
+            .expect("panic message is a String");
+
+        assert!(
+            msg.contains(base.to_str().expect("utf8 base")),
+            "the message names the path: {msg}"
+        );
+        assert!(
+            msg.contains(" bytes, over the 100-byte limit"),
+            "the message names the length and the limit: {msg}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&base).expect("read long base").count(),
+            0,
+            "nothing, and so no tmux socket, is left under the long base"
+        );
     }
 
     #[test]
