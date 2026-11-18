@@ -9,6 +9,7 @@ use crate::agent_cli::{LaunchSession, resolve_for_launch};
 use crate::broker;
 use crate::config::{self, ApprovalLevel, CustomCli, PawConfig, SupervisorConfig};
 use crate::error::PawError;
+use crate::session::store::SessionStore;
 use crate::session::{self, Session, SessionMode, SessionStatus, WorktreeEntry};
 use crate::surface::SessionLayout;
 use crate::terminal::tmux::TmuxBackend;
@@ -224,7 +225,11 @@ pub(crate) fn recover_session_detached(
     }
     // Save BEFORE the broker host starts: the host seeds its agents from the
     // saved receipt, and the dashboard resolves the broker URL from it.
-    session::save_session(&updated)?;
+    let store = SessionStore::open()?;
+    store.update(&updated.session_name, |s| {
+        apply_recovered_fields(s, &updated);
+        Ok(())
+    })?;
 
     // A recovery rebuilds the session, broker and all, so it is a launch for
     // the purposes of the exposure warning — and it is the common path after a
@@ -258,7 +263,10 @@ pub(crate) fn recover_session_detached(
             updated.broker_authority.as_deref(),
         ) {
             let _ = backend.close_session(&plan.name);
-            session::save_session(existing)?;
+            store.update(&existing.session_name, |s| {
+                apply_recovered_fields(s, existing);
+                Ok(())
+            })?;
             return Err(e);
         }
     }
@@ -269,15 +277,33 @@ pub(crate) fn recover_session_detached(
     // after the file was removed has none at all) — `session-state` requires
     // every path that creates or rebuilds the session's panes to (re)write it.
     // The offsets come from the layout just rebuilt above.
-    super::launch::write_repo_discovery_file(
-        repo_root,
-        &plan.name,
-        &updated.worktrees,
-        layout.first_agent_index(),
-        out,
-    );
+    // Written under the session lock from the file as saved, so it never
+    // disagrees with the session file.
+    store.update_then(
+        &updated.session_name,
+        |_| Ok(()),
+        |saved| {
+            super::launch::write_repo_discovery_file(
+                repo_root,
+                &plan.name,
+                &saved.worktrees,
+                layout.first_agent_index(),
+                out,
+            );
+        },
+    )?;
 
     Ok(plan.name)
+}
+
+/// Copies the fields a recovery owns from `from` onto the freshly re-read
+/// session `s`, leaving every other field as the file has it.
+fn apply_recovered_fields(s: &mut Session, from: &Session) {
+    s.status = from.status.clone();
+    s.mode = from.mode;
+    s.dashboard_pane = from.dashboard_pane;
+    s.layout = from.layout;
+    s.broker_log_path.clone_from(&from.broker_log_path);
 }
 
 /// Rebuild a bare-mode (non-supervisor) session: dashboard at pane 0 (when

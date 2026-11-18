@@ -2,6 +2,7 @@
 //! running.
 
 use crate::error::PawError;
+use crate::session::store::SessionStore;
 use crate::session::{self, SessionStatus};
 use crate::surface::SessionLayout;
 use crate::terminal::TerminalBackend;
@@ -114,11 +115,12 @@ pub fn pause(
     }
 
     let cli_pane_count = existing.worktrees.len();
-    let session_name = existing.session_name.clone();
+    let session_name = existing.session_name;
 
-    let mut updated = existing;
-    updated.status = SessionStatus::Paused;
-    session::save_session(&updated)?;
+    SessionStore::open()?.update(&session_name, |s| {
+        s.status = SessionStatus::Paused;
+        Ok(())
+    })?;
 
     out.line(&format!(
         "Session '{session_name}' paused. {cli_pane_count} CLI pane(s) still running. \

@@ -13,6 +13,7 @@ use crate::agents;
 use crate::config;
 use crate::error::PawError;
 use crate::git;
+use crate::session::store::SessionStore;
 use crate::session::{self, Session, WorktreeEntry};
 use crate::tmux;
 
@@ -702,7 +703,7 @@ pub(crate) fn teardown(
     // along with its entry — the slots live on the entries and
     // `worktree_provision::allocate_slot` reads the live roster, so the next
     // session starts from slot 0 again.
-    session::delete_session_in(&session.session_name, sessions_dir)?;
+    SessionStore::in_dir(sessions_dir).delete(&session.session_name)?;
 
     // Remove the per-repo discovery file sweep.sh reads (capability
     // `session-json-location`). Idempotent — a missing file is not an error.
@@ -1287,6 +1288,39 @@ mod tests {
             err_text.contains(&format!("Deleted branch feature/test (was {short_tip}")),
             "each deletion should print the SHA the branch was at: {err_text:?}"
         );
+    }
+
+    /// Scenario "Deleting a session keeps its lock file": purge removes the
+    /// session file but leaves `<name>.lock`, so a process waiting on it never
+    /// races one that locks a fresh file.
+    #[test]
+    #[serial]
+    fn purge_keeps_the_session_lock_file() {
+        let sb = setup_purge_sandbox(false);
+        let lock_path = SessionStore::in_dir(&sb.sessions_dir).lock_path("paw-repo");
+        drop(
+            SessionStore::in_dir(&sb.sessions_dir)
+                .lock("paw-repo")
+                .expect("take the lock once, creating its file"),
+        );
+
+        let outcome = purge_with_prompt(
+            &sb.repo,
+            &sb.sessions_dir,
+            &sb.session,
+            true,
+            &mut |_: &str| Ok(true),
+            &mut |_: &str| Ok(()),
+            &mut CaptureOutput::default(),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, PromptResult::Purged);
+        assert!(
+            !sb.sessions_dir.join("paw-repo.json").exists(),
+            "session file should be removed"
+        );
+        assert!(lock_path.exists(), "the lock file must survive purge");
     }
 
     #[test]

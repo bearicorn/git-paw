@@ -18,6 +18,7 @@ use crate::detect;
 use crate::error::PawError;
 use crate::git;
 use crate::interactive;
+use crate::session::store::SessionStore;
 use crate::session::{self, Session, SessionMode, SessionStatus, WorktreeEntry};
 use crate::supervisor::drive;
 use crate::supervisor::loop_binding::{self, BindMode, DriveLoopBinding};
@@ -901,18 +902,20 @@ pub fn supervisor(
         state.broker_bind = Some(broker_config.bind.clone());
         state.broker_log_path = Some(session::broker_log_path(&state.session_name)?);
     }
-    session::save_session(&state)?;
-
-    // Write the per-repo discovery file sweep.sh reads. Coding agents start
-    // at the layout's first agent index (dashboard pane 0); no orchestrator
-    // entry is written, since no pane runs one.
-    write_repo_discovery_file(
-        repo_root,
-        &session_name,
-        &state.worktrees,
-        session_layout.first_agent_index(),
-        out,
-    );
+    // The discovery file is written under the session lock, right after
+    // the session file it is derived from.
+    SessionStore::open()?.create(&state, |saved| {
+        // Write the per-repo discovery file sweep.sh reads. Coding agents start
+        // at the layout's first agent index (dashboard pane 0); no orchestrator
+        // entry is written, since no pane runs one.
+        write_repo_discovery_file(
+            repo_root,
+            &saved.session_name,
+            &saved.worktrees,
+            session_layout.first_agent_index(),
+            out,
+        );
+    })?;
 
     // Inject the initial prompt into each coding agent pane (indices 1..N).
     // The dashboard pane (index 0) is a TUI process and does NOT receive a
