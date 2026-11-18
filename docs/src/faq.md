@@ -119,7 +119,7 @@ This can happen with many branches on a small terminal. Make your terminal windo
 
 ### Session state seems stale
 
-git-paw checks tmux liveness to determine effective status. `git paw status` shows a session whose receipt claims it is active but whose tmux session is gone as 🔴 stale, and `git paw start` self-heals such a receipt before launching. To clear stale receipts without touching a live session:
+git-paw checks tmux liveness to determine effective status. `git paw status` shows a session whose receipt claims it is active but whose tmux session is gone as 🔴 stale, and `git paw start` recovers such a session on its existing worktrees, keeping any uncommitted work. To clear stale receipts without touching a live session (a stale session with uncommitted changes is skipped unless you add `--force`):
 
 ```bash
 git paw purge --stale

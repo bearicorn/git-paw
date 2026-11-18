@@ -633,6 +633,55 @@ fn remove_dirty_refuses_then_keep_worktree_succeeds() {
     );
 }
 
+/// Scenario "An unreadable worktree counts as dirty" (`session-state`): a plain
+/// `remove` whose worktree status cannot be read refuses rather than removing
+/// it.
+#[test]
+#[serial]
+fn remove_refuses_a_worktree_whose_status_cannot_be_read() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    write_supervisor_config(tr.path());
+    let home = TempDir::new().unwrap();
+    let tmux_env = tmux_test_env();
+
+    let session = start_session(tr.path(), home.path(), &tmux_env, "a");
+    let wt_a = tr.path().parent().unwrap().join("repo-a");
+    let gitfile = wt_a.join(".git");
+    let original = fs::read(&gitfile).expect("worktree .git file");
+    // A gitfile git cannot parse: `git status` fails in the worktree.
+    fs::write(&gitfile, "not a gitfile\n").expect("corrupt .git file");
+
+    let mut rm = cmd();
+    tmux_env.apply_assert(&mut rm);
+    let refused = rm
+        .current_dir(tr.path())
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .args(["remove", "a"])
+        .timeout(Duration::from_secs(20))
+        .output()
+        .expect("run remove (unreadable)");
+    let still_there = wt_a.exists();
+    fs::write(&gitfile, original).expect("restore .git file");
+    kill(&tmux_env, &session);
+
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "remove must refuse; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("could not check the worktree for 'a'") && stderr.contains("--force"),
+        "the refusal names the worktree and the override; stderr:\n{stderr}"
+    );
+    assert!(still_there, "the worktree must survive the refusal");
+}
+
 // --- remove-dirty-check-ignores-managed-files regression coverage ---
 
 /// Scenario "Clean just-started worktree with only git-paw-injected files is

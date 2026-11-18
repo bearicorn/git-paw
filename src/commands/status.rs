@@ -335,7 +335,8 @@ fn print_session_header(
         session::DisplayStatus::Stale => {
             out.line(
                 "  \u{21b3} tmux session no longer exists — run 'git paw start' to \
-                 self-heal, or 'git paw purge --stale' to clear it",
+                 recover it on its existing worktrees, or 'git paw purge --stale' to clear it \
+                 (it skips uncommitted work unless --force)",
             );
         }
         _ => {}

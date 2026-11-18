@@ -1405,6 +1405,250 @@ fn unattended_recovers_a_stopped_session_then_drives() {
     kill_session_named(tmux_env.socket_dir(), &session);
 }
 
+/// Kills every tmux server process on the test-owned socket: the crash that
+/// leaves a session's receipt `active` with no terminal session.
+fn kill_tmux_server(socket_dir: &Path) {
+    let _ = StdCommand::new("tmux")
+        .env("TMUX_TMPDIR", socket_dir)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .args(["kill-server"])
+        .status();
+}
+
+/// Polls `path` until its contents contain `needle`, or the budget elapses.
+fn wait_for_text(path: &Path, needle: &str, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    loop {
+        if read_to_string(path).contains(needle) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Spec scenario "A loop whose terminal session died exits with the reason":
+/// the tmux server dies under a running loop, which exits on its own with
+/// the reason and the remedy, releases its binding and leaves the receipt.
+#[test]
+#[serial]
+fn killing_the_tmux_server_ends_the_drive_loop() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    let tmux_env = tmux_test_env();
+    let home = TempDir::new().expect("home dir");
+    let out = TempDir::new().expect("out dir");
+    let port = pick_broker_port();
+    write_config(tr.path(), port, plain_dummy(), plain_dummy());
+
+    let (mut child, stdout_path) = spawn_unattended_detached(
+        tr.path(),
+        home.path(),
+        tmux_env.socket_dir(),
+        out.path(),
+        "feat/alpha",
+        "300",
+        "600000",
+    );
+    let binding = git_paw::supervisor::loop_binding::binding_path(tr.path());
+    assert!(
+        wait_for_path(&binding, Duration::from_secs(45))
+            && wait_for_broker(&format!("http://127.0.0.1:{port}"), Duration::from_secs(30)),
+        "the loop must bind to a running session; stdout:\n{}",
+        read_to_string(&stdout_path)
+    );
+    let session = session_name_in(&read_to_string(&stdout_path)).expect("session named");
+    let receipt_before = session_records(home.path());
+
+    kill_tmux_server(tmux_env.socket_dir());
+    let status = wait_child(&mut child, Duration::from_secs(30));
+    let stdout = read_to_string(&stdout_path);
+
+    assert!(
+        status.is_some_and(|s| s.success()),
+        "the loop must exit on its own, well before its heartbeat; stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Unattended drive loop exited: session-torn-down"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "reason: tmux session '{session}' no longer exists"
+        )) && stdout.contains("git paw start --unattended"),
+        "the summary names the reason and the remedy; stdout:\n{stdout}"
+    );
+    assert!(!binding.exists(), "the loop releases its binding");
+    assert_eq!(
+        session_records(home.path()),
+        receipt_before,
+        "the loop does not write the session record"
+    );
+}
+
+/// Spec scenario "Unattended start recovers and drives a stale session".
+#[test]
+#[serial]
+fn unattended_recovers_a_stale_session_then_drives() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let (tr, tmux_env, home, session) = launched_then_idle_session();
+    let out = TempDir::new().expect("out dir");
+    let agents_before = pane_roster(tmux_env.socket_dir(), &session).len();
+    let alpha = worktree_paths(tr.path())
+        .into_iter()
+        .find(|p| p.contains("alpha"))
+        .map(PathBuf::from)
+        .expect("feat/alpha worktree");
+    fs::write(alpha.join("wip.txt"), b"uncommitted work\n").expect("write wip");
+    let worktrees_before = worktree_paths(tr.path());
+
+    kill_tmux_server(tmux_env.socket_dir());
+    let (mut child, stdout_path) = spawn_unattended_detached(
+        tr.path(),
+        home.path(),
+        tmux_env.socket_dir(),
+        out.path(),
+        "feat/alpha,feat/gamma",
+        "300",
+        "2500",
+    );
+    let status = wait_child(&mut child, Duration::from_secs(60));
+    let run_stdout = read_to_string(&stdout_path);
+    let run_stderr = read_to_string(&out.path().join("stderr.log"));
+    let agents_after = pane_roster(tmux_env.socket_dir(), &session).len();
+    kill_session_named(tmux_env.socket_dir(), &session);
+
+    assert!(
+        status.is_some_and(|s| s.success()),
+        "the re-run should recover and drive; stdout:\n{run_stdout}\nstderr:\n{run_stderr}"
+    );
+    assert!(
+        run_stderr.contains("recovering it on its existing worktrees"),
+        "stderr:\n{run_stderr}"
+    );
+    assert!(
+        run_stdout.contains("Recovering session")
+            && run_stdout.contains("Unattended drive loop exited:"),
+        "recovered, then driven; stdout:\n{run_stdout}"
+    );
+    assert_eq!(
+        agents_after, agents_before,
+        "one surface per recorded worktree, as before the crash"
+    );
+    assert_eq!(
+        worktree_paths(tr.path()),
+        worktrees_before,
+        "no worktree is removed, and none is created for feat/gamma"
+    );
+    assert_eq!(
+        fs::read(alpha.join("wip.txt")).expect("wip survives"),
+        b"uncommitted work\n"
+    );
+}
+
+/// Spec scenario "The dead instance's loop yields to the recovered one": L1
+/// is still bound (its long poll interval has not ticked) when the tmux
+/// server dies; L2 recovers the session and supersedes the binding, and L1
+/// exits torn down on its next tick.
+#[test]
+#[serial]
+fn a_stale_rebind_supersedes_the_dead_loop() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    let tmux_env = tmux_test_env();
+    let home = TempDir::new().expect("home dir");
+    let out1 = TempDir::new().expect("out dir");
+    let out2 = TempDir::new().expect("second out dir");
+    let port = pick_broker_port();
+    // `feat/alpha` prompts and records every byte typed into it, from the
+    // moment the recovered pane starts: the proof that the dead loop sends
+    // nothing to the recovered session.
+    let stdin_marker = out2.path().join("alpha-stdin.bin");
+    let dummy = write_prompt_recorder_dummy(
+        tr.path(),
+        "dummy_recorder.sh",
+        "feat/alpha",
+        "ls -la",
+        &stdin_marker,
+    );
+    write_config(tr.path(), port, plain_dummy(), &dummy.to_string_lossy());
+
+    let (mut first, first_stdout_path) = spawn_unattended_detached(
+        tr.path(),
+        home.path(),
+        tmux_env.socket_dir(),
+        out1.path(),
+        "feat/alpha",
+        "15000",
+        "600000",
+    );
+    let binding = git_paw::supervisor::loop_binding::binding_path(tr.path());
+    assert!(
+        wait_for_path(&binding, Duration::from_secs(45))
+            && wait_for_broker(&format!("http://127.0.0.1:{port}"), Duration::from_secs(30)),
+        "L1 must bind to a running session; stdout:\n{}",
+        read_to_string(&first_stdout_path)
+    );
+    let session = session_name_in(&read_to_string(&first_stdout_path)).expect("session named");
+
+    kill_tmux_server(tmux_env.socket_dir());
+    let (mut second, second_stdout_path) = spawn_unattended_detached(
+        tr.path(),
+        home.path(),
+        tmux_env.socket_dir(),
+        out2.path(),
+        "feat/alpha",
+        "300",
+        "2500",
+    );
+    let second_status = wait_child(&mut second, Duration::from_secs(60));
+    let first_status = wait_child(&mut first, Duration::from_secs(45));
+    let first_stdout = read_to_string(&first_stdout_path);
+    let second_stdout = read_to_string(&second_stdout_path);
+    let second_stderr = read_to_string(&out2.path().join("stderr.log"));
+    let alpha_stdin = fs::read(&stdin_marker).unwrap_or_default();
+    kill_session_named(tmux_env.socket_dir(), &session);
+
+    assert!(
+        second_status.is_some_and(|s| s.success()),
+        "L2 recovers and drives; stdout:\n{second_stdout}\nstderr:\n{second_stderr}"
+    );
+    assert!(
+        second_stdout.contains("Recovering session")
+            && second_stdout.contains("Unattended drive loop exited:"),
+        "L2 stdout:\n{second_stdout}"
+    );
+    assert!(
+        first_status.is_some(),
+        "L1 must exit on its own; stdout:\n{first_stdout}"
+    );
+    assert!(
+        wait_for_text(
+            &first_stdout_path,
+            "Unattended drive loop exited: session-torn-down",
+            Duration::from_secs(1)
+        ),
+        "L1 exits torn down; stdout:\n{first_stdout}"
+    );
+    assert!(
+        alpha_stdin.is_empty(),
+        "no keystroke reached the recovered session; its stdin recorded {:?}",
+        String::from_utf8_lossy(&alpha_stdin)
+    );
+}
+
 /// Spec scenario "A bare session is refused without being changed": a session
 /// launched without supervisor mode deliberately leaves its boot prompts for
 /// the human, and the loop submits an idle pane's buffered input — so driving

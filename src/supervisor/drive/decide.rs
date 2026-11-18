@@ -715,6 +715,7 @@ pub(super) fn summarize(
         exhausted,
         broker_log_hint,
         learnings_hint,
+        torn_down_reason: None,
         merged_summary,
         handoff,
         usage: None,

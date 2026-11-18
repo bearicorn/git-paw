@@ -35,7 +35,7 @@ use super::launch::{
     gate_pane_or_fail_on_dialog, render_role_skill, submit_prompt_to_pane, worker_label,
     write_repo_discovery_file, write_repo_discovery_file_with_agents,
 };
-use super::purge::{created_branch_base, invalidate_if_stale};
+use super::purge::created_branch_base;
 use super::recover::recover_session_detached;
 use super::spec_mode::{SpecMode, apply_spec_mode};
 use super::supervisor::{SupervisorOptions, supervisor};
@@ -91,14 +91,11 @@ pub fn start(
     let repo_root = ctx.repo_root().to_path_buf();
 
     // Check for existing session (skip reattach/recovery during dry-run).
-    // Before deciding reattach-vs-recover, probe the receipt for staleness:
-    // a receipt claiming `active` whose tmux session has vanished is
-    // invalidated (purged) here and the launch proceeds fresh (design D5).
+    // A stale session (receipt `active`, tmux session gone) is `Stopped` to
+    // `effective_status`, so it is recovered on its recorded worktrees.
     let existing_session = session::find_session_for_repo(&repo_root)?;
-    if !dry_run
-        && let Some(existing) = &existing_session
-        && !invalidate_if_stale(&repo_root, existing, out)?
-    {
+    if !dry_run && let Some(existing) = &existing_session {
+        warn_if_recovering_stale(existing, out);
         let effective = existing.effective_status(|name| session_has_live_agents(name, existing));
         let has_selection = branches_flag.is_some();
         if let Some(outcome) =
@@ -646,14 +643,11 @@ pub fn start_with_specs(
     let repo_root = ctx.repo_root().to_path_buf();
 
     // Check for existing session (skip reattach/recovery during dry-run).
-    // Before deciding reattach-vs-recover, probe the receipt for staleness:
-    // a receipt claiming `active` whose tmux session has vanished is
-    // invalidated (purged) here and the launch proceeds fresh (design D5).
+    // A stale session (receipt `active`, tmux session gone) is `Stopped` to
+    // `effective_status`, so it is recovered on its recorded worktrees.
     let existing_session = session::find_session_for_repo(&repo_root)?;
-    if !dry_run
-        && let Some(existing) = &existing_session
-        && !invalidate_if_stale(&repo_root, existing, out)?
-    {
+    if !dry_run && let Some(existing) = &existing_session {
+        warn_if_recovering_stale(existing, out);
         let effective = existing.effective_status(|name| session_has_live_agents(name, existing));
         let has_selection = *spec_mode != SpecMode::None;
         if let Some(outcome) =
@@ -1192,6 +1186,30 @@ pub(crate) fn existing_session_action(
 /// refusal. MCP `start_session` has no `git paw add`, so it strips this.
 pub(crate) const ADD_AGENTS_CLI_HINT: &str =
     " — add agents with `git paw add <branch>` or `git paw add --from-spec <name>`";
+
+/// Prints the recovery notice when `existing` is stale — its receipt says
+/// `active` but its tmux session is gone — and records agents, so `start`
+/// is about to recover it rather than launch fresh.
+pub(crate) fn warn_if_recovering_stale(existing: &Session, out: &mut dyn Output) {
+    if existing.worktrees.is_empty() {
+        return;
+    }
+    let liveness = tmux::session_liveness(&existing.session_name);
+    if session::DisplayStatus::from_receipt(&existing.status, liveness)
+        != session::DisplayStatus::Stale
+    {
+        return;
+    }
+    let last_seen = existing
+        .created_at_iso8601()
+        .map(|t| format!(" (last seen {t})"))
+        .unwrap_or_default();
+    out.warn(&format!(
+        "notice: session '{}' was active but its tmux session no longer exists{last_seen};\n        \
+         recovering it on its existing worktrees",
+        existing.session_name
+    ));
+}
 
 /// The one-line notice `start` prints when it revives a session that has
 /// agents and so does not apply the launch selection it was given.

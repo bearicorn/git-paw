@@ -204,8 +204,8 @@ The loop keeps polling until one of:
    one fresh status look, so a `done` published during a long tick still ends
    the run as `completed`.
 4. **Session torn down** — the loop's own session instance is purged, stopped,
-   or replaced (see [Session-instance lifecycle](#session-instance-lifecycle)
-   below).
+   or replaced, its binding is revoked, or its tmux session is gone (see
+   [Session-instance lifecycle](#session-instance-lifecycle) below).
 5. **Budget exhausted** — with `[supervisor] budget_on_exhausted = "abandon"`,
    a breached `budget_max_tokens` or `budget_max_cost` cap ends the run with
    outcome `budget-exhausted` and a non-zero exit status, leaving every worker
@@ -421,14 +421,31 @@ sends anything, that it is still that instance's driver. Two things must hold:
   gone, its `created_at` no longer matches (a new session of the same name was
   started after a `purge`), or its status is now `stopped`, the loop is done.
 - **The drive-loop binding still names this loop.** `git paw stop` revokes it,
-  and a re-attach that recovers a stopped session supersedes it.
+  and a re-attach that recovers a stopped or stale session supersedes it.
+- **The tmux session still exists.** The loop probes it once per tick, after
+  the receipt check. Two consecutive ticks that find it gone (about 30 s at the
+  default 15 s poll) end the loop; a single gone reading does not, and a probe
+  that cannot run at all (no `tmux` binary) never does.
 
-Either one failing exits the loop immediately — without sweeping panes or
+Any one failing exits the loop immediately — without sweeping panes or
 sending any keystrokes — rather than continuing to drive whatever now occupies
 that session name. This is what makes `purge`/`stop` safe to run against a
 session still being driven unattended: the old loop notices on its very next
 poll and gets out of the way instead of escalating prompts from a session it
 no longer owns.
+
+The summary states why, under the outcome:
+
+```
+Unattended drive loop exited: session-torn-down
+reason: tmux session 'paw-x' no longer exists — run `git paw start --unattended` to recover and drive it
+```
+
+The other reasons are `receipt replaced by a newer session`, `session stopped`,
+`session purged` and `binding revoked or taken over`. The loop releases its
+binding on every exit and never writes the session record, so after a tmux
+crash the receipt still says active, `git paw status` shows the session stale,
+and `git paw start --unattended` recovers it and drives it with a new loop.
 
 The binding covers the gap the receipt alone cannot see. Recovering a session
 keeps its `created_at`, so a session stopped and recovered inside one poll

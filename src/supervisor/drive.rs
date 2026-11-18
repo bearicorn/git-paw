@@ -54,6 +54,7 @@
 //! them, and applies the [`DriveEffect`]s they return, so each decision is
 //! tested with data alone.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -67,7 +68,7 @@ use crate::config::{CompiledPromptProfile, CorrectionConfig, CustomCli, OnExhaus
 use crate::error::PawError;
 use crate::session::{self, SessionStatus};
 use crate::surface::{SessionLayout, SurfaceRole};
-use crate::terminal::TerminalBackend;
+use crate::terminal::{SessionLiveness, TerminalBackend};
 
 use super::approval_gate::{approval_dedup_key, live_prompt_in_tail};
 use super::claim::PaneClaim;
@@ -824,6 +825,9 @@ pub struct DriveSummary {
     pub broker_log_hint: Option<String>,
     /// Pointer to the captured learnings file, if known.
     pub learnings_hint: Option<String>,
+    /// Why a [`DriveOutcome::SessionTornDown`] loop exited, when its guard
+    /// said ([`TornDownReason::describe`]).
+    pub torn_down_reason: Option<String>,
     /// Wave-level "N/M branches merged" line, present for a [`DriveOutcome::Completed`]
     /// wave (GP-05) — the fallback the per-agent list has when its own
     /// resolution is sparse or unavailable, and a useful roll-up otherwise.
@@ -856,6 +860,9 @@ impl DriveSummary {
             "Unattended drive loop exited: {}",
             self.outcome.label()
         );
+        if let Some(reason) = &self.torn_down_reason {
+            let _ = writeln!(out, "reason: {reason}");
+        }
         if let Some(merged) = &self.merged_summary {
             let _ = writeln!(out, "{merged}");
         }
@@ -1046,6 +1053,47 @@ pub trait BranchRefresher {
 pub trait SessionInstanceGuard {
     /// Returns `true` when the bound session instance is still current.
     fn is_current(&self) -> bool;
+
+    /// Why the last [`Self::is_current`] call returned `false`, when the
+    /// guard knows.
+    fn torn_down_reason(&self) -> Option<TornDownReason> {
+        None
+    }
+}
+
+/// Why a drive loop's bound session instance stopped being current.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TornDownReason {
+    /// The terminal session was observed gone on two consecutive ticks.
+    TerminalGone {
+        /// The terminal session's name.
+        session: String,
+    },
+    /// The repository's receipt now names a newer session.
+    ReceiptReplaced,
+    /// The session was stopped.
+    SessionStopped,
+    /// The session's receipt is gone: it was purged.
+    SessionPurged,
+    /// The drive-loop binding was revoked or taken over by another loop.
+    BindingRevoked,
+}
+
+impl TornDownReason {
+    /// The summary's `reason:` line.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            TornDownReason::TerminalGone { session } => format!(
+                "tmux session '{session}' no longer exists — run `git paw start --unattended` \
+                 to recover and drive it"
+            ),
+            TornDownReason::ReceiptReplaced => "receipt replaced by a newer session".to_string(),
+            TornDownReason::SessionStopped => "session stopped".to_string(),
+            TornDownReason::SessionPurged => "session purged".to_string(),
+            TornDownReason::BindingRevoked => "binding revoked or taken over".to_string(),
+        }
+    }
 }
 
 /// The ref-derived merge truth for one coding branch, resolved at exit
@@ -1421,9 +1469,11 @@ pub fn drive_loop_logged(
     // The loop is an expression that breaks with the terminal `(outcome,
     // latest_status)`: every exit path assigns both, so there are no
     // pre-initialised placeholders to leave dead.
+    let mut torn_down_reason = None;
     let (outcome, latest_status) = loop {
         // --- Session-instance check (GP-06), before any action this tick -----
         if !instance.is_current() {
+            torn_down_reason = instance.torn_down_reason();
             break (DriveOutcome::SessionTornDown, Vec::new());
         }
 
@@ -1667,6 +1717,7 @@ pub fn drive_loop_logged(
         &merge_results,
     );
     summary.usage = usage;
+    summary.torn_down_reason = torn_down_reason.as_ref().map(TornDownReason::describe);
     // --- Wind-down synthesis learning (deduped against in-session friction) --
     let no_panes = HashMap::new();
     let view = TickView {
@@ -2772,17 +2823,111 @@ struct FileSessionInstanceGuard {
     /// instance token. A receipt for the same repo with a different
     /// `created_at` is a newer, unrelated session of the same name.
     bound_created_at: SystemTime,
+    /// Why the last check failed.
+    reason: Cell<Option<TornDownReason>>,
 }
 
 impl SessionInstanceGuard for FileSessionInstanceGuard {
     fn is_current(&self) -> bool {
-        match session::find_session_for_repo(&self.repo_root) {
-            Ok(Some(s)) => {
-                s.session_name == self.session_name
-                    && s.created_at == self.bound_created_at
-                    && s.status != SessionStatus::Stopped
+        let reason = match session::find_session_for_repo(&self.repo_root) {
+            Ok(Some(s))
+                if s.session_name != self.session_name || s.created_at != self.bound_created_at =>
+            {
+                Some(TornDownReason::ReceiptReplaced)
             }
-            _ => false,
+            Ok(Some(s)) if s.status == SessionStatus::Stopped => {
+                Some(TornDownReason::SessionStopped)
+            }
+            Ok(Some(_)) => None,
+            _ => Some(TornDownReason::SessionPurged),
+        };
+        let current = reason.is_none();
+        self.reason.set(reason);
+        current
+    }
+
+    fn torn_down_reason(&self) -> Option<TornDownReason> {
+        self.reason.take()
+    }
+}
+
+/// Adds the terminal session's liveness to another guard's verdict, read
+/// through the [`TerminalBackend`] port after that guard's check.
+///
+/// Two `Stale` readings in a row make the instance not current: one misread
+/// during a server restart must not end the run. `Alive` and `AgentsExited`
+/// are current (the loop's own escalation handles exited agents), and so is
+/// `Indeterminate` — a probe that cannot run is no evidence the session died.
+struct TerminalLivenessGuard<G: SessionInstanceGuard, T: TerminalBackend> {
+    /// The session-receipt check this composes with.
+    inner: G,
+    /// The terminal port the liveness is read through.
+    terminal: T,
+    /// The terminal session's name.
+    session_name: String,
+    /// The session's creation time, for the port's launch grace period.
+    created_at: SystemTime,
+    /// The layout position of the first agent surface.
+    first_agent: usize,
+    /// Consecutive `Stale` readings.
+    stale_streak: Cell<u32>,
+    /// Set when the streak ended the instance.
+    gone: Cell<bool>,
+}
+
+/// Consecutive `Stale` liveness readings that end a drive loop.
+const TERMINAL_GONE_READINGS: u32 = 2;
+
+impl<G: SessionInstanceGuard, T: TerminalBackend> TerminalLivenessGuard<G, T> {
+    fn new(
+        inner: G,
+        terminal: T,
+        session_name: &str,
+        created_at: SystemTime,
+        first_agent: usize,
+    ) -> Self {
+        Self {
+            inner,
+            terminal,
+            session_name: session_name.to_string(),
+            created_at,
+            first_agent,
+            stale_streak: Cell::new(0),
+            gone: Cell::new(false),
+        }
+    }
+}
+
+impl<G: SessionInstanceGuard, T: TerminalBackend> SessionInstanceGuard
+    for TerminalLivenessGuard<G, T>
+{
+    fn is_current(&self) -> bool {
+        self.gone.set(false);
+        if !self.inner.is_current() {
+            return false;
+        }
+        let liveness =
+            self.terminal
+                .liveness(&self.session_name, self.created_at, self.first_agent);
+        if liveness == SessionLiveness::Stale {
+            self.stale_streak.set(self.stale_streak.get() + 1);
+        } else {
+            self.stale_streak.set(0);
+        }
+        if self.stale_streak.get() >= TERMINAL_GONE_READINGS {
+            self.gone.set(true);
+            return false;
+        }
+        true
+    }
+
+    fn torn_down_reason(&self) -> Option<TornDownReason> {
+        if self.gone.get() {
+            Some(TornDownReason::TerminalGone {
+                session: self.session_name.clone(),
+            })
+        } else {
+            self.inner.torn_down_reason()
         }
     }
 }
@@ -2806,6 +2951,8 @@ struct BoundInstanceGuard<G: SessionInstanceGuard> {
     inner: G,
     /// The lease proving this loop is the session instance's sole driver.
     binding: Option<DriveLoopBinding>,
+    /// Set when the last check found the binding revoked.
+    revoked: Cell<bool>,
 }
 
 impl<G: SessionInstanceGuard> SessionInstanceGuard for BoundInstanceGuard<G> {
@@ -2818,9 +2965,46 @@ impl<G: SessionInstanceGuard> SessionInstanceGuard for BoundInstanceGuard<G> {
                 "drive loop: the drive-loop binding was revoked or taken over by another loop \
                  — exiting without acting."
             );
+            self.revoked.set(true);
             return false;
         }
+        self.revoked.set(false);
         self.inner.is_current()
+    }
+
+    fn torn_down_reason(&self) -> Option<TornDownReason> {
+        if self.revoked.get() {
+            Some(TornDownReason::BindingRevoked)
+        } else {
+            self.inner.torn_down_reason()
+        }
+    }
+}
+
+/// The production instance guard: the binding, then the session receipt,
+/// then the terminal session's liveness.
+fn production_instance_guard(
+    session: &str,
+    repo_root: &Path,
+    created_at: SystemTime,
+    first_agent: usize,
+    binding: Option<DriveLoopBinding>,
+) -> impl SessionInstanceGuard {
+    BoundInstanceGuard {
+        inner: TerminalLivenessGuard::new(
+            FileSessionInstanceGuard {
+                repo_root: repo_root.to_path_buf(),
+                session_name: session.to_string(),
+                bound_created_at: created_at,
+                reason: Cell::new(None),
+            },
+            crate::terminal::tmux::TmuxBackend::new(),
+            session,
+            created_at,
+            first_agent,
+        ),
+        binding,
+        revoked: Cell::new(false),
     }
 }
 
@@ -3333,14 +3517,13 @@ pub fn run_drive_loop(
         broker_url.as_ref(),
     );
 
-    let instance = BoundInstanceGuard {
-        inner: FileSessionInstanceGuard {
-            repo_root: repo_root.to_path_buf(),
-            session_name: session.to_string(),
-            bound_created_at: session_created_at,
-        },
+    let instance = production_instance_guard(
+        session,
+        repo_root,
+        session_created_at,
+        layout.first_agent_index(),
         binding,
-    };
+    );
     let default_branch = crate::git::default_branch(repo_root)?;
     let merge_check = GitMergeCheck {
         repo_root: repo_root.to_path_buf(),
@@ -5245,6 +5428,7 @@ mod tests {
             exhausted: Vec::new(),
             broker_log_hint: Some("/tmp/broker.log".to_string()),
             learnings_hint: Some(".git-paw/session-learnings.md".to_string()),
+            torn_down_reason: None,
             merged_summary: None,
             handoff: None,
             usage: None,
@@ -5278,6 +5462,7 @@ mod tests {
                 exhausted: Vec::new(),
                 broker_log_hint: None,
                 learnings_hint: None,
+                torn_down_reason: None,
                 merged_summary: None,
                 handoff: None,
                 usage: None,
@@ -5590,6 +5775,7 @@ mod tests {
             // binding is demonstrably what ends the loop.
             inner: AlwaysCurrentGuard,
             binding: Some(binding),
+            revoked: Cell::new(false),
         };
 
         let summary = drive_loop(
@@ -5606,6 +5792,10 @@ mod tests {
             DriveOutcome::SessionTornDown,
             "a revoked binding ends the loop as a torn-down instance"
         );
+        assert_eq!(
+            summary.torn_down_reason.as_deref(),
+            Some("binding revoked or taken over")
+        );
         assert!(
             alerts.escalations.is_empty(),
             "the loop must exit before sweeping — a sweep of this pane would \
@@ -5617,6 +5807,156 @@ mod tests {
             "no keystroke reaches a session this loop no longer drives: {:?}",
             dispatcher.events()
         );
+    }
+
+    // --- The drive loop exits when its terminal session is gone ------------
+
+    /// Runs one `feat-a` loop (never completing on its own, heartbeat after
+    /// ~30 ticks) behind a [`TerminalLivenessGuard`] whose terminal reports
+    /// `readings` on successive ticks. Returns the summary, the number of
+    /// liveness reads still unconsumed, and the escalations published.
+    fn run_behind_terminal_readings(readings: &[SessionLiveness]) -> (DriveSummary, usize) {
+        let agents = vec![AgentPane {
+            agent_id: "feat-a".to_string(),
+            worktree_path: PathBuf::from("/repo-feat-a"),
+            branch: "feat/a".to_string(),
+            cli: String::new(),
+        }];
+        let enumerator = FakeEnumerator {
+            panes: vec![PaneInfo {
+                pane_index: 1,
+                owner: "/repo-feat-a".to_string(),
+            }],
+        };
+        let capturer = FakeCapturer::new(&[(1, &live_safe_capture("cargo test"))]);
+        let dispatcher = RecordingDispatcher::default();
+        let status = ScriptedStatus::new(vec![vec![row("feat-a", "working")]]);
+        let clock = FakeClock::new();
+        let mut alerts = RecordingAlerts::default();
+        let mut learnings = RecordingLearnings::default();
+        let mut manual_decisions = NoopManualDecisions;
+        let mut refresher = RecordingRefresher::default();
+        let messages = ScriptedMessages::none();
+        let mut deps = DriveDeps {
+            enumerator: &enumerator,
+            capturer: &capturer,
+            dispatcher: &dispatcher,
+            status: &status,
+            messages: &messages,
+            clock: &clock,
+            merge_check: &FakeMergeCheck::default(),
+            alerts: &mut alerts,
+            learnings: &mut learnings,
+            manual_decisions: &mut manual_decisions,
+            refresher: &mut refresher,
+            wedged: Vec::new(),
+            handoff: None,
+        };
+        let config = DriveConfig {
+            poll_interval: Duration::from_secs(1),
+            heartbeat: Duration::from_secs(30),
+            ..DriveConfig::default()
+        };
+        let terminal = crate::terminal::fake::FakeBackend::new();
+        terminal.script_liveness_readings("paw-test", readings);
+        let instance = TerminalLivenessGuard::new(
+            AlwaysCurrentGuard,
+            terminal,
+            "paw-test",
+            SystemTime::now(),
+            1,
+        );
+
+        let repo = tempfile::tempdir().expect("temp repo root");
+        let summary = drive_loop(
+            "paw-test",
+            repo.path(),
+            &agents,
+            &mut deps,
+            &config,
+            &instance,
+        );
+        (summary, alerts.escalations.len())
+    }
+
+    /// Scenario "A loop whose terminal session died exits with the reason".
+    #[test]
+    fn a_gone_terminal_session_ends_the_loop_with_its_reason() {
+        use SessionLiveness::{Alive, Stale};
+        let (summary, _) = run_behind_terminal_readings(&[Alive, Alive, Stale, Stale]);
+
+        assert_eq!(summary.outcome, DriveOutcome::SessionTornDown);
+        let reason = summary.torn_down_reason.clone().expect("a reason");
+        assert!(
+            reason.contains("tmux session 'paw-test' no longer exists")
+                && reason.contains("git paw start --unattended"),
+            "{reason}"
+        );
+        let text = summary.render();
+        assert!(
+            text.contains("session-torn-down") && text.contains(&format!("reason: {reason}")),
+            "the reason is printed under the outcome:\n{text}"
+        );
+    }
+
+    /// Scenario "One gone reading does not end the loop".
+    #[test]
+    fn a_single_gone_reading_does_not_end_the_loop() {
+        use SessionLiveness::{Alive, Stale};
+        let (summary, _) = run_behind_terminal_readings(&[Alive, Stale, Alive, Stale, Alive]);
+
+        assert_eq!(
+            summary.outcome,
+            DriveOutcome::Heartbeat,
+            "non-consecutive gone readings never end the loop: {:?}",
+            summary.torn_down_reason
+        );
+        assert_eq!(summary.torn_down_reason, None);
+    }
+
+    /// Scenario "An indeterminate probe does not end the loop".
+    #[test]
+    fn an_indeterminate_terminal_probe_does_not_end_the_loop() {
+        let (summary, _) = run_behind_terminal_readings(&[SessionLiveness::Indeterminate]);
+
+        assert_eq!(summary.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(summary.torn_down_reason, None);
+    }
+
+    /// `AgentsExited` is not "gone": the loop's own escalation handles exited
+    /// agents, so the terminal guard keeps the instance current.
+    #[test]
+    fn exited_agents_do_not_end_the_loop_as_gone() {
+        let (summary, _) = run_behind_terminal_readings(&[SessionLiveness::AgentsExited]);
+
+        assert_ne!(summary.outcome, DriveOutcome::SessionTornDown);
+    }
+
+    /// The other torn-down causes carry their own reason to the summary.
+    #[test]
+    fn a_revoked_binding_is_the_stated_reason() {
+        let guard = BoundInstanceGuard {
+            inner: AlwaysCurrentGuard,
+            binding: None,
+            revoked: Cell::new(true),
+        };
+        assert_eq!(
+            guard.torn_down_reason(),
+            Some(TornDownReason::BindingRevoked)
+        );
+        for (reason, text) in [
+            (
+                TornDownReason::ReceiptReplaced,
+                "receipt replaced by a newer session",
+            ),
+            (TornDownReason::SessionStopped, "session stopped"),
+            (
+                TornDownReason::BindingRevoked,
+                "binding revoked or taken over",
+            ),
+        ] {
+            assert_eq!(reason.describe(), text);
+        }
     }
 
     #[test]

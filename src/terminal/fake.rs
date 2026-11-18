@@ -183,6 +183,9 @@ struct State {
     processes: HashMap<SurfaceId, Option<String>>,
     alive: HashMap<String, bool>,
     liveness: HashMap<String, SessionLiveness>,
+    /// Scripted liveness readings, consumed one per read (the last repeats);
+    /// they take precedence over `liveness`.
+    liveness_readings: HashMap<String, VecDeque<SessionLiveness>>,
     /// Running services, as `(session, name)`.
     services: HashSet<(String, String)>,
 }
@@ -259,6 +262,15 @@ impl FakeBackend {
         let mut state = self.state.borrow_mut();
         state.alive.insert(session.to_string(), alive);
         state.liveness.insert(session.to_string(), liveness);
+    }
+
+    /// Scripts the liveness `session` reports on successive reads: each read
+    /// consumes one reading, and the last repeats.
+    pub fn script_liveness_readings(&self, session: &str, readings: &[SessionLiveness]) {
+        self.state
+            .borrow_mut()
+            .liveness_readings
+            .insert(session.to_string(), readings.iter().copied().collect());
     }
 
     /// Scripts whether the service `name` of `session` is running, as if
@@ -342,8 +354,18 @@ impl TerminalBackend for FakeBackend {
         _created_at: SystemTime,
         _first_agent: usize,
     ) -> SessionLiveness {
-        self.state
-            .borrow()
+        let mut state = self.state.borrow_mut();
+        if let Some(readings) = state.liveness_readings.get_mut(session) {
+            let reading = if readings.len() > 1 {
+                readings.pop_front()
+            } else {
+                readings.front().copied()
+            };
+            if let Some(reading) = reading {
+                return reading;
+            }
+        }
+        state
             .liveness
             .get(session)
             .copied()

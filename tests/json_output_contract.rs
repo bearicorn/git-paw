@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 use serial_test::serial;
@@ -570,25 +570,7 @@ impl StatusFixture {
         }
         assert!(cmd.status().expect("tmux").success(), "tmux new-session");
         let Some(expect) = expect else { return };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            let mut probe = Command::new("tmux");
-            self.tmux.apply(&mut probe).args([
-                "display-message",
-                "-p",
-                "-t",
-                &self.session,
-                "#{pane_current_command}",
-            ]);
-            if probe
-                .output()
-                .is_ok_and(|o| text(&o.stdout).trim() == expect)
-            {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("the fixture pane never reached `{expect}`");
+        helpers::wait_for_pane_command(&self.tmux, &self.session, expect, Duration::from_secs(10));
     }
 
     fn status_json(&self) -> Value {

@@ -36,11 +36,11 @@ use super::launch::{
     AttachContext, LaunchOutcome, LaunchWarnings, attach_agent, dry_run_launch_line,
     gate_pane_or_fail_on_dialog, submit_prompt_to_pane, write_repo_discovery_file,
 };
-use super::purge::invalidate_if_stale;
 use super::recover::recover_session_detached;
 use super::spec_mode::{SpecMode, apply_spec_mode};
 use super::start::{
     handle_existing_session, restart_from_pause_detached, selection_ignored_notice,
+    warn_if_recovering_stale,
 };
 use super::{CommandContext, Output};
 use crate::config::resolve_submit_delay_ms;
@@ -394,11 +394,11 @@ pub fn supervisor(
     // fell straight through to `resolve_session_name`, which — finding the
     // base name already alive — forked a `-N`-suffixed parallel session
     // instead of reattaching to the one already running.
+    // A stale session is `Stopped` to `effective_status`, so it is recovered
+    // (and, under `--unattended`, re-bound in supersede mode) like any other.
     let existing_session = session::find_session_for_repo(repo_root)?;
-    if !dry_run
-        && let Some(existing) = &existing_session
-        && !invalidate_if_stale(repo_root, existing, out)?
-    {
+    if !dry_run && let Some(existing) = &existing_session {
+        warn_if_recovering_stale(existing, out);
         let effective = existing.effective_status(|name| session_has_live_agents(name, existing));
         let has_selection = branches_flag.is_some() || *spec_mode != SpecMode::None;
         if unattended {

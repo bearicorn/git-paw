@@ -520,7 +520,8 @@ fn attach_or_print_hint(session_name: &str) -> Result<(), PawError> {
 /// `git paw purge`: with `--stale`, sweeps stale receipts (this repository's,
 /// or every repository's with `--all-repos`); otherwise previews the purge,
 /// asks for confirmation unless `--force`, and purges on the answer.
-/// `--force` is redundant with `--stale` (a stale entry is never prompted for).
+/// With `--stale`, `--force` also purges a stale session whose worktrees have
+/// uncommitted changes; without it such a session is skipped and listed.
 fn purge(force: bool, stale: bool, all_repos: bool) -> Result<(), PawError> {
     let out = &mut CliOutput;
     if stale {
@@ -529,7 +530,7 @@ fn purge(force: bool, stale: bool, all_repos: bool) -> Result<(), PawError> {
         } else {
             Some(repo_context()?.repo_root().to_path_buf())
         };
-        commands::purge::purge_stale(commands::purge::PurgeStaleOptions { repo_root }, out)?;
+        commands::purge::purge_stale(commands::purge::PurgeStaleOptions { repo_root, force }, out)?;
         return Ok(());
     }
     let ctx = repo_context()?;
