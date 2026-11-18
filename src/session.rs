@@ -14,6 +14,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::PawError;
 
+pub mod store;
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -408,15 +410,6 @@ impl Session {
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Atomically writes a session to disk.
-///
-/// Serializes the session to JSON, writes to a temporary file in the same
-/// directory, then renames to the final path. This prevents corruption if
-/// the process is killed mid-write.
-pub fn save_session(session: &Session) -> Result<(), PawError> {
-    save_session_in(session, &sessions_dir()?)
-}
-
 /// Finds the session associated with a given repository path.
 ///
 /// Scans all `.json` files in the sessions directory and returns the first
@@ -453,19 +446,24 @@ pub fn find_session_for_repo_or_owner(repo_path: &Path) -> Result<Option<Session
     find_session_for_repo_or_owner_in(repo_path, &sessions_dir()?)
 }
 
-/// Deletes a session file by name.
-///
-/// Returns `Ok(())` even if the file does not exist (idempotent).
-pub fn delete_session(session_name: &str) -> Result<(), PawError> {
-    delete_session_in(session_name, &sessions_dir()?)
-}
-
 // ---------------------------------------------------------------------------
 // Directory-parameterized implementations (public for integration tests)
 // ---------------------------------------------------------------------------
 
 /// Atomically writes a session to the given directory.
+///
+/// The JSON goes to a temporary file whose name is unique to this process and
+/// call (`<name>.json.<pid>.<counter>.tmp`), so two concurrent writers never
+/// truncate each other's temp file. The data is flushed to stable storage
+/// before the rename, and the temp file is removed if any step fails. The
+/// `.tmp` extension keeps it out of every `*.json` scan.
+///
+/// This is the raw write. Callers that mutate a live session go through
+/// [`store::SessionStore`], which runs it under the per-session lock.
 pub fn save_session_in(session: &Session, dir: &Path) -> Result<(), PawError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
     fs::create_dir_all(dir)
         .map_err(|e| PawError::SessionError(format!("failed to create sessions dir: {e}")))?;
 
@@ -473,20 +471,28 @@ pub fn save_session_in(session: &Session, dir: &Path) -> Result<(), PawError> {
         .map_err(|e| PawError::SessionError(format!("failed to serialize session: {e}")))?;
 
     let final_path = dir.join(format!("{}.json", session.session_name));
-    let tmp_path = dir.join(format!("{}.tmp", session.session_name));
+    let tmp_path = dir.join(format!(
+        "{}.json.{}.{}.tmp",
+        session.session_name,
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
 
-    write_owner_only(&tmp_path, json.as_bytes())
-        .map_err(|e| PawError::SessionError(format!("failed to write temp file: {e}")))?;
-
-    fs::rename(&tmp_path, &final_path)
-        .map_err(|e| PawError::SessionError(format!("failed to rename temp file: {e}")))?;
-
-    Ok(())
+    let written = write_owner_only(&tmp_path, json.as_bytes())
+        .map_err(|e| PawError::SessionError(format!("failed to write temp file: {e}")))
+        .and_then(|()| {
+            fs::rename(&tmp_path, &final_path)
+                .map_err(|e| PawError::SessionError(format!("failed to rename temp file: {e}")))
+        });
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    written
 }
 
 /// Writes `bytes` to a fresh file at `path` with owner-only permissions
 /// (`0600`) on Unix — the session file and the hand-off carry the broker
-/// authority credential.
+/// authority credential — and flushes the data to stable storage.
 ///
 /// Whatever is at `path` is removed first (a symlink is unlinked, never
 /// followed), then the file is created exclusively (`O_CREAT|O_EXCL`), which
@@ -506,7 +512,9 @@ fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     opts.write(true).create_new(true);
     #[cfg(unix)]
     opts.mode(0o600);
-    opts.open(path)?.write_all(bytes)
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Loads a session by name from the given directory.
@@ -682,9 +690,8 @@ pub fn load_all_sessions_in(dir: &Path) -> Result<Vec<Session>, PawError> {
 
 /// Deletes a session file by name from the given directory.
 pub fn delete_session_in(session_name: &str, dir: &Path) -> Result<(), PawError> {
-    // The session's authority hand-off and back-fill lock go with it.
+    // The session's authority hand-off goes with it. Lock files never do.
     let _ = fs::remove_file(authority_handoff_path_in(session_name, dir));
-    let _ = fs::remove_file(dir.join(format!("{session_name}.authority.lock")));
     let path = dir.join(format!("{session_name}.json"));
 
     match fs::remove_file(&path) {

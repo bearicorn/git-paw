@@ -18,6 +18,7 @@ use crate::broker;
 use crate::config::{self, SupervisorConfig};
 use crate::error::PawError;
 use crate::git;
+use crate::session::store::SessionStore;
 use crate::session::{self, Session};
 
 /// How long one wait for a terminal hang-up lasts before the shutdown and
@@ -88,49 +89,19 @@ fn resolve_authority(
     if saved.broker_authority.as_deref().is_none_or(str::is_empty) {
         // Two hosts revived together for the same older session would each
         // mint, and the one that binds the port could enforce a value the
-        // receipt no longer holds. Serialize the back-fill and re-read the
-        // receipt under the lock, adopting what another host already saved.
-        let _guard = backfill_lock(session_name, dir)?;
-        let on_disk = session::load_session_from(session_name, dir)?
-            .and_then(|s| s.broker_authority)
-            .filter(|c| !c.is_empty());
-        if let Some(credential) = on_disk {
-            saved.broker_authority = Some(credential);
-        } else {
-            saved.broker_authority = Some(session::mint_authority()?);
-            session::save_session_in(saved, dir)?;
-        }
+        // receipt no longer holds. Back-fill under the session lock, re-reading
+        // the receipt there and adopting what another host already saved.
+        let credential = SessionStore::in_dir(dir).update(session_name, |s| {
+            if let Some(existing) = s.broker_authority.clone().filter(|c| !c.is_empty()) {
+                return Ok(existing);
+            }
+            let minted = session::mint_authority()?;
+            s.broker_authority = Some(minted.clone());
+            Ok(minted)
+        })?;
+        saved.broker_authority = Some(credential);
     }
     Ok(saved.broker_authority.clone())
-}
-
-/// Takes the exclusive per-session lock that serializes a credential
-/// back-fill: `<dir>/<session_name>.authority.lock`, held until the returned
-/// file drops and released by the OS if the host dies. The file holds
-/// nothing.
-fn backfill_lock(session_name: &str, dir: &Path) -> Result<std::fs::File, PawError> {
-    let path = dir.join(format!("{session_name}.authority.lock"));
-    std::fs::create_dir_all(dir)
-        .map_err(|e| PawError::SessionError(format!("failed to create sessions dir: {e}")))?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|e| {
-            PawError::SessionError(format!(
-                "cannot open the authority lock {}: {e}",
-                path.display()
-            ))
-        })?;
-    file.lock().map_err(|e| {
-        PawError::SessionError(format!(
-            "cannot take the authority lock {}: {e}",
-            path.display()
-        ))
-    })?;
-    Ok(file)
 }
 
 /// The watch targets of a saved session: one per worktree entry.
@@ -611,10 +582,19 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let mut saved = receipt_with(&[]);
         saved.broker_authority = Some(String::new());
+        session::save_session_in(&saved, dir.path()).unwrap();
         let got = resolve_authority("paw-repo", Some(&mut saved), dir.path())
             .unwrap()
             .expect("a back-filled credential");
         assert_eq!(got.len(), 64);
+        let on_disk = session::load_session_from("paw-repo", dir.path())
+            .unwrap()
+            .expect("receipt");
+        assert_eq!(
+            on_disk.broker_authority.as_deref(),
+            Some(got.as_str()),
+            "the back-filled credential is persisted"
+        );
     }
 
     /// A back-fill racing another host's adopts the credential that host

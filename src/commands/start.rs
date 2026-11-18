@@ -15,6 +15,7 @@ use crate::detect;
 use crate::error::PawError;
 use crate::git;
 use crate::interactive;
+use crate::session::store::SessionStore;
 use crate::session::{self, Session, SessionMode, SessionStatus, WorktreeEntry};
 use crate::surface::{SessionLayout, resolve_agent};
 use crate::terminal::tmux::TmuxBackend;
@@ -496,18 +497,20 @@ pub fn start(
         state.broker_log_path = Some(session::broker_log_path(&state.session_name)?);
     }
 
-    session::save_session(&state)?;
-
-    // Write the per-repo discovery file sweep.sh reads. In the bare layout
-    // the dashboard occupies pane 0 when the broker is enabled, so coding
-    // agents start at pane 1; without the broker they start at pane 0.
-    write_repo_discovery_file(
-        &state.repo_path,
-        &session_name,
-        &state.worktrees,
-        layout.first_agent_index(),
-        out,
-    );
+    // The discovery file is written under the session lock, right after
+    // the session file it is derived from.
+    SessionStore::open()?.create(&state, |saved| {
+        // Write the per-repo discovery file sweep.sh reads. In the bare layout
+        // the dashboard occupies pane 0 when the broker is enabled, so coding
+        // agents start at pane 1; without the broker they start at pane 0.
+        write_repo_discovery_file(
+            &saved.repo_path,
+            &saved.session_name,
+            &saved.worktrees,
+            layout.first_agent_index(),
+            out,
+        );
+    })?;
 
     // Pre-fill the boot block for manual broker mode (without supervisor).
     // The argv shape is determined by `tmux::build_boot_inject_args` so the
@@ -1040,19 +1043,21 @@ fn launch_spec_session(
         state.broker_log_path = Some(session::broker_log_path(&state.session_name)?);
     }
 
-    session::save_session(&state)?;
-
-    // Write the per-repo discovery file sweep.sh reads. Mirrors `start`:
-    // in the bare layout the dashboard occupies pane 0 when the broker is
-    // enabled, so coding agents start at pane 1; without the broker they
-    // start at pane 0.
-    write_repo_discovery_file(
-        &state.repo_path,
-        &session_name,
-        &state.worktrees,
-        layout.first_agent_index(),
-        out,
-    );
+    // The discovery file is written under the session lock, right after
+    // the session file it is derived from.
+    SessionStore::open()?.create(&state, |saved| {
+        // Write the per-repo discovery file sweep.sh reads. Mirrors `start`:
+        // in the bare layout the dashboard occupies pane 0 when the broker is
+        // enabled, so coding agents start at pane 1; without the broker they
+        // start at pane 0.
+        write_repo_discovery_file(
+            &saved.repo_path,
+            &saved.session_name,
+            &saved.worktrees,
+            layout.first_agent_index(),
+            out,
+        );
+    })?;
 
     // Inject and submit each agent's prompt: the broker boot block (when
     // enabled), the task prompt's prose naming its spec assignment, and the
@@ -1274,9 +1279,14 @@ pub(crate) fn restart_from_pause_detached(
     // active with tmux still alive, which the next `git paw start` would
     // reattach to instead of restarting the broker. The flip to `Active`
     // happens once the host answers.
+    let store = SessionStore::open()?;
     if updated.broker_port.is_some() {
-        updated.broker_log_path = Some(session::broker_log_path(&updated.session_name)?);
-        session::save_session(&updated)?;
+        let log_path = session::broker_log_path(&updated.session_name)?;
+        updated.broker_log_path = Some(log_path.clone());
+        store.update(&updated.session_name, |s| {
+            s.broker_log_path = Some(log_path);
+            Ok(())
+        })?;
     }
 
     // Config is loaded BEST-EFFORT, once, for the three consumers below: the
@@ -1379,32 +1389,89 @@ pub(crate) fn restart_from_pause_detached(
     // session it believes is already active.
     updated.status = SessionStatus::Active;
 
+    let held_before: Vec<String> = held_prompt_branches(&updated);
     submit_held_boot_prompts(&backend, &mut updated, &config, out);
+    let still_held = held_prompt_branches(&updated);
+    let submitted: Vec<String> = held_before
+        .into_iter()
+        .filter(|b| !still_held.contains(b))
+        .collect();
 
-    session::save_session(&updated)?;
+    save_resumed(&backend, &store, repo_root, &updated, &submitted, out)
+}
 
+/// Records the resumed session `Active` (clearing the boot prompts this resume
+/// submitted) and rewrites the per-repo discovery file, both under the
+/// session lock.
+fn save_resumed(
+    backend: &dyn TerminalBackend,
+    store: &SessionStore,
+    repo_root: &Path,
+    updated: &Session,
+    submitted: &[String],
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
     // Rewrite the per-repo discovery file `sweep.sh` reads. A resume does not
     // rebuild the layout: it splits a NEW dashboard pane into the live session
     // at whatever index tmux assigns, so every agent's pane index can shift
     // relative to what the original launch recorded. Read the live indices back
     // (`list-panes` with `pane_current_path`, matched to each worktree) rather
-    // than assuming the launch-time offsets.
-    let offset = agent_pane_offset(&updated);
-    let agents = updated
+    // than assuming the launch-time offsets. They are read HERE, before the
+    // session lock is taken: no tmux call runs under it.
+    let live_positions: Vec<(std::path::PathBuf, usize)> = updated
         .worktrees
         .iter()
-        .enumerate()
-        .map(|(idx, wt)| session::RepoAgentEntry {
-            branch_id: crate::broker::messages::slugify_branch(&wt.branch),
-            worktree_path: wt.worktree_path.clone(),
-            cli: wt.cli.clone(),
-            pane_index: position_owned_by(&backend, &updated.session_name, &wt.worktree_path)
-                .unwrap_or(offset + idx),
+        .filter_map(|wt| {
+            position_owned_by(backend, &updated.session_name, &wt.worktree_path)
+                .map(|idx| (wt.worktree_path.clone(), idx))
         })
         .collect();
-    write_repo_discovery_file_with_agents(repo_root, &updated.session_name, agents, out);
+
+    // Re-read under the lock and apply only this resume's changes, so a
+    // worktree another process added or removed meanwhile is kept.
+    store.update_then(
+        &updated.session_name,
+        |s| {
+            s.status = SessionStatus::Active;
+            for wt in &mut s.worktrees {
+                if submitted.contains(&wt.branch) {
+                    wt.pending_boot_prompt = None;
+                    wt.pending_entry_point = None;
+                }
+            }
+            Ok(())
+        },
+        |saved| {
+            let offset = agent_pane_offset(saved);
+            let agents = saved
+                .worktrees
+                .iter()
+                .enumerate()
+                .map(|(idx, wt)| session::RepoAgentEntry {
+                    branch_id: crate::broker::messages::slugify_branch(&wt.branch),
+                    worktree_path: wt.worktree_path.clone(),
+                    cli: wt.cli.clone(),
+                    pane_index: live_positions
+                        .iter()
+                        .find(|(path, _)| *path == wt.worktree_path)
+                        .map_or(offset + idx, |(_, pos)| *pos),
+                })
+                .collect();
+            write_repo_discovery_file_with_agents(repo_root, &saved.session_name, agents, out);
+        },
+    )?;
 
     Ok(())
+}
+
+/// Branches of the worktrees still holding an unsubmitted boot prompt.
+fn held_prompt_branches(session: &Session) -> Vec<String> {
+    session
+        .worktrees
+        .iter()
+        .filter(|w| w.pending_boot_prompt.is_some())
+        .map(|w| w.branch.clone())
+        .collect()
 }
 
 /// The layout position of the live surface `worktree` owns in `session`, read

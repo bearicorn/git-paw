@@ -7,6 +7,7 @@ use crate::error::PawError;
 use crate::git;
 use crate::output::{self, RemoveOutput};
 use crate::session;
+use crate::session::store::SessionStore;
 use crate::surface::SessionLayout;
 use crate::terminal::tmux::TmuxBackend;
 use crate::terminal::{GridGeometry, TerminalBackend};
@@ -106,6 +107,11 @@ fn detach_agent(
         ));
     }
 
+    // 5.4 Take the advisory lock BEFORE reading the session, and hold it for
+    // the mutate-the-session section, so a session change made by another
+    // process before this point is the one this remove builds on.
+    let _lock = crate::lock::SessionLock::acquire(&repo_root)?;
+
     // 5.1 Resolve the active session and locate the target branch.
     let Some(existing) = session::find_session_for_repo(&repo_root)? else {
         return Err(PawError::SessionError(
@@ -172,9 +178,6 @@ fn detach_agent(
 
     tmux::ensure_tmux_installed()?;
 
-    // 5.4 Take the advisory lock for the mutate-the-session section.
-    let _lock = crate::lock::SessionLock::acquire(&repo_root)?;
-
     let offset = agent_pane_offset(&existing);
     let backend = TmuxBackend::new();
     let session_alive = backend
@@ -237,25 +240,36 @@ fn detach_agent(
     // `git paw add` reuses the freed slot instead of climbing past it. Nothing
     // else has to be cleaned up — do not start caching slots elsewhere, or the
     // free list silently stops working.
-    let mut updated = existing.clone();
-    updated.worktrees.remove(pos);
-    session::save_session(&updated)?;
-    write_repo_discovery_file(
-        &repo_root,
-        &updated.session_name,
-        &updated.worktrees,
-        offset,
-        out,
-    );
+    //
+    // Re-read under the session lock and drop the entry by branch, so a status
+    // change another process recorded meanwhile (a pause, say) is kept. The
+    // session lock is held only for this write and the discovery file, never
+    // across the tmux calls above.
+    SessionStore::open()?.update_then(
+        &existing.session_name,
+        |s| {
+            s.worktrees.retain(|w| w.branch != branch);
+            Ok(())
+        },
+        |saved| {
+            write_repo_discovery_file(
+                &repo_root,
+                &saved.session_name,
+                &saved.worktrees,
+                offset,
+                out,
+            );
+        },
+    )?;
 
     if !json {
         out.line(&format!(
             "Removed '{branch}' from session '{}'.",
-            updated.session_name
+            existing.session_name
         ));
     }
     Ok(RemoveOutcome {
-        session_name: updated.session_name,
+        session_name: existing.session_name,
         branch: branch.to_string(),
         branch_fate,
         worktree_path: target.worktree_path,

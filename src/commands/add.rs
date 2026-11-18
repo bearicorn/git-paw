@@ -9,6 +9,7 @@ use crate::detect;
 use crate::error::PawError;
 use crate::git;
 use crate::output::{self, AddOutput};
+use crate::session::store::SessionStore;
 use crate::session::{self, SessionStatus};
 use crate::surface::SessionLayout;
 use crate::terminal::tmux::TmuxBackend;
@@ -118,6 +119,11 @@ fn attach_new_agent(
     if let Some(name) = profile_flag {
         crate::worker::profile_flag_choice(ctx.config()?, name)?;
     }
+
+    // 4.5 Take the advisory lock BEFORE reading the session, and hold it for
+    // the rest of the critical section, so a session change made by another
+    // process before this point is the one this add builds on.
+    let _lock = crate::lock::SessionLock::acquire(&repo_root)?;
 
     // 4.1 Resolve the active session; error cleanly when none.
     let Some(existing) = session::find_session_for_repo(&repo_root)? else {
@@ -275,9 +281,6 @@ fn attach_new_agent(
     let prev_agent_count = existing.worktrees.len();
     crate::surface::layout_for(prev_agent_count + 1, session_layout.has_top_row())?;
 
-    // 4.5 Take the advisory lock for the rest of the critical section.
-    let _lock = crate::lock::SessionLock::acquire(&repo_root)?;
-
     // Never rebase over uncommitted work: a dirty reused worktree attaches on
     // its current HEAD instead, exactly as if --no-rebase had been passed.
     // Checked here rather than left to create_worktree so the notice prints
@@ -417,16 +420,25 @@ fn attach_new_agent(
         // submits the prompt, then this once the pane goes idle.
         entry.pending_entry_point.clone_from(&entry_point);
     }
-    let mut updated = existing.clone();
-    updated.worktrees.push(entry);
-    session::save_session(&updated)?;
-    write_repo_discovery_file(
-        &repo_root,
-        &updated.session_name,
-        &updated.worktrees,
-        offset,
-        out,
-    );
+    // Re-read under the session lock and append, so a status change another
+    // process recorded meanwhile (a pause, say) is kept. The session lock is
+    // held only for this write and the discovery file, never across tmux calls.
+    let updated = SessionStore::open()?.update_then(
+        &existing.session_name,
+        |s| {
+            s.worktrees.push(entry);
+            Ok(s.clone())
+        },
+        |saved| {
+            write_repo_discovery_file(
+                &repo_root,
+                &saved.session_name,
+                &saved.worktrees,
+                offset,
+                out,
+            );
+        },
+    )?;
 
     // Register the new worktree as a live broker watch target so the watcher
     // surfaces the agent in `/status` from worktree activity, identical to a

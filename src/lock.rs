@@ -6,17 +6,17 @@
 //! keys to panes — can corrupt the grid or the session receipt (design
 //! "Risks / Trade-offs: Race: add/remove while a sweep is mutating panes").
 //!
-//! The mitigation is a single advisory lock file under the repo's `.git-paw/`
+//! The mitigation is a single advisory lock under the repo's `.git-paw/`
 //! directory, taken by both subcommands. It is *advisory*: it guards git-paw's
 //! own `add`/`remove` invocations against each other, not arbitrary external
-//! tmux activity. Acquisition is an atomic `create_new` — the first caller
+//! tmux activity. Acquisition is a non-blocking OS file lock — the first caller
 //! wins, a second concurrent caller gets a clear "operation in progress"
-//! error rather than interleaving its mutations. The lock is released (file
-//! removed) when the [`SessionLock`] guard drops, including on early-return
-//! error paths.
+//! error rather than interleaving its mutations. The OS releases the lock when
+//! the [`SessionLock`] guard drops or the holding process exits for any
+//! reason, so a crash never leaves a stale lock. The lock file itself persists
+//! between invocations and is never removed.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::ErrorKind;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
 use crate::error::PawError;
@@ -33,25 +33,27 @@ pub fn lock_path(repo_root: &Path) -> PathBuf {
 
 /// RAII guard for the add/remove advisory lock.
 ///
-/// Acquired with [`SessionLock::acquire`]; the lock file is removed when the
-/// guard drops. Hold it for the entire mutate-the-session critical section of
-/// `commands::add::add` / `commands::remove::remove`.
+/// Acquired with [`SessionLock::acquire`]; dropping it releases the lock.
+/// Hold it for the entire mutate-the-session critical section of
+/// `commands::add::add` / `commands::remove::remove`, taken before the session
+/// state is read. It is taken before any session lock, never after one (see
+/// [`crate::session::store::SessionStore`]).
 #[derive(Debug)]
 pub struct SessionLock {
-    path: PathBuf,
-    // Held only so the underlying handle lives as long as the guard; the file
-    // is removed on drop via `path`.
     _file: File,
 }
 
 impl SessionLock {
-    /// Attempts to acquire the advisory lock for `repo_root`.
+    /// Attempts to acquire the advisory lock for `repo_root`, without waiting.
     ///
-    /// Creates `<repo>/.git-paw/` if needed, then atomically creates the lock
-    /// file. Returns [`PawError::SessionError`] with an actionable
-    /// "operation in progress" message when the lock is already held (the
-    /// file already exists) — the second concurrent `add`/`remove` SHALL see
-    /// this rather than proceed.
+    /// Creates `<repo>/.git-paw/` and the lock file if needed, then takes an
+    /// exclusive OS lock on it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PawError::SessionError`] with an "operation in progress"
+    /// message naming the lock file when another process holds the lock, or
+    /// when the lock file cannot be opened.
     pub fn acquire(repo_root: &Path) -> Result<Self, PawError> {
         let path = lock_path(repo_root);
         if let Some(parent) = path.parent() {
@@ -63,18 +65,22 @@ impl SessionLock {
             })?;
         }
 
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => Ok(Self { path, _file: file }),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(PawError::SessionError(format!(
+        let file = open_no_follow(&path).map_err(|e| {
+            PawError::SessionError(format!(
+                "failed to open session lock {} (a symlink there is refused): {e}",
+                path.display()
+            ))
+        })?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => Err(PawError::SessionError(format!(
                 "another `git paw add` / `git paw remove` operation is in progress for this \
-                 repository.\n\
+                 repository (lock: {}).\n\
                  \n\
-                 Wait for it to finish, then retry. If no such command is running, a previous \
-                 invocation crashed mid-operation — remove the stale lock and retry:\n  \
-                 rm {}",
+                 Wait for it to finish, then retry.",
                 path.display()
             ))),
-            Err(e) => Err(PawError::SessionError(format!(
+            Err(TryLockError::Error(e)) => Err(PawError::SessionError(format!(
                 "failed to acquire session lock {}: {e}",
                 path.display()
             ))),
@@ -82,12 +88,41 @@ impl SessionLock {
     }
 }
 
-impl Drop for SessionLock {
-    fn drop(&mut self) {
-        // Best-effort release; a leftover lock surfaces the actionable
-        // "remove the stale lock" hint on the next acquire.
-        let _ = fs::remove_file(&self.path);
+/// `O_NOFOLLOW` for the targets git-paw ships on; std does not export it and
+/// `libc` is not an approved dependency.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc64"
+    )
+))]
+const O_NOFOLLOW: i32 = 0o100_000;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc64"
+    ))
+))]
+const O_NOFOLLOW: i32 = 0o400_000;
+
+/// Opens (creating if absent) the lock file without following a symlink, so a
+/// link planted at `.git-paw/.add-remove.lock` cannot make git-paw create or
+/// lock a file elsewhere.
+fn open_no_follow(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW);
     }
+    opts.open(path)
 }
 
 #[cfg(test)]
@@ -126,23 +161,52 @@ mod tests {
         );
         assert!(
             msg.contains(".add-remove.lock"),
-            "error should name the lock file so a stale lock can be removed; got: {msg}"
+            "error should name the lock file; got: {msg}"
         );
     }
 
     #[test]
-    fn lock_is_released_on_drop_allowing_reacquire() {
+    fn released_lock_can_be_reacquired_and_its_file_persists() {
         let repo = TempDir::new().unwrap();
         {
             let _guard = SessionLock::acquire(repo.path()).expect("acquire");
         }
-        assert!(
-            !lock_path(repo.path()).exists(),
-            "lock file should be removed when the guard drops"
-        );
-        // A fresh acquire after release must succeed — serialized, not blocked.
         let _again = SessionLock::acquire(repo.path())
             .expect("re-acquire after the previous guard dropped should succeed");
+        assert!(
+            lock_path(repo.path()).exists(),
+            "the lock file persists between holders"
+        );
+    }
+
+    #[test]
+    fn in_progress_error_has_no_rm_hint() {
+        let repo = TempDir::new().unwrap();
+        let _guard = SessionLock::acquire(repo.path()).expect("acquire");
+        let msg = SessionLock::acquire(repo.path())
+            .expect_err("held")
+            .to_string();
+        assert!(
+            !msg.contains("rm "),
+            "a crashed holder releases the lock, so no manual removal is advised; got: {msg}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acquire_refuses_a_symlinked_lock_file_and_creates_nothing_through_it() {
+        let repo = TempDir::new().unwrap();
+        let elsewhere = TempDir::new().unwrap();
+        let victim = elsewhere.path().join("victim");
+        fs::create_dir_all(repo.path().join(".git-paw")).unwrap();
+        std::os::unix::fs::symlink(&victim, lock_path(repo.path())).unwrap();
+
+        let msg = SessionLock::acquire(repo.path())
+            .expect_err("a symlinked lock file must be refused")
+            .to_string();
+
+        assert!(msg.contains(".add-remove.lock"), "{msg}");
+        assert!(!victim.exists(), "nothing may be created through the link");
     }
 
     #[test]

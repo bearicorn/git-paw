@@ -3,6 +3,7 @@
 
 use crate::agents;
 use crate::error::PawError;
+use crate::session::store::SessionStore;
 use crate::session::{self, SessionStatus};
 use crate::supervisor::loop_binding;
 use crate::tmux;
@@ -56,10 +57,11 @@ pub fn stop(
         ));
     }
 
-    let session_name = existing.session_name.clone();
-    let mut updated = existing;
-    updated.status = SessionStatus::Stopped;
-    session::save_session(&updated)?;
+    let session_name = existing.session_name;
+    SessionStore::open()?.update(&session_name, |s| {
+        s.status = SessionStatus::Stopped;
+        Ok(())
+    })?;
 
     // Revoke the drive-loop binding AFTER `Stopped` is recorded, so a loop
     // that reads the receipt between the two sees the stop either way.

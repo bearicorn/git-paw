@@ -92,7 +92,7 @@ It describes the code as it is today. For the structure the code is moving towar
 | **Worktree provisioning** | `src/worktree_provision.rs` | Per-worktree runtime isolation driven by `[worktree]` config: copies declared env files into a new worktree, allocates its port block (`base + slot * stride`) into a managed `.env.local` block, and runs the consumer's `on_create` / `on_remove` hooks. |
 | **Process seam** | `src/command_runner.rs` | The `CommandRunner` trait every `git` / `tmux` invocation goes through: production wires `RealCommandRunner`, tests inject a fake that records argv and returns scripted output. |
 | **Domain** | `src/domain.rs` | Newtypes for injection-prone constructed strings — `SessionName`, `BranchSlug`, `WorktreePath` — plus `shell_quote` for paths interpolated into shell commands. |
-| **Lock** | `src/lock.rs` | Advisory `<repo>/.git-paw/.add-remove.lock` taken by `git paw add` and `git paw remove` so two concurrent pane splices cannot interleave. |
+| **Lock** | `src/lock.rs` | Advisory OS file lock on `<repo>/.git-paw/.add-remove.lock`, taken without waiting by `git paw add` and `git paw remove` so two concurrent pane splices cannot interleave. The OS releases it when its holder exits, so a crash never leaves it held; the file itself persists. |
 | **Random** | `src/random.rs` | Version-4 UUIDs built from OS randomness (no `uuid` dependency), used for CLI session ids. |
 | **Static regex** | `src/static_regex.rs` | The single audited compiler for regex patterns fixed at build time. `static_regex(pattern: &'static str)` carries the only `#[allow(clippy::expect_used)]` in non-test code; every pattern routed through it is compiled by a unit test, so an invalid static pattern fails `cargo test` instead of panicking at run time. Patterns that arrive at run time are compiled by their caller with the error propagated. |
 | **Dashboard** | `src/dashboard.rs`, `src/dashboard/` | The `git paw __dashboard` TUI (status table + Broker log panel), a thin HTTP client of the broker. Detail below. |
@@ -329,8 +329,8 @@ git paw start
      │
      ▼
 ┌─ Save session state ─────────────────────────────────────┐
-│  session::save_session() → atomic JSON write             │
-│  + per-repo discovery file (.git-paw/sessions/)          │
+│  SessionStore::create() → locked atomic JSON write       │
+│  + per-repo discovery file, under the same lock          │
 └──────────────────────────────────────────────────────────┘
      │
      ▼
@@ -709,7 +709,44 @@ without `--from-spec`); each is omitted when unset.
 
 ### Atomic writes
 
-Session state is written atomically: write to a temporary file, then rename. This prevents corruption if the process is killed mid-write.
+Session state is written atomically. Each write serializes to a temporary file
+named for the writing process and call (`<name>.json.<pid>.<counter>.tmp`),
+flushes it to disk, then renames it over `<name>.json`. A failed write removes
+its temporary file. Two writers never share a temporary file, and a reader
+always sees a complete session file. Temporary files are never read as
+sessions.
+
+### The session store and its lock
+
+Every write to a session file goes through the session store
+(`src/session/store.rs`, `SessionStore`): `create` for a new session, `update`
+for a read-modify-write, and `delete` for purge. Each one runs under an
+exclusive OS advisory lock on `<name>.lock` beside the session files.
+
+- `update` loads the session after taking the lock, applies its change, and
+  saves. It never saves a session loaded before the lock was taken, so two
+  git-paw processes changing one session (say `add` appending a worktree while
+  `pause` records its status) both keep their change.
+- When an operation rewrites the per-repo discovery file, it does so inside the
+  same `create` or `update`, after the session file and before the lock is
+  released. The discovery file therefore always matches the session file.
+- A writer that finds the lock held retries every 50 ms for up to 10 s. It
+  then fails with an error naming the session and the lock file.
+- Readers (`status`, `attach`, the drive loop, MCP) take no lock.
+- The OS releases the lock when its holder exits, including on a crash, so no
+  stale lock ever needs clearing by hand.
+
+**Lock order.** An operation that needs both locks (`add`, `remove`) takes the
+repository's add/remove lock first and the session lock second, never the
+reverse. `add` and `remove` take the add/remove lock before they read the
+session. A session lock is held only for the file write itself, never across
+tmux calls, readiness waits, sleeps, or a drive-loop sweep. This rules out
+deadlock and keeps the 10 s wait theoretical in practice.
+
+**Lock files persist by design.** Neither `delete` nor `purge` removes a lock
+file. Unlinking a lock file while another process waits on it would let a third
+process lock a fresh file, so two holders would exist at once. A lock file is
+empty and costs nothing to keep.
 
 ### Effective status
 
