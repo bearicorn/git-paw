@@ -134,6 +134,22 @@ session running the selection, and a running one is refused with a pointer to
 `git paw add`. A session that still has agents is revived as before, with a
 one-line notice that the selection was not applied. See [Refilling an emptied session](user-guide/session-lifecycle.md#refilling-an-emptied-session).
 
+A **stale** session — its receipt says active but its tmux session is gone,
+for example after the tmux server crashed — is recovered like a stopped one:
+its panes are rebuilt on the recorded worktrees and each agent is relaunched.
+No worktree, branch or receipt is removed, so uncommitted work survives. Before
+recovering, `start` prints:
+
+```
+notice: session 'paw-x' was active but its tmux session no longer exists (last seen <time>);
+        recovering it on its existing worktrees
+```
+
+A launch selection given with the command is not applied to the recovered
+session. Under `--unattended` the recovered session is then driven, and any
+drive-loop binding the dead session left behind is superseded. To discard a
+stale session instead, run `git paw purge` (prompted) or `git paw purge --stale`.
+
 ```
 Usage: git-paw start [OPTIONS]
 
@@ -405,6 +421,19 @@ git paw stop
 
 Nuclear option: kills the tmux session, removes all worktrees (including any uncommitted changes in them), and deletes session state. When the broker was enabled, also removes that session's `<session_name>.broker.log`. Requires confirmation unless `--force` is used.
 
+Before it asks — and before `--force` acts — purge lists every worktree with
+uncommitted changes, with its branch, path and count of changed files. The
+prompt defaults to no.
+
+```
+Warning: 1 worktree(s) have uncommitted changes that will be lost:
+  feat/a  /path/to/repo-feat-a  (5 files)
+```
+
+Only a confirmed purge (`git paw purge` answered yes, `--force`,
+`--stale --force`) removes a worktree with uncommitted changes. Every other
+teardown leaves the whole session in place when one of its worktrees is dirty.
+
 ```
 Remove all worktrees and session state; keeps branches with unmerged commits
 
@@ -473,8 +502,19 @@ never touches a stale receipt belonging to a different repository. Pass
 `--all-repos` to broaden the sweep to every repository's stale receipts on
 the machine (meaningful only together with `--stale`; used alone it is
 rejected with an error). When nothing is stale in scope it exits `0` with a
-"No stale sessions to purge." message. Pairing `--stale` with `--force` is a
-no-op (`--force` is redundant since a stale entry is never prompted for).
+"No stale sessions to purge." message.
+
+`--stale` never prompts, so a stale session with a worktree that has
+uncommitted changes (or whose status cannot be read) is **skipped** and listed,
+and the command still exits `0`:
+
+```
+Skipped stale session 'paw-x': 1 worktree(s) have uncommitted changes:
+  feat/a  /path/to/repo-feat-a  (5 files)
+Recover it with `git paw start`, or purge it anyway with `git paw purge --stale --force`.
+```
+
+`--stale --force` purges those sessions too, uncommitted changes included.
 
 In every case the live guarantee is fail-safe: a session that is live per the
 liveness probe — or whose liveness cannot be positively confirmed (e.g. the
@@ -486,6 +526,7 @@ repository or any other.
 git paw purge
 git paw purge --force
 git paw purge --stale               # current repository only
+git paw purge --stale --force       # also stale sessions with uncommitted work
 git paw purge --stale --all-repos   # every repository on the machine
 ```
 
@@ -522,9 +563,9 @@ A session with **no agent pane at all** — every agent removed with
 run, so it stays `🟢 active` and `git paw add` refills it.
 
 `🔴 stale` (and the JSON `"stale"` value) means only that the tmux session is
-gone. When the status is `🔴 stale`, run `git paw start` to self-heal (the stale
-receipt is invalidated automatically before launching) or `git paw purge --stale`
-to clear it. The `--json` output is the [`status` document](#git-paw-status---json):
+gone. When the status is `🔴 stale`, `git paw start` recovers it on its existing
+worktrees, keeping any uncommitted work (see [`git paw start`](#git-paw-start)),
+or `git paw purge --stale` clears it. The `--json` output is the [`status` document](#git-paw-status---json):
 an object with `schema_version`, `session`, `status`, `terminal_alive`, `broker`,
 `worktrees`, `usage_total`, `usage_by_profile` and `wave` fields, where `wave` is `null`
 unless the session's own broker is reachable (just `{ "schema_version": 1, "session": null }` when the repository has no

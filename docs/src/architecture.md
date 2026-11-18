@@ -245,9 +245,9 @@ git paw start
      ▼
 ┌─ Check for existing session ─────────────────────────────┐
 │                                                          │
-│  Active, tmux session gone?  ──yes──► Invalidate stale   │
-│         │ no                           receipt, then     │
-│         │                              fresh start       │
+│  Active, tmux session gone?  ──yes──► Recover on the     │
+│         │ no                           recorded          │
+│         │                              worktrees         │
 │  Paused + tmux alive?        ──yes──► Restart broker,    │
 │         │ no                           reattach          │
 │  Active + tmux alive?        ──yes──► Reattach           │

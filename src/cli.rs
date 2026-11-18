@@ -501,14 +501,21 @@ pub enum Command {
                       (`git worktree add '<path>' <branch>`) or discard it \
                       (`git branch -d <branch>`, or `-D` when the safe delete would be \
                       refused). Branches that existed before the session are never deleted.\n\n\
+                      Uncommitted changes: before it asks (and before --force acts), purge \
+                      lists every worktree with uncommitted changes, with its branch, path and \
+                      count of changed files; those changes are lost. The prompt defaults to \
+                      no.\n\n\
                       Use --stale to purge only sessions whose tmux session is gone (a stale \
                       receipt). Live sessions are left untouched, so --stale is safe in cleanup \
-                      scripts. Pairing --stale with --force is a no-op (--force is redundant on \
-                      a stale entry). --stale defaults to the current repository; pass \
+                      scripts. --stale never asks, so it skips and lists a stale session with \
+                      uncommitted changes (`git paw start` recovers it); --stale --force also \
+                      purges stale sessions with uncommitted work, losing it. --stale \
+                      defaults to the current repository; pass \
                       --all-repos to sweep stale receipts across every repository on the \
                       machine (still never touches a live session).\n\n\
                       Examples:\n  git paw purge\n  git paw purge --force\n  \
-                      git paw purge --stale\n  git paw purge --stale --all-repos"
+                      git paw purge --stale\n  git paw purge --stale --force\n  \
+                      git paw purge --stale --all-repos"
     )]
     Purge {
         /// Skip the confirmation prompt; never deletes a branch with unmerged commits.
@@ -543,8 +550,9 @@ pub enum Command {
                       (tmux not running, or tmux up but every agent pane exited — \
                       `git paw start` recovers those), or 🔴 stale (the receipt claims \
                       active but the tmux session no longer exists — a crash or \
-                      release-boundary carry-over). Run `git paw start` to self-heal a stale \
-                      receipt, or `git paw purge --stale` to clear it.\n\n\
+                      release-boundary carry-over). Run `git paw start` to recover a stale \
+                      session on its existing worktrees, or `git paw purge --stale` to clear \
+                      it (a stale session with uncommitted work is skipped unless --force).\n\n\
                       When this session's own broker reports the wave stalled — nothing has \
                       progressed for longer than `[broker] wave_stall_minutes` (default 30) \
                       — an extra line under `Broker:` names how long: \
@@ -2042,12 +2050,18 @@ mod tests {
             "git worktree add '<path>' <branch>",
             "git branch -d <branch>",
             "Skip the confirmation prompt; never deletes a branch with unmerged commits",
+            "lists every worktree with uncommitted changes",
+            "--stale --force also purges stale sessions with uncommitted work",
         ] {
             assert!(
                 help.contains(anchor),
                 "purge --help should surface {anchor:?}; got: {help}"
             );
         }
+        assert!(
+            !help.contains("is a no-op"),
+            "--stale --force is no longer a no-op pairing; got: {help}"
+        );
         assert!(
             !help.contains("removes worktrees, branches, and state"),
             "purge --help must not claim it removes branches outright; got: {help}"

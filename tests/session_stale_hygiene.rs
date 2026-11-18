@@ -6,20 +6,23 @@
 //! display & purge decision — is covered behaviourally, not just at the unit
 //! level (`DisplayStatus::from_receipt`).
 //!
-//! These tests deliberately do NOT call `setup_test_repo()` (the live-session
-//! guard helper): every session name used here is guaranteed-absent from tmux,
-//! so the probe returns non-zero without ever creating or touching a real tmux
-//! session — the run is socket-isolated.
+//! The `status` and `purge` tests deliberately do NOT call `setup_test_repo()`
+//! (the live-session guard helper): every session name they use is
+//! guaranteed-absent from tmux, so the probe returns non-zero without ever
+//! creating or touching a real tmux session. The `start` recovery tests launch
+//! a real session on a test-owned tmux socket and kill that socket's server.
 
 mod helpers;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command as StdCommand;
-use std::time::SystemTime;
+use std::process::{Command as StdCommand, Output};
+use std::time::{Duration, SystemTime};
 
 use assert_cmd::Command;
-use git_paw::session::{Session, SessionMode, SessionStatus};
+use git_paw::session::{Session, SessionMode, SessionStatus, WorktreeEntry};
+use helpers::TmuxTestEnv;
+use serial_test::serial;
 use tempfile::TempDir;
 
 fn cmd() -> Command {
@@ -86,6 +89,53 @@ fn dead_name(tag: &str) -> String {
     format!("paw-stale-hygiene-{tag}-doesnotexist")
 }
 
+/// Creates a worktree for a new branch `branch` under `repo/.wt/` (excluded
+/// from the main checkout, and removed with the repo's `TempDir`) and returns
+/// its path.
+fn add_worktree(repo: &Path, branch: &str) -> PathBuf {
+    fs::write(repo.join(".git/info/exclude"), ".wt/\n").expect("exclude .wt");
+    let path = repo.join(".wt").join(branch.replace('/', "-"));
+    let out = StdCommand::new("git")
+        .current_dir(repo)
+        .args(["worktree", "add", "-q", "-b", branch])
+        .arg(&path)
+        .output()
+        .expect("git worktree add");
+    assert!(
+        out.status.success(),
+        "git worktree add failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    canon(&path)
+}
+
+fn worktree_entry(branch: &str, path: &Path) -> WorktreeEntry {
+    WorktreeEntry {
+        branch: branch.to_string(),
+        worktree_path: path.to_path_buf(),
+        cli: "cat".to_string(),
+        profile: None,
+        branch_created: true,
+        base_branch: None,
+        pending_boot_prompt: None,
+        pending_entry_point: None,
+        runtime_slot: None,
+        cli_session_id: None,
+        spec_id: None,
+    }
+}
+
+fn branch_exists(repo: &Path, branch: &str) -> bool {
+    StdCommand::new("git")
+        .current_dir(repo)
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{branch}"))
+        .output()
+        .expect("git rev-parse")
+        .status
+        .success()
+}
+
 fn tmux_available() -> bool {
     StdCommand::new("tmux")
         .arg("-V")
@@ -135,7 +185,7 @@ fn status_reports_stale_for_active_receipt_with_dead_tmux() {
         "an absent tmux session is not running; got:\n{stdout}"
     );
 
-    // Human output shows the red icon + the self-heal hint.
+    // Human output shows the red icon + the recovery hint.
     let human = cmd()
         .current_dir(repo.path())
         .env("HOME", home.path())
@@ -156,53 +206,259 @@ fn status_reports_stale_for_active_receipt_with_dead_tmux() {
 }
 
 // ---------------------------------------------------------------------------
-// start — auto-invalidation of a stale receipt (design D5)
+// start — a stale session is recovered on its worktrees
 // ---------------------------------------------------------------------------
 
-#[test]
-fn start_with_stale_receipt_emits_notice_and_purges() {
-    let home = TempDir::new().expect("home");
-    let repo = TempDir::new().expect("repo");
-    init_git_repo(repo.path());
-
-    // A config whose only CLI is not on PATH, so the fresh-launch path errors
-    // with NoCLIsFound *after* the stale-receipt invalidation has already run
-    // — the launch never reaches tmux-session creation, keeping the test
-    // socket-isolated while still exercising the real `cmd_start` entry.
-    let paw = repo.path().join(".git-paw");
-    fs::create_dir_all(&paw).expect("mk .git-paw");
+/// Supervisor-mode config with `cat` as the stand-in CLI: it stays alive and
+/// reads the boot block like a real CLI instead of executing it.
+fn write_supervisor_config(repo: &Path) {
+    let paw_dir = repo.join(".git-paw");
+    fs::create_dir_all(&paw_dir).expect("create .git-paw");
     fs::write(
-        paw.join("config.toml"),
-        "default_cli = \"ghost-cli-xyz\"\n\n[clis.ghost-cli-xyz]\ncommand = \"ghost-cli-xyz-not-on-path\"\n",
+        paw_dir.join("config.toml"),
+        "default_cli = \"cat\"\n\n[clis.cat]\ncommand = \"cat\"\n\n\
+         [supervisor]\nenabled = true\ncli = \"cat\"\n",
     )
     .expect("write config");
+}
 
-    let sdir = sessions_dir_for_home(home.path());
-    fs::create_dir_all(&sdir).expect("create sessions dir");
-    let name = dead_name("start");
-    git_paw::session::save_session_in(
-        &receipt(&name, &canon(repo.path()), SessionStatus::Active),
-        &sdir,
-    )
-    .expect("save receipt");
-
-    let out = cmd()
-        .current_dir(repo.path())
-        .env("HOME", home.path())
+fn paw(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv, args: &[&str]) -> Output {
+    let mut c = cmd();
+    tmux_env.apply_assert(&mut c);
+    c.current_dir(repo)
+        .env("HOME", home)
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--no-supervisor"])
+        .args(args)
+        .timeout(Duration::from_secs(60))
         .output()
-        .expect("start");
+        .expect("run git-paw")
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn tmux(tmux_env: &TmuxTestEnv, args: &[&str]) -> Output {
+    let mut c = StdCommand::new("tmux");
+    tmux_env.apply(&mut c);
+    c.args(args).output().expect("run tmux")
+}
+
+/// The receipt as JSON.
+fn read_receipt(home: &Path, session: &str) -> serde_json::Value {
+    let path = sessions_dir_for_home(home).join(format!("{session}.json"));
+    serde_json::from_str(&fs::read_to_string(&path).expect("read receipt")).expect("parse receipt")
+}
+
+/// The recorded worktree path of `branch`.
+fn recorded_worktree(home: &Path, session: &str, branch: &str) -> PathBuf {
+    read_receipt(home, session)["worktrees"]
+        .as_array()
+        .expect("worktrees array")
+        .iter()
+        .find(|w| w["branch"] == branch)
+        .and_then(|w| w["worktree_path"].as_str())
+        .map_or_else(|| panic!("{branch} recorded in the receipt"), PathBuf::from)
+}
+
+fn agent_pane_count(tmux_env: &TmuxTestEnv, session: &str) -> usize {
+    let out = tmux(
+        tmux_env,
+        &[
+            "list-panes",
+            "-t",
+            &format!("{session}:0"),
+            "-F",
+            "#{pane_index}",
+        ],
+    );
+    // Pane 0 is the dashboard in this layout; the rest are agents.
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .count()
+        .saturating_sub(1)
+}
+
+/// Launches a supervisor session for `branches`, then kills the test socket's
+/// tmux server so its receipt is left `active` with no tmux session: stale.
+/// Returns the session name.
+fn stale_session(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv, branches: &str) -> String {
+    let out = paw(
+        repo,
+        home,
+        tmux_env,
+        &["start", "--supervisor", "--branches", branches],
+    );
+    assert!(out.status.success(), "start failed; {}", text(&out));
+    let session = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find(|l| l.contains("tmux attach -t"))
+        .and_then(|l| l.split_whitespace().last())
+        .expect("session name in start stdout")
+        .to_string();
+    tmux(tmux_env, &["kill-server"]);
+    let status = paw(repo, home, tmux_env, &["status"]);
+    assert!(
+        String::from_utf8_lossy(&status.stdout).contains("stale"),
+        "the session must be stale before the test acts; {}",
+        text(&status)
+    );
+    session
+}
+
+/// Scenario "A stale session is recovered on its existing worktrees".
+#[test]
+#[serial]
+fn start_recovers_a_stale_session_on_its_worktrees() {
+    let tr = helpers::setup_test_repo();
+    write_supervisor_config(tr.path());
+    let home = TempDir::new().expect("home");
+    let tmux_env = helpers::tmux_test_env();
+    let session = stale_session_with_dirty_a(tr.path(), home.path(), &tmux_env, "feat/a,feat/b");
+    let wt_a = recorded_worktree(home.path(), &session, "feat/a");
+    let dirty_before = fs::read(wt_a.join("wip.txt")).expect("dirty file");
+
+    let out = paw(
+        tr.path(),
+        home.path(),
+        &tmux_env,
+        &["start", "--supervisor"],
+    );
+    let agents = agent_pane_count(&tmux_env, &session);
+    let receipt = read_receipt(home.path(), &session);
+    tmux(&tmux_env, &["kill-server"]);
+
+    assert!(out.status.success(), "start failed; {}", text(&out));
+    assert_eq!(
+        agents,
+        2,
+        "one agent surface per recorded worktree; {}",
+        text(&out)
+    );
+    assert_eq!(
+        fs::read(wt_a.join("wip.txt")).expect("dirty file survives"),
+        dirty_before,
+        "uncommitted work must be byte-identical"
+    );
+    assert!(branch_exists(tr.path(), "feat/a"), "feat/a kept");
+    assert!(branch_exists(tr.path(), "feat/b"), "no-commit feat/b kept");
+    assert_eq!(receipt["status"], "active", "receipt: {receipt}");
+}
+
+/// [`stale_session`], with an uncommitted file written into `feat/a`'s
+/// worktree before the tmux server dies.
+fn stale_session_with_dirty_a(
+    repo: &Path,
+    home: &Path,
+    tmux_env: &TmuxTestEnv,
+    branches: &str,
+) -> String {
+    let out = paw(
+        repo,
+        home,
+        tmux_env,
+        &["start", "--supervisor", "--branches", branches],
+    );
+    assert!(out.status.success(), "start failed; {}", text(&out));
+    let session = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find(|l| l.contains("tmux attach -t"))
+        .and_then(|l| l.split_whitespace().last())
+        .expect("session name in start stdout")
+        .to_string();
+    let wt_a = recorded_worktree(home, &session, "feat/a");
+    fs::write(wt_a.join("wip.txt"), b"uncommitted work\n").expect("write wip");
+    tmux(tmux_env, &["kill-server"]);
+    session
+}
+
+/// Scenario "The recovery notice names the session".
+#[test]
+#[serial]
+fn start_on_a_stale_session_prints_the_recovery_notice() {
+    let tr = helpers::setup_test_repo();
+    write_supervisor_config(tr.path());
+    let home = TempDir::new().expect("home");
+    let tmux_env = helpers::tmux_test_env();
+    let session = stale_session(tr.path(), home.path(), &tmux_env, "feat/a");
+
+    let out = paw(
+        tr.path(),
+        home.path(),
+        &tmux_env,
+        &["start", "--supervisor"],
+    );
+    tmux(&tmux_env, &["kill-server"]);
 
     let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "start failed; {}", text(&out));
+    for needle in [
+        format!("session '{session}'"),
+        "last seen".to_string(),
+        "tmux session no longer exists".to_string(),
+        "recovering it on its existing worktrees".to_string(),
+    ] {
+        assert!(
+            stderr.contains(&needle),
+            "missing {needle:?}; {}",
+            text(&out)
+        );
+    }
     assert!(
-        stderr.contains("removed stale session receipt"),
-        "start should emit the stale-invalidation notice;\nstderr:\n{stderr}"
+        !stderr.contains("removed stale session receipt"),
+        "the old purge notice must be gone; {}",
+        text(&out)
     );
+}
+
+/// Scenario "A launch selection is not applied to a recovered stale session".
+#[test]
+#[serial]
+fn stale_recovery_ignores_the_launch_selection() {
+    let tr = helpers::setup_test_repo();
+    write_supervisor_config(tr.path());
+    let home = TempDir::new().expect("home");
+    let tmux_env = helpers::tmux_test_env();
+    let session = stale_session(tr.path(), home.path(), &tmux_env, "feat/a");
+
+    let out = paw(
+        tr.path(),
+        home.path(),
+        &tmux_env,
+        &["start", "--supervisor", "--branches", "feat/c"],
+    );
+    let agents = agent_pane_count(&tmux_env, &session);
+    let receipt = read_receipt(home.path(), &session);
+    tmux(&tmux_env, &["kill-server"]);
+
+    assert!(out.status.success(), "start failed; {}", text(&out));
+    assert_eq!(agents, 1, "recovered with feat/a only; {}", text(&out));
+    let branches: Vec<&str> = receipt["worktrees"]
+        .as_array()
+        .expect("worktrees")
+        .iter()
+        .filter_map(|w| w["branch"].as_str())
+        .collect();
+    assert_eq!(branches, ["feat/a"]);
     assert!(
-        !sdir.join(format!("{name}.json")).exists(),
-        "stale receipt should have been purged before the fresh launch"
+        String::from_utf8_lossy(&out.stderr).contains("the launch selection was not applied"),
+        "{}",
+        text(&out)
+    );
+    assert!(!branch_exists(tr.path(), "feat/c"), "no branch for feat/c");
+    let worktrees = StdCommand::new("git")
+        .current_dir(tr.path())
+        .args(["worktree", "list"])
+        .output()
+        .expect("git worktree list");
+    assert!(
+        !String::from_utf8_lossy(&worktrees.stdout).contains("feat-c"),
+        "no worktree for feat/c"
     );
 }
 
@@ -300,23 +556,23 @@ fn purge_stale_with_nothing_stale_exits_zero() {
     );
 }
 
+/// Scenario "--stale + --force is well-defined": a stale session with
+/// uncommitted work is purged, a non-stale one is not.
 #[test]
 fn purge_stale_with_force_is_well_defined() {
-    // `--stale --force` behaves identically to `--stale` alone: only the stale
-    // receipt is purged, the stopped (non-stale) one survives, exit 0.
     let home = TempDir::new().expect("home");
     let repo = TempDir::new().expect("repo");
     init_git_repo(repo.path());
+    let wt = add_worktree(repo.path(), "feat/a");
+    fs::write(wt.join("wip.txt"), "uncommitted").expect("write wip");
 
     let sdir = sessions_dir_for_home(home.path());
     fs::create_dir_all(&sdir).expect("create sessions dir");
     let stale_name = dead_name("sf-stale");
     let stopped_name = dead_name("sf-stopped");
-    git_paw::session::save_session_in(
-        &receipt(&stale_name, repo.path(), SessionStatus::Active),
-        &sdir,
-    )
-    .expect("save stale");
+    let mut stale = receipt(&stale_name, repo.path(), SessionStatus::Active);
+    stale.worktrees.push(worktree_entry("feat/a", &wt));
+    git_paw::session::save_session_in(&stale, &sdir).expect("save stale");
     git_paw::session::save_session_in(
         &receipt(&stopped_name, repo.path(), SessionStatus::Stopped),
         &sdir,
@@ -334,8 +590,19 @@ fn purge_stale_with_force_is_well_defined() {
     assert!(out.status.success(), "purge --stale --force should exit 0");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("Purged stale session"),
-        "should purge the stale entry (force is a no-op here);\n{stdout}"
+        stdout.contains(&format!("Purged stale session '{stale_name}'")),
+        "--force purges the dirty stale session;\n{stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("uncommitted changes that will be lost")
+            && stderr.contains("feat/a")
+            && stderr.contains("(1 files)"),
+        "the dirty worktree is listed before it goes;\nstderr:\n{stderr}"
+    );
+    assert!(
+        !wt.exists(),
+        "its worktree is removed, uncommitted work included"
     );
     assert!(
         !sdir.join(format!("{stale_name}.json")).exists(),
@@ -345,6 +612,132 @@ fn purge_stale_with_force_is_well_defined() {
         sdir.join(format!("{stopped_name}.json")).exists(),
         "--force must NOT widen --stale to purge the non-stale (stopped) receipt"
     );
+}
+
+/// Scenario "--stale skips a stale session with uncommitted work".
+#[test]
+fn purge_stale_skips_a_session_with_uncommitted_work() {
+    let home = TempDir::new().expect("home");
+    let repo = TempDir::new().expect("repo");
+    init_git_repo(repo.path());
+    let wt = add_worktree(repo.path(), "feat/a");
+    fs::write(wt.join("wip.txt"), "uncommitted").expect("write wip");
+
+    let sdir = sessions_dir_for_home(home.path());
+    fs::create_dir_all(&sdir).expect("create sessions dir");
+    let name = dead_name("skip-dirty");
+    let mut stale = receipt(&name, repo.path(), SessionStatus::Active);
+    stale.worktrees.push(worktree_entry("feat/a", &wt));
+    git_paw::session::save_session_in(&stale, &sdir).expect("save stale");
+    let receipt_before = fs::read(sdir.join(format!("{name}.json"))).expect("receipt");
+
+    let out = cmd()
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .args(["purge", "--stale"])
+        .output()
+        .expect("purge --stale");
+
+    assert!(out.status.success(), "a skipped session is not an error");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        name.as_str(),
+        "feat/a",
+        "(1 files)",
+        "git paw start",
+        "git paw purge --stale --force",
+    ] {
+        assert!(stdout.contains(needle), "missing {needle:?};\n{stdout}");
+    }
+    assert_eq!(
+        fs::read_to_string(wt.join("wip.txt")).expect("wip kept"),
+        "uncommitted"
+    );
+    assert!(branch_exists(repo.path(), "feat/a"), "branch kept");
+    assert_eq!(
+        fs::read(sdir.join(format!("{name}.json"))).expect("receipt kept"),
+        receipt_before,
+        "receipt unchanged"
+    );
+}
+
+/// Scenario "The preview names a dirty worktree before the prompt", answered
+/// no through a real TTY.
+#[test]
+#[serial]
+fn purge_preview_lists_dirty_worktrees() {
+    if !helpers::pty::tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tmux_env = helpers::tmux_test_env();
+    let _proc = tmux_env.apply_to_process();
+
+    let home = TempDir::new().expect("home");
+    let repo = TempDir::new().expect("repo");
+    init_git_repo(repo.path());
+    let wt = add_worktree(repo.path(), "feat/a");
+    for n in 1..=3 {
+        fs::write(wt.join(format!("f{n}.txt")), "base").expect("write");
+    }
+    let git = |args: &[&str]| {
+        let ok = StdCommand::new("git")
+            .current_dir(&wt)
+            .args(args)
+            .status()
+            .expect("git")
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "three files"]);
+    for n in 1..=3 {
+        fs::write(wt.join(format!("f{n}.txt")), "modified").expect("modify");
+    }
+
+    let sdir = sessions_dir_for_home(home.path());
+    fs::create_dir_all(&sdir).expect("create sessions dir");
+    let name = dead_name("preview");
+    let mut session = receipt(&name, &canon(repo.path()), SessionStatus::Stopped);
+    session.worktrees.push(worktree_entry("feat/a", &wt));
+    git_paw::session::save_session_in(&session, &sdir).expect("save receipt");
+
+    let pane = helpers::pty::unique_session_name("paw-purge-preview");
+    helpers::pty::create_detached_session(&pane, home.path());
+    let bin = env!("CARGO_BIN_EXE_git-paw");
+    let line = format!(
+        "cd '{}' && '{bin}' purge; echo PURGE-EXIT",
+        repo.path().display()
+    );
+    helpers::pty::send_keys(&pane, &[&line, "Enter"]);
+    helpers::pty::wait_for_pane(&pane, "Continue?", Duration::from_secs(20));
+    let before_prompt = helpers::pty::capture(&pane);
+    helpers::pty::send_keys(&pane, &["n"]);
+    helpers::pty::wait_for_pane(&pane, "PURGE-EXIT", Duration::from_secs(20));
+    helpers::pty::kill_session(&pane);
+
+    let warning = before_prompt
+        .find("uncommitted changes that will be lost")
+        .expect("dirty warning shown");
+    let prompt = before_prompt.find("Continue?").expect("prompt shown");
+    assert!(
+        warning < prompt,
+        "the warning precedes the prompt:\n{before_prompt}"
+    );
+    assert!(
+        before_prompt.contains("feat/a") && before_prompt.contains("(3 files)"),
+        "branch and count named:\n{before_prompt}"
+    );
+    let flat: String = before_prompt.split_whitespace().collect();
+    let path: String = wt.display().to_string().split_whitespace().collect();
+    assert!(flat.contains(&path), "path named:\n{before_prompt}");
+    assert_eq!(
+        fs::read_to_string(wt.join("f1.txt")).expect("files kept"),
+        "modified"
+    );
+    assert!(sdir.join(format!("{name}.json")).exists(), "session kept");
 }
 
 // ---------------------------------------------------------------------------

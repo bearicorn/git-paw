@@ -1,7 +1,9 @@
 //! `git paw purge` — tear down the session's tmux session, worktrees and
 //! state, and the shared per-worktree teardown (`detach_worktree`) that
-//! `git paw remove` and stale-receipt invalidation reuse. Branches git-paw
-//! created are deleted only when merged; anything else is kept.
+//! `git paw remove` reuses. Branches git-paw created are deleted only when
+//! merged; anything else is kept. A worktree with uncommitted changes is
+//! removed only under [`DirtyWorktreePolicy::Remove`], which only a confirmed
+//! or forced purge passes.
 //!
 //! The confirmation is the caller's: [`preview`] reports what a purge would
 //! keep (and prints the unmerged-branch warning), the caller asks, and
@@ -85,6 +87,9 @@ pub struct PurgeStaleOptions {
     /// Restrict the sweep to this repository; `None` sweeps every repository
     /// on the machine (`--all-repos`).
     pub repo_root: Option<PathBuf>,
+    /// `--force`: also purge a stale session whose worktrees have uncommitted
+    /// changes, losing them.
+    pub force: bool,
 }
 
 /// What [`purge_stale`] did.
@@ -92,6 +97,77 @@ pub struct PurgeStaleOptions {
 pub struct PurgeStaleOutcome {
     /// The stale sessions that were purged.
     pub purged: Vec<String>,
+    /// The stale sessions left in place because a worktree has uncommitted
+    /// changes.
+    pub skipped: Vec<String>,
+}
+
+/// What a teardown does when one of the session's worktrees has uncommitted
+/// changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirtyWorktreePolicy {
+    /// Touch nothing — no kill, no removal — and report the dirty worktrees.
+    Keep,
+    /// Remove them with the rest. Only a purge the user confirmed or forced.
+    Remove,
+}
+
+/// A session worktree with uncommitted changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirtyWorktree {
+    /// The worktree's branch.
+    pub branch: String,
+    /// The worktree directory.
+    pub path: PathBuf,
+    /// How many files have uncommitted changes; `None` when the worktree's
+    /// status could not be read, which counts as dirty.
+    pub changed_files: Option<usize>,
+}
+
+/// The session's worktrees that have uncommitted changes, judged as
+/// `git paw remove` judges them: git-paw's own managed files do not count.
+/// A worktree whose status cannot be read counts as dirty; a recorded
+/// worktree whose directory is gone has nothing to lose and is skipped.
+pub(crate) fn dirty_worktrees(session: &Session) -> Vec<DirtyWorktree> {
+    session
+        .worktrees
+        .iter()
+        .filter(|entry| entry.worktree_path.exists())
+        .filter_map(|entry| {
+            let changed_files = match git::uncommitted_files(&entry.worktree_path) {
+                Ok(files) => {
+                    let count = files
+                        .iter()
+                        .filter(|f| !agents::is_managed_path(&entry.worktree_path, f))
+                        .count();
+                    if count == 0 {
+                        return None;
+                    }
+                    Some(count)
+                }
+                Err(_) => None,
+            };
+            Some(DirtyWorktree {
+                branch: entry.branch.clone(),
+                path: entry.worktree_path.clone(),
+                changed_files,
+            })
+        })
+        .collect()
+}
+
+/// One indented line per dirty worktree: branch, path and changed-file count.
+fn dirty_worktree_lines(dirty: &[DirtyWorktree]) -> Vec<String> {
+    dirty
+        .iter()
+        .map(|d| {
+            let count = d.changed_files.map_or_else(
+                || "status could not be read".to_string(),
+                |n| format!("{n} files"),
+            );
+            format!("  {}  {}  ({count})", d.branch, d.path.display())
+        })
+        .collect()
 }
 
 /// The confirmation question for a purge that keeps `retained`.
@@ -106,8 +182,9 @@ fn confirmation_prompt(retained: &[RetainedBranch]) -> String {
 }
 
 /// Reports what purging the repository's session would keep, writing the
-/// unmerged-branch warning to `out` — the step before the caller asks for
-/// confirmation. Touches nothing.
+/// unmerged-branch warning and the list of worktrees with uncommitted changes
+/// to `out` — the step before the caller asks for confirmation. Touches
+/// nothing.
 ///
 /// Returns `None` (after saying so) when the repository has no session.
 ///
@@ -123,6 +200,7 @@ pub fn preview(
         return Ok(None);
     };
     let retained = warn_unmerged(ctx.repo_root(), &existing, out);
+    warn_dirty(&dirty_worktrees(&existing), out);
     Ok(Some(PurgePreview {
         session_name: existing.session_name,
         prompt: confirmation_prompt(&retained),
@@ -156,13 +234,24 @@ pub fn purge(
         return Ok(PurgeOutcome::Cancelled);
     }
     let sessions_dir = session::session_state_dir()?;
-    let branches = teardown(
+    // Past the check above the user confirmed or forced, so dirty worktrees go.
+    let branches = match teardown(
         repo_root,
         &sessions_dir,
         &existing,
+        DirtyWorktreePolicy::Remove,
         &mut kill_live_tmux,
         out,
-    )?;
+    )? {
+        Teardown::Done(branches) => branches,
+        Teardown::KeptDirty(dirty) => {
+            return Err(PawError::SessionError(format!(
+                "session '{}' was not purged: worktree(s) with uncommitted changes were kept:\n{}",
+                existing.session_name,
+                dirty_worktree_lines(&dirty).join("\n")
+            )));
+        }
+    };
     out.line(&format!("Purged session '{}'.", existing.session_name));
     Ok(PurgeOutcome::Purged {
         session_name: existing.session_name,
@@ -178,63 +267,15 @@ fn kill_live_tmux(name: &str) -> Result<(), PawError> {
     Ok(())
 }
 
-/// Probes the existing receipt for staleness and, when stale (the receipt
-/// claims active but the tmux session is gone), invalidates it — removing the
-/// recorded worktrees and the receipt equivalent to `purge --force` — and emits
-/// a notice naming the entry (design D5).
-///
-/// Like every other teardown path it goes through `detach_worktree`, so a
-/// branch is deleted only when git-paw created it and it is already contained
-/// in the default branch or the branch it was created from; anything else is
-/// kept.
-///
-/// Returns `true` when invalidation fired; the caller SHALL then proceed with
-/// a fresh launch as if no prior session existed. Returns `false` for a live
-/// (`active` + alive), paused, stopped, or indeterminate receipt, leaving the
-/// caller's normal reattach/recover decision intact.
-pub(crate) fn invalidate_if_stale(
-    repo_root: &Path,
-    existing: &Session,
-    out: &mut dyn Output,
-) -> Result<bool, PawError> {
-    let liveness = tmux::session_liveness(&existing.session_name);
-    if session::DisplayStatus::from_receipt(&existing.status, liveness)
-        != session::DisplayStatus::Stale
-    {
-        return Ok(false);
-    }
-
-    let when = existing
-        .created_at_iso8601()
-        .map(|t| format!(", last seen {t}"))
-        .unwrap_or_default();
-    out.warn(&format!(
-        "notice: removed stale session receipt\n  ({}{}, tmux session no longer exists)",
-        existing.session_name, when
-    ));
-
-    let sessions_dir = session::session_state_dir()?;
-    let mut confirm = |_: &str| -> Result<bool, PawError> { Ok(true) };
-    purge_with_prompt(
-        repo_root,
-        &sessions_dir,
-        existing,
-        true,
-        &mut confirm,
-        &mut kill_live_tmux,
-        out,
-    )?;
-    Ok(true)
-}
-
 /// Tears `existing` down without asking — its tmux session (if alive), its
-/// worktrees and its receipt — exactly as `purge --force` would. Used by
-/// `start` to replace a stopped session that records no agents.
+/// worktrees and its receipt. Used by `start` to replace a stopped session
+/// that records no agents. Nobody confirmed it, so a worktree with
+/// uncommitted changes stops it before anything is touched.
 ///
 /// # Errors
 ///
-/// Returns an error when the session state dir cannot be resolved or the
-/// teardown fails.
+/// Returns an error when the session state dir cannot be resolved, a worktree
+/// has uncommitted changes, or the teardown fails.
 pub(crate) fn discard_session(
     repo_root: &Path,
     existing: &Session,
@@ -242,15 +283,24 @@ pub(crate) fn discard_session(
 ) -> Result<(), PawError> {
     let sessions_dir = session::session_state_dir()?;
     let mut confirm = |_: &str| -> Result<bool, PawError> { Ok(true) };
-    purge_with_prompt(
+    let result = purge_with_prompt(
         repo_root,
         &sessions_dir,
         existing,
         true,
+        DirtyWorktreePolicy::Keep,
         &mut confirm,
         &mut kill_live_tmux,
         out,
     )?;
+    if let PromptResult::KeptDirty(dirty) = result {
+        return Err(PawError::SessionError(format!(
+            "session '{}' was not replaced: worktree(s) have uncommitted changes:\n{}\n\
+             Commit them, or run `git paw purge` to discard them.",
+            existing.session_name,
+            dirty_worktree_lines(&dirty).join("\n")
+        )));
+    }
     Ok(())
 }
 
@@ -264,8 +314,11 @@ pub(crate) fn discard_session(
 /// and sessions on a host with no tmux binary (Indeterminate probe) are NOT
 /// touched — the fail-safe guarantee: a receipt is purged only when the probe
 /// positively confirms staleness, never on a live or indeterminate liveness
-/// read. Reports "nothing to purge" when no stale receipt is in scope. A
-/// stale entry is orphaned, so nothing is confirmed.
+/// read. Reports "nothing to purge" when no stale receipt is in scope.
+///
+/// Nothing is ever asked, so a stale session with a worktree that has
+/// uncommitted changes is skipped and listed, unless `opts.force`. A skipped
+/// session is not an error.
 ///
 /// # Errors
 ///
@@ -277,7 +330,7 @@ pub fn purge_stale(
     let sessions_dir = session::session_state_dir()?;
     let all = session::load_all_sessions_in(&sessions_dir)?;
 
-    let PurgeStaleOptions { repo_root } = opts;
+    let PurgeStaleOptions { repo_root, force } = opts;
     let stale: Vec<session::Session> = all
         .into_iter()
         .filter(|s| {
@@ -298,24 +351,53 @@ pub fn purge_stale(
         return Ok(outcome);
     }
 
+    let policy = if force {
+        DirtyWorktreePolicy::Remove
+    } else {
+        DirtyWorktreePolicy::Keep
+    };
     let mut confirm = |_: &str| -> Result<bool, PawError> { Ok(true) };
     for session_entry in &stale {
-        // force = true: stale entries are orphaned, nothing to confirm.
+        // `--force` loses uncommitted work: list it first, as `purge --force`
+        // does in its preview.
+        if force {
+            warn_dirty(&dirty_worktrees(session_entry), out);
+        }
+        // force = true: the sweep never prompts; the policy guards dirty work.
         let result = purge_with_prompt(
             &session_entry.repo_path,
             &sessions_dir,
             session_entry,
             true,
+            policy,
             &mut confirm,
             &mut kill_live_tmux,
             out,
         )?;
-        if result == PromptResult::Purged {
-            out.line(&format!(
-                "Purged stale session '{}'.",
-                session_entry.session_name
-            ));
-            outcome.purged.push(session_entry.session_name.clone());
+        match result {
+            PromptResult::Purged => {
+                out.line(&format!(
+                    "Purged stale session '{}'.",
+                    session_entry.session_name
+                ));
+                outcome.purged.push(session_entry.session_name.clone());
+            }
+            PromptResult::KeptDirty(dirty) => {
+                out.line(&format!(
+                    "Skipped stale session '{}': {} worktree(s) have uncommitted changes:",
+                    session_entry.session_name,
+                    dirty.len()
+                ));
+                for line in dirty_worktree_lines(&dirty) {
+                    out.line(&line);
+                }
+                out.line(
+                    "Recover it with `git paw start`, or purge it anyway with \
+                     `git paw purge --stale --force`.",
+                );
+                outcome.skipped.push(session_entry.session_name.clone());
+            }
+            PromptResult::Cancelled => {}
         }
     }
     Ok(outcome)
@@ -574,27 +656,59 @@ pub(crate) fn retire_created_branch(
 pub(crate) enum PromptResult {
     Purged,
     Cancelled,
+    /// [`DirtyWorktreePolicy::Keep`] found these worktrees with uncommitted
+    /// changes; nothing was touched.
+    KeptDirty(Vec<DirtyWorktree>),
 }
 
-/// The purge sequence with its confirmation as a callback: the
+/// The purge sequence with its confirmation as a callback: under
+/// [`DirtyWorktreePolicy::Keep`] the dirty-worktree check first, then the
 /// unmerged-commits warning ([`warn_unmerged`]), then `confirm` unless `force`
-/// is set, then [`teardown`]. Stale-receipt invalidation and `purge --stale`
-/// run it with a confirmation that always answers yes.
+/// is set, then [`teardown`]. `purge --stale` and `discard_session` run it with
+/// a confirmation that always answers yes, so they pass `Keep`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn purge_with_prompt(
     repo_root: &Path,
     sessions_dir: &Path,
     session: &Session,
     force: bool,
+    policy: DirtyWorktreePolicy,
     confirm: &mut dyn FnMut(&str) -> Result<bool, PawError>,
     kill_tmux: &mut dyn FnMut(&str) -> Result<(), PawError>,
     out: &mut dyn Output,
 ) -> Result<PromptResult, PawError> {
+    // Checked before the unmerged warning, whose "will be removed" would be
+    // untrue for a session that is about to be kept.
+    if policy == DirtyWorktreePolicy::Keep {
+        let dirty = dirty_worktrees(session);
+        if !dirty.is_empty() {
+            return Ok(PromptResult::KeptDirty(dirty));
+        }
+    }
     let unmerged = warn_unmerged(repo_root, session, out);
     if !force && !confirm(&confirmation_prompt(&unmerged))? {
         return Ok(PromptResult::Cancelled);
     }
-    teardown(repo_root, sessions_dir, session, kill_tmux, out)?;
-    Ok(PromptResult::Purged)
+    match teardown(repo_root, sessions_dir, session, policy, kill_tmux, out)? {
+        Teardown::Done(_) => Ok(PromptResult::Purged),
+        Teardown::KeptDirty(dirty) => Ok(PromptResult::KeptDirty(dirty)),
+    }
+}
+
+/// Writes the list of worktrees whose uncommitted changes a purge would lose
+/// to `out`, before any confirmation is asked. Writes nothing when `dirty` is
+/// empty.
+fn warn_dirty(dirty: &[DirtyWorktree], out: &mut dyn Output) {
+    if dirty.is_empty() {
+        return;
+    }
+    out.warn(&format!(
+        "Warning: {} worktree(s) have uncommitted changes that will be lost:",
+        dirty.len()
+    ));
+    for line in dirty_worktree_lines(dirty) {
+        out.warn(&line);
+    }
 }
 
 /// Writes the unmerged-commits warning for `session`'s branches to `out` —
@@ -657,16 +771,37 @@ pub(crate) fn warn_unmerged(
     unmerged
 }
 
+/// What [`teardown`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Teardown {
+    /// The session is gone; each created branch's fate.
+    Done(Vec<BranchFate>),
+    /// [`DirtyWorktreePolicy::Keep`] found these worktrees with uncommitted
+    /// changes, and nothing was touched.
+    KeptDirty(Vec<DirtyWorktree>),
+}
+
 /// Tears the session down — tmux, worktrees, branches git-paw created (merged
 /// ones only), the session file and the discovery file — and returns each
 /// created branch's fate.
+///
+/// Under [`DirtyWorktreePolicy::Keep`] every worktree is checked first, and
+/// one with uncommitted changes leaves the whole session in place: a partial
+/// teardown would leave a kept worktree with no record `start` can recover.
 pub(crate) fn teardown(
     repo_root: &Path,
     sessions_dir: &Path,
     session: &Session,
+    policy: DirtyWorktreePolicy,
     kill_tmux: &mut dyn FnMut(&str) -> Result<(), PawError>,
     out: &mut dyn Output,
-) -> Result<Vec<BranchFate>, PawError> {
+) -> Result<Teardown, PawError> {
+    if policy == DirtyWorktreePolicy::Keep {
+        let dirty = dirty_worktrees(session);
+        if !dirty.is_empty() {
+            return Ok(Teardown::KeptDirty(dirty));
+        }
+    }
     kill_tmux(&session.session_name)?;
 
     // Per-worktree teardown (`on_remove` hook + worktree-remove + branch
@@ -713,7 +848,7 @@ pub(crate) fn teardown(
         ));
     }
 
-    Ok(fates)
+    Ok(Teardown::Done(fates))
 }
 
 /// A session branch that purge will report as unmerged, and therefore keep.
@@ -1242,6 +1377,148 @@ mod tests {
         );
     }
 
+    // --- teardown: dirty-worktree policy (`session-state`) ---
+
+    /// Adds a second clean agent worktree on `feature/second` to the sandbox
+    /// session and re-saves the session file.
+    fn add_second_worktree(sb: &mut PurgeSandbox) {
+        let wt = git::create_worktree(
+            &sb.repo,
+            "feature/second",
+            false,
+            crate::config::WorktreePlacement::Sibling,
+        )
+        .expect("create second worktree");
+        let mut entry = sb.session.worktrees[0].clone();
+        entry.branch = "feature/second".to_string();
+        entry.worktree_path = wt.path;
+        entry.branch_created = wt.branch_created;
+        sb.session.worktrees.push(entry);
+        session::save_session_in(&sb.session, &sb.sessions_dir).expect("save session");
+    }
+
+    /// Runs [`teardown`] under `Keep`, returning its result and how many times
+    /// it tried to kill the tmux session.
+    fn keep_teardown(sb: &PurgeSandbox) -> (Teardown, usize) {
+        let mut kills = 0;
+        let result = teardown(
+            &sb.repo,
+            &sb.sessions_dir,
+            &sb.session,
+            DirtyWorktreePolicy::Keep,
+            &mut |_: &str| {
+                kills += 1;
+                Ok(())
+            },
+            &mut CaptureOutput::default(),
+        )
+        .expect("teardown");
+        (result, kills)
+    }
+
+    /// Scenario "An automatic teardown leaves a dirty session untouched".
+    #[test]
+    #[serial]
+    fn keep_policy_leaves_a_dirty_session_untouched() {
+        let mut sb = setup_purge_sandbox(false);
+        add_second_worktree(&mut sb);
+        let dirty_path = sb.session.worktrees[1].worktree_path.clone();
+        std::fs::write(dirty_path.join("untracked.txt"), "work in progress").unwrap();
+
+        let (result, kills) = keep_teardown(&sb);
+
+        assert_eq!(
+            result,
+            Teardown::KeptDirty(vec![DirtyWorktree {
+                branch: "feature/second".to_string(),
+                path: dirty_path,
+                changed_files: Some(1),
+            }]),
+            "only the dirty worktree is named, with its changed-file count"
+        );
+        assert_eq!(kills, 0, "the tmux session must not be killed");
+        for entry in &sb.session.worktrees {
+            assert!(entry.worktree_path.exists(), "{} kept", entry.branch);
+            assert!(
+                branch_tip(&sb.repo, &entry.branch).is_some(),
+                "{} kept",
+                entry.branch
+            );
+        }
+        assert!(
+            sb.sessions_dir.join("paw-repo.json").exists(),
+            "the session file must be kept"
+        );
+    }
+
+    /// Scenario "An unreadable worktree counts as dirty": the recorded path
+    /// exists but `git status` cannot run there.
+    #[test]
+    #[serial]
+    fn keep_policy_treats_an_unreadable_worktree_as_dirty() {
+        let mut sb = setup_purge_sandbox(false);
+        let real_path = sb.session.worktrees[0].worktree_path.clone();
+        let unreadable = sb.repo.parent().unwrap().join("not-a-checkout");
+        std::fs::create_dir(&unreadable).unwrap();
+        sb.session.worktrees[0].worktree_path = unreadable.clone();
+
+        let (result, kills) = keep_teardown(&sb);
+
+        assert_eq!(
+            result,
+            Teardown::KeptDirty(vec![DirtyWorktree {
+                branch: "feature/test".to_string(),
+                path: unreadable.clone(),
+                changed_files: None,
+            }])
+        );
+        assert_eq!(kills, 0);
+        assert!(unreadable.exists() && real_path.exists());
+        assert!(branch_tip(&sb.repo, "feature/test").is_some());
+        assert!(sb.sessions_dir.join("paw-repo.json").exists());
+    }
+
+    /// Scenario "A clean session is torn down as before".
+    #[test]
+    #[serial]
+    fn keep_policy_tears_down_a_clean_session() {
+        let sb = setup_purge_sandbox(true);
+        let worktree_path = sb.session.worktrees[0].worktree_path.clone();
+
+        let (result, kills) = keep_teardown(&sb);
+
+        assert!(
+            matches!(&result, Teardown::Done(fates) if matches!(
+                fates.as_slice(),
+                [BranchFate::Retained { branch, .. }] if branch == "feature/test"
+            )),
+            "the unmerged branch is kept by the branch rules: {result:?}"
+        );
+        assert_eq!(kills, 1);
+        assert!(!worktree_path.exists(), "the clean worktree is removed");
+        assert!(!sb.sessions_dir.join("paw-repo.json").exists());
+    }
+
+    /// Scenario "The preview names a dirty worktree before the prompt", at the
+    /// unit level: `warn_dirty` lists branch, path and count.
+    #[test]
+    #[serial]
+    fn dirty_warning_names_branch_path_and_count() {
+        let sb = setup_purge_sandbox(false);
+        let path = sb.session.worktrees[0].worktree_path.clone();
+        for n in 0..3 {
+            std::fs::write(path.join(format!("f{n}.txt")), "x").unwrap();
+        }
+        let mut sink = CaptureOutput::default();
+        warn_dirty(&dirty_worktrees(&sb.session), &mut sink);
+        let text = warn_text(&sink);
+        assert!(
+            text.contains("1 worktree(s) have uncommitted changes that will be lost")
+                && text.contains(&format!("feature/test  {}  (3 files)", path.display())),
+            "{text:?}"
+        );
+    }
+
     #[test]
     #[serial]
     fn purge_no_unmerged_commits_runs_without_warning() {
@@ -1262,6 +1539,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             false,
+            DirtyWorktreePolicy::Remove,
             &mut confirm,
             &mut |_: &str| Ok(()),
             &mut stderr,
@@ -1309,6 +1587,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             true,
+            DirtyWorktreePolicy::Remove,
             &mut |_: &str| Ok(true),
             &mut |_: &str| Ok(()),
             &mut CaptureOutput::default(),
@@ -1337,6 +1616,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             false,
+            DirtyWorktreePolicy::Remove,
             &mut confirm,
             &mut |_: &str| Ok(()),
             &mut stderr,
@@ -1385,6 +1665,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             false,
+            DirtyWorktreePolicy::Remove,
             &mut confirm,
             &mut |_: &str| Ok(()),
             &mut stderr,
@@ -1416,6 +1697,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             true, // force
+            DirtyWorktreePolicy::Remove,
             &mut |_: &str| Ok(true),
             &mut |_: &str| Ok(()),
             &mut stderr,
@@ -1451,6 +1733,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             true, // force
+            DirtyWorktreePolicy::Remove,
             &mut |_: &str| Ok(true),
             &mut |_: &str| Ok(()),
             &mut stderr,
@@ -1488,6 +1771,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             true, // force
+            DirtyWorktreePolicy::Remove,
             &mut confirm,
             &mut |_: &str| Ok(()),
             &mut stderr,
@@ -1535,6 +1819,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             false,
+            DirtyWorktreePolicy::Remove,
             &mut confirm,
             &mut kill_tmux,
             &mut stderr,
@@ -1586,6 +1871,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             true, // force — bypass confirm to isolate the progress assertion
+            DirtyWorktreePolicy::Remove,
             &mut confirm,
             &mut |_: &str| Ok(()),
             &mut stderr,
@@ -1635,6 +1921,7 @@ mod tests {
             &sb.sessions_dir,
             &sb.session,
             false,
+            DirtyWorktreePolicy::Remove,
             &mut confirm,
             &mut |_: &str| Ok(()),
             &mut sink,

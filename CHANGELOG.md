@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(cli)* Version every json document and replace tmux_running with terminal_alive **BREAKING**: `git paw status --json` no longer carries `tmux_running`; read `terminal_alive`, which carries the same value
 - *(cli)* Add --json to add, remove and list-clis
 
+### Bug Fixes
+
+- *(session,cli)* Recover a stale session on start and keep unconfirmed dirty worktrees **Behaviour change**: `git paw start` (every path, including `--unattended`) recovers a session whose tmux session is gone on its existing worktrees instead of purging it; `git paw purge --stale` skips a stale session with uncommitted changes, and `purge --stale --force` now purges it, uncommitted changes included; the `purge` preview lists worktrees with uncommitted changes
+- *(supervisor)* End the drive loop when its tmux session is gone, stating the reason in the exit summary
+
 ## [0.20.0] - 2026-11-13
 
 ### Features

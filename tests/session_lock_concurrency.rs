@@ -405,6 +405,8 @@ fn pause_fails_naming_the_session_and_lock_file_when_the_lock_stays_held() {
             "-y",
             "50",
         ])
+        // git-paw-test: stand-in-without-liveness-read — the pane only has to
+        // exist; the test times out on the session lock before any liveness read.
         .args(["-c", fixture.repo_path().to_str().unwrap(), "sleep 600"]);
     tmux.apply(&mut new_session);
     assert!(

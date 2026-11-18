@@ -217,10 +217,31 @@ A session whose panes dropped back to a bare shell reports `🟡 stopped`
 with `Tmux: running`, never `🔴 stale` — its tmux session is still there,
 so `git paw purge --stale` leaves it alone and `start` is the remedy.
 
+## Crash recovery: tmux died → `git paw start`
+
 A receipt that still claims **active** after its tmux session vanished
-(a crash, or a machine sleep that tore the tmux server down) is not
-recovered: `git paw status` reports it as `🔴 stale`, and `start`
-clears it the way `git paw purge --stale` does, then launches fresh.
+(a crash, or a machine sleep that tore the tmux server down) is reported
+by `git paw status` as `🔴 stale`. Run `git paw start`: it recovers the
+session exactly as it recovers a stopped one — the panes are rebuilt on the
+recorded worktrees, each agent is relaunched (resuming its conversation where
+its CLI supports it), and the broker host is restarted. Nothing is removed:
+every worktree, its uncommitted changes, every branch and the receipt stay.
+
+```
+notice: session 'paw-x' was active but its tmux session no longer exists (last seen <time>);
+        recovering it on its existing worktrees
+```
+
+A launch selection given with that `start` is not applied; use `git paw add`
+for new branches. `git paw start --unattended` recovers the session the same
+way and then drives it.
+
+To discard a stale session instead of recovering it:
+
+- `git paw purge` — lists every worktree with uncommitted changes and asks
+  first (the answer defaults to no);
+- `git paw purge --stale` — never asks, so it skips any stale session with
+  uncommitted work and says so; add `--force` to purge those too.
 
 ## Adding and removing branches mid-session
 

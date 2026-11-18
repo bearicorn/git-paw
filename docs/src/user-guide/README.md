@@ -96,7 +96,7 @@ Status indicators:
 - 🟡 **stopped** — session state saved and tmux not running, or tmux up but
   every agent pane exited (`git paw start` recovers)
 - 🔴 **stale** — the receipt claims active, but the tmux session is gone;
-  `git paw start` self-heals it, `git paw purge --stale` clears it
+  `git paw start` recovers it on its worktrees, `git paw purge --stale` clears it
 - No session — nothing saved for this repo
 
 ### Reattaching

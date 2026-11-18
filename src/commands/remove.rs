@@ -150,7 +150,16 @@ fn detach_agent(
 
     // 5.3 Uncommitted-work safety check (D7) — unless --force or --keep-worktree.
     if !force && !keep_worktree {
-        let dirty = git::uncommitted_files(&target.worktree_path).unwrap_or_default();
+        // A status that cannot be read counts as dirty: refusing is the
+        // direction that cannot lose work.
+        let dirty = git::uncommitted_files(&target.worktree_path).map_err(|e| {
+            PawError::SessionError(format!(
+                "could not check the worktree for '{branch}' for uncommitted changes: {}\n\n\
+                 Pass --force to remove it anyway (any changes will be lost), or \
+                 --keep-worktree to detach the pane and leave the worktree on disk.",
+                e.to_string().trim_end()
+            ))
+        })?;
         // Filter out git-paw's own managed/injected files (the gitignored
         // sidecar and any residual managed `AGENTS.md` block). Only genuine
         // user work should block removal — a just-started worktree whose only
