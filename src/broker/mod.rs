@@ -778,7 +778,7 @@ const MAX_REPORTED_REPO_ROOT_CHARS: usize = 256;
 /// the ESC that opens an ANSI escape sequence) are replaced with `?` so a
 /// malicious listener cannot repaint, clear, or forge output around git-paw's
 /// error, and the result is capped so it cannot flood the screen.
-fn sanitize_reported_repo_root(reported: &str) -> String {
+pub(crate) fn sanitize_reported_repo_root(reported: &str) -> String {
     let mut out: String = reported
         .chars()
         .take(MAX_REPORTED_REPO_ROOT_CHARS)

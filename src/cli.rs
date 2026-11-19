@@ -1029,27 +1029,43 @@ pub enum Command {
     /// Diagnose the environment, configuration, and repository state
     #[command(
         about = "Diagnose the environment, configuration, and repository state",
-        long_about = "Runs read-only preflight checks and prints a grouped report answering \
+        long_about = "Runs preflight checks and prints a grouped report answering \
                       \"why won't it launch?\". Checks are grouped under Environment, CLIs, \
-                      Config, Spec system, Bundled scripts, Broker, Supervisor, and Hygiene; \
-                      each one reports \u{2713} (pass), \u{26a0} (warning), or \u{2717} \
-                      (failure), and every non-\u{2713} check prints an actionable remedy.\n\n\
-                      Doctor diagnoses but never repairs: no file, config, session, or other \
-                      persistent state is created, modified, or deleted. Apply the remedies \
-                      yourself (most are `git paw init`).\n\n\
+                      Config, Spec system, Bundled scripts, Broker, Supervisor, Session, and \
+                      Hygiene; each one reports \u{2713} (pass), \u{26a0} (warning), or \
+                      \u{2717} (failure), and every non-\u{2713} check prints an actionable \
+                      remedy.\n\n\
+                      The Session group reconciles the repository's session record with what \
+                      is actually running: a terminal session that is gone, exited agent \
+                      CLIs, missing or untracked worktrees, stale worktree registrations, an \
+                      unreachable or foreign broker, a stale discovery file, leftover temp \
+                      files, and a session file from a newer git-paw.\n\n\
+                      Without `--fix`, doctor writes nothing: no file, config, session, or \
+                      other persistent state is created, modified, or deleted. `--fix` \
+                      repairs only git-paw's own session records \u{2014} it marks a session \
+                      whose terminal is gone as stopped (so `git paw start` recovers it), \
+                      drops the record entries of worktrees deleted by hand once the session \
+                      is down, rewrites the discovery file of a live session, runs \
+                      `git worktree prune` only when every registration it would remove is \
+                      git-paw's, and deletes leftover session temp files. It never deletes a \
+                      worktree or branch, never starts, stops, or signals a process, and \
+                      never edits configuration. It prints each repair, re-checks the \
+                      Session group, and exits from the re-check.\n\n\
                       Exits non-zero when any check is \u{2717}, and zero when the worst status \
                       is \u{26a0} or better \u{2014} so it works as a pre-launch or CI gate that \
                       blocks only on true blockers. `--json` emits the same checks as one \
-                      machine-readable document with an identical exit-code contract.\n\n\
+                      machine-readable document with an identical exit-code contract, plus a \
+                      `repairs` array under `--fix`.\n\n\
                       `--live` adds a Live-smoke group that runs the full session lifecycle \
                       (start \u{2192} add \u{2192} remove \u{2192} stop) against an isolated \
                       throwaway repository and a dummy CLI \u{2014} the same harness the \
                       internal `git paw selftest` drives \u{2014} so static preflight and live \
-                      smoke sit under one diagnostic surface. It is slower and it is the only \
-                      arm that writes anything, strictly inside its own `.git-paw/tmp/` \
-                      sandbox, which it removes again afterwards.\n\n\
+                      smoke sit under one diagnostic surface. It is slower and writes only \
+                      inside its own `.git-paw/tmp/` sandbox, which it removes again \
+                      afterwards.\n\n\
                       Examples:\n  \
                       git paw doctor\n  \
+                      git paw doctor --fix\n  \
                       git paw doctor --json\n  \
                       git paw doctor --live"
     )]
@@ -1064,6 +1080,15 @@ pub enum Command {
             help = "Also run the live session-lifecycle smoke check (slower; needs tmux)"
         )]
         live: bool,
+
+        /// Repair git-paw's own session records.
+        #[arg(
+            long,
+            help = "Repair git-paw's own session records (session file, discovery file, stale \
+                    git-paw worktree registrations, leftover temp files); never deletes \
+                    worktrees or branches or touches processes"
+        )]
+        fix: bool,
     },
 
     /// Print a shell completion script to stdout
@@ -2470,14 +2495,16 @@ mod tests {
     #[test]
     fn doctor_parses_its_flag_matrix() {
         for (args, expected) in [
-            (vec!["doctor"], (false, false)),
-            (vec!["doctor", "--json"], (true, false)),
-            (vec!["doctor", "--live"], (false, true)),
-            (vec!["doctor", "--json", "--live"], (true, true)),
+            (vec!["doctor"], (false, false, false)),
+            (vec!["doctor", "--json"], (true, false, false)),
+            (vec!["doctor", "--live"], (false, true, false)),
+            (vec!["doctor", "--json", "--live"], (true, true, false)),
+            (vec!["doctor", "--fix"], (false, false, true)),
+            (vec!["doctor", "--fix", "--json"], (true, false, true)),
         ] {
             match parse(&args).command.unwrap() {
-                Command::Doctor { json, live } => {
-                    assert_eq!((json, live), expected, "args: {args:?}");
+                Command::Doctor { json, live, fix } => {
+                    assert_eq!((json, live, fix), expected, "args: {args:?}");
                 }
                 other => panic!("expected Doctor for {args:?}, got: {other:?}"),
             }
@@ -2485,20 +2512,27 @@ mod tests {
     }
 
     #[test]
-    fn doctor_help_describes_the_groups_and_does_not_advertise_a_repair_flag() {
+    fn doctor_help_describes_the_groups_and_the_records_only_fix() {
         let result = Cli::try_parse_from(["git-paw", "doctor", "--help"]);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
         let help = err.to_string();
 
-        for group in ["Environment", "Config", "Broker", "Supervisor", "Hygiene"] {
+        for group in [
+            "Environment",
+            "Config",
+            "Broker",
+            "Supervisor",
+            "Session",
+            "Hygiene",
+        ] {
             assert!(
                 help.contains(group),
                 "doctor --help should name the '{group}' group; got: {help}"
             );
         }
-        for flag in ["--json", "--live"] {
+        for flag in ["--json", "--live", "--fix", "git paw doctor --fix"] {
             assert!(
                 help.contains(flag),
                 "doctor --help should list {flag}; got: {help}"
@@ -2508,18 +2542,21 @@ mod tests {
             help.contains("git paw doctor"),
             "doctor --help should include a usage example; got: {help}"
         );
-        // Diagnose-only in v0.13.0: no repair mode is offered anywhere in help.
-        for forbidden in ["--fix", "--repair"] {
+        for bound in ["never deletes", "worktrees or branches", "processes"] {
             assert!(
-                !help.contains(forbidden),
-                "doctor is diagnose-only and must not advertise {forbidden}; got: {help}"
+                help.contains(bound),
+                "doctor --help should state the --fix safety bound '{bound}'; got: {help}"
             );
         }
+        assert!(
+            !help.contains("--repair"),
+            "doctor offers --fix, not --repair; got: {help}"
+        );
     }
 
     #[test]
     fn doctor_rejects_unknown_flags() {
-        for flag in ["--fix", "--repair", "--smoke", "--anything"] {
+        for flag in ["--repair", "--smoke", "--anything"] {
             assert!(
                 Cli::try_parse_from(["git-paw", "doctor", flag]).is_err(),
                 "doctor should reject {flag}"

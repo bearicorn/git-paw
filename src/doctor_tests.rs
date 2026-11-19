@@ -246,11 +246,13 @@ fn every_non_ok_check_carries_a_remedy() {
             sweep_installed: false,
             unenforceable_cost_cap: false,
         },
+        session: SessionProbe::Reconciled {
+            session: "paw-demo".into(),
+            drifts: every_drift(),
+            unobserved: Vec::new(),
+        },
         hygiene: HygieneProbe {
             missing_gitignore_entries: vec![".git-paw/logs/".into()],
-            stale_sessions: vec!["paw-demo".into()],
-            exited_agent_sessions: vec!["paw-exited".into()],
-            orphaned_worktrees: vec!["/gone".into()],
             stale_orchestrator_pointer: true,
         },
     };
@@ -1500,65 +1502,221 @@ fn missing_gitignore_entry_warns_and_names_the_entry() {
     assert!(check.remedy.is_some(), "a ⚠ needs a remedy");
 }
 
+/// One drift of every kind, for the remedy-contract test and the Session
+/// group tests.
+fn every_drift() -> Vec<crate::session::reconcile::Drift> {
+    use crate::session::SessionStatus;
+    use crate::session::reconcile::Drift;
+    vec![
+        Drift::NewerSchema { declared: 2 },
+        Drift::SessionGone {
+            session: "paw-demo".into(),
+            status: SessionStatus::Active,
+        },
+        Drift::AgentsExited {
+            session: "paw-demo".into(),
+        },
+        Drift::WorktreeMissing {
+            branch: "feat/x".into(),
+            path: "/repo/.git-paw/worktrees/x".into(),
+            session_gone: true,
+        },
+        Drift::RegistrationStale {
+            path: "/repo/.git-paw/worktrees/x".into(),
+        },
+        Drift::SurfaceMissing {
+            branch: "feat/b".into(),
+            path: "/repo/.git-paw/worktrees/b".into(),
+        },
+        Drift::UntrackedWorktree {
+            path: "/repo/.git-paw/worktrees/stray".into(),
+        },
+        Drift::BrokerUnreachable {
+            url: "http://127.0.0.1:9119".into(),
+        },
+        Drift::BrokerForeign {
+            url: "http://127.0.0.1:9119".into(),
+            repo_root: Some("/elsewhere".into()),
+        },
+        Drift::DiscoveryStale {
+            reason: "the discovery file is missing".into(),
+        },
+        Drift::TempLeftover {
+            path: "/s/paw-demo.json.1.0.tmp".into(),
+        },
+    ]
+}
+
+fn reconciled(drifts: Vec<crate::session::reconcile::Drift>) -> Vec<CheckResult> {
+    check_session(&SessionProbe::Reconciled {
+        session: "paw-demo".into(),
+        drifts,
+        unobserved: Vec::new(),
+    })
+}
+
+fn session_check_by_id<'a>(checks: &'a [CheckResult], id: &str) -> &'a CheckResult {
+    checks
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap_or_else(|| panic!("no check {id} in {checks:?}"))
+}
+
+/// Spec scenario "Stale session detected" / "A killed terminal session is
+/// reported with recovery remedies": reported under Session with the
+/// `doctor --fix` + `start` and `purge --stale` remedies, and not by Hygiene.
 #[test]
-fn stale_session_warns_with_the_purge_remedy() {
-    let checks = check_hygiene(&HygieneProbe {
-        stale_sessions: vec!["paw-demo".into()],
-        ..HygieneProbe::default()
-    });
-    let check = named(&checks, "session state");
-    assert_eq!(check.status, CheckStatus::Warn);
+fn gone_session_warns_in_the_session_group_with_recovery_remedies() {
+    use crate::session::SessionStatus;
+    use crate::session::reconcile::Drift;
+    let checks = reconciled(vec![Drift::SessionGone {
+        session: "paw-demo".into(),
+        status: SessionStatus::Active,
+    }]);
+    let check = session_check_by_id(&checks, "session.gone");
+    assert_eq!(
+        (check.group, check.status),
+        (GROUP_SESSION, CheckStatus::Warn)
+    );
+    let remedy = check.remedy.as_deref().unwrap_or_default();
+    for needle in [
+        "git paw doctor --fix",
+        "git paw start",
+        "git paw purge --stale",
+    ] {
+        assert!(remedy.contains(needle), "remedy lacks {needle}: {remedy}");
+    }
     assert!(
-        check
-            .remedy
-            .as_deref()
-            .unwrap_or_default()
-            .contains("purge --stale"),
-        "remedy: {:?}",
-        check.remedy
+        check_hygiene(&HygieneProbe::default())
+            .iter()
+            .all(|c| !c.name.contains("session")),
+        "Hygiene no longer reports session state"
     );
 }
 
-/// Spec scenario "Session whose agent panes exited" — a session whose tmux
-/// session is still up gets its own ⚠ with the `git paw start` remedy, never
-/// the `purge --stale` one (which would not purge it).
+/// Spec scenarios "Session whose agent panes exited" / "Exited agent CLIs in
+/// a live terminal session are reported": `start`/`stop`, never "gone" or
+/// `purge --stale`.
 #[test]
-fn exited_agent_session_warns_with_the_start_remedy() {
-    let checks = check_hygiene(&HygieneProbe {
-        exited_agent_sessions: vec!["paw-demo".into()],
-        ..HygieneProbe::default()
-    });
-    let check = named(&checks, "session state");
+fn exited_agents_warn_with_the_start_and_stop_remedies() {
+    use crate::session::reconcile::Drift;
+    let checks = reconciled(vec![Drift::AgentsExited {
+        session: "paw-demo".into(),
+    }]);
+    let check = session_check_by_id(&checks, "session.agents-exited");
     assert_eq!(check.status, CheckStatus::Warn);
     let detail = check.detail.as_str();
     assert!(detail.contains("paw-demo"), "detail: {detail}");
     assert!(detail.contains("agent panes exited"), "detail: {detail}");
-    assert!(
-        !detail.contains("gone"),
-        "the finding must not describe the tmux session as gone: {detail}"
-    );
+    assert!(!detail.contains("gone"), "detail: {detail}");
     let remedy = check.remedy.as_deref().unwrap_or_default();
     assert!(remedy.contains("git paw start"), "remedy: {remedy}");
+    assert!(remedy.contains("git paw stop"), "remedy: {remedy}");
     assert!(!remedy.contains("purge --stale"), "remedy: {remedy}");
+    assert_eq!(
+        session_check_by_id(&checks, "session.gone").status,
+        CheckStatus::Ok,
+        "an exited-agents session is not reported gone"
+    );
 }
 
+/// Spec scenarios "A hand-deleted worktree is reported" and "A missing
+/// worktree entry of a live session is kept and reported".
 #[test]
-fn orphaned_worktree_registration_warns_with_the_purge_remedy() {
-    let checks = check_hygiene(&HygieneProbe {
-        orphaned_worktrees: vec!["/tmp/gone".into()],
-        ..HygieneProbe::default()
-    });
-    let check = named(&checks, "worktree registrations");
-    assert_eq!(check.status, CheckStatus::Warn);
+fn missing_worktree_names_the_branch_and_path_with_a_liveness_aware_remedy() {
+    use crate::session::reconcile::Drift;
+    for (session_gone, remedy_needle) in [(true, "git paw doctor --fix"), (false, "git paw stop")] {
+        let checks = reconciled(vec![Drift::WorktreeMissing {
+            branch: "feat/x".into(),
+            path: "/repo/.git-paw/worktrees/x".into(),
+            session_gone,
+        }]);
+        let check = session_check_by_id(&checks, "session.worktree-missing");
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert!(check.detail.contains("feat/x"), "detail: {}", check.detail);
+        assert!(
+            check.detail.contains("/repo/.git-paw/worktrees/x"),
+            "detail: {}",
+            check.detail
+        );
+        let remedy = check.remedy.as_deref().unwrap_or_default();
+        assert!(
+            remedy.contains(remedy_needle),
+            "gone={session_gone}: {remedy}"
+        );
+        assert!(
+            remedy.contains("doctor --fix"),
+            "gone={session_gone}: {remedy}"
+        );
+    }
+}
+
+/// Spec scenario "A broker serving another repository fails the check", and
+/// the newer-schema ✗.
+#[test]
+fn foreign_broker_and_newer_schema_fail_every_other_drift_warns() {
+    let checks = reconciled(every_drift());
+    for check in &checks {
+        assert_eq!(check.group, GROUP_SESSION, "{check:?}");
+        let expected =
+            if ["session.broker-foreign", "session.newer-schema"].contains(&check.id.as_str()) {
+                CheckStatus::Fail
+            } else {
+                CheckStatus::Warn
+            };
+        assert_eq!(check.status, expected, "{check:?}");
+    }
+    let foreign = session_check_by_id(&checks, "session.broker-foreign");
     assert!(
-        check
+        foreign
             .remedy
             .as_deref()
             .unwrap_or_default()
-            .contains("purge --stale"),
-        "remedy: {:?}",
-        check.remedy
+            .contains("[broker] port"),
+        "{foreign:?}"
     );
+    assert_ne!(exit_code(&checks), 0, "a ✗ Session check exits non-zero");
+}
+
+/// One check per drift kind, each ✓ when its kind is absent; spec scenario
+/// "No session is informational".
+#[test]
+fn session_group_lists_every_kind_and_one_ok_without_a_session() {
+    use crate::session::reconcile::DriftKind;
+    let clean = reconciled(Vec::new());
+    assert_eq!(clean.len(), DriftKind::ALL.len());
+    for (check, kind) in clean.iter().zip(DriftKind::ALL) {
+        assert_eq!(check.id, format!("session.{}", kind.slug()));
+        assert_eq!(check.status, CheckStatus::Ok, "{check:?}");
+    }
+
+    let none = check_session(&SessionProbe::NoSession);
+    assert_eq!(none.len(), 1);
+    assert_eq!(none[0].status, CheckStatus::Ok);
+    assert!(none[0].detail.contains("no session"), "{:?}", none[0]);
+}
+
+#[test]
+fn repairs_render_as_fixed_skipped_and_failed_lines() {
+    let report = |outcome, action: &str| RepairReport {
+        id: "session.gone".into(),
+        action: action.into(),
+        target: "paw-demo".into(),
+        outcome,
+        detail: "why".into(),
+    };
+    let rendered = render_repairs(&[
+        report(RepairOutcome::Applied, "mark-stopped"),
+        report(RepairOutcome::Skipped, "prune-registrations"),
+        report(RepairOutcome::Failed, "rewrite-discovery"),
+    ]);
+    for line in [
+        "fixed: mark-stopped paw-demo",
+        "skipped: prune-registrations paw-demo",
+        "failed: rewrite-discovery paw-demo",
+    ] {
+        assert!(rendered.contains(line), "missing {line:?} in {rendered}");
+    }
 }
 
 /// preflight-diagnostics scenario "An out-of-date pointer section warns".
@@ -1696,7 +1854,7 @@ fn a_skipped_check_never_decides_the_verdict_or_the_exit_code() {
         assert_eq!(exit_code(&checks), expected_code, "checks: {checks:?}");
     }
 
-    let rendered = render_json(&[warn, skipped]).expect("serialise");
+    let rendered = render_json(&[warn, skipped], None).expect("serialise");
     let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("parse");
     assert_eq!(
         parsed["status"], "warn",
@@ -1772,7 +1930,7 @@ fn every_check_id_is_well_formed_and_unique() {
 
 #[test]
 fn json_report_carries_the_schema_version_and_check_ids() {
-    let rendered = render_json(&every_check()).expect("serialise");
+    let rendered = render_json(&every_check(), None).expect("serialise");
     let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("parse");
     assert_eq!(parsed["schema_version"], 1);
     for entry in parsed["checks"].as_array().expect("checks") {
@@ -1835,7 +1993,7 @@ fn json_report_carries_every_required_field() {
         CheckResult::warn(GROUP_CLIS, "detected CLIs", "none", "install one"),
     ];
 
-    let rendered = render_json(&checks).expect("the report should serialise");
+    let rendered = render_json(&checks, None).expect("the report should serialise");
     let parsed: serde_json::Value =
         serde_json::from_str(&rendered).expect("--json output should parse");
 
@@ -2111,4 +2269,97 @@ fn a_specs_profile_resolves_to_its_cli() {
     );
     let probe = probe_spec_cli(&config, tmp.path());
     assert_eq!(probe.resolved_clis, vec!["beta".to_string()]);
+}
+
+/// `--fix` re-probes the terminal under the session lock: a session observed
+/// gone that is alive again by the time the repair runs is neither marked
+/// stopped nor stripped of a missing worktree entry.
+#[test]
+fn fix_rechecks_liveness_under_the_lock_before_writing() {
+    use crate::session::SessionStatus;
+    use crate::session::reconcile::{BrokerObs, Observations, TerminalObs};
+    use crate::terminal::SessionLiveness;
+
+    for (now, expect_stopped) in [
+        (SessionLiveness::Stale, true),
+        (SessionLiveness::Alive, false),
+        (SessionLiveness::Indeterminate, false),
+    ] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = tempfile::TempDir::new().unwrap();
+        let missing = repo.path().join(".git-paw/worktrees/gone");
+        let record: crate::session::Session = serde_json::from_value(serde_json::json!({
+            "session_name": "paw-recheck",
+            "repo_path": repo.path(),
+            "project_name": "recheck",
+            "created_at": "2024-03-23T13:20:00Z",
+            "status": "active",
+            "worktrees": [{"branch": "feat/gone", "worktree_path": missing, "cli": "cat"}],
+        }))
+        .unwrap();
+        crate::session::save_session_in(&record, dir.path()).unwrap();
+        let store = crate::session::store::SessionStore::in_dir(dir.path());
+        let backend = crate::terminal::fake::FakeBackend::new();
+        backend.script_session("paw-recheck", now == SessionLiveness::Alive, now);
+        let seen = ObservedSession {
+            record: record.clone(),
+            discovery: None,
+            obs: Observations {
+                repo_root: repo.path().to_path_buf(),
+                canonical_paths: std::collections::BTreeMap::new(),
+                terminal: TerminalObs::Gone,
+                surfaces: Some(Vec::new()),
+                existing_dirs: std::collections::BTreeSet::new(),
+                missing_dirs: [missing.clone()].into_iter().collect(),
+                registrations: None,
+                prune_dry_run: None,
+                broker: BrokerObs::NotRecorded,
+                worktree_dir_entries: Vec::new(),
+                temp_files: Vec::new(),
+                session_schema: None,
+            },
+        };
+
+        let reports = apply_repairs(repo.path(), &store, &backend, &seen);
+
+        let after = crate::session::load_session_from("paw-recheck", dir.path())
+            .unwrap()
+            .unwrap();
+        let outcome = |action: &str| {
+            reports
+                .iter()
+                .find(|r| r.action == action)
+                .map_or_else(|| panic!("no {action} in {reports:?}"), |r| r.outcome)
+        };
+        if expect_stopped {
+            assert_eq!(after.status, SessionStatus::Stopped, "{now:?}");
+            assert!(after.worktrees.is_empty(), "{now:?}");
+            assert_eq!(outcome("mark-stopped"), RepairOutcome::Applied);
+        } else {
+            assert_eq!(after.status, SessionStatus::Active, "{now:?}: {reports:?}");
+            assert_eq!(after.worktrees.len(), 1, "{now:?}: {reports:?}");
+            assert_eq!(outcome("mark-stopped"), RepairOutcome::Skipped);
+            assert_eq!(outcome("drop-worktree-entry"), RepairOutcome::Skipped);
+        }
+    }
+}
+
+/// Spec rule "An observation that could not be made SHALL produce no drift":
+/// such a kind is reported as skipped, never as a clean ✓.
+#[test]
+fn unobserved_session_kinds_are_skipped_not_ok() {
+    use crate::session::reconcile::DriftKind;
+    let checks = check_session(&SessionProbe::Reconciled {
+        session: "paw-demo".into(),
+        drifts: Vec::new(),
+        unobserved: vec![DriftKind::SessionGone, DriftKind::BrokerForeign],
+    });
+    for check in &checks {
+        let expected = if ["session.gone", "session.broker-foreign"].contains(&check.id.as_str()) {
+            CheckStatus::Skipped
+        } else {
+            CheckStatus::Ok
+        };
+        assert_eq!(check.status, expected, "{check:?}");
+    }
 }

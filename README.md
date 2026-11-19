@@ -46,7 +46,7 @@ $ git paw
 - **Orchestrator mode** — your own agent drives the session through the exported skill, the broker and the dashboard, with conflict detection, verified sends (`sweep.sh tell`) and opt-in learnings. See [Orchestrator quick start](docs/src/quick-start-orchestrator.md), [Conflict detection](docs/src/user-guide/conflict-detection.md) and [Learnings](docs/src/user-guide/learnings.md).
 - **Unattended runs** — `start --unattended` drives a wave to completion, escalates every permission prompt to a human, approves none, and stops dispatching at an optional usage budget. See [Unattended mode](docs/src/user-guide/supervisor.md#unattended-mode---unattended).
 - **MCP server** — `git paw mcp` serves repository and session state to any MCP client over stdio. See [MCP server](docs/src/user-guide/mcp.md).
-- **Doctor and recovery** — `git paw doctor` diagnoses a failed launch; `start` recovers a session after a crash or reboot. See [Doctor](docs/src/user-guide/doctor.md) and [Session lifecycle](docs/src/user-guide/session-lifecycle.md).
+- **Doctor and recovery** — `git paw doctor` diagnoses a failed launch; after a crash or reboot, `git paw doctor --fix` then `start` recovers the session. See [Doctor](docs/src/user-guide/doctor.md) and [Session lifecycle](docs/src/user-guide/session-lifecycle.md).
 - **Sandboxed workers** — run a CLI under your own sandbox wrapper or its native sandbox to confine writes to the worktree; declare it with `sandbox = "wrapper"` or `"native"` so `doctor` reports it. See [Sandbox](docs/src/user-guide/sandbox.md).
 
 ## Install
@@ -89,7 +89,7 @@ Walkthroughs: [same CLI](docs/src/quick-start-same-cli.md), [per-branch CLI](doc
 | `replay` | View session logs. |
 | `approvals` | List the permission prompts the unattended loop escalated; git-paw approves none. |
 | `mcp` | MCP server over stdio: read-only state, publish and verdict tools, and opt-in spec authoring. |
-| `doctor` | Read-only preflight checks with a remedy for each finding. |
+| `doctor` | Preflight checks with a remedy for each finding; `--fix` repairs git-paw's own session records. |
 | `completions` | Print a shell completion script (bash, zsh, fish, elvish, powershell). |
 
 Every flag and example: [CLI reference](docs/src/cli-reference.md).

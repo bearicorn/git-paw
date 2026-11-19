@@ -367,8 +367,8 @@ fn a_paused_session_with_a_live_agent_is_not_reported_as_exited() {
         .as_array()
         .expect("checks array present")
         .iter()
-        .find(|c| c["name"] == "session state")
-        .expect("'session state' check present")
+        .find(|c| c["id"] == "session.agents-exited")
+        .expect("'session.agents-exited' check present")
         .clone();
     assert!(
         !session_state["detail"]
@@ -400,8 +400,27 @@ fn doctor_warns_that_the_agent_panes_exited_with_the_start_remedy() {
     let checks = document["checks"].as_array().expect("checks array present");
     let session_state = checks
         .iter()
-        .find(|c| c["name"] == "session state")
-        .expect("'session state' check present");
+        .find(|c| c["id"] == "session.agents-exited")
+        .expect("'session.agents-exited' check present");
+    assert_eq!(session_state["group"], "Session");
+    assert!(
+        checks
+            .iter()
+            .filter(|c| c["group"] == "Hygiene")
+            .all(|c| !c["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(&fixture.session_name)),
+        "Hygiene must not report the session, got:\n{doctor_stdout}"
+    );
+    assert_eq!(
+        checks
+            .iter()
+            .find(|c| c["id"] == "session.gone")
+            .map(|c| c["status"].clone()),
+        Some(serde_json::json!("ok")),
+        "the session is up, so it is not reported gone, got:\n{doctor_stdout}"
+    );
     assert_eq!(
         session_state["status"], "warn",
         "doctor must flag the dead-paned session, got:\n{doctor_stdout}"

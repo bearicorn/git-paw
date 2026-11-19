@@ -1,9 +1,10 @@
 # Doctor
 
 `git paw doctor` answers **"why won't it launch?"** in one command. It runs
-read-only preflight checks over your environment, configuration, and repository
-state and prints a grouped report — every check carries a **✓**, **⚠**, or **✗**,
-and every non-✓ check prints an actionable remedy.
+read-only preflight checks over your environment, configuration, repository and
+session state and prints a grouped report — every check carries a **✓**, **⚠**,
+or **✗**, and every non-✓ check prints an actionable remedy. With `--fix` it also
+[repairs git-paw's own session records](#repairing-session-state-with---fix).
 
 ```bash
 git paw doctor
@@ -44,24 +45,57 @@ Broker
 Supervisor
   ✓ supervisor              disabled — agents run without a supervising pane
 
+Session
+  ✓ session state           no session to reconcile in this repository
+
 Hygiene
   ✓ .gitignore              every git-paw entry is ignored
-  ✓ session state           no stale session receipt
-  ✓ worktree registrations  every registered worktree exists on disk
   ✓ orchestrator pointer    AGENTS.md carries the current orchestrator section, or none
 
-19 ✓ · 1 ⚠ · 1 ✗
+18 ✓ · 1 ⚠ · 1 ✗
 ```
 
-## Diagnose, don't repair
+## Read-only unless you pass `--fix`
 
-Doctor **never writes**. No file, config, session, or other persistent state is
-created, modified, or deleted — it only reads. Apply the remedies yourself;
-most of them are `git paw init`.
+Without `--fix`, doctor **never writes**. No file, config, session, worktree
+registration or other persistent state is created, modified, or deleted — it
+only reads. Apply the remedies yourself; most of them are `git paw init`.
 
-There is deliberately no `--fix` flag. A repair mode was considered for v0.13.0
-and cut to keep the pre-`v1.0.0` surface minimal; if it ever lands it will
-re-run only safe, idempotent init steps.
+## Repairing session state with `--fix`
+
+```bash
+git paw doctor --fix
+```
+
+`--fix` runs every check, then applies **only** these repairs to git-paw's own
+session records, and nothing else:
+
+| Finding | Repair |
+|---|---|
+| A session recorded `active` or `paused` whose terminal session is gone | Marked `stopped`, so `git paw start` [recovers it](session-lifecycle.md#crash-recovery-git-paw-doctor---fix-then-git-paw-start) instead of purging it. |
+| A recorded worktree whose directory was deleted by hand, **while the session is down** | Its entry is dropped from the session file and its row from the discovery file. |
+| git still registers a git-paw worktree whose directory is gone | `git worktree prune` runs — but only when every registration its dry run would remove is git-paw's (recorded by the session, or under `.git-paw/worktrees/`). One of your own stale registrations blocks the prune. |
+| A live session whose discovery file (`.git-paw/sessions/<session>.json`) is missing or lists different agents | Rewritten from the session file and the live panes. |
+| The session's leftover temp files (`<session>.json.*.tmp` older than 60 seconds) | Deleted. |
+
+Every session-file and discovery-file change is made under the session lock,
+against a freshly read record. `--fix` **never**:
+
+- deletes or moves a worktree directory or a branch;
+- starts, stops, or signals any process — not the broker host, not an agent CLI;
+- edits configuration;
+- prunes a worktree registration git-paw does not own;
+- acts on another repository's session;
+- writes a session file declaring a newer schema than this git-paw supports.
+
+Everything else stays report-only, with its remedy — including a missing
+worktree of a **live** session (stop the session, then re-run `--fix`).
+
+After repairing, doctor prints each repair as `fixed:`, `skipped:` (with the
+reason), or `failed:` (with the error), re-runs the Session group, and reports
+and exits from the re-check. A failed repair never stops the others. With
+`--json`, the document carries a `repairs` array (`null` without `--fix`) whose entries carry `id`,
+`action`, `target`, `outcome` (`applied`, `skipped` or `failed`) and `detail`.
 
 ## Exit codes
 
@@ -93,7 +127,8 @@ git paw doctor || echo "fix the ✗ findings before launching"
 | **Bundled scripts** | Every bundled skill package is installed at the root under `.git-paw/skills/<package>/`: its `SKILL.md` is present (missing is ✗), and each of its helpers — `sweep.sh`, `broker.sh`, `docs-fetch.sh` and the shared `_paw_common.sh` preamble they source — exists under the package's `scripts/`, is executable, and matches this binary's embedded copy. Missing or non-executable is ✗ with the `git paw init` remedy; content drift is ⚠ ("stale"). A root `SKILL.md` or reference that differs from what this binary renders from the current config — a `[supervisor]` gate command added after `git paw init`, say — is ⚠ stale with the remedy `git paw start` or `git paw init`. The deprecated compatibility copies under `.git-paw/scripts/` are checked too, but a missing or stale copy is only ⚠: nothing bundled calls that path. A repository with no `.git-paw/config.toml` gets one ⚠ "not initialised — run `git paw init`" line instead of a line per package and helper, and never ✗ for them. Also checks for a Python 3 interpreter, which every bundled script needs — absent is ⚠, not ✗, because core `start`/`add`/`remove` needs no Python. A **skill sources** row names where each bundled skill resolves from — `embedded`, `repo <SKILL.md path>` or `user <SKILL.md path>` (see [skill resolution](skill-templates.md#skill-resolution)): ✓ when all resolve, ⚠ when a `cli-setup` override directory exists (it is ignored; remove it), ✗ naming the skill and override path when an override fails to load (fix or remove it — `start` would fail on it too). |
 | **Broker** | When `[broker] enabled = true`, that the configured `bind`/`port` is free or already serving a git-paw broker **for this repository**. A git-paw broker serving another repository is ⚠ with the `[broker] port` remedy — it is the clash that would refuse your next `git paw start`. A non-git-paw service on the port is a separate ⚠ with its own remedy. When disabled, an informational ✓ noting the pure-manual baseline. |
 | **Supervisor** | When `[supervisor] enabled = true`, that each configured gate command's binary resolves on `PATH` (✗ per missing binary) and that `sweep.sh` is installed. Warns (⚠) when `budget_max_cost` is set but not every configured worker CLI reports cost, so the cap cannot fire. When disabled, an informational ✓. |
-| **Hygiene** | The required `.gitignore` entries (including `.git-paw/worktrees/`); session state; registered worktrees whose directory no longer exists. Each is ⚠. A receipt that claims active while its tmux session is **gone** gets the `git paw purge --stale` remedy, as does an orphaned worktree registration. A session whose tmux session is still up but whose agent panes have all dropped back to a bare shell (past a short launch grace period) is a separate finding: it names the session, says its agent panes exited, and its remedy is `git paw start`, which recovers it — `purge --stale` never purges such a session. An **orchestrator pointer** row is ⚠ when the root `AGENTS.md` carries the `git-paw orchestrator` section but not the one this binary writes — typically one written before the section was scoped to the root session, which worktree agents could read as theirs; its remedy is `git paw init`, which rewrites the section in place. |
+| **Session** | Reconciles this repository's session record and its discovery file with what is actually there — the terminal session and its panes, git's worktree registrations, the broker, the filesystem — one check per kind of drift, each ✓ when absent. **terminal session** ⚠: recorded active or paused but the terminal session is gone — remedy `git paw doctor --fix` then `git paw start` to recover it, or `git paw purge --stale` to discard it. **agent CLIs** ⚠: the terminal session is up but every agent CLI has exited past a short launch grace period — remedy `git paw start` (relaunches them) or `git paw stop`; never reported as gone. **recorded worktrees** ⚠: names each branch and path whose directory is missing. **worktree registrations** ⚠: git still registers a missing git-paw worktree — remedy `git worktree prune`. **agent surfaces** ⚠: a recorded agent's worktree has no live pane — remedy `git paw remove <branch>` then `git paw add <branch>`. **untracked worktrees** ⚠: a directory under `.git-paw/worktrees/` the session does not record — inspect it, then `git worktree remove <path>`. **broker reachability** ⚠: the recorded broker does not answer while the session runs — `git paw pause` then `git paw start`. **broker identity** ✗: the recorded broker address answers for another repository — set a distinct `[broker] port`. **discovery file** ⚠ and **temp files** ⚠: repaired by `--fix`. **session schema** ✗: the session file is from a newer git-paw — upgrade. A check that cannot be made (tmux missing, a probe timing out) reports nothing rather than a false finding. With no session, one informational ✓. |
+| **Hygiene** | The required `.gitignore` entries (including `.git-paw/worktrees/`) — ⚠ with the `git paw init` remedy when any is missing. An **orchestrator pointer** row is ⚠ when the root `AGENTS.md` carries the `git-paw orchestrator` section but not the one this binary writes — typically one written before the section was scoped to the root session, which worktree agents could read as theirs; its remedy is `git paw init`, which rewrites the section in place. Session-state findings are reported by the Session group, not here. |
 
 ### The sandbox-mode check
 

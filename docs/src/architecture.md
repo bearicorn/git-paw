@@ -86,7 +86,7 @@ It describes the code as it is today. For the structure the code is moving towar
 | **Init** | `src/init.rs` | `git paw init` bootstrap. Creates `.git-paw/` (with `logs/`, `tmp/`), installs every bundled skill package under `.git-paw/skills/<package>/` (rendered `SKILL.md`, executable `scripts/`) with the helpers' deprecated compatibility copies under `.git-paw/scripts/`, writes the default config, and adds gitignore entries. Every file is replaced atomically (temporary file + rename) and only when its content differs; `git paw start` runs the same root install. Prompts for the spec system and records `[specs]` (no filesystem auto-detection). |
 | **Replay** | `src/replay.rs` | `git paw replay`. Reads pane logs from `.git-paw/logs/` and either strips ANSI or pipes through `less -R`. |
 | **Per-CLI setup** | `src/cli_setup/` | `git paw setup-cli`, the only thing in git-paw that writes an agent CLI's own settings. `facts.rs` is the compiled per-CLI fact table and the fixed grant table; `plan.rs` and `undo.rs` are the pure planners over file snapshots; `render.rs` prints the plan; `record.rs` is the setup record's shape; `shell.rs` is the imperative shell (git queries through `CommandRunner`, snapshot collection, atomic writes); `doctor.rs` holds the two read-only `doctor` checks. |
-| **Doctor** | `src/doctor.rs` | `git paw doctor`. Read-only preflight diagnostics: a probe layer gathers environment/CLI/config/spec/script/broker/supervisor/hygiene facts, and pure check functions map them to grouped ✓/⚠/✗ results with remedies. Renders human or `--json`; exits non-zero only when a check fails (warnings exit 0). `--live` folds in the `selftest` verdict. |
+| **Doctor** | `src/doctor.rs` | `git paw doctor`. Preflight diagnostics: a probe layer gathers environment/CLI/config/spec/script/broker/supervisor/session/hygiene facts, and pure check functions map them to grouped ✓/⚠/✗ results with remedies. The Session group runs `session::reconcile` over observations gathered through the terminal backend, git, the broker probe and the filesystem; `--fix` applies its `repair_plan` through the session store, then re-checks. Read-only without `--fix`. Renders human or `--json`; exits non-zero only when a check fails (warnings exit 0). `--live` folds in the `selftest` verdict. |
 | **Selftest** | `src/selftest.rs` | `git paw selftest`. Isolated end-to-end lifecycle smoke check (start → add → remove → stop) against a throwaway repo and a dummy CLI (`cat`) — private tmux socket, ephemeral broker port, isolated `HOME`, no LLM backend. The shipped form of the dogfood isolation recipe. |
 | **Logging** | `src/logging.rs` | Per-pane log capture via `tmux pipe-pane`. Files at `.git-paw/logs/<session>/<branch>.log`. |
 | **Worktree provisioning** | `src/worktree_provision.rs` | Per-worktree runtime isolation driven by `[worktree]` config: copies declared env files into a new worktree, allocates its port block (`base + slot * stride`) into a managed `.env.local` block, and runs the consumer's `on_create` / `on_remove` hooks. |
@@ -740,7 +740,9 @@ exclusive OS advisory lock on `<name>.lock` beside the session files.
 repository's add/remove lock first and the session lock second, never the
 reverse. `add` and `remove` take the add/remove lock before they read the
 session. A session lock is held only for the file write itself, never across
-tmux calls, readiness waits, sleeps, or a drive-loop sweep. This rules out
+tmux calls, readiness waits, sleeps, or a drive-loop sweep — except the single
+non-waiting liveness probe `git paw doctor --fix` makes under the lock before it
+marks a session stopped or drops a worktree entry. This rules out
 deadlock and keeps the 10 s wait theoretical in practice.
 
 **Lock files persist by design.** Neither `delete` nor `purge` removes a lock

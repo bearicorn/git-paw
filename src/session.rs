@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::PawError;
 
+pub mod reconcile;
 pub mod store;
 
 // ---------------------------------------------------------------------------

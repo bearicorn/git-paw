@@ -1266,6 +1266,169 @@ pub(crate) fn prune_worktrees_with(
     Ok(())
 }
 
+/// One worktree registration from `git worktree list --porcelain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeRegistration {
+    /// The registered worktree path.
+    pub path: PathBuf,
+    /// Whether git marks it `prunable` (its directory is gone).
+    pub prunable: bool,
+}
+
+/// Parses `git worktree list --porcelain` into its registrations. Pure.
+#[must_use]
+pub fn parse_worktree_registrations(porcelain: &str) -> Vec<WorktreeRegistration> {
+    let mut out: Vec<WorktreeRegistration> = Vec::new();
+    for line in porcelain.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            out.push(WorktreeRegistration {
+                path: PathBuf::from(path),
+                prunable: false,
+            });
+        } else if (line == "prunable" || line.starts_with("prunable "))
+            && let Some(last) = out.last_mut()
+        {
+            last.prunable = true;
+        }
+    }
+    out
+}
+
+/// Every worktree `repo_root`'s repository registers.
+///
+/// # Errors
+///
+/// Returns [`PawError::WorktreeError`] when `git worktree list` cannot run or
+/// fails.
+pub fn worktree_registrations(repo_root: &Path) -> Result<Vec<WorktreeRegistration>, PawError> {
+    worktree_registrations_with(&RealCommandRunner, repo_root)
+}
+
+/// [`worktree_registrations`] against an injected runner.
+pub(crate) fn worktree_registrations_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+) -> Result<Vec<WorktreeRegistration>, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let out = runner
+        .run("git", &["-C", &cwd, "worktree", "list", "--porcelain"])
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git worktree list: {e}")))?;
+    if !out.success {
+        return Err(PawError::WorktreeError(format!(
+            "git worktree list failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    Ok(parse_worktree_registrations(&String::from_utf8_lossy(
+        &out.stdout,
+    )))
+}
+
+/// Parses the ids of the registrations `git worktree prune --dry-run
+/// --verbose` would remove, from lines `Removing worktrees/<id>: <reason>`.
+/// Pure.
+#[must_use]
+pub fn parse_prune_dry_run(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("Removing worktrees/")?;
+            let id = rest.split_once(':').map_or(rest, |(id, _)| id).trim();
+            (!id.is_empty()).then(|| id.to_string())
+        })
+        .collect()
+}
+
+/// A registration `git worktree prune` would remove.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PruneCandidate {
+    /// The id under git's `worktrees/` metadata directory.
+    pub id: String,
+    /// The worktree path the registration points at, when it can be read and
+    /// `git worktree list` lists it.
+    pub path: Option<PathBuf>,
+}
+
+/// What `git worktree prune` would remove in `repo_root`'s repository,
+/// without removing anything.
+///
+/// Each id is mapped to its worktree path through the registration's
+/// `gitdir` file, and the mapping is kept only when `git worktree list`
+/// lists that path, so an id that cannot be placed stays unmapped.
+///
+/// # Errors
+///
+/// Returns [`PawError::WorktreeError`] when a git call cannot run or fails.
+pub fn prune_dry_run(repo_root: &Path) -> Result<Vec<PruneCandidate>, PawError> {
+    prune_dry_run_with(&RealCommandRunner, repo_root)
+}
+
+/// [`prune_dry_run`] against an injected runner.
+pub(crate) fn prune_dry_run_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+) -> Result<Vec<PruneCandidate>, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let out = runner
+        .run(
+            "git",
+            &["-C", &cwd, "worktree", "prune", "--dry-run", "--verbose"],
+        )
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git worktree prune: {e}")))?;
+    if !out.success {
+        return Err(PawError::WorktreeError(format!(
+            "git worktree prune --dry-run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    let mut text = String::from_utf8_lossy(&out.stderr).into_owned();
+    text.push('\n');
+    text.push_str(&String::from_utf8_lossy(&out.stdout));
+    let ids = parse_prune_dry_run(&text);
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let common = runner
+        .run("git", &["-C", &cwd, "rev-parse", "--git-common-dir"])
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git rev-parse: {e}")))?;
+    let common_dir = common.success.then(|| {
+        let raw = String::from_utf8_lossy(&common.stdout).trim().to_string();
+        let p = PathBuf::from(raw);
+        if p.is_absolute() {
+            p
+        } else {
+            repo_root.join(p)
+        }
+    });
+    let listed: Vec<PathBuf> = worktree_registrations_with(runner, repo_root)?
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+
+    Ok(ids
+        .into_iter()
+        .map(|id| {
+            let path = common_dir
+                .as_ref()
+                .and_then(|dir| {
+                    std::fs::read_to_string(dir.join("worktrees").join(&id).join("gitdir")).ok()
+                })
+                .map(|gitdir| {
+                    let gitdir = PathBuf::from(gitdir.trim());
+                    match gitdir.file_name() {
+                        Some(name) if name == ".git" => gitdir
+                            .parent()
+                            .map_or_else(|| gitdir.clone(), Path::to_path_buf),
+                        _ => gitdir,
+                    }
+                })
+                .filter(|p| listed.contains(p));
+            PruneCandidate { id, path }
+        })
+        .collect())
+}
+
 /// Checks for uncommitted changes in spec directories or files.
 ///
 /// Returns a list of spec IDs that have uncommitted changes (modified, added,
@@ -2275,6 +2438,51 @@ mod tests {
                 let (program, argv) = only_call(&fake);
                 assert_eq!(program, "git", "{label}: must invoke git");
                 assert_eq!(argv, expected, "{label}: argv mismatch");
+            }
+        }
+
+        #[test]
+        fn worktree_listing_and_prune_dry_run_parse_registrations() {
+            use super::super::{
+                WorktreeRegistration, parse_prune_dry_run, parse_worktree_registrations,
+            };
+            use std::path::PathBuf;
+            let porcelain = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\n\
+                             worktree /repo/.git-paw/worktrees/a\nHEAD abc\nbranch refs/heads/a\n\
+                             prunable gitdir file points to non-existent location\n\n\
+                             worktree /scratch\nHEAD abc\ndetached\n\n";
+            assert_eq!(
+                parse_worktree_registrations(porcelain),
+                vec![
+                    WorktreeRegistration {
+                        path: PathBuf::from("/repo"),
+                        prunable: false
+                    },
+                    WorktreeRegistration {
+                        path: PathBuf::from("/repo/.git-paw/worktrees/a"),
+                        prunable: true
+                    },
+                    WorktreeRegistration {
+                        path: PathBuf::from("/scratch"),
+                        prunable: false
+                    },
+                ]
+            );
+
+            for (output, expected) in [
+                (
+                    "Removing worktrees/a: gitdir file points to non-existent location\n",
+                    vec!["a"],
+                ),
+                (
+                    "Removing worktrees/a: gitdir file points to non-existent location\n\
+                     Removing worktrees/b1: not a valid directory\n",
+                    vec!["a", "b1"],
+                ),
+                ("", vec![]),
+                ("warning: something else\n", vec![]),
+            ] {
+                assert_eq!(parse_prune_dry_run(output), expected, "output: {output:?}");
             }
         }
 

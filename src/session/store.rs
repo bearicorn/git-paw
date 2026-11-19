@@ -25,7 +25,10 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 ///
 /// A session lock is held only for the read-modify-write of the file itself
 /// (plus the per-repo discovery file derived from it) — never across tmux
-/// calls, readiness waits, sleeps, or a drive-loop sweep. When an operation
+/// calls, readiness waits, sleeps, or a drive-loop sweep. The one exception is
+/// `git paw doctor --fix`, which makes a single non-waiting liveness probe
+/// under the lock so it never marks stopped a session that came back since it
+/// was observed. When an operation
 /// also needs the repository's add/remove lock ([`crate::lock::SessionLock`]),
 /// it takes that lock FIRST and the session lock second, never the reverse.
 /// A process must not nest two store operations on one session: the second
@@ -72,6 +75,12 @@ impl SessionStore {
     pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
+    }
+
+    /// The sessions directory this store writes to.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// The lock file for `session_name`: `<dir>/<session_name>.lock`.
