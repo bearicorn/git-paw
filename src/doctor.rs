@@ -15,13 +15,16 @@
 //!   plain data;
 //! - **pure check functions** ([`check_environment`], [`check_clis`],
 //!   [`check_config`], [`check_spec_system`], [`check_bundled_scripts`],
-//!   [`check_broker`], [`check_supervisor`], [`check_hygiene`]) that map probed
-//!   data to [`CheckResult`]s. They do no I/O, so every ✓/⚠/✗ decision is
-//!   unit-testable without a real environment.
+//!   [`check_broker`], [`check_supervisor`], [`check_session`],
+//!   [`check_hygiene`]) that map probed data to [`CheckResult`]s. They do no
+//!   I/O, so every ✓/⚠/✗ decision is unit-testable without a real environment.
 //!
-//! Doctor is **diagnose-only**: it never creates, modifies, or deletes a file,
-//! config, session, or any other persistent state, and it exposes no repair
-//! mode (`--fix` is deferred past v0.13.0).
+//! Without `--fix`, doctor never creates, modifies, or deletes a file, config,
+//! session, or any other persistent state. With `--fix` it applies only the
+//! session-state repairs [`crate::session::reconcile::repair_plan`] allows —
+//! the session file and discovery file under the session lock, a gated
+//! `git worktree prune`, and the session's own leftover temp files — and never
+//! touches a worktree directory, a branch, a process, or configuration.
 //!
 //! Ambiguous states resolve to ⚠ rather than ✗ so a diagnostic never blocks a
 //! launch spuriously; only a genuinely missing prerequisite is ✗.
@@ -50,6 +53,8 @@ pub const GROUP_BUNDLED_SCRIPTS: &str = "Bundled scripts";
 pub const GROUP_BROKER: &str = "Broker";
 /// Supervisor group heading.
 pub const GROUP_SUPERVISOR: &str = "Supervisor";
+/// Session-state reconciliation group heading.
+pub const GROUP_SESSION: &str = "Session";
 /// Repository-hygiene group heading.
 pub const GROUP_HYGIENE: &str = "Hygiene";
 /// Live session-lifecycle smoke group heading. Present only under `--live`.
@@ -537,19 +542,37 @@ pub struct SupervisorProbe {
 pub struct HygieneProbe {
     /// Required `.gitignore` entries that are absent.
     pub missing_gitignore_entries: Vec<String>,
-    /// Session names whose receipt claims active but whose tmux session is
-    /// gone.
-    pub stale_sessions: Vec<String>,
-    /// Session names whose tmux session is still up but whose agent panes have
-    /// all exited (past the launch grace period). `git paw purge --stale` does
-    /// not purge these, so they get their own finding and remedy.
-    pub exited_agent_sessions: Vec<String>,
-    /// Worktree paths a session receipt registers that no longer exist.
-    pub orphaned_worktrees: Vec<String>,
     /// The root `AGENTS.md` carries the orchestrator pointer section, but not
     /// the one this binary writes (for example one written before the section
     /// was scoped to the root session).
     pub stale_orchestrator_pointer: bool,
+}
+
+/// The reconciled state of the repository's session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SessionProbe {
+    /// The repository has no session.
+    #[default]
+    NoSession,
+    /// The session state could not be read; the payload says why.
+    Unreadable(String),
+    /// This repository's session file declares a newer schema and could not be
+    /// loaded.
+    NewerSchemaOnly {
+        /// The session file.
+        file: PathBuf,
+        /// The schema version it declares.
+        declared: u64,
+    },
+    /// The session was reconciled against what was observed.
+    Reconciled {
+        /// The session name.
+        session: String,
+        /// Every drift found, in report order.
+        drifts: Vec<crate::session::reconcile::Drift>,
+        /// The drift kinds that could not be evaluated, reported as skipped.
+        unobserved: Vec<crate::session::reconcile::DriftKind>,
+    },
 }
 
 /// Every probed input the check functions consume.
@@ -577,6 +600,8 @@ pub struct Probes {
     pub broker: BrokerProbe,
     /// Supervisor facts.
     pub supervisor: SupervisorProbe,
+    /// Session-state reconciliation facts.
+    pub session: SessionProbe,
     /// Hygiene facts.
     pub hygiene: HygieneProbe,
     /// FS-scoped sandbox backend availability.
@@ -1666,12 +1691,307 @@ pub fn check_supervisor(probe: &SupervisorProbe) -> Vec<CheckResult> {
     checks
 }
 
-/// Hygiene checks: required `.gitignore` entries, stale session receipts, and
-/// worktree registrations pointing at directories that no longer exist.
+/// Session checks: one per drift kind of the repository's session
+/// ([`crate::session::reconcile::DriftKind::ALL`]), ✓ when that kind is
+/// absent; a single informational ✓ when there is no session.
+#[must_use]
+pub fn check_session(probe: &SessionProbe) -> Vec<CheckResult> {
+    use crate::session::reconcile::{Drift, DriftKind};
+
+    let drifts = match probe {
+        SessionProbe::NoSession => {
+            return vec![
+                CheckResult::ok(
+                    GROUP_SESSION,
+                    "session state",
+                    "no session to reconcile in this repository",
+                )
+                .with_id("session.none"),
+            ];
+        }
+        SessionProbe::Unreadable(reason) => {
+            return vec![
+                CheckResult::warn(
+                    GROUP_SESSION,
+                    "session state",
+                    format!("the session state could not be read: {reason}"),
+                    "check the git-paw sessions directory is readable, then re-run \
+                     `git paw doctor`",
+                )
+                .with_id("session.unreadable"),
+            ];
+        }
+        SessionProbe::NewerSchemaOnly { file, declared } => {
+            return vec![newer_schema_check(&file.display().to_string(), *declared)];
+        }
+        SessionProbe::Reconciled {
+            drifts, unobserved, ..
+        } => (drifts, unobserved),
+    };
+    let (drifts, unobserved) = drifts;
+
+    DriftKind::ALL
+        .iter()
+        .map(|&kind| {
+            let found: Vec<&Drift> = drifts.iter().filter(|d| d.kind() == kind).collect();
+            let check = if unobserved.contains(&kind) && found.is_empty() {
+                CheckResult::skipped(
+                    GROUP_SESSION,
+                    session_check(kind, &[]).name,
+                    "not evaluated: the observation it needs could not be made (the terminal \
+                     backend or the broker probe gave no answer, or git could not be asked)",
+                )
+            } else {
+                session_check(kind, &found)
+            };
+            check.with_id(format!("session.{}", kind.slug()))
+        })
+        .collect()
+}
+
+/// The ✗ check for a session file from a newer schema.
+fn newer_schema_check(what: &str, declared: u64) -> CheckResult {
+    CheckResult::fail(
+        GROUP_SESSION,
+        "session schema",
+        format!(
+            "{what} declares schema_version {declared}; this git-paw supports {}",
+            crate::session::reconcile::SUPPORTED_SESSION_SCHEMA
+        ),
+        "upgrade git-paw to a release that reads this session file",
+    )
+    .with_id("session.newer-schema")
+}
+
+/// The check for one drift kind, given every drift of that kind.
+#[allow(clippy::too_many_lines)] // one arm per drift kind
+fn session_check(
+    kind: crate::session::reconcile::DriftKind,
+    found: &[&crate::session::reconcile::Drift],
+) -> CheckResult {
+    use crate::session::reconcile::{Drift, DriftKind};
+    let g = GROUP_SESSION;
+    let list = |f: &dyn Fn(&Drift) -> Option<String>| -> String {
+        found
+            .iter()
+            .filter_map(|d| f(d))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    match kind {
+        DriftKind::NewerSchema => match found.first() {
+            Some(Drift::NewerSchema { declared }) => {
+                newer_schema_check("the session file", *declared)
+            }
+            _ => CheckResult::ok(
+                g,
+                "session schema",
+                "the session file's schema is supported",
+            ),
+        },
+        DriftKind::SessionGone => match found.first() {
+            Some(Drift::SessionGone { session, status }) => CheckResult::warn(
+                g,
+                "terminal session",
+                format!(
+                    "session '{session}' is recorded {status} but its terminal session is gone"
+                ),
+                "run `git paw doctor --fix` then `git paw start` to recover it, or \
+                 `git paw purge --stale` to discard it",
+            ),
+            _ => CheckResult::ok(
+                g,
+                "terminal session",
+                "the record matches the terminal session",
+            ),
+        },
+        DriftKind::AgentsExited => match found.first() {
+            Some(Drift::AgentsExited { session }) => CheckResult::warn(
+                g,
+                "agent CLIs",
+                format!(
+                    "session '{session}' is up but its agent panes exited: every agent CLI \
+                     has stopped"
+                ),
+                "run `git paw start` to relaunch the agent CLIs, or `git paw stop`",
+            ),
+            _ => CheckResult::ok(g, "agent CLIs", "no exited agent CLIs in a running session"),
+        },
+        DriftKind::WorktreeMissing => {
+            if found.is_empty() {
+                return CheckResult::ok(
+                    g,
+                    "recorded worktrees",
+                    "every recorded worktree exists on disk",
+                );
+            }
+            let live = found.iter().any(|d| {
+                matches!(
+                    d,
+                    Drift::WorktreeMissing {
+                        session_gone: false,
+                        ..
+                    }
+                )
+            });
+            CheckResult::warn(
+                g,
+                "recorded worktrees",
+                format!(
+                    "missing on disk: {}",
+                    list(&|d| match d {
+                        Drift::WorktreeMissing { branch, path, .. } => {
+                            Some(format!("{branch} ({})", path.display()))
+                        }
+                        _ => None,
+                    })
+                ),
+                if live {
+                    "stop the session (`git paw stop`), then re-run `git paw doctor --fix` to \
+                     drop the entries"
+                } else {
+                    "run `git paw doctor --fix` to drop the entries from the session record"
+                },
+            )
+        }
+        DriftKind::RegistrationStale => {
+            if found.is_empty() {
+                return CheckResult::ok(
+                    g,
+                    "worktree registrations",
+                    "git registers no missing git-paw worktree",
+                );
+            }
+            CheckResult::warn(
+                g,
+                "worktree registrations",
+                format!(
+                    "git still registers missing worktree(s): {}",
+                    list(&|d| match d {
+                        Drift::RegistrationStale { path } => Some(path.display().to_string()),
+                        _ => None,
+                    })
+                ),
+                "run `git worktree prune` (`git paw doctor --fix` prunes only when nothing \
+                 outside git-paw would be pruned)",
+            )
+        }
+        DriftKind::SurfaceMissing => {
+            let branches: Vec<&str> = found
+                .iter()
+                .filter_map(|d| match d {
+                    Drift::SurfaceMissing { branch, .. } => Some(branch.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if branches.is_empty() {
+                return CheckResult::ok(
+                    g,
+                    "agent surfaces",
+                    "every recorded agent has a live surface",
+                );
+            }
+            CheckResult::warn(
+                g,
+                "agent surfaces",
+                format!("no live surface for: {}", branches.join(", ")),
+                branches
+                    .iter()
+                    .map(|b| format!("run `git paw remove {b}` then `git paw add {b}`"))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        }
+        DriftKind::UntrackedWorktree => {
+            let paths: Vec<String> = found
+                .iter()
+                .filter_map(|d| match d {
+                    Drift::UntrackedWorktree { path } => Some(path.display().to_string()),
+                    _ => None,
+                })
+                .collect();
+            if paths.is_empty() {
+                return CheckResult::ok(
+                    g,
+                    "untracked worktrees",
+                    "every directory under .git-paw/worktrees/ is in the session record",
+                );
+            }
+            CheckResult::warn(
+                g,
+                "untracked worktrees",
+                format!("not in the session record: {}", paths.join(", ")),
+                paths
+                    .iter()
+                    .map(|p| format!("inspect {p}, then `git worktree remove {p}`"))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        }
+        DriftKind::BrokerUnreachable => match found.first() {
+            Some(Drift::BrokerUnreachable { url }) => CheckResult::warn(
+                g,
+                "broker reachability",
+                format!("no broker answers at {url}"),
+                "run `git paw pause` then `git paw start` to restart the broker host",
+            ),
+            _ => CheckResult::ok(
+                g,
+                "broker reachability",
+                "the recorded broker answers, or none is expected",
+            ),
+        },
+        DriftKind::BrokerForeign => match found.first() {
+            Some(Drift::BrokerForeign { url, repo_root }) => CheckResult::fail(
+                g,
+                "broker identity",
+                format!(
+                    "the broker at {url} serves another repository ({})",
+                    repo_root.as_deref().unwrap_or("unknown")
+                ),
+                "set a distinct `[broker] port` in .git-paw/config.toml",
+            ),
+            _ => CheckResult::ok(
+                g,
+                "broker identity",
+                "no other repository's broker holds the recorded address",
+            ),
+        },
+        DriftKind::DiscoveryStale => match found.first() {
+            Some(Drift::DiscoveryStale { reason }) => CheckResult::warn(
+                g,
+                "discovery file",
+                reason.clone(),
+                "run `git paw doctor --fix` to rewrite it from the session record",
+            ),
+            _ => CheckResult::ok(g, "discovery file", "the discovery file matches the record"),
+        },
+        DriftKind::TempLeftover => {
+            if found.is_empty() {
+                return CheckResult::ok(g, "temp files", "no leftover session temp files");
+            }
+            CheckResult::warn(
+                g,
+                "temp files",
+                format!(
+                    "{} leftover session temp file(s): {}",
+                    found.len(),
+                    list(&|d| match d {
+                        Drift::TempLeftover { path } => Some(path.display().to_string()),
+                        _ => None,
+                    })
+                ),
+                "run `git paw doctor --fix` to delete them",
+            )
+        }
+    }
+}
+
+/// Hygiene checks: required `.gitignore` entries and the orchestrator pointer.
+/// Session-state findings are the Session group's ([`check_session`]).
 #[must_use]
 pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
-    const PURGE_STALE: &str = "run `git paw purge --stale`";
-
     let mut checks = Vec::new();
 
     checks.push(if probe.missing_gitignore_entries.is_empty() {
@@ -1693,59 +2013,6 @@ pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
             "run `git paw init` to add the missing entries",
         )
         .with_id("hygiene.gitignore")
-    });
-
-    // A session whose tmux session is gone and one whose tmux session is up
-    // but whose agent panes exited need different remedies: `purge --stale`
-    // probes `has-session` only, so it would not purge the latter.
-    checks.push(if !probe.stale_sessions.is_empty() {
-        CheckResult::warn(
-            GROUP_HYGIENE,
-            "session state",
-            format!(
-                "{} receipt(s) claim active but their tmux session is gone: {}",
-                probe.stale_sessions.len(),
-                probe.stale_sessions.join(", ")
-            ),
-            PURGE_STALE,
-        )
-        .with_id("hygiene.session-state")
-    } else if !probe.exited_agent_sessions.is_empty() {
-        CheckResult::warn(
-            GROUP_HYGIENE,
-            "session state",
-            format!(
-                "{} session(s) are up but their agent panes exited: {}",
-                probe.exited_agent_sessions.len(),
-                probe.exited_agent_sessions.join(", ")
-            ),
-            "run `git paw start` to recover the session",
-        )
-        .with_id("hygiene.session-state")
-    } else {
-        CheckResult::ok(GROUP_HYGIENE, "session state", "no stale session receipt")
-            .with_id("hygiene.session-state")
-    });
-
-    checks.push(if probe.orphaned_worktrees.is_empty() {
-        CheckResult::ok(
-            GROUP_HYGIENE,
-            "worktree registrations",
-            "every registered worktree exists on disk",
-        )
-        .with_id("hygiene.worktree-registrations")
-    } else {
-        CheckResult::warn(
-            GROUP_HYGIENE,
-            "worktree registrations",
-            format!(
-                "{} registered worktree(s) no longer exist: {}",
-                probe.orphaned_worktrees.len(),
-                probe.orphaned_worktrees.join(", ")
-            ),
-            PURGE_STALE,
-        )
-        .with_id("hygiene.worktree-registrations")
     });
 
     // Only `git paw init` rewrites the section, so a repository initialised by
@@ -1841,6 +2108,7 @@ pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
     checks.push(check_skill_sources(&probes.skill_sources));
     checks.extend(check_broker(&probes.broker));
     checks.extend(check_supervisor(&probes.supervisor));
+    checks.extend(check_session(&probes.session));
     checks.extend(check_hygiene(&probes.hygiene));
     checks
 }
@@ -1920,16 +2188,21 @@ pub fn render_human(checks: &[CheckResult]) -> String {
     out
 }
 
-/// Renders the machine-readable `--json` document.
+/// Renders the machine-readable `--json` document. `repairs` is present only
+/// under `--fix`.
 ///
 /// # Errors
 ///
 /// Returns [`PawError::SessionError`] if the report cannot be serialised.
-pub fn render_json(checks: &[CheckResult]) -> Result<String, PawError> {
+pub fn render_json(
+    checks: &[CheckResult],
+    repairs: Option<&[RepairReport]>,
+) -> Result<String, PawError> {
     let report = crate::output::DoctorOutput {
         schema_version: crate::output::SCHEMA_VERSION,
         status: worst_status(checks),
         checks,
+        repairs,
     };
     crate::output::render_json(&report, true)
 }
@@ -2095,6 +2368,7 @@ fn collect_probes(repo_root: &Path, environment: EnvironmentProbe) -> Probes {
         skill_sources: probe_skill_sources(repo_root),
         broker: probe_broker(&config, repo_root),
         supervisor: probe_supervisor(&config, repo_root),
+        session: probe_session(repo_root),
         hygiene: probe_hygiene(repo_root),
         sandbox: probe_sandbox(),
         sandbox_mode,
@@ -2741,8 +3015,7 @@ fn probe_supervisor(config: &PawConfig, repo_root: &Path) -> SupervisorProbe {
     }
 }
 
-/// Collects `.gitignore` gaps, stale session receipts, sessions whose agent
-/// panes have all exited, and worktree registrations whose directory is gone.
+/// Collects `.gitignore` gaps and whether the orchestrator pointer is current.
 fn probe_hygiene(repo_root: &Path) -> HygieneProbe {
     let ignored: Vec<String> = std::fs::read_to_string(repo_root.join(".gitignore"))
         .map(|content| content.lines().map(|l| l.trim().to_string()).collect())
@@ -2753,46 +3026,6 @@ fn probe_hygiene(repo_root: &Path) -> HygieneProbe {
         .map(ToString::to_string)
         .collect();
 
-    let (stale_sessions, exited_agent_sessions, orphaned_worktrees) =
-        match crate::session::find_session_for_repo(repo_root) {
-            Ok(Some(session)) => {
-                let liveness = session.reconcile_liveness(crate::tmux::session_liveness_for(
-                    &session.session_name,
-                    session.created_at,
-                    session.agent_pane_offset(),
-                ));
-                let stale =
-                    if crate::session::DisplayStatus::from_receipt(&session.status, liveness)
-                        == crate::session::DisplayStatus::Stale
-                    {
-                        vec![session.session_name.clone()]
-                    } else {
-                        Vec::new()
-                    };
-                // Only an active or paused receipt describes a session that
-                // was meant to be running, so only those can have lost their
-                // agents; a stopped receipt is expected to have none.
-                let exited_agents = if liveness == crate::tmux::SessionLiveness::AgentsExited
-                    && matches!(
-                        session.status,
-                        crate::session::SessionStatus::Active
-                            | crate::session::SessionStatus::Paused
-                    ) {
-                    vec![session.session_name.clone()]
-                } else {
-                    Vec::new()
-                };
-                let orphans = session
-                    .worktrees
-                    .iter()
-                    .filter(|entry| !entry.worktree_path.exists())
-                    .map(|entry| entry.worktree_path.display().to_string())
-                    .collect();
-                (stale, exited_agents, orphans)
-            }
-            _ => (Vec::new(), Vec::new(), Vec::new()),
-        };
-
     let stale_orchestrator_pointer = std::fs::read_to_string(repo_root.join("AGENTS.md"))
         .ok()
         .and_then(|content| crate::agents::orchestrator_pointer_is_current(&content))
@@ -2800,11 +3033,572 @@ fn probe_hygiene(repo_root: &Path) -> HygieneProbe {
 
     HygieneProbe {
         missing_gitignore_entries,
-        stale_sessions,
-        exited_agent_sessions,
-        orphaned_worktrees,
         stale_orchestrator_pointer,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Session reconciliation: observation (read-only) and repair (`--fix` only)
+// ---------------------------------------------------------------------------
+
+/// A session record, its discovery file, and what was observed about it.
+#[derive(Debug, Clone)]
+struct ObservedSession {
+    record: crate::session::Session,
+    discovery: Option<crate::session::RepoSessionFile>,
+    obs: crate::session::reconcile::Observations,
+}
+
+/// What looking up the repository's session found.
+enum SessionLookup {
+    None,
+    Unreadable(String),
+    NewerSchemaOnly { file: PathBuf, declared: u64 },
+    Found(Box<ObservedSession>),
+}
+
+/// The `schema_version` a session file declares, or `None` when it declares
+/// none or cannot be read.
+fn declared_schema(file: &Path) -> Option<u64> {
+    let raw = std::fs::read_to_string(file).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    value.get("schema_version")?.as_u64()
+}
+
+/// A session file in `dir` for `repo_root` that declares a newer schema.
+fn newer_schema_file(dir: &Path, repo_root: &Path) -> Option<(PathBuf, u64)> {
+    let canonical = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.to_path_buf());
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            return None;
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+        let repo = PathBuf::from(value.get("repo_path")?.as_str()?);
+        let same = repo == repo_root || repo.canonicalize().is_ok_and(|c| c == canonical);
+        let declared = value.get("schema_version")?.as_u64()?;
+        (same && declared > crate::session::reconcile::SUPPORTED_SESSION_SCHEMA)
+            .then_some((path, declared))
+    })
+}
+
+/// What answers on `record`'s broker address.
+fn observe_broker(
+    record: &crate::session::Session,
+    repo_root: &Path,
+) -> crate::session::reconcile::BrokerObs {
+    use crate::session::reconcile::BrokerObs;
+    let Some(port) = record.broker_port else {
+        return BrokerObs::NotRecorded;
+    };
+    let bind = record.broker_bind.as_deref().unwrap_or("127.0.0.1");
+    let url = format!("http://{bind}:{port}");
+    match crate::broker::probe_broker_for_repo(&url, repo_root) {
+        crate::broker::ProbeResult::LiveBroker => BrokerObs::ThisRepo,
+        // The reported root is whatever answered the probe: printable only
+        // once control characters are stripped.
+        crate::broker::ProbeResult::OtherRepoBroker { repo_root } => BrokerObs::OtherRepo {
+            url,
+            repo_root: repo_root
+                .as_deref()
+                .map(crate::broker::sanitize_reported_repo_root),
+        },
+        crate::broker::ProbeResult::NoListener | crate::broker::ProbeResult::ForeignServer => {
+            BrokerObs::Unreachable { url }
+        }
+        crate::broker::ProbeResult::Timeout => BrokerObs::Indeterminate,
+    }
+}
+
+/// The directories directly under `<repo>/.git-paw/worktrees/`, sorted.
+fn observe_worktree_dirs(repo_root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(repo_root.join(".git-paw").join("worktrees"))
+        .map(|entries| {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| canonical_or_same(&e.path()))
+                .collect();
+            dirs.sort();
+            dirs
+        })
+        .unwrap_or_default()
+}
+
+/// The session's own temp files (`<name>.json.*.tmp`, regular files only) in
+/// `sessions_dir`, with their ages.
+fn observe_temp_files(
+    sessions_dir: &Path,
+    name: &str,
+) -> Vec<crate::session::reconcile::TempFileObs> {
+    let prefix = format!("{name}.json.");
+    let now = std::time::SystemTime::now();
+    std::fs::read_dir(sessions_dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| {
+                    let file_name = e.file_name();
+                    let n = file_name.to_string_lossy();
+                    n.starts_with(&prefix)
+                        && n.ends_with(".tmp")
+                        && e.file_type().is_ok_and(|t| t.is_file())
+                })
+                .map(|e| crate::session::reconcile::TempFileObs {
+                    path: e.path(),
+                    age: e
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| now.duration_since(t).ok()),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Looks up `repo_root`'s session and observes it. Read-only.
+fn observe_session(
+    repo_root: &Path,
+    sessions_dir: &Path,
+    backend: &dyn crate::terminal::TerminalBackend,
+) -> SessionLookup {
+    use crate::session::reconcile::{
+        Observations, PruneCandidate, RegistrationObs, SurfaceObs, TerminalObs,
+    };
+    use crate::terminal::SessionLiveness;
+
+    let record = match crate::session::find_session_for_repo_in(repo_root, sessions_dir) {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return match newer_schema_file(sessions_dir, repo_root) {
+                Some((file, declared)) => SessionLookup::NewerSchemaOnly { file, declared },
+                None => SessionLookup::None,
+            };
+        }
+        Err(e) => {
+            return match newer_schema_file(sessions_dir, repo_root) {
+                Some((file, declared)) => SessionLookup::NewerSchemaOnly { file, declared },
+                None => SessionLookup::Unreadable(e.to_string()),
+            };
+        }
+    };
+    let name = record.session_name.clone();
+
+    let terminal = match record.reconcile_liveness(backend.liveness(
+        &name,
+        record.created_at,
+        record.agent_pane_offset(),
+    )) {
+        SessionLiveness::Alive => TerminalObs::Alive,
+        SessionLiveness::AgentsExited => TerminalObs::AgentsExited,
+        SessionLiveness::Stale => TerminalObs::Gone,
+        SessionLiveness::Indeterminate => TerminalObs::Indeterminate,
+    };
+    let surfaces = if terminal == TerminalObs::Indeterminate {
+        None
+    } else {
+        backend.list_surfaces(&name).ok().map(|list| {
+            list.into_iter()
+                .map(|s| SurfaceObs {
+                    position: s.position,
+                    owner: s.owner.map(|o| canonical_or_same(&o)),
+                })
+                .collect()
+        })
+    };
+    let canonical_paths = record
+        .worktrees
+        .iter()
+        .filter_map(|w| {
+            let c = w.worktree_path.canonicalize().ok()?;
+            Some((w.worktree_path.clone(), c))
+        })
+        .collect();
+
+    let (existing_dirs, missing_dirs) = record
+        .worktrees
+        .iter()
+        .map(|w| w.worktree_path.clone())
+        .partition(|p| p.exists());
+
+    let registrations = crate::git::worktree_registrations(repo_root)
+        .ok()
+        .map(|list| {
+            list.into_iter()
+                .map(|r| RegistrationObs {
+                    path: canonical_or_same(&r.path),
+                    prunable: r.prunable,
+                })
+                .collect()
+        });
+    let prune_dry_run = crate::git::prune_dry_run(repo_root).ok().map(|list| {
+        list.into_iter()
+            .map(|c| PruneCandidate {
+                id: c.id,
+                path: c.path.map(|p| canonical_or_same(&p)),
+            })
+            .collect()
+    });
+
+    let broker = observe_broker(&record, repo_root);
+    let worktree_dir_entries = observe_worktree_dirs(repo_root);
+    let temp_files = observe_temp_files(sessions_dir, &name);
+
+    let discovery = crate::session::read_repo_session_file(repo_root, &name)
+        .ok()
+        .flatten();
+    let obs = Observations {
+        repo_root: canonical_or_same(repo_root),
+        canonical_paths,
+        terminal,
+        surfaces,
+        existing_dirs,
+        missing_dirs,
+        registrations,
+        prune_dry_run,
+        broker,
+        worktree_dir_entries,
+        temp_files,
+        session_schema: declared_schema(&sessions_dir.join(format!("{name}.json"))),
+    };
+    SessionLookup::Found(Box::new(ObservedSession {
+        record,
+        discovery,
+        obs,
+    }))
+}
+
+/// `p` canonicalized, or `p` as given when it cannot be (it does not exist).
+fn canonical_or_same(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Reconciles an observed session into a [`SessionProbe`].
+fn session_probe_of(lookup: &SessionLookup) -> SessionProbe {
+    match lookup {
+        SessionLookup::None => SessionProbe::NoSession,
+        SessionLookup::Unreadable(reason) => SessionProbe::Unreadable(reason.clone()),
+        SessionLookup::NewerSchemaOnly { file, declared } => SessionProbe::NewerSchemaOnly {
+            file: file.clone(),
+            declared: *declared,
+        },
+        SessionLookup::Found(seen) => SessionProbe::Reconciled {
+            session: seen.record.session_name.clone(),
+            drifts: crate::session::reconcile::reconcile(
+                &seen.record,
+                seen.discovery.as_ref(),
+                &seen.obs,
+            ),
+            unobserved: crate::session::reconcile::unobserved_kinds(&seen.record, &seen.obs),
+        },
+    }
+}
+
+/// Reconciles `repo_root`'s session through the tmux terminal backend.
+fn probe_session(repo_root: &Path) -> SessionProbe {
+    match crate::session::sessions_dir() {
+        Ok(dir) => session_probe_of(&observe_session(
+            repo_root,
+            &dir,
+            &crate::terminal::tmux::TmuxBackend::new(),
+        )),
+        Err(e) => SessionProbe::Unreadable(e.to_string()),
+    }
+}
+
+/// How one repair went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepairOutcome {
+    /// The repair was made.
+    Applied,
+    /// The repair was considered and not made; `detail` says why.
+    Skipped,
+    /// The repair was attempted and failed; `detail` says why.
+    Failed,
+}
+
+/// One repair `--fix` attempted or skipped, as reported.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RepairReport {
+    /// The id of the Session check the repair addresses (`session.<kind>`).
+    pub id: String,
+    /// What was done (`mark-stopped`, `drop-worktree-entry`,
+    /// `prune-registrations`, `rewrite-discovery`, `delete-temp-file`).
+    pub action: String,
+    /// What it was done to.
+    pub target: String,
+    /// How it went.
+    pub outcome: RepairOutcome,
+    /// What happened, or why it was skipped or failed.
+    pub detail: String,
+}
+
+/// Renders the repairs as `fixed:` / `skipped:` / `failed:` lines.
+#[must_use]
+pub fn render_repairs(repairs: &[RepairReport]) -> String {
+    let mut out = String::from("Repairs\n");
+    if repairs.is_empty() {
+        out.push_str("  nothing to repair\n");
+    }
+    for r in repairs {
+        let label = match r.outcome {
+            RepairOutcome::Applied => "fixed",
+            RepairOutcome::Skipped => "skipped",
+            RepairOutcome::Failed => "failed",
+        };
+        let _ = writeln!(
+            out,
+            "  {label}: {} {} \u{2014} {}",
+            r.action, r.target, r.detail
+        );
+    }
+    out.push('\n');
+    out
+}
+
+/// Applies the repair plan for `seen` and reports every planned repair.
+///
+/// Writes only the session file and discovery file (each under the session
+/// lock, against a freshly read record), git's worktree metadata through
+/// `git worktree prune` after re-checking the dry-run gate, and the session's
+/// own leftover temp files. A failed repair does not stop the others.
+fn apply_repairs(
+    repo_root: &Path,
+    store: &crate::session::store::SessionStore,
+    backend: &dyn crate::terminal::TerminalBackend,
+    seen: &ObservedSession,
+) -> Vec<RepairReport> {
+    use crate::session::reconcile::{Repair, reconcile, repair_plan};
+
+    let drifts = reconcile(&seen.record, seen.discovery.as_ref(), &seen.obs);
+    let name = seen.record.session_name.as_str();
+    repair_plan(&seen.record, &drifts, &seen.obs)
+        .into_iter()
+        .map(|planned| {
+            let repair = planned.repair;
+            let target = match &repair {
+                Repair::MarkStopped => name.to_string(),
+                Repair::DropWorktreeEntry { branch, .. } => branch.clone(),
+                Repair::PruneRegistrations => "git worktree prune".to_string(),
+                Repair::RewriteDiscovery => crate::session::repo_session_path(repo_root, name)
+                    .display()
+                    .to_string(),
+                Repair::DeleteTempFile { path } => path.display().to_string(),
+            };
+            let report = |outcome, detail: String| RepairReport {
+                id: format!("session.{}", repair.kind().slug()),
+                action: repair.action().to_string(),
+                target: target.clone(),
+                outcome,
+                detail,
+            };
+            if let Some(reason) = planned.skip {
+                return report(RepairOutcome::Skipped, reason);
+            }
+            match apply_repair(repo_root, store, backend, seen, &repair) {
+                Ok(Ok(detail)) => report(RepairOutcome::Applied, detail),
+                Ok(Err(reason)) => report(RepairOutcome::Skipped, reason),
+                Err(e) => report(RepairOutcome::Failed, e.to_string()),
+            }
+        })
+        .collect()
+}
+
+/// Applies one repair: `Ok(Ok(detail))` when made, `Ok(Err(reason))` when
+/// the state changed since it was planned so it no longer applies.
+fn apply_repair(
+    repo_root: &Path,
+    store: &crate::session::store::SessionStore,
+    backend: &dyn crate::terminal::TerminalBackend,
+    seen: &ObservedSession,
+    repair: &crate::session::reconcile::Repair,
+) -> Result<Result<String, String>, PawError> {
+    use crate::session::SessionStatus;
+    use crate::session::reconcile::Repair;
+    const NOT_GONE: &str = "the terminal session is no longer determinately gone";
+
+    // Re-probed under the session lock: a session that came back since it was
+    // observed must not be marked stopped or lose entries.
+    let still_gone = |s: &crate::session::Session| {
+        s.reconcile_liveness(backend.liveness(&s.session_name, s.created_at, s.agent_pane_offset()))
+            == crate::terminal::SessionLiveness::Stale
+    };
+    let name = seen.record.session_name.as_str();
+    match repair {
+        Repair::MarkStopped => store.update(name, |s| {
+            if !still_gone(s) {
+                return Ok(Err(NOT_GONE.to_string()));
+            }
+            Ok(match s.status {
+                SessionStatus::Active | SessionStatus::Paused => {
+                    let was = s.status.to_string();
+                    s.status = SessionStatus::Stopped;
+                    Ok(format!("status {was} \u{2192} stopped"))
+                }
+                SessionStatus::Stopped => Err("the session is already stopped".to_string()),
+            })
+        }),
+        Repair::DropWorktreeEntry { path, .. } => store.update_then(
+            name,
+            |s| {
+                if path.exists() {
+                    return Ok(Err(format!("{} exists again", path.display())));
+                }
+                if !still_gone(s) {
+                    return Ok(Err(NOT_GONE.to_string()));
+                }
+                let before = s.worktrees.len();
+                s.worktrees.retain(|w| &w.worktree_path != path);
+                Ok(if s.worktrees.len() < before {
+                    Ok(format!(
+                        "dropped {} from the record and discovery file",
+                        path.display()
+                    ))
+                } else {
+                    Err("the entry is no longer recorded".to_string())
+                })
+            },
+            |_| {
+                if let Ok(Some(mut file)) = crate::session::read_repo_session_file(repo_root, name)
+                {
+                    let before = file.agents.len();
+                    file.agents.retain(|a| &a.worktree_path != path);
+                    if file.agents.len() < before {
+                        let _ = crate::session::write_repo_session_file(repo_root, &file);
+                    }
+                }
+            },
+        ),
+        Repair::PruneRegistrations => {
+            let mut fresh = seen.obs.clone();
+            fresh.prune_dry_run = crate::git::prune_dry_run(repo_root).ok().map(|list| {
+                list.into_iter()
+                    .map(|c| crate::session::reconcile::PruneCandidate {
+                        id: c.id,
+                        path: c.path,
+                    })
+                    .collect()
+            });
+            if let Some(reason) = crate::session::reconcile::prune_blocker(&seen.record, &fresh) {
+                return Ok(Err(reason));
+            }
+            crate::git::prune_worktrees(repo_root)?;
+            Ok(Ok(
+                "pruned git-paw's stale worktree registrations".to_string()
+            ))
+        }
+        Repair::RewriteDiscovery => rewrite_discovery(repo_root, store, seen),
+        Repair::DeleteTempFile { path } => delete_temp_file(path),
+    }
+}
+
+/// Rewrites the discovery file of a live session from a freshly read record
+/// and the observed surfaces, under the session lock.
+fn rewrite_discovery(
+    repo_root: &Path,
+    store: &crate::session::store::SessionStore,
+    seen: &ObservedSession,
+) -> Result<Result<String, String>, PawError> {
+    let name = seen.record.session_name.as_str();
+    let _lock = store.lock(name)?;
+    let Some(record) = crate::session::load_session_from(name, store.dir())? else {
+        return Ok(Err("the session no longer exists".to_string()));
+    };
+    let surfaces = seen.obs.surfaces.as_deref().unwrap_or_default();
+    let offset = record.agent_pane_offset();
+    let agents = record
+        .worktrees
+        .iter()
+        .enumerate()
+        .map(|(idx, w)| {
+            let owned = surfaces.iter().find(|s| {
+                s.owner.as_ref().is_some_and(|o| {
+                    crate::surface::resolve_agent(
+                        o,
+                        [(w.branch.as_str(), w.worktree_path.as_path())],
+                    )
+                    .is_some()
+                })
+            });
+            crate::session::RepoAgentEntry {
+                branch_id: crate::broker::messages::slugify_branch(&w.branch),
+                worktree_path: w.worktree_path.clone(),
+                cli: w.cli.clone(),
+                pane_index: owned.map_or(offset + idx, |s| s.position),
+            }
+        })
+        .collect::<Vec<_>>();
+    let count = agents.len();
+    let orchestrator = crate::session::read_repo_session_file(repo_root, name)
+        .ok()
+        .flatten()
+        .and_then(|f| f.orchestrator);
+    crate::session::write_repo_session_file(
+        repo_root,
+        &crate::session::RepoSessionFile {
+            session_name: name.to_string(),
+            agents,
+            orchestrator,
+        },
+    )?;
+    Ok(Ok(format!(
+        "rewrote the discovery file with {count} agent(s)"
+    )))
+}
+
+/// Deletes a session temp file when it is still a regular file at least
+/// [`crate::session::reconcile::TEMP_FILE_MIN_AGE`] old.
+fn delete_temp_file(path: &Path) -> Result<Result<String, String>, PawError> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(Err("the file is already gone".to_string()));
+    };
+    let old_enough = meta
+        .modified()
+        .ok()
+        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+        .is_some_and(|age| age >= crate::session::reconcile::TEMP_FILE_MIN_AGE);
+    if !meta.is_file() || !old_enough {
+        return Ok(Err("the file is no longer a leftover temp file".to_string()));
+    }
+    std::fs::remove_file(path)
+        .map_err(|e| PawError::SessionError(format!("cannot delete {}: {e}", path.display())))?;
+    Ok(Ok("deleted".to_string()))
+}
+
+/// Replaces the Session group in `checks` with `session`, in place.
+fn replace_session_group(checks: &mut Vec<CheckResult>, session: Vec<CheckResult>) {
+    let at = checks
+        .iter()
+        .position(|c| c.group == GROUP_SESSION)
+        .unwrap_or(checks.len());
+    checks.retain(|c| c.group != GROUP_SESSION);
+    checks.splice(at..at, session);
+}
+
+/// Runs `--fix` for `repo_root`: applies the repair plan of a freshly
+/// observed session, then re-checks it. Returns the repairs and the
+/// re-checked Session group.
+fn fix_session(
+    repo_root: &Path,
+    sessions_dir: &Path,
+    backend: &dyn crate::terminal::TerminalBackend,
+) -> (Vec<RepairReport>, Vec<CheckResult>) {
+    let store = crate::session::store::SessionStore::in_dir(sessions_dir);
+    let repairs = match observe_session(repo_root, sessions_dir, backend) {
+        SessionLookup::Found(seen) => apply_repairs(repo_root, &store, backend, &seen),
+        _ => Vec::new(),
+    };
+    let recheck = check_session(&session_probe_of(&observe_session(
+        repo_root,
+        sessions_dir,
+        backend,
+    )));
+    (repairs, recheck)
 }
 
 /// Runs the `selftest` session-lifecycle harness and maps its verdict onto a
@@ -2828,14 +3622,17 @@ fn probe_live_smoke(quiet: bool) -> LiveSmokeProbe {
 ///
 /// Prints the grouped report (or the `--json` document when `json` is set) and
 /// returns an error only when a check hard-failed, so the process exit code is
-/// the worst check's severity. The static checks write nothing to disk.
+/// the worst check's severity. Without `fix`, nothing is written to disk.
 ///
 /// `live` appends the Live-smoke group: the `selftest` session-lifecycle
 /// harness runs against its own isolated throwaway repository and its verdict
-/// becomes one more check. That arm is the only part of doctor that creates
-/// anything, and it does so strictly inside its own sandbox
-/// (`.git-paw/tmp/`), which it removes again on both the success and failure
-/// paths.
+/// becomes one more check. That arm creates files strictly inside its own
+/// sandbox (`.git-paw/tmp/`), which it removes again on both the success and
+/// failure paths.
+///
+/// `fix` applies the session-state repairs after every check has run, prints
+/// each repair's outcome, re-runs the Session group, and reports and exits from
+/// the re-checked results (`--json` adds the `repairs` array).
 ///
 /// When the working directory is not inside a git repository, the repository
 /// -scoped groups cannot be probed; the report then carries the Environment
@@ -2846,7 +3643,7 @@ fn probe_live_smoke(quiet: bool) -> LiveSmokeProbe {
 /// Returns [`PawError::DoctorFailed`] when any check is ✗, or
 /// [`PawError::SessionError`] when the current directory or the JSON document
 /// cannot be read/serialised.
-pub fn run(json: bool, live: bool) -> Result<(), PawError> {
+pub fn run(json: bool, live: bool, fix: bool) -> Result<(), PawError> {
     let cwd = std::env::current_dir()
         .map_err(|e| PawError::SessionError(format!("cannot read current directory: {e}")))?;
     let repo_root = crate::git::validate_repo(&cwd).ok();
@@ -2870,9 +3667,26 @@ pub fn run(json: bool, live: bool) -> Result<(), PawError> {
         checks.extend(check_live_smoke(&probe_live_smoke(json)));
     }
 
+    let repairs = match (&repo_root, fix) {
+        (Some(root), true) => {
+            let (repairs, recheck) = fix_session(
+                root,
+                &crate::session::sessions_dir()?,
+                &crate::terminal::tmux::TmuxBackend::new(),
+            );
+            replace_session_group(&mut checks, recheck);
+            Some(repairs)
+        }
+        (None, true) => Some(Vec::new()),
+        (_, false) => None,
+    };
+
     if json {
-        println!("{}", render_json(&checks)?);
+        println!("{}", render_json(&checks, repairs.as_deref())?);
     } else {
+        if let Some(repairs) = &repairs {
+            print!("{}", render_repairs(repairs));
+        }
         print!("{}", render_human(&checks));
     }
 

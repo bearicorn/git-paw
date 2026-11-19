@@ -52,7 +52,7 @@ git-paw will:
 - **Governance pointers** — point the orchestrator at your ADRs, test strategy and definition of done. See [Governance](user-guide/governance.md).
 - **MCP server** — `git paw mcp` serves repository and session state to any MCP client. See [MCP server](user-guide/mcp.md).
 - **Sandboxed workers** — run a CLI under your own sandbox wrapper or its native sandbox; declare it so `doctor` reports it. See [Sandbox](user-guide/sandbox.md).
-- **Doctor** — read-only preflight checks with a remedy for each finding. See [Doctor](user-guide/doctor.md).
+- **Doctor** — preflight checks with a remedy for each finding; read-only unless `--fix` repairs git-paw's own session records (after a crash, `git paw doctor --fix` then `git paw start` recovers the session). See [Doctor](user-guide/doctor.md).
 - **Session logging and replay** — capture each pane's output and replay it later. See [Session logging](user-guide/session-logging.md).
 - **Remote control** — drive a session from your phone. See [Remote control](user-guide/remote-control.md).
 

@@ -208,8 +208,11 @@ pub struct DoctorOutput<'a> {
     pub schema_version: u32,
     /// The worst status across the checks.
     pub status: CheckStatus,
-    /// Every check, in report order.
+    /// Every check, in report order. Under `--fix`, the Session group is the
+    /// re-check made after the repairs.
     pub checks: &'a [CheckResult],
+    /// Under `--fix`, every repair attempted or skipped; `null` otherwise.
+    pub repairs: Option<&'a [crate::doctor::RepairReport]>,
 }
 
 // ---------------------------------------------------------------------------

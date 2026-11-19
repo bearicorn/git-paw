@@ -18,8 +18,8 @@ use assert_cmd::Command as AssertCommand;
 use serial_test::serial;
 use tempfile::TempDir;
 
-/// The eight groups `git paw doctor` reports under.
-const GROUPS: [&str; 8] = [
+/// The nine groups `git paw doctor` reports under.
+const GROUPS: [&str; 9] = [
     "Environment",
     "CLIs",
     "Config",
@@ -27,6 +27,7 @@ const GROUPS: [&str; 8] = [
     "Bundled scripts",
     "Broker",
     "Supervisor",
+    "Session",
     "Hygiene",
 ];
 
@@ -938,11 +939,11 @@ fn a_failing_lifecycle_step_is_a_hard_failure_naming_the_step() {
 }
 
 // ---------------------------------------------------------------------------
-// Diagnose-only
+// Repair mode
 // ---------------------------------------------------------------------------
 
 #[test]
-fn doctor_help_does_not_advertise_a_repair_mode() {
+fn doctor_help_offers_only_the_records_only_fix() {
     let out = AssertCommand::cargo_bin("git-paw")
         .expect("binary exists")
         .args(["doctor", "--help"])
@@ -950,12 +951,14 @@ fn doctor_help_does_not_advertise_a_repair_mode() {
         .expect("run doctor --help");
     let help = String::from_utf8_lossy(&out.stdout).to_string();
 
-    for forbidden in ["--fix", "--repair"] {
-        assert!(
-            !help.contains(forbidden),
-            "doctor is diagnose-only in v0.13.0 and must not advertise {forbidden}; got:\n{help}"
-        );
-    }
+    assert!(
+        help.contains("--fix"),
+        "doctor --help lists --fix; got:\n{help}"
+    );
+    assert!(
+        !help.contains("--repair"),
+        "doctor's repair flag is --fix, not --repair; got:\n{help}"
+    );
 }
 
 #[test]

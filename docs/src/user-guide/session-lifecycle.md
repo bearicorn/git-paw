@@ -243,6 +243,26 @@ To discard a stale session instead of recovering it:
 - `git paw purge --stale` — never asks, so it skips any stale session with
   uncommitted work and says so; add `--force` to purge those too.
 
+### Crash recovery: `git paw doctor --fix`, then `git paw start`
+
+If the terminal was killed or the machine crashed and you want the session
+**back** rather than discarded, repair the record first:
+
+```bash
+git paw doctor --fix   # marks the dead session stopped; worktrees and branches stay
+git paw start          # recovers it: one pane per recorded worktree, CLIs resumed
+```
+
+`doctor --fix` changes only git-paw's own records: it marks the session
+`stopped`, so `start` takes the recovery path above instead of purging it. It
+deletes no worktree or branch and starts no process. See
+[Repairing session state](doctor.md#repairing-session-state-with---fix).
+
+`git paw purge --stale` is the opposite choice: it **discards** the stale
+session — its worktrees and the branches git-paw created — so the next `start`
+launches fresh. Use it when you do not want the old session's work in progress
+back.
+
 ## Adding and removing branches mid-session
 
 Before v0.6.0 the branch set was frozen at `git paw start` time: changing

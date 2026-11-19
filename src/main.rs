@@ -353,7 +353,7 @@ fn run(command: Command) -> Result<(), PawError> {
         Command::Mcp { repo, log_file } => {
             git_paw::mcp::cmd_mcp(repo.as_deref(), log_file.as_deref())
         }
-        Command::Doctor { json, live } => git_paw::doctor::run(json, live),
+        Command::Doctor { json, live, fix } => git_paw::doctor::run(json, live, fix),
         Command::Completions { shell } => commands::completions::cmd_completions(shell),
         Command::Selftest => git_paw::selftest::run(),
     }

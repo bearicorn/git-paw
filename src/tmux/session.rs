@@ -604,24 +604,21 @@ pub(crate) fn resolve_pane_id_for_worktree_with(
 /// `pane_current_path` values, return the branches whose worktree maps to no
 /// live pane.
 ///
-/// Split from [`reconcile_agents_to_panes`] so the divergence logic is unit
-/// testable without a live tmux server. Each comparison is the core owner rule
-/// ([`resolve_agent`]: exact canonical-path equality, symlink-tolerant).
+/// Both sides are canonicalized here (symlink-tolerant), then the comparison
+/// is session-state reconciliation's
+/// ([`crate::session::reconcile::agents_without_surface`]).
 #[must_use]
 pub fn agents_without_live_pane(
     agents: &[(String, PathBuf)],
     live_pane_paths: &[PathBuf],
 ) -> Vec<String> {
-    agents
+    let canonical = |p: &PathBuf| p.canonicalize().unwrap_or_else(|_| p.clone());
+    let agents: Vec<(String, PathBuf)> = agents
         .iter()
-        .filter(|(branch, wt)| {
-            let roster = [(branch.as_str(), wt.as_path())];
-            !live_pane_paths
-                .iter()
-                .any(|live| resolve_agent(live, roster).is_some())
-        })
-        .map(|(branch, _)| branch.clone())
-        .collect()
+        .map(|(branch, wt)| (branch.clone(), canonical(wt)))
+        .collect();
+    let live: Vec<PathBuf> = live_pane_paths.iter().map(canonical).collect();
+    crate::session::reconcile::agents_without_surface(&agents, &live)
 }
 
 /// Reconcile the session-JSON agents against the live tmux panes in

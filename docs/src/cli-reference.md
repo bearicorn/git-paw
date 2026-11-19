@@ -987,8 +987,8 @@ git paw mcp --repo /path/to/repo --log-file /tmp/git-paw-mcp.log
 
 ## `git paw doctor`
 
-Runs read-only preflight checks over the environment, configuration, and
-repository state and prints a grouped report answering "why won't it launch?".
+Runs preflight checks over the environment, configuration, repository and
+session state and prints a grouped report answering "why won't it launch?".
 
 ```
 Usage: git-paw doctor [OPTIONS]
@@ -996,17 +996,53 @@ Usage: git-paw doctor [OPTIONS]
 Options:
       --json  Emit machine-readable JSON
       --live  Also run the live session-lifecycle smoke check (slower; needs tmux)
+      --fix   Repair git-paw's own session records (session file, discovery file, stale git-paw worktree registrations, leftover temp files); never deletes worktrees or branches or touches processes
   -h, --help  Print help
 ```
 
 Checks are grouped under **Environment**, **CLIs**, **Config**, **Spec system**,
-**Bundled scripts**, **Broker**, **Supervisor**, and **Hygiene**. Each reports
-`✓` (pass), `⚠` (warning), or `✗` (failure), and every non-`✓` check prints an
-actionable remedy on its own `↳` line.
+**Bundled scripts**, **Broker**, **Supervisor**, **Session**, and **Hygiene**.
+Each reports `✓` (pass), `⚠` (warning), or `✗` (failure), and every non-`✓`
+check prints an actionable remedy on its own `↳` line.
 
-Doctor **diagnoses but never repairs** — no file, config, session, or other
-persistent state is created, modified, or deleted. There is deliberately no
-`--fix` flag.
+The **Session** group reconciles the repository's session record with what is
+running: one check per drift kind (ids `session.<kind>`) — a terminal session
+gone while recorded active or paused (`session.gone`), exited agent CLIs
+(`session.agents-exited`), missing recorded worktrees
+(`session.worktree-missing`), stale git-paw worktree registrations
+(`session.registration-stale`), agents without a live pane
+(`session.surface-missing`), untracked directories under `.git-paw/worktrees/`
+(`session.untracked-worktree`), an unreachable broker
+(`session.broker-unreachable`), a broker answering for another repository
+(`session.broker-foreign`, ✗), a stale discovery file
+(`session.discovery-stale`), leftover temp files (`session.temp-leftover`) and a
+session file from a newer schema (`session.newer-schema`, ✗). With no session it
+is one informational `✓` (`session.none`). **Hygiene** checks the `.gitignore`
+entries and the orchestrator pointer only.
+
+Without `--fix`, doctor is **read-only** — no file, config, session, worktree
+registration or other persistent state is created, modified, or deleted.
+
+`--fix` repairs **only git-paw's own session records**, exactly:
+
+- a session recorded `active` or `paused` whose terminal session is gone is
+  marked `stopped`, so `git paw start` recovers it (crash recovery is
+  `git paw doctor --fix` then `git paw start`);
+- once the terminal session is gone, the record entries and discovery-file rows
+  of worktrees whose directories no longer exist are dropped;
+- `git worktree prune` runs only when every registration its dry run would
+  remove is git-paw-owned (recorded, or under `.git-paw/worktrees/`);
+- a live session's discovery file is rewritten from the record and its panes;
+- the session's own `<session>.json.*.tmp` files older than 60 seconds are
+  deleted.
+
+Session-file and discovery-file changes are made under the session lock. `--fix`
+never deletes or moves a worktree or branch, never starts, stops, or signals a
+process, never edits configuration, never prunes a registration git-paw does not
+own, and never acts on another repository's session; every other finding stays
+report-only. It prints each repair (`fixed:`, `skipped:` with the reason,
+`failed:` with the error), re-runs the Session group, and exits from the
+re-check; a failed repair does not stop the others.
 
 **Exit behaviour:**
 
@@ -1020,7 +1056,8 @@ persistent state is created, modified, or deleted. There is deliberately no
   carry `id`, `group`, `name`, `status`, `detail`, and `remedy`. A check's
   `status` is `ok`, `warn`, `fail`, or `skipped` (not evaluated). The overall
   `status` is computed over the evaluated checks only, so a skipped check never
-  changes it or the exit code.
+  changes it or the exit code. A `repairs` key is always present: `null` without
+  `--fix`, otherwise the repairs array, with the Session checks as the re-check.
 
 `--live` appends a **Live smoke** group carrying the verdict of the full
 session lifecycle (`start` → `add` → `remove` → `stop`) run against an isolated
@@ -1031,6 +1068,7 @@ drives. It is the only arm that writes anything, and only inside its own
 **Examples:**
 ```bash
 git paw doctor
+git paw doctor --fix
 git paw doctor --json
 git paw doctor --live
 ```
@@ -1164,6 +1202,19 @@ Each check's `id` is a stable `<group>.<check>` identifier (lowercase letters,
 digits and hyphens), unique within the report. Rewording a check's `name`,
 `detail` or `remedy` never changes it. A check's `status` is `ok`, `warn`, `fail`, or
 `skipped`; the overall `status` is never `skipped`.
+
+`git paw doctor --fix --json` adds a `repairs` array, one entry per repair
+attempted or skipped:
+
+```json
+{"repairs": [{"id": "session.gone", "action": "mark-stopped",
+  "target": "paw-my-project", "outcome": "applied",
+  "detail": "status active → stopped"}]}
+```
+
+`action` is `mark-stopped`, `drop-worktree-entry`, `prune-registrations`,
+`rewrite-discovery` or `delete-temp-file`; `outcome` is `applied`, `skipped` or
+`failed`. Without `--fix`, `repairs` is `null`.
 
 ### `git paw approvals --json`
 

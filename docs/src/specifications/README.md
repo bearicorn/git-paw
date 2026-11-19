@@ -174,7 +174,7 @@ have no user-guide chapter: the spec itself is their documentation.
 
 ### preflight-
 
-- [`preflight-diagnostics`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/preflight-diagnostics/spec.md) — `git paw doctor` runs read-only environment/config/repository checks, reporting each as ✓/⚠/✗ with a remedy, a `--json` surface, and an exit code equal to the worst check.
+- [`preflight-diagnostics`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/preflight-diagnostics/spec.md) — `git paw doctor` runs environment/config/repository/session checks, reporting each as ✓/⚠/✗ with a remedy, a `--json` surface, and an exit code equal to the worst check; read-only unless `--fix` repairs git-paw's own session records.
 
 ### mcp-
 
