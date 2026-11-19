@@ -90,6 +90,7 @@ Walkthroughs: [same CLI](docs/src/quick-start-same-cli.md), [per-branch CLI](doc
 | `approvals` | List the permission prompts the unattended loop escalated; git-paw approves none. |
 | `mcp` | MCP server over stdio: read-only state, publish and verdict tools, and opt-in spec authoring. |
 | `doctor` | Preflight checks with a remedy for each finding; `--fix` repairs git-paw's own session records. |
+| `config check` | Validate the global and repo config files (unknown, deprecated and invalid keys) without changing them; safe in CI. |
 | `completions` | Print a shell completion script (bash, zsh, fish, elvish, powershell). |
 
 Every flag and example: [CLI reference](docs/src/cli-reference.md).
@@ -97,7 +98,7 @@ Every flag and example: [CLI reference](docs/src/cli-reference.md).
 ## Configuration
 
 Per-repository `.git-paw/config.toml` overrides the global config: `~/.config/git-paw/config.toml` on Linux, `~/Library/Application Support/git-paw/config.toml` on macOS.
-Every field and default: [Configuration reference](docs/src/configuration/README.md).
+Every field and default: [Configuration reference](docs/src/configuration/README.md). Validate both files with `git paw config check`.
 
 ## Supported CLIs
 

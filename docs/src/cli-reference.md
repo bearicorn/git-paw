@@ -1002,8 +1002,14 @@ Options:
 
 Checks are grouped under **Environment**, **CLIs**, **Config**, **Spec system**,
 **Bundled scripts**, **Broker**, **Supervisor**, **Session**, and **Hygiene**.
-Each reports `✓` (pass), `⚠` (warning), or `✗` (failure), and every non-`✓`
-check prints an actionable remedy on its own `↳` line.
+Each reports `✓` (pass), `⚠` (warning), `✗` (failure), or `○` (skipped: not
+evaluated), and every non-`✓` check prints an actionable remedy on its own `↳`
+line. When the configuration cannot be loaded, the groups that depend on it
+report one `○` "not evaluated" check each instead of describing the built-in
+defaults.
+
+Doctor **diagnoses the environment**; to validate the configuration files
+themselves, run [`git paw config check`](#git-paw-config-check).
 
 The **Session** group reconciles the repository's session record with what is
 running: one check per drift kind (ids `session.<kind>`) — a terminal session
@@ -1047,8 +1053,8 @@ re-check; a failed repair does not stop the others.
 **Exit behaviour:**
 
 - Exits non-zero when any check is `✗`.
-- Exits `0` when the worst status is `⚠` or better — a warning alone never
-  blocks, so doctor works as a pre-launch or CI gate that fails only on true
+- Exits `0` when the worst status is `⚠` or better (a `○` check never counts)
+  — a warning alone never blocks, so doctor works as a pre-launch or CI gate that fails only on true
   blockers.
 - `--json` shares the identical exit-code contract and suppresses the human
   rendering; stdout is the [`doctor` document](#git-paw-doctor---json), with a
@@ -1074,6 +1080,51 @@ git paw doctor --live
 ```
 
 See the [Doctor chapter](user-guide/doctor.md) for the full check catalogue.
+
+## `git paw config check`
+
+Validates the configuration files. It reads the global config
+(`~/.config/git-paw/config.toml` on Linux, `~/Library/Application Support/git-paw/config.toml`
+on macOS — see [Config File Locations](configuration/README.md#config-file-locations))
+and the repository's `.git-paw/config.toml`,
+each only if present, and checks each file on its own without merging them.
+It never creates, modifies or deletes a file.
+
+```
+Usage: git-paw config check [OPTIONS]
+
+Options:
+      --strict  Exit 1 when any warning is found, not only on errors
+      --json    Emit machine-readable JSON
+  -h, --help    Print help
+```
+
+`config check` **validates** the configuration files; [`git paw doctor`](#git-paw-doctor)
+**diagnoses** the environment (tools, CLIs, broker, scripts) and runs the same
+validator for its Config group. `config check` needs no tmux and no installed
+CLI, so it is safe to run in CI.
+
+Each finding names its file, the key it concerns, a severity and a remedy.
+
+| Severity | Findings |
+|----------|----------|
+| error | TOML syntax and type errors, with line and column; values git-paw rejects when loading (for example an unknown `approval_args` level); a config `version` this git-paw cannot read |
+| warning | keys git-paw does not recognise (an explicitly empty table or list is never flagged); deprecated tables, once per table (`[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]`, deprecated in 0.17.0, have no effect); a `default_cli` or `default_spec_cli` that is neither a built-in CLI nor defined under `[clis]` in the same file; `[worktree.ports]` stride problems |
+
+A file that is not valid TOML gets only its syntax error; the other file is
+still validated. A missing file is reported as not present, not as a finding.
+
+**Exit behaviour:** `0` when no file has an error, `1` when any file has one.
+With `--strict` a warning also exits `1`. `--json` prints the
+[`config check` document](#git-paw-config-check---json) even when it reports
+errors, then exits with the same status.
+
+**Examples:**
+```bash
+git paw config check
+git paw config check --strict
+git paw config check --json
+```
 
 ## `git paw completions`
 
@@ -1162,8 +1213,9 @@ external orchestrators can read git-paw's results across releases:
 - The output never contains ANSI or other terminal escape sequences, whatever
   the terminal, `NO_COLOR` or TTY state.
 - The exit code is the same as in human mode. A failing command prints nothing
-  on stdout and its usual error on stderr. `doctor` is the exception: a failing
-  check is data, so it prints its full document and then exits non-zero.
+  on stdout and its usual error on stderr. `doctor` and `config check` are the
+  exceptions: a failing check or an error finding is data, so they print their
+  full document and then exit non-zero.
 - Whitespace is not part of the contract.
 
 **Additive evolution.** Within a `schema_version`, a document only gains keys.
@@ -1171,8 +1223,8 @@ An existing key is never removed or renamed, and its type and meaning never chan
 incompatible change bumps `schema_version`. Consumers must ignore keys they do
 not recognise.
 
-The `--json` roster is `status`, `doctor`, `approvals`, `add`, `remove`, and
-`list-clis`. `config check` joins it under the same contract.
+The `--json` roster is `status`, `doctor`, `approvals`, `add`, `remove`,
+`list-clis`, and `config check`.
 
 ### `git paw status --json`
 
@@ -1254,6 +1306,27 @@ paused session and starts on `git paw start`.
 ```
 
 `source` is `detected` or `custom`. With no CLI found, `clis` is `[]`.
+
+### `git paw config check --json`
+
+```json
+{"schema_version": 1,
+ "files": [{"path": "/home/me/.config/git-paw/config.toml", "kind": "global",
+   "present": false, "config_version": null},
+  {"path": "/path/to/repo/.git-paw/config.toml", "kind": "repo",
+   "present": true, "config_version": 1}],
+ "findings": [{"file": "/path/to/repo/.git-paw/config.toml", "key_path": "broker.prot",
+   "severity": "warning", "message": "unknown key `broker.prot` is ignored",
+   "remedy": "remove the key, correct its spelling, or upgrade git-paw if it belongs to a newer version"}]}
+```
+
+`files` lists every config file considered, global first; `kind` is `global`
+or `repo`. `config_version` is the version the config migration reads from the
+file (`1` when it declares none), and `null` when the file is absent, is not
+TOML, or declares an invalid version. Each finding's `key_path` is the dotted key it
+concerns — for a type error, the key whose value is wrong (`broker.port` for
+`port = "high"`) — and `null` only when no key can be named, as for a TOML
+syntax error. `severity` is `error` or `warning`.
 
 ## Exit Codes
 

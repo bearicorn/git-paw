@@ -19,8 +19,7 @@ mod helpers;
 use helpers::{TestRepo, TmuxTestEnv, setup_test_repo};
 
 /// The commands that provide `--json`, as the `cli-machine-output` roster
-/// names them. `config check` is on the roster too, but its command arrives
-/// with the `config-check-command` change; add it here when that lands.
+/// names them.
 const ROSTER: &[&str] = &[
     "status",
     "doctor",
@@ -28,6 +27,7 @@ const ROSTER: &[&str] = &[
     "add",
     "remove",
     "list-clis",
+    "config check",
 ];
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -105,6 +105,7 @@ enum Ty {
     Null,
     StrOrNull,
     ObjOrNull,
+    IntOrNull,
 }
 
 impl Ty {
@@ -118,6 +119,7 @@ impl Ty {
             Self::Null => v.is_null(),
             Self::StrOrNull => v.is_string() || v.is_null(),
             Self::ObjOrNull => v.is_object() || v.is_null(),
+            Self::IntOrNull => v.is_u64() || v.is_null(),
         }
     }
 }
@@ -202,6 +204,25 @@ const CLI_ENTRY_KEYS: &[(&str, Ty)] = &[
     ("display_name", Ty::Str),
     ("source", Ty::Str),
     ("path", Ty::Str),
+];
+
+const CONFIG_CHECK_KEYS: &[(&str, Ty)] = &[
+    ("schema_version", Ty::Int),
+    ("files", Ty::Arr),
+    ("findings", Ty::Arr),
+];
+const CONFIG_CHECK_FILE_KEYS: &[(&str, Ty)] = &[
+    ("path", Ty::Str),
+    ("kind", Ty::Str),
+    ("present", Ty::Bool),
+    ("config_version", Ty::IntOrNull),
+];
+const CONFIG_CHECK_FINDING_KEYS: &[(&str, Ty)] = &[
+    ("file", Ty::Str),
+    ("key_path", Ty::StrOrNull),
+    ("severity", Ty::Str),
+    ("message", Ty::Str),
+    ("remedy", Ty::Str),
 ];
 
 fn sessions_dir(home: &Path) -> PathBuf {
@@ -289,6 +310,7 @@ fn every_session_free_roster_command_prints_one_versioned_object() {
             &["doctor", "--json"],
             &["approvals", "--session", "paw-none", "--json"],
             &["list-clis", "--json"],
+            &["config", "check", "--json"],
         ] {
             let mut cmd = git_paw(repo.path(), home.path());
             if color {
@@ -498,6 +520,47 @@ fn list_clis_json_with_no_cli_is_an_empty_array() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let doc = document(&out);
     assert_eq!(doc["clis"], serde_json::json!([]));
+}
+
+// ---------------------------------------------------------------------------
+// config check
+// ---------------------------------------------------------------------------
+
+#[test]
+fn config_check_json_carries_the_golden_keys_and_prints_on_error() {
+    let repo = setup_test_repo();
+    let home = TempDir::new().expect("home");
+    fs::create_dir_all(repo.path().join(".git-paw")).expect("mkdir");
+    let config = repo.path().join(".git-paw/config.toml");
+
+    fs::write(&config, "[broker]\nprot = 1\n").expect("write config");
+    let ok = run(
+        repo.path(),
+        home.path(),
+        None,
+        &["config", "check", "--json"],
+    );
+    assert!(ok.status.success(), "{}", text(&ok.stderr));
+    let doc = document(&ok);
+    assert_keys(&doc, CONFIG_CHECK_KEYS);
+    for file in doc["files"].as_array().expect("files") {
+        assert_keys(file, CONFIG_CHECK_FILE_KEYS);
+    }
+    let findings = doc["findings"].as_array().expect("findings");
+    assert_eq!(findings.len(), 1, "{doc}");
+    assert_keys(&findings[0], CONFIG_CHECK_FINDING_KEYS);
+
+    fs::write(&config, "[broker\n").expect("write config");
+    let failed = run(
+        repo.path(),
+        home.path(),
+        None,
+        &["config", "check", "--json"],
+    );
+    assert_eq!(failed.status.code(), Some(1), "{}", text(&failed.stderr));
+    let doc = document(&failed);
+    assert_keys(&doc, CONFIG_CHECK_KEYS);
+    assert_eq!(doc["findings"][0]["severity"], "error", "{doc}");
 }
 
 // ---------------------------------------------------------------------------

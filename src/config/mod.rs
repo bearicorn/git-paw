@@ -21,6 +21,7 @@ mod profiles;
 mod prompt_profile;
 mod specs;
 mod supervisor;
+pub mod validate;
 pub(crate) mod wire;
 
 #[cfg(test)]
@@ -682,14 +683,9 @@ pub(crate) fn load_config_file(path: &Path) -> Result<Option<PawConfig>, PawErro
             for note in notes {
                 eprintln!("note: {}: {note}", path.display());
             }
-            validate_cli_commands(&config, path)?;
-            validate_approval_args(&config, path)?;
-            validate_session_templates(&config, path)?;
-            validate_headless_args(&config, path)?;
-            validate_cli_families(&config, path)?;
-            validate_prompt_profile_patterns(&config, path)?;
-            validate_cli_sandboxes(&config, path)?;
-            validate_delegate_args(&config, path)?;
+            if let Some(rejection) = load_rejections(&config).into_iter().next() {
+                return Err(rejection.into_error(path));
+            }
             for warning in worktree_runtime_warnings(&config) {
                 eprintln!("warning: {}: {warning}", path.display());
             }
@@ -800,23 +796,74 @@ fn warn_once_for(path: &Path) -> bool {
     }
 }
 
+/// A value git-paw refuses to load: the dotted key it concerns and why.
+///
+/// [`load_rejections`] collects every one of them, so `git paw config check`
+/// can list them all; loading fails on the first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadRejection {
+    /// Dotted key path, for example `clis.x.approval_args`.
+    pub key_path: String,
+    /// The reason, without the file path.
+    pub message: String,
+}
+
+impl LoadRejection {
+    fn new(key_path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            key_path: key_path.into(),
+            message: message.into(),
+        }
+    }
+
+    fn into_error(self, path: &Path) -> PawError {
+        PawError::ConfigError(format!("{}: {}", path.display(), self.message))
+    }
+}
+
+/// Every value in `config` that loading rejects, in the order loading checks
+/// them. Pure.
+#[must_use]
+pub fn load_rejections(config: &PawConfig) -> Vec<LoadRejection> {
+    let mut out = cli_command_rejections(config);
+    out.extend(approval_args_rejections(config));
+    out.extend(session_template_rejections(config));
+    out.extend(headless_args_rejections(config));
+    out.extend(cli_family_rejections(config));
+    out.extend(prompt_profile_pattern_rejections(config));
+    out.extend(cli_sandbox_rejections(config));
+    out.extend(delegate_args_rejections(config));
+    out
+}
+
+/// `config`'s `[clis]` entries sorted by name, so findings come out in a
+/// stable order.
+fn sorted_clis(config: &PawConfig) -> Vec<(&String, &CustomCli)> {
+    let mut clis: Vec<_> = config.clis.iter().collect();
+    clis.sort_by_key(|(name, _)| *name);
+    clis
+}
+
 /// Rejects a `[clis.<name>].command` that is empty or only whitespace.
 ///
 /// [`launch_command`] substitutes `command` into the pane's launch line, so
 /// a blank one quotes to an empty shell word and the pane fails with a bare
 /// "command not found" naming nothing. Failing the load instead names the
 /// entry the operator has to fix.
-fn validate_cli_commands(config: &PawConfig, path: &Path) -> Result<(), PawError> {
-    for (name, cli) in &config.clis {
-        if cli.command.trim().is_empty() {
-            return Err(PawError::ConfigError(format!(
-                "{}: [clis.{name}] command is empty; set it to the binary or \
-                 path the pane should launch",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
+fn cli_command_rejections(config: &PawConfig) -> Vec<LoadRejection> {
+    sorted_clis(config)
+        .into_iter()
+        .filter(|(_, cli)| cli.command.trim().is_empty())
+        .map(|(name, _)| {
+            LoadRejection::new(
+                format!("clis.{name}.command"),
+                format!(
+                    "[clis.{name}] command is empty; set it to the binary or \
+                     path the pane should launch"
+                ),
+            )
+        })
+        .collect()
 }
 
 /// Rejects `[clis.<name>].approval_args` maps whose keys are not one of the
@@ -825,19 +872,24 @@ fn validate_cli_commands(config: &PawConfig, path: &Path) -> Result<(), PawError
 /// A typo'd level key would otherwise be silently ignored at flag
 /// resolution, downgrading the security posture the operator explicitly
 /// requested — so an unknown key fails the load, naming the bad key.
-fn validate_approval_args(config: &PawConfig, path: &Path) -> Result<(), PawError> {
-    for (name, cli) in &config.clis {
-        for key in cli.approval_args.keys() {
+fn approval_args_rejections(config: &PawConfig) -> Vec<LoadRejection> {
+    let mut out = Vec::new();
+    for (name, cli) in sorted_clis(config) {
+        let mut keys: Vec<_> = cli.approval_args.keys().collect();
+        keys.sort();
+        for key in keys {
             if !ApprovalLevel::KEBAB_NAMES.contains(&key.as_str()) {
-                return Err(PawError::ConfigError(format!(
-                    "{}: [clis.{name}] approval_args has invalid level key '{key}' \
-                     (expected one of: \"manual\", \"auto\", \"full-auto\")",
-                    path.display()
-                )));
+                out.push(LoadRejection::new(
+                    format!("clis.{name}.approval_args"),
+                    format!(
+                        "[clis.{name}] approval_args has invalid level key '{key}' \
+                         (expected one of: \"manual\", \"auto\", \"full-auto\")"
+                    ),
+                ));
             }
         }
     }
-    Ok(())
+    out
 }
 
 /// Rejects `[clis.<name>].session_id_args` / `.resume_args` templates that
@@ -846,8 +898,9 @@ fn validate_approval_args(config: &PawConfig, path: &Path) -> Result<(), PawErro
 /// A template without the placeholder would still launch the CLI, silently
 /// missing the substitution the whole feature depends on — so a typo'd or
 /// hand-written template fails the load, naming the bad key (design D2).
-fn validate_session_templates(config: &PawConfig, path: &Path) -> Result<(), PawError> {
-    for (name, cli) in &config.clis {
+fn session_template_rejections(config: &PawConfig) -> Vec<LoadRejection> {
+    let mut out = Vec::new();
+    for (name, cli) in sorted_clis(config) {
         for (key, template) in [
             ("session_id_args", &cli.session_id_args),
             ("resume_args", &cli.resume_args),
@@ -855,14 +908,14 @@ fn validate_session_templates(config: &PawConfig, path: &Path) -> Result<(), Paw
             if let Some(template) = template
                 && !template.contains(supervisor::SESSION_ID_PLACEHOLDER)
             {
-                return Err(PawError::ConfigError(format!(
-                    "{}: [clis.{name}] {key} is missing the {{{{SESSION_ID}}}} placeholder",
-                    path.display()
-                )));
+                out.push(LoadRejection::new(
+                    format!("clis.{name}.{key}"),
+                    format!("[clis.{name}] {key} is missing the {{{{SESSION_ID}}}} placeholder"),
+                ));
             }
         }
     }
-    Ok(())
+    out
 }
 
 /// Rejects an empty `[clis.<name>].headless_args`.
@@ -870,21 +923,24 @@ fn validate_session_templates(config: &PawConfig, path: &Path) -> Result<(), Paw
 /// An empty override would resolve to a headless form with no arguments and
 /// spawn the CLI interactively with nobody at its terminal, so it fails the
 /// load, naming the key. Omit the key to fall back to the built-in table.
-fn validate_headless_args(config: &PawConfig, path: &Path) -> Result<(), PawError> {
-    for (name, cli) in &config.clis {
-        if cli
-            .headless_args
-            .as_deref()
-            .is_some_and(|a| a.trim().is_empty())
-        {
-            return Err(PawError::ConfigError(format!(
-                "{}: [clis.{name}] headless_args is empty; omit it to use the built-in \
-                 headless form, or set the arguments that run one non-interactive turn",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
+fn headless_args_rejections(config: &PawConfig) -> Vec<LoadRejection> {
+    sorted_clis(config)
+        .into_iter()
+        .filter(|(_, cli)| {
+            cli.headless_args
+                .as_deref()
+                .is_some_and(|a| a.trim().is_empty())
+        })
+        .map(|(name, _)| {
+            LoadRejection::new(
+                format!("clis.{name}.headless_args"),
+                format!(
+                    "[clis.{name}] headless_args is empty; omit it to use the built-in \
+                     headless form, or set the arguments that run one non-interactive turn"
+                ),
+            )
+        })
+        .collect()
 }
 
 /// Rejects a `[clis.<name>].family` that names no in-tree provider family.
@@ -892,19 +948,22 @@ fn validate_headless_args(config: &PawConfig, path: &Path) -> Result<(), PawErro
 /// A typo'd family would otherwise resolve `generic` and silently drop the
 /// native flags, templates and MCP form the operator asked for, so it fails
 /// the load, naming the key and the accepted values.
-fn validate_cli_families(config: &PawConfig, path: &Path) -> Result<(), PawError> {
-    for (name, cli) in &config.clis {
+fn cli_family_rejections(config: &PawConfig) -> Vec<LoadRejection> {
+    let mut out = Vec::new();
+    for (name, cli) in sorted_clis(config) {
         if let Some(family) = cli.family.as_deref()
             && family.parse::<crate::agent_cli::CliFamily>().is_err()
         {
-            return Err(PawError::ConfigError(format!(
-                "{}: [clis.{name}] family has unknown value '{family}' (expected one of: {})",
-                path.display(),
-                crate::agent_cli::CliFamily::accepted_names()
-            )));
+            out.push(LoadRejection::new(
+                format!("clis.{name}.family"),
+                format!(
+                    "[clis.{name}] family has unknown value '{family}' (expected one of: {})",
+                    crate::agent_cli::CliFamily::accepted_names()
+                ),
+            ));
         }
     }
-    Ok(())
+    out
 }
 
 /// Rejects a `[clis.<name>].prompt_profile` pattern field that is not a valid
@@ -912,14 +971,16 @@ fn validate_cli_families(config: &PawConfig, path: &Path) -> Result<(), PawError
 ///
 /// Detectors then never see an invalid pattern, so they cannot panic on one
 /// or skip it.
-fn validate_prompt_profile_patterns(config: &PawConfig, path: &Path) -> Result<(), PawError> {
-    for (name, cli) in &config.clis {
-        if let Some(override_) = &cli.prompt_profile {
-            prompt_profile::validate_override_patterns(name, override_)
-                .map_err(|e| PawError::ConfigError(format!("{}: {e}", path.display())))?;
+fn prompt_profile_pattern_rejections(config: &PawConfig) -> Vec<LoadRejection> {
+    let mut out = Vec::new();
+    for (name, cli) in sorted_clis(config) {
+        if let Some(override_) = &cli.prompt_profile
+            && let Err(e) = prompt_profile::validate_override_patterns(name, override_)
+        {
+            out.push(LoadRejection::new(format!("clis.{name}.prompt_profile"), e));
         }
     }
-    Ok(())
+    out
 }
 
 /// Rejects a `[clis.<name>].sandbox` that is not `native` or `wrapper`, and a
@@ -927,33 +988,40 @@ fn validate_prompt_profile_patterns(config: &PawConfig, path: &Path) -> Result<(
 ///
 /// A `native` CLI with nothing to pass would launch unsandboxed while its
 /// config claims otherwise, so it fails the load, naming both keys.
-fn validate_cli_sandboxes(config: &PawConfig, path: &Path) -> Result<(), PawError> {
+fn cli_sandbox_rejections(config: &PawConfig) -> Vec<LoadRejection> {
     use crate::agent_cli::{CliProfile, SandboxMode};
-    for (name, cli) in &config.clis {
+    let mut out = Vec::new();
+    for (name, cli) in sorted_clis(config) {
         let Some(value) = cli.sandbox.as_deref() else {
             continue;
         };
+        let key_path = format!("clis.{name}.sandbox");
         let Ok(mode) = value.parse::<SandboxMode>() else {
-            return Err(PawError::ConfigError(format!(
-                "{}: [clis.{name}] sandbox has unknown value '{value}' (expected one of: {})",
-                path.display(),
-                SandboxMode::accepted_names()
-            )));
+            out.push(LoadRejection::new(
+                key_path,
+                format!(
+                    "[clis.{name}] sandbox has unknown value '{value}' (expected one of: {})",
+                    SandboxMode::accepted_names()
+                ),
+            ));
+            continue;
         };
         if mode == SandboxMode::Native
             && CliProfile::resolve(name, &config.clis)
                 .native_sandbox_args()
                 .is_none()
         {
-            return Err(PawError::ConfigError(format!(
-                "{}: [clis.{name}] sandbox = \"native\" but no native sandbox arguments \
-                 resolve for this CLI; set [clis.{name}] sandbox_args, or declare \
-                 sandbox = \"wrapper\" if `command` is a sandbox wrapper",
-                path.display()
-            )));
+            out.push(LoadRejection::new(
+                key_path,
+                format!(
+                    "[clis.{name}] sandbox = \"native\" but no native sandbox arguments \
+                     resolve for this CLI; set [clis.{name}] sandbox_args, or declare \
+                     sandbox = \"wrapper\" if `command` is a sandbox wrapper"
+                ),
+            ));
         }
     }
-    Ok(())
+    out
 }
 
 /// Rejects a delegate profile whose `args` carry a word that widens its CLI's
@@ -961,7 +1029,8 @@ fn validate_cli_sandboxes(config: &PawConfig, path: &Path) -> Result<(), PawErro
 /// level comes from `approval` alone, which refuses `full-auto` and makes an
 /// `auto` run exclusive, so neither may be smuggled in through `args` — an
 /// editing run would otherwise count as read-only.
-fn validate_delegate_args(config: &PawConfig, path: &Path) -> Result<(), PawError> {
+fn delegate_args_rejections(config: &PawConfig) -> Vec<LoadRejection> {
+    let mut out = Vec::new();
     for (name, entry) in config.delegate_profiles() {
         let Some(args) = entry.args.as_deref() else {
             continue;
@@ -969,15 +1038,17 @@ fn validate_delegate_args(config: &PawConfig, path: &Path) -> Result<(), PawErro
         if let Some(word) =
             crate::agent_cli::CliProfile::resolve(&entry.cli, &config.clis).widening_arg(args)
         {
-            return Err(PawError::ConfigError(format!(
-                "{}: profiles.{name}: args carries `{word}`, which widens `{}`'s permissions; \
-                 a delegate's level comes from approval alone (manual or auto)",
-                path.display(),
-                entry.cli
-            )));
+            out.push(LoadRejection::new(
+                format!("profiles.{name}.args"),
+                format!(
+                    "profiles.{name}: args carries `{word}`, which widens `{}`'s permissions; \
+                     a delegate's level comes from approval alone (manual or auto)",
+                    entry.cli
+                ),
+            ));
         }
     }
-    Ok(())
+    out
 }
 
 /// Collects non-fatal warnings about the `[worktree]` runtime-provisioning
@@ -1093,7 +1164,9 @@ pub fn load_config_from(global_path: &Path, repo_root: &Path) -> Result<PawConfi
     let repo = load_config_file(&repo_config_path(repo_root))?.unwrap_or_default();
     let mut merged = global.merged_with(&repo);
     // A profile in one file may name a CLI declared in the other.
-    validate_delegate_args(&merged, &repo_config_path(repo_root))?;
+    if let Some(rejection) = delegate_args_rejections(&merged).into_iter().next() {
+        return Err(rejection.into_error(&repo_config_path(repo_root)));
+    }
     auto_wire_governance(&mut merged, repo_root);
     Ok(merged)
 }
