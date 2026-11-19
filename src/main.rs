@@ -354,6 +354,21 @@ fn run(command: Command) -> Result<(), PawError> {
             git_paw::mcp::cmd_mcp(repo.as_deref(), log_file.as_deref())
         }
         Command::Doctor { json, live, fix } => git_paw::doctor::run(json, live, fix),
+        Command::Config {
+            action: git_paw::cli::ConfigAction::Check { strict, json },
+        } => {
+            let cwd = std::env::current_dir().map_err(|e| {
+                PawError::SessionError(format!("cannot read current directory: {e}"))
+            })?;
+            let repo_root = git_paw::git::validate_repo(&cwd).ok();
+            commands::config::config_check(
+                &git_paw::config::global_config_path()?,
+                repo_root.as_deref(),
+                commands::config::ConfigCheckOptions { strict, json },
+                &mut CliOutput,
+            )?;
+            Ok(())
+        }
         Command::Completions { shell } => commands::completions::cmd_completions(shell),
         Command::Selftest => git_paw::selftest::run(),
     }

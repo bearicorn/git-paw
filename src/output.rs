@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::broker::WaveStatus;
 use crate::commands::Output;
+use crate::config::validate::{ConfigFinding, ConfigKind};
 use crate::doctor::{CheckResult, CheckStatus};
 use crate::error::PawError;
 
@@ -275,4 +276,33 @@ pub struct CliEntry {
     pub source: &'static str,
     /// The resolved path.
     pub path: PathBuf,
+}
+
+// ---------------------------------------------------------------------------
+// config check
+// ---------------------------------------------------------------------------
+
+/// `git paw config check --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfigCheckReport {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// Every config file considered, global first.
+    pub files: Vec<ConfigCheckFile>,
+    /// Every finding, grouped by file in `files` order.
+    pub findings: Vec<ConfigFinding>,
+}
+
+/// One `files` entry of [`ConfigCheckReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfigCheckFile {
+    /// Where the file is (or would be).
+    pub path: PathBuf,
+    /// `global` or `repo`.
+    pub kind: ConfigKind,
+    /// Whether the file exists.
+    pub present: bool,
+    /// The schema version the migration API reads from it; `null` when the
+    /// file is absent or unparseable.
+    pub config_version: Option<u32>,
 }

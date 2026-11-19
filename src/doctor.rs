@@ -60,6 +60,9 @@ pub const GROUP_HYGIENE: &str = "Hygiene";
 /// Live session-lifecycle smoke group heading. Present only under `--live`.
 pub const GROUP_LIVE_SMOKE: &str = "Live smoke";
 
+/// Detail of a check skipped because the configuration could not be loaded.
+pub const NOT_EVALUATED: &str = "not evaluated \u{2014} the configuration could not be loaded";
+
 /// Minimum supported `git` version — `git worktree`, the primitive git-paw is
 /// built on, landed in 2.5.
 pub const MIN_GIT_VERSION: (u32, u32) = (2, 5);
@@ -87,14 +90,14 @@ pub enum CheckStatus {
 }
 
 impl CheckStatus {
-    /// Returns the report glyph for this status (`✓`, `⚠`, or `✗`).
+    /// Returns the report glyph for this status (`✓`, `⚠`, `✗`, or `○`).
     #[must_use]
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Ok => "\u{2713}",
             Self::Warn => "\u{26a0}",
             Self::Fail => "\u{2717}",
-            Self::Skipped => "\u{2013}",
+            Self::Skipped => "\u{25cb}",
         }
     }
 }
@@ -176,6 +179,7 @@ impl CheckResult {
         group: &'static str,
         name: impl Into<String>,
         detail: impl Into<String>,
+        remedy: impl Into<String>,
     ) -> Self {
         Self {
             id: String::new(),
@@ -183,8 +187,21 @@ impl CheckResult {
             name: name.into(),
             status: CheckStatus::Skipped,
             detail: detail.into(),
-            remedy: None,
+            remedy: Some(remedy.into()),
         }
+    }
+
+    /// The one \u{25cb} check a config-derived group reports when the
+    /// configuration could not be loaded.
+    #[must_use]
+    pub fn not_evaluated(group: &'static str, name: &str, id: &str) -> Self {
+        Self::skipped(
+            group,
+            name,
+            NOT_EVALUATED,
+            "fix the Config \u{2717} above, then re-run `git paw doctor`",
+        )
+        .with_id(id)
     }
 
     /// Sets the check's stable machine identifier.
@@ -313,14 +330,26 @@ pub struct ConfigProbe {
     /// The resolved worktree placement (defaults apply when the file is
     /// absent).
     pub placement: WorktreePlacement,
-    /// Dotted key paths present in the file that git-paw does not recognise.
-    pub unknown_keys: Vec<String>,
+    /// The shared validator's findings for each config file present, global
+    /// first.
+    pub files: Vec<ConfigFileProbe>,
     /// The schema `version` the file declares, when it declares a supported
     /// one. `None` for an unversioned (implicit version 1) or absent file.
     pub version: Option<u32>,
     /// Why the declared `version` cannot be loaded: newer than this binary
     /// supports, or not a positive integer.
     pub version_error: Option<crate::config::migrate::VersionError>,
+}
+
+/// One config file present on disk and what the shared validator found in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigFileProbe {
+    /// Global or repo.
+    pub kind: crate::config::validate::ConfigKind,
+    /// Display path of the file.
+    pub path: String,
+    /// [`crate::config::validate::validate_file`]'s findings, in order.
+    pub findings: Vec<crate::config::validate::ConfigFinding>,
 }
 
 /// Spec-system resolution facts.
@@ -437,6 +466,9 @@ pub struct BundledScriptsProbe {
     pub compatibility: Vec<ScriptProbe>,
     /// Description of the Python 3 interpreter found on `PATH`, or `None`.
     pub python3: Option<String>,
+    /// Whether the configuration failed to load, so whether the rendered
+    /// skill files are stale could not be evaluated.
+    pub staleness_not_evaluated: bool,
 }
 
 /// Where one registered bundled skill package resolves from.
@@ -935,23 +967,44 @@ pub fn check_cli_identities(entries: &[CliIdentityProbe]) -> Vec<CheckResult> {
         .collect()
 }
 
-/// Config checks: the file parses, the resolved worktree placement, and any
-/// key git-paw does not recognise.
+/// Config checks: each file loads, the resolved worktree placement, the
+/// schema version, and the shared validator's warnings for each file.
 #[must_use]
 pub fn check_config(probe: &ConfigProbe) -> Vec<CheckResult> {
+    use crate::config::validate::{ConfigKind, Severity};
     let mut checks = Vec::new();
+    let file = |kind| probe.files.iter().find(|f| f.kind == kind);
+    let has_error =
+        |kind| file(kind).is_some_and(|f| f.findings.iter().any(|x| x.severity == Severity::Error));
 
-    if let Some(error) = &probe.parse_error {
-        checks.push(CheckResult::fail(
-            GROUP_CONFIG,
-            "config.toml",
-            format!("could not be loaded: {error}"),
-            format!(
-                "fix the TOML syntax in {} (or move it aside to fall back to built-in defaults)",
-                probe.path
-            ),
-        )
-.with_id("config.file"));
+    if let Some(global) = file(ConfigKind::Global).filter(|_| has_error(ConfigKind::Global)) {
+        checks.push(file_error_check(
+            global,
+            "global config",
+            "config.global-file",
+        ));
+    }
+
+    if let Some(repo) = file(ConfigKind::Repo).filter(|_| has_error(ConfigKind::Repo)) {
+        checks.push(file_error_check(repo, "config.toml", "config.file"));
+    } else if let Some(error) = probe
+        .parse_error
+        .as_ref()
+        .filter(|_| !has_error(ConfigKind::Global))
+    {
+        checks.push(
+            CheckResult::fail(
+                GROUP_CONFIG,
+                "config.toml",
+                format!("could not be loaded: {error}"),
+                format!(
+                    "fix the TOML syntax in {} (or move it aside to fall back to built-in \
+                     defaults)",
+                    probe.path
+                ),
+            )
+            .with_id("config.file"),
+        );
     } else if probe.present {
         checks.push(
             CheckResult::ok(
@@ -967,7 +1020,7 @@ pub fn check_config(probe: &ConfigProbe) -> Vec<CheckResult> {
                 GROUP_CONFIG,
                 "config.toml",
                 format!(
-                    "{} does not exist — running on built-in defaults",
+                    "{} does not exist \u{2014} running on built-in defaults",
                     probe.path
                 ),
                 "run `git paw init` to create it",
@@ -976,44 +1029,104 @@ pub fn check_config(probe: &ConfigProbe) -> Vec<CheckResult> {
         );
     }
 
-    checks.push(
+    checks.push(if probe.parse_error.is_some() {
+        CheckResult::not_evaluated(
+            GROUP_CONFIG,
+            "worktree placement",
+            "config.worktree-placement",
+        )
+    } else {
         CheckResult::ok(
             GROUP_CONFIG,
             "worktree placement",
             match probe.placement {
                 WorktreePlacement::Child => {
-                    "child — worktrees live in <repo>/.git-paw/worktrees/".to_string()
+                    "child \u{2014} worktrees live in <repo>/.git-paw/worktrees/".to_string()
                 }
                 WorktreePlacement::Sibling => {
-                    "sibling — worktrees live beside the repository".to_string()
+                    "sibling \u{2014} worktrees live beside the repository".to_string()
                 }
             },
         )
-        .with_id("config.worktree-placement"),
-    );
+        .with_id("config.worktree-placement")
+    });
 
     if probe.present {
         checks.push(check_schema_version(probe));
     }
 
-    if !probe.unknown_keys.is_empty() {
+    checks.extend(file_warning_checks(probe));
+    checks
+}
+
+/// One \u{26a0} check per config file with warning findings, naming each.
+fn file_warning_checks(probe: &ConfigProbe) -> Vec<CheckResult> {
+    use crate::config::validate::{ConfigKind, Severity};
+    let mut checks = Vec::new();
+    for (kind, name, id) in [
+        (
+            ConfigKind::Global,
+            "global config fields",
+            "config.global-fields",
+        ),
+        (ConfigKind::Repo, "config.toml fields", "config.fields"),
+    ] {
+        let Some(f) = probe.files.iter().find(|f| f.kind == kind) else {
+            continue;
+        };
+        let warnings: Vec<_> = f
+            .findings
+            .iter()
+            .filter(|x| x.severity == Severity::Warning)
+            .collect();
+        let Some(first) = warnings.first() else {
+            continue;
+        };
+        let messages: Vec<&str> = warnings.iter().map(|w| w.message.as_str()).collect();
         checks.push(
             CheckResult::warn(
                 GROUP_CONFIG,
-                "unknown fields",
-                format!(
-                    "{} ignored by this version: {}",
-                    probe.unknown_keys.len(),
-                    probe.unknown_keys.join(", ")
-                ),
-                "remove the keys, correct the spelling, or upgrade git-paw if they \
-             belong to a newer version",
+                name,
+                format!("{}: {}", f.path, messages.join("; ")),
+                file_remedy(f, &first.remedy),
             )
-            .with_id("config.unknown-fields"),
+            .with_id(id),
         );
     }
 
     checks
+}
+
+/// The \u{2717} check for a config file with at least one error finding.
+fn file_error_check(file: &ConfigFileProbe, name: &str, id: &str) -> CheckResult {
+    use crate::config::validate::Severity;
+    let errors: Vec<_> = file
+        .findings
+        .iter()
+        .filter(|x| x.severity == Severity::Error)
+        .collect();
+    let first = errors[0];
+    CheckResult::fail(
+        GROUP_CONFIG,
+        name,
+        format!("{} could not be loaded: {}", file.path, first.message),
+        file_remedy(file, &first.remedy),
+    )
+    .with_id(id)
+}
+
+/// `remedy` when `file` has one finding; a pointer at `git paw config check`
+/// when it has several.
+fn file_remedy(file: &ConfigFileProbe, remedy: &str) -> String {
+    if file.findings.len() > 1 {
+        format!(
+            "{remedy}; run `git paw config check` for the full list of {} findings in {}",
+            file.findings.len(),
+            file.path
+        )
+    } else {
+        remedy.to_string()
+    }
 }
 
 /// Schema-version check for the repo config: the declared or implicit
@@ -1350,6 +1463,13 @@ pub fn check_bundled_scripts(probe: &BundledScriptsProbe) -> Vec<CheckResult> {
                             current config";
 
     let mut checks: Vec<CheckResult> = Vec::new();
+    if probe.initialised && probe.staleness_not_evaluated {
+        checks.push(CheckResult::not_evaluated(
+            GROUP_BUNDLED_SCRIPTS,
+            "rendered skills",
+            "bundled-scripts.rendered-skills",
+        ));
+    }
     if probe.initialised {
         for package in &probe.packages {
             let dir = format!("{}/{}", crate::skills::INSTALL_DIR, package.name);
@@ -1371,6 +1491,13 @@ pub fn check_bundled_scripts(probe: &BundledScriptsProbe) -> Vec<CheckResult> {
                         package.stale.join(", ")
                     ),
                     RERENDER,
+                )
+                .with_id(&package_id)
+            } else if probe.staleness_not_evaluated {
+                CheckResult::ok(
+                    GROUP_BUNDLED_SCRIPTS,
+                    package.name,
+                    format!("installed at {dir}/"),
                 )
                 .with_id(&package_id)
             } else {
@@ -1740,6 +1867,8 @@ pub fn check_session(probe: &SessionProbe) -> Vec<CheckResult> {
                     session_check(kind, &[]).name,
                     "not evaluated: the observation it needs could not be made (the terminal \
                      backend or the broker probe gave no answer, or git could not be asked)",
+                    "check that the terminal backend, the broker and git respond, then re-run \
+                     `git paw doctor`",
                 )
             } else {
                 session_check(kind, &found)
@@ -2088,11 +2217,22 @@ pub fn check_live_smoke(probe: &LiveSmokeProbe) -> Vec<CheckResult> {
 /// Runs every check function over `probes`, in report order.
 #[must_use]
 pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
+    // A config load error leaves the config-derived probes unrun; each of
+    // their groups reports one "not evaluated" check instead.
+    let loaded = probes.config.parse_error.is_none();
     let mut checks = check_environment(&probes.environment);
     checks.push(check_sandbox(&probes.sandbox));
     checks.extend(check_clis(&probes.clis));
-    checks.extend(check_cli_identities(&probes.cli_identities));
-    checks.extend(check_sandbox_mode(&probes.sandbox_mode));
+    if loaded {
+        checks.extend(check_cli_identities(&probes.cli_identities));
+        checks.extend(check_sandbox_mode(&probes.sandbox_mode));
+    } else {
+        checks.push(CheckResult::not_evaluated(
+            GROUP_CLIS,
+            "configured CLIs",
+            "clis.configured",
+        ));
+    }
     checks.extend(crate::cli_setup::doctor::check_cli_setup(&probes.cli_setup));
     checks.extend(crate::cli_setup::doctor::check_broad_grants(
         &probes.broad_grants,
@@ -2101,13 +2241,34 @@ pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
         &probes.grant_residue,
     ));
     checks.extend(check_config(&probes.config));
-    checks.extend(check_spec_system(&probes.spec_system));
-    checks.push(check_spec_cli(&probes.spec_cli));
-    checks.push(check_spec_workflow(&probes.spec_workflow));
+    if loaded {
+        checks.extend(check_spec_system(&probes.spec_system));
+        checks.push(check_spec_cli(&probes.spec_cli));
+        checks.push(check_spec_workflow(&probes.spec_workflow));
+    } else {
+        checks.push(CheckResult::not_evaluated(
+            GROUP_SPEC_SYSTEM,
+            "spec system",
+            "spec-system.format",
+        ));
+    }
     checks.extend(check_bundled_scripts(&probes.bundled_scripts));
     checks.push(check_skill_sources(&probes.skill_sources));
-    checks.extend(check_broker(&probes.broker));
-    checks.extend(check_supervisor(&probes.supervisor));
+    if loaded {
+        checks.extend(check_broker(&probes.broker));
+        checks.extend(check_supervisor(&probes.supervisor));
+    } else {
+        checks.push(CheckResult::not_evaluated(
+            GROUP_BROKER,
+            "broker",
+            "broker.enabled",
+        ));
+        checks.push(CheckResult::not_evaluated(
+            GROUP_SUPERVISOR,
+            "supervisor",
+            "supervisor.enabled",
+        ));
+    }
     checks.extend(check_session(&probes.session));
     checks.extend(check_hygiene(&probes.hygiene));
     checks
@@ -2176,13 +2337,15 @@ pub fn render_human(checks: &[CheckResult]) -> String {
     }
     let _ = writeln!(
         out,
-        "\n{} {} \u{00b7} {} {} \u{00b7} {} {}",
+        "\n{} {} \u{00b7} {} {} \u{00b7} {} {} \u{00b7} {} {}",
         counts.get(&CheckStatus::Ok).copied().unwrap_or(0),
         CheckStatus::Ok.glyph(),
         counts.get(&CheckStatus::Warn).copied().unwrap_or(0),
         CheckStatus::Warn.glyph(),
         counts.get(&CheckStatus::Fail).copied().unwrap_or(0),
         CheckStatus::Fail.glyph(),
+        counts.get(&CheckStatus::Skipped).copied().unwrap_or(0),
+        CheckStatus::Skipped.glyph(),
     );
 
     out
@@ -2256,54 +2419,6 @@ fn probe_python3() -> Option<String> {
     None
 }
 
-/// Returns the dotted key paths in `raw_toml` that [`PawConfig`] does not
-/// recognise.
-///
-/// Works by round-tripping: a key serde understood survives
-/// `TOML → PawConfig → TOML`, while a key it ignored does not. That keeps the
-/// check self-maintaining — a config field added later needs no update here.
-/// Any parse or serialisation failure yields an empty list, so the check never
-/// invents a warning it cannot substantiate.
-#[must_use]
-pub fn unknown_config_keys(raw_toml: &str) -> Vec<String> {
-    let Ok(raw) = toml::from_str::<toml::Value>(raw_toml) else {
-        return Vec::new();
-    };
-    let Ok(parsed) = raw_toml.parse::<PawConfig>() else {
-        return Vec::new();
-    };
-    let Some(recognised) = parsed
-        .to_toml()
-        .ok()
-        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
-    else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    collect_unknown_keys("", &raw, &recognised, &mut out);
-    out
-}
-
-/// Walks `raw` against `recognised`, recording every key path missing from the
-/// latter.
-fn collect_unknown_keys(
-    prefix: &str,
-    raw: &toml::Value,
-    recognised: &toml::Value,
-    out: &mut Vec<String>,
-) {
-    let (Some(raw_table), Some(recognised_table)) = (raw.as_table(), recognised.as_table()) else {
-        return;
-    };
-    for (key, value) in raw_table {
-        let path = format!("{prefix}{key}");
-        match recognised_table.get(key) {
-            None => out.push(path),
-            Some(known) => collect_unknown_keys(&format!("{path}."), value, known, out),
-        }
-    }
-}
-
 /// Reads the schema version `raw_toml` declares: the supported version when
 /// one is declared, or the reason it cannot be loaded. Text that is not TOML
 /// reports neither — the parse check covers it.
@@ -2322,15 +2437,41 @@ fn probe_schema_version(
     }
 }
 
+/// Runs the shared validator over the global config and `repo_config`, each
+/// only when present.
+fn probe_config_files(repo_root: &Path, repo_config: &Path) -> Vec<ConfigFileProbe> {
+    use crate::config::validate::{ConfigKind, validate_file};
+    let global = crate::config::global_config_path().ok();
+    global
+        .map(|p| (ConfigKind::Global, p.display().to_string(), p))
+        .into_iter()
+        .chain([(
+            ConfigKind::Repo,
+            display_relative(repo_root, repo_config),
+            repo_config.to_path_buf(),
+        )])
+        .filter_map(|(kind, display, path)| {
+            let raw = std::fs::read_to_string(&path).ok()?;
+            Some(ConfigFileProbe {
+                kind,
+                findings: validate_file(kind, &path, &raw),
+                path: display,
+            })
+        })
+        .collect()
+}
+
 /// Gathers every probed input for the repository rooted at `repo_root`.
 ///
 /// Read-only: every operation here is a lookup, a read, or a connect-probe.
 fn collect_probes(repo_root: &Path, environment: EnvironmentProbe) -> Probes {
     let config_path = crate::config::repo_config_path(repo_root);
     let raw_config = std::fs::read_to_string(&config_path).ok();
+    // On a load error the config-derived probes are not run: their groups
+    // report "not evaluated" instead of describing the built-in defaults.
     let (config, parse_error) = match crate::config::load_config(repo_root, None) {
-        Ok(config) => (config, None),
-        Err(e) => (PawConfig::default(), Some(e.to_string())),
+        Ok(config) => (Some(config), None),
+        Err(e) => (None, Some(e.to_string())),
     };
 
     let (version, version_error) = raw_config
@@ -2340,39 +2481,42 @@ fn collect_probes(repo_root: &Path, environment: EnvironmentProbe) -> Probes {
         path: display_relative(repo_root, &config_path),
         present: raw_config.is_some(),
         parse_error,
-        placement: config.worktree_placement(),
-        unknown_keys: raw_config
-            .as_deref()
-            .map(unknown_config_keys)
+        placement: config
+            .as_ref()
+            .map(PawConfig::worktree_placement)
             .unwrap_or_default(),
+        files: probe_config_files(repo_root, &config_path),
         version,
         version_error,
     };
 
-    let spec_cli = probe_spec_cli(&config, repo_root);
-    let spec_workflow = probe_spec_workflow(&config, repo_root, config_probe.placement, &spec_cli);
-    let sandbox_mode = probe_sandbox_mode(&config, &spec_cli);
-
-    Probes {
+    let mut probes = Probes {
         environment,
-        clis: probe_clis(&config),
-        cli_identities: probe_cli_identities(&config),
+        // Without a config, detection runs with the built-in roster only.
+        clis: probe_clis(config.as_ref().unwrap_or(&PawConfig::default())),
         cli_setup: probe_cli_setup(repo_root),
         broad_grants: probe_broad_grants(repo_root),
         grant_residue: probe_grant_residue(repo_root),
-        config: config_probe,
-        spec_system: probe_spec_system(&config, repo_root),
-        spec_cli,
-        spec_workflow,
-        bundled_scripts: probe_bundled_scripts(repo_root),
+        bundled_scripts: probe_bundled_scripts(repo_root, config.as_ref()),
         skill_sources: probe_skill_sources(repo_root),
-        broker: probe_broker(&config, repo_root),
-        supervisor: probe_supervisor(&config, repo_root),
         session: probe_session(repo_root),
         hygiene: probe_hygiene(repo_root),
         sandbox: probe_sandbox(),
-        sandbox_mode,
+        ..Probes::default()
+    };
+    if let Some(config) = &config {
+        let spec_cli = probe_spec_cli(config, repo_root);
+        probes.spec_workflow =
+            probe_spec_workflow(config, repo_root, config_probe.placement, &spec_cli);
+        probes.sandbox_mode = probe_sandbox_mode(config, &spec_cli);
+        probes.spec_cli = spec_cli;
+        probes.cli_identities = probe_cli_identities(config);
+        probes.spec_system = probe_spec_system(config, repo_root);
+        probes.broker = probe_broker(config, repo_root);
+        probes.supervisor = probe_supervisor(config, repo_root);
     }
+    probes.config = config_probe;
+    probes
 }
 
 /// Collects every CLI a worker can resolve to — `default_cli`,
@@ -2852,7 +2996,7 @@ fn probe_skill_sources(repo_root: &Path) -> SkillSourcesProbe {
 /// copies under `.git-paw/scripts/` against the binary's embedded packages,
 /// and each rendered file against a fresh render from the current config.
 /// Read-only: the render is computed in memory and nothing is written.
-fn probe_bundled_scripts(repo_root: &Path) -> BundledScriptsProbe {
+fn probe_bundled_scripts(repo_root: &Path, config: Option<&PawConfig>) -> BundledScriptsProbe {
     let initialised = repo_root.join(".git-paw").join("config.toml").is_file();
     let script = |rel: String, name: &'static str, embedded: &str| {
         let path = repo_root.join(&rel);
@@ -2865,8 +3009,9 @@ fn probe_bundled_scripts(repo_root: &Path) -> BundledScriptsProbe {
             matches_embedded: content.is_some_and(|c| c == embedded),
         }
     };
-    let config = crate::config::load_config(repo_root, None).unwrap_or_default();
-    let rendered = crate::init::render_root_packages(repo_root, &config).unwrap_or_default();
+    let rendered = config
+        .and_then(|config| crate::init::render_root_packages(repo_root, config).ok())
+        .unwrap_or_default();
     let packages = crate::skills::bundled_packages()
         .iter()
         .map(|package| {
@@ -2908,6 +3053,7 @@ fn probe_bundled_scripts(repo_root: &Path) -> BundledScriptsProbe {
         packages,
         compatibility,
         python3: probe_python3(),
+        staleness_not_evaluated: config.is_none(),
     }
 }
 

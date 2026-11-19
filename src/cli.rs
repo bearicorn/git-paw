@@ -1032,9 +1032,13 @@ pub enum Command {
         long_about = "Runs preflight checks and prints a grouped report answering \
                       \"why won't it launch?\". Checks are grouped under Environment, CLIs, \
                       Config, Spec system, Bundled scripts, Broker, Supervisor, Session, and \
-                      Hygiene; each one reports \u{2713} (pass), \u{26a0} (warning), or \
-                      \u{2717} (failure), and every non-\u{2713} check prints an actionable \
-                      remedy.\n\n\
+                      Hygiene; each one reports \u{2713} (pass), \u{26a0} (warning), \u{2717} \
+                      (failure), or \u{25cb} (skipped: not evaluated, because the \
+                      configuration could not be loaded or an observation could not be \
+                      made), and every non-\u{2713} check prints an actionable remedy. A \
+                      \u{25cb} check never changes the exit code.\n\n\
+                      Doctor diagnoses the environment; to validate the configuration files \
+                      themselves, run `git paw config check`.\n\n\
                       The Session group reconciles the repository's session record with what \
                       is actually running: a terminal session that is gone, exited agent \
                       CLIs, missing or untracked worktrees, stale worktree registrations, an \
@@ -1091,6 +1095,22 @@ pub enum Command {
         fix: bool,
     },
 
+    /// Validate git-paw's configuration files
+    #[command(
+        about = "Validate git-paw's configuration files",
+        long_about = "Configuration-file commands. `git paw config check` validates the global \
+                      and the repository config files; `git paw doctor` diagnoses the \
+                      environment.\n\n\
+                      Examples:\n  \
+                      git paw config check\n  \
+                      git paw config check --strict --json"
+    )]
+    Config {
+        /// The config action to run.
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+
     /// Print a shell completion script to stdout
     #[command(
         about = "Print a shell completion script to stdout",
@@ -1132,6 +1152,46 @@ pub enum Command {
                       Example:\n  git paw selftest"
     )]
     Selftest,
+}
+
+/// `git paw config` actions.
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Validate every config file without changing it
+    #[command(
+        about = "Validate every config file without changing it",
+        long_about = "Validates the global config (~/.config/git-paw/config.toml on Linux, \
+                      ~/Library/Application Support/git-paw/config.toml on macOS) and the \
+                      repository's .git-paw/config.toml, each on its own and without merging \
+                      them, and lists every finding with its file, key, severity and remedy. \
+                      A missing file is reported, not flagged. No file is ever created, \
+                      modified or deleted.\n\n\
+                      Errors: TOML syntax and type errors (with line and column), values \
+                      git-paw rejects when loading, and config versions this git-paw cannot \
+                      read. Warnings: keys git-paw does not recognise, deprecated tables, a \
+                      default_cli or default_spec_cli that is neither built in nor defined \
+                      under [clis], and [worktree.ports] stride problems.\n\n\
+                      `config check` validates the configuration files; `git paw doctor` \
+                      diagnoses the environment (tools, CLIs, broker, scripts) and runs the \
+                      same validator for its Config group. `config check` needs no tmux and \
+                      no installed CLI, so it is safe to run in CI.\n\n\
+                      Exits 1 when any file has an error finding, and 0 otherwise; with \
+                      --strict a warning also exits 1. --json prints one document even when \
+                      it reports errors.\n\n\
+                      Examples:\n  \
+                      git paw config check\n  \
+                      git paw config check --strict\n  \
+                      git paw config check --json"
+    )]
+    Check {
+        /// Exit non-zero on warnings too.
+        #[arg(long, help = "Exit 1 when any warning is found, not only on errors")]
+        strict: bool,
+
+        /// Emit machine-readable JSON.
+        #[arg(long, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
 }
 
 #[cfg(test)]
@@ -2487,6 +2547,49 @@ mod tests {
                 !help.contains(forbidden),
                 "mcp --help must not advertise {forbidden}; got: {help}"
             );
+        }
+    }
+
+    // -- Config subcommand --
+
+    #[test]
+    fn config_check_parses_its_flag_matrix() {
+        for (args, expected) in [
+            (vec!["config", "check"], (false, false)),
+            (vec!["config", "check", "--strict"], (true, false)),
+            (vec!["config", "check", "--json"], (false, true)),
+            (vec!["config", "check", "--strict", "--json"], (true, true)),
+        ] {
+            match parse(&args).command.unwrap() {
+                Command::Config {
+                    action: ConfigAction::Check { strict, json },
+                } => assert_eq!((strict, json), expected, "args: {args:?}"),
+                other => panic!("expected Config Check for {args:?}, got: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn config_without_an_action_is_refused() {
+        assert!(Cli::try_parse_from(["git-paw", "config"]).is_err());
+    }
+
+    #[test]
+    fn config_check_help_contrasts_validating_files_with_doctor() {
+        let err = Cli::try_parse_from(["git-paw", "config", "check", "--help"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
+        let help = err.to_string();
+        for needle in [
+            "validates the configuration files",
+            "git paw doctor",
+            "diagnoses the environment",
+            "--strict",
+            "--json",
+            "Examples:",
+            "~/.config/git-paw/config.toml on Linux",
+            "~/Library/Application Support/git-paw/config.toml on macOS",
+        ] {
+            assert!(help.contains(needle), "missing {needle:?} in: {help}");
         }
     }
 

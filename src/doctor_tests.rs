@@ -6,6 +6,7 @@
 //! file to keep `doctor.rs` production-only.
 
 use super::*;
+use crate::config::validate::ConfigKind;
 
 /// Finds the check named `name`, panicking with the available names when it is
 /// absent — a missing check should read as a test failure, not a silent skip.
@@ -203,9 +204,12 @@ fn every_non_ok_check_carries_a_remedy() {
         config: ConfigProbe {
             path: ".git-paw/config.toml".into(),
             present: true,
-            parse_error: Some("expected `=`".into()),
             placement: WorktreePlacement::Sibling,
-            unknown_keys: vec!["bogus".into()],
+            files: vec![config_file(
+                ConfigKind::Repo,
+                ".git-paw/config.toml",
+                "[broker\n",
+            )],
             ..ConfigProbe::default()
         },
         spec_system: SpecSystemProbe::default(),
@@ -261,11 +265,11 @@ fn every_non_ok_check_carries_a_remedy() {
     assert!(!checks.is_empty(), "the report should not be empty");
     for check in &checks {
         match check.status {
-            CheckStatus::Ok | CheckStatus::Skipped => assert!(
+            CheckStatus::Ok => assert!(
                 check.remedy.is_none(),
-                "a ✓ or skipped check should carry no remedy: {check:?}"
+                "a ✓ check should carry no remedy: {check:?}"
             ),
-            CheckStatus::Warn | CheckStatus::Fail => {
+            CheckStatus::Warn | CheckStatus::Fail | CheckStatus::Skipped => {
                 let remedy = check.remedy.as_deref().unwrap_or("");
                 assert!(
                     !remedy.trim().is_empty(),
@@ -450,7 +454,6 @@ fn config_check_grades_presence_and_parseability() {
         present: true,
         parse_error: None,
         placement: WorktreePlacement::Child,
-        unknown_keys: Vec::new(),
         ..ConfigProbe::default()
     };
 
@@ -543,67 +546,111 @@ fn config_check_grades_the_schema_version() {
     }
 }
 
-#[test]
-fn unknown_config_keys_treat_version_as_known() {
-    assert!(
-        unknown_config_keys("version = 1\ndefault_cli = \"claude\"\n").is_empty(),
-        "`version` is a recognised key"
-    );
+/// A [`ConfigFileProbe`] holding the shared validator's findings for `raw`.
+fn config_file(kind: ConfigKind, path: &str, raw: &str) -> ConfigFileProbe {
+    ConfigFileProbe {
+        kind,
+        path: path.into(),
+        findings: crate::config::validate::validate_file(kind, std::path::Path::new(path), raw),
+    }
 }
 
+/// preflight-diagnostics / Config check: unknown and deprecated fields warn,
+/// named, with a pointer at `git paw config check` when there are several.
 #[test]
-fn unknown_config_fields_warn_and_are_named() {
+fn config_warnings_name_each_field_and_point_at_config_check_when_several() {
+    for (raw, named_in_detail, points_at_config_check) in [
+        (
+            "[broker]\nfrobnicate = 3\n",
+            vec!["broker.frobnicate"],
+            false,
+        ),
+        (
+            "[supervisor.auto_approve]\nenabled = true\n",
+            vec!["supervisor.auto_approve", "deprecated"],
+            false,
+        ),
+        (
+            "bogus = 1\n[supervisor.auto_approve]\nenabled = true\n",
+            vec!["bogus", "supervisor.auto_approve"],
+            true,
+        ),
+    ] {
+        let checks = check_config(&ConfigProbe {
+            path: ".git-paw/config.toml".into(),
+            present: true,
+            files: vec![config_file(ConfigKind::Repo, ".git-paw/config.toml", raw)],
+            ..ConfigProbe::default()
+        });
+        let check = named(&checks, "config.toml fields");
+        assert_eq!(check.status, CheckStatus::Warn, "{raw}");
+        for needle in named_in_detail {
+            assert!(
+                check.detail.contains(needle),
+                "{needle} in {}",
+                check.detail
+            );
+        }
+        let remedy = check.remedy.as_deref().unwrap_or_default();
+        assert_eq!(
+            remedy.contains("git paw config check"),
+            points_at_config_check,
+            "{raw}: {remedy}"
+        );
+        assert_eq!(
+            named(&checks, "config.toml").status,
+            CheckStatus::Ok,
+            "{raw}"
+        );
+    }
+}
+
+/// preflight-diagnostics / Config check: a broken global config is attributed
+/// to the global file, not the repo file.
+#[test]
+fn a_broken_global_config_is_attributed_to_the_global_path() {
+    let global = "/home/u/.config/git-paw/config.toml";
     let checks = check_config(&ConfigProbe {
         path: ".git-paw/config.toml".into(),
         present: true,
-        unknown_keys: vec!["broker.frobnicate".into()],
+        parse_error: Some(format!("{global}: TOML parse error")),
+        files: vec![
+            config_file(ConfigKind::Global, global, "[broker\n"),
+            config_file(ConfigKind::Repo, ".git-paw/config.toml", "mouse = true\n"),
+        ],
         ..ConfigProbe::default()
     });
-    let check = named(&checks, "unknown fields");
-    assert_eq!(check.status, CheckStatus::Warn);
+    let failing: Vec<_> = checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Fail)
+        .collect();
+    assert_eq!(failing.len(), 1, "{checks:#?}");
+    assert!(failing[0].detail.contains(global), "{}", failing[0].detail);
     assert!(
-        check.detail.contains("broker.frobnicate"),
-        "the offending key should be named; got: {}",
-        check.detail
+        !failing[0].detail.contains(".git-paw/config.toml"),
+        "{}",
+        failing[0].detail
     );
+    assert_eq!(named(&checks, "config.toml").status, CheckStatus::Ok);
 }
 
+/// A repo config the validator rejects is \u{2717} with the validator's message.
 #[test]
-fn unknown_config_keys_round_trip_recognises_real_fields() {
-    // Recognised keys — including nested tables and user-keyed maps — must not
-    // be flagged, or every valid config would warn.
-    let recognised = r#"
-default_cli = "claude"
-branch_prefix = "spec/"
-
-[broker]
-enabled = true
-port = 9119
-
-[clis.my-agent]
-command = "/usr/local/bin/my-agent"
-
-[specs]
-type = "openspec"
-"#;
-    assert_eq!(unknown_config_keys(recognised), Vec::<String>::new());
-
-    // An unrecognised top-level key and an unrecognised nested key are both
-    // reported with their dotted path.
-    let with_typos = r#"
-defualt_cli = "claude"
-
-[broker]
-enabled = true
-frobnicate = 3
-"#;
-    let mut found = unknown_config_keys(with_typos);
-    found.sort();
-    assert_eq!(found, vec!["broker.frobnicate", "defualt_cli"]);
-
-    // Unparseable input yields no findings rather than a bogus warning — the
-    // config check already reports the parse failure as ✗.
-    assert_eq!(unknown_config_keys("not = = toml"), Vec::<String>::new());
+fn a_repo_config_error_fails_with_the_validator_message() {
+    let checks = check_config(&ConfigProbe {
+        path: ".git-paw/config.toml".into(),
+        present: true,
+        parse_error: Some("load failed".into()),
+        files: vec![config_file(
+            ConfigKind::Repo,
+            ".git-paw/config.toml",
+            "[clis.x]\ncommand = \"x\"\napproval_args = { always = \"--yolo\" }\n",
+        )],
+        ..ConfigProbe::default()
+    });
+    let check = named(&checks, "config.toml");
+    assert_eq!(check.status, CheckStatus::Fail);
+    assert!(check.detail.contains("approval_args"), "{}", check.detail);
 }
 
 // -- Spec system ----------------------------------------------------------
@@ -1087,6 +1134,7 @@ fn initialised(
         packages,
         compatibility,
         python3: Some("Python 3.12.4 (python3)".into()),
+        staleness_not_evaluated: false,
     }
 }
 
@@ -1839,7 +1887,7 @@ fn exit_code_reflects_the_worst_check() {
 fn a_skipped_check_never_decides_the_verdict_or_the_exit_code() {
     let ok = CheckResult::ok(GROUP_CONFIG, "a", "fine");
     let warn = CheckResult::warn(GROUP_CONFIG, "b", "iffy", "fix it");
-    let skipped = CheckResult::skipped(GROUP_CONFIG, "c", "not evaluated");
+    let skipped = CheckResult::skipped(GROUP_CONFIG, "c", "not evaluated", "fix the config");
 
     for (checks, expected_status, expected_code) in [
         (
@@ -1861,7 +1909,132 @@ fn a_skipped_check_never_decides_the_verdict_or_the_exit_code() {
         "the overall status is never skipped"
     );
     assert_eq!(parsed["checks"][1]["status"], "skipped");
-    assert!(parsed["checks"][1]["remedy"].is_null());
+    assert_eq!(parsed["checks"][1]["remedy"], "fix the config");
+}
+
+/// preflight-diagnostics / A skipped check is shown with its own glyph and
+/// count.
+#[test]
+fn a_skipped_check_has_its_own_glyph_and_summary_count() {
+    let checks = [
+        CheckResult::ok(GROUP_CONFIG, "a", "fine"),
+        CheckResult::fail(GROUP_CONFIG, "b", "broken", "fix it"),
+        CheckResult::not_evaluated(GROUP_BROKER, "broker", "broker.enabled"),
+    ];
+    let human = render_human(&checks);
+    assert!(
+        human.contains("\u{25cb} broker  not evaluated"),
+        "the skipped row: {human}"
+    );
+    assert!(
+        human.contains("1 \u{2713} \u{00b7} 0 \u{26a0} \u{00b7} 1 \u{2717} \u{00b7} 1 \u{25cb}"),
+        "the summary counts \u{25cb} after \u{2717}: {human}"
+    );
+}
+
+/// Probes for a repository whose config failed to load: the config-derived
+/// probes are left at their defaults, as `collect_probes` leaves them.
+fn config_load_error_probes() -> Probes {
+    Probes {
+        environment: healthy_environment(),
+        config: ConfigProbe {
+            path: ".git-paw/config.toml".into(),
+            present: true,
+            parse_error: Some(".git-paw/config.toml: TOML parse error at line 2".into()),
+            files: vec![config_file(
+                ConfigKind::Repo,
+                ".git-paw/config.toml",
+                "[broker]\nenabled = \n",
+            )],
+            ..ConfigProbe::default()
+        },
+        bundled_scripts: BundledScriptsProbe {
+            staleness_not_evaluated: true,
+            ..initialised(vec![package_with(healthy_script())], Vec::new())
+        },
+        hygiene: HygieneProbe {
+            missing_gitignore_entries: vec![".git-paw/tmp/".into()],
+            ..HygieneProbe::default()
+        },
+        ..Probes::default()
+    }
+}
+
+/// preflight-diagnostics / Doctor does not report fallback defaults after a
+/// config load error: one \u{25cb} check per config-derived group.
+#[test]
+fn a_config_load_error_skips_each_config_derived_group_once() {
+    let checks = run_checks(&config_load_error_probes());
+    for (group, name) in [
+        (GROUP_CLIS, "configured CLIs"),
+        (GROUP_SPEC_SYSTEM, "spec system"),
+        (GROUP_BUNDLED_SCRIPTS, "rendered skills"),
+        (GROUP_BROKER, "broker"),
+        (GROUP_SUPERVISOR, "supervisor"),
+    ] {
+        let skipped: Vec<_> = checks
+            .iter()
+            .filter(|c| c.group == group && c.status == CheckStatus::Skipped)
+            .collect();
+        assert_eq!(skipped.len(), 1, "{group}: {checks:#?}");
+        assert_eq!(skipped[0].name, name);
+        assert!(
+            skipped[0].detail.starts_with("not evaluated"),
+            "{:?}",
+            skipped[0]
+        );
+        let remedy = skipped[0].remedy.as_deref().unwrap_or_default();
+        assert!(remedy.contains("Config"), "{remedy}");
+    }
+    for group in [GROUP_SPEC_SYSTEM, GROUP_BROKER, GROUP_SUPERVISOR] {
+        assert_eq!(
+            checks.iter().filter(|c| c.group == group).count(),
+            1,
+            "{group} reports only its not-evaluated check"
+        );
+    }
+    let text = render_human(&checks);
+    for defaulted in [
+        "disabled",
+        "no spec system",
+        "rendered from the current config",
+    ] {
+        assert!(!text.contains(defaulted), "{defaulted:?} in:\n{text}");
+    }
+    assert_eq!(
+        worst_status(&checks),
+        CheckStatus::Fail,
+        "from the Config \u{2717}"
+    );
+    assert_ne!(exit_code(&checks), 0);
+}
+
+/// preflight-diagnostics / Configuration-independent checks run despite a
+/// config load error.
+#[test]
+fn a_config_load_error_still_reports_environment_and_hygiene() {
+    let checks = run_checks(&config_load_error_probes());
+    assert!(
+        checks
+            .iter()
+            .any(|c| c.group == GROUP_ENVIRONMENT && c.name == "git")
+    );
+    assert!(
+        checks
+            .iter()
+            .any(|c| c.group == GROUP_ENVIRONMENT && c.name == "tmux")
+    );
+    assert!(
+        checks
+            .iter()
+            .any(|c| c.group == GROUP_HYGIENE && c.status == CheckStatus::Warn),
+        "{checks:#?}"
+    );
+    let mut ids: Vec<_> = checks.iter().map(|c| c.id.clone()).collect();
+    let total = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), total, "ids stay unique: {checks:#?}");
 }
 
 /// Every check a report can produce, so every declared id is seen.

@@ -210,8 +210,8 @@ fn doctor_prints_a_grouped_report_with_a_status_on_every_check() {
     for line in body {
         let glyph = line.trim_start().chars().next().unwrap_or(' ');
         assert!(
-            ['\u{2713}', '\u{26a0}', '\u{2717}'].contains(&glyph),
-            "every check line should open with ✓/⚠/✗; got: {line:?}"
+            ['\u{2713}', '\u{26a0}', '\u{2717}', '\u{25cb}'].contains(&glyph),
+            "every check line should open with ✓/⚠/✗/○; got: {line:?}"
         );
     }
 }
@@ -1600,6 +1600,101 @@ fn doctor_reports_the_config_schema_version() {
                 .any(|c| c["name"] == "unknown fields"
                     && c["detail"].as_str().unwrap_or_default().contains("version")),
             "{body:?}: `version` must not be reported as an unknown field"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A config that does not load
+// ---------------------------------------------------------------------------
+
+/// Writes a repo config that turns the broker, supervisor and spec system on,
+/// with a syntax error on line 2.
+fn write_broken_config(sandbox: &Sandbox) {
+    std::fs::create_dir_all(sandbox.repo.join(".git-paw")).expect("mkdir");
+    std::fs::write(
+        sandbox.repo.join(".git-paw/config.toml"),
+        "[broker]\nenabled = = true\n[supervisor]\nenabled = true\n\
+         [specs]\ntype = \"openspec\"\n",
+    )
+    .expect("write config");
+}
+
+/// Scenario: A TOML error does not read as a disabled broker.
+#[test]
+fn a_config_syntax_error_skips_the_config_derived_groups_instead_of_defaulting() {
+    let sandbox = Sandbox::new();
+    write_broken_config(&sandbox);
+    let (code, stdout) = sandbox.doctor(&[]);
+    assert_ne!(code, 0, "the Config \u{2717} fails the run:\n{stdout}");
+    for group in ["Broker", "Supervisor", "Spec system"] {
+        let section = stdout
+            .split("\n\n")
+            .find(|block| block.starts_with(group))
+            .unwrap_or_else(|| panic!("no {group} group in:\n{stdout}"));
+        assert!(
+            section.contains("\u{25cb}") && section.contains("not evaluated"),
+            "{group} is not evaluated:\n{section}"
+        );
+    }
+    for defaulted in ["disabled", "no spec system configured"] {
+        assert!(!stdout.contains(defaulted), "{defaulted:?} in:\n{stdout}");
+    }
+    let config = stdout
+        .split("\n\n")
+        .find(|block| block.starts_with("Config"))
+        .expect("Config group");
+    assert!(
+        config.contains("\u{2717}") && config.contains("line 2"),
+        "{config}"
+    );
+}
+
+/// Scenario: Environment and hygiene are still reported.
+#[test]
+fn a_config_syntax_error_still_reports_environment_and_hygiene() {
+    let sandbox = Sandbox::new();
+    write_broken_config(&sandbox);
+    let (_, stdout) = sandbox.doctor(&[]);
+    let section = |group: &str| {
+        stdout
+            .split("\n\n")
+            .find(|block| block.starts_with(group))
+            .unwrap_or_else(|| panic!("no {group} group in:\n{stdout}"))
+            .to_string()
+    };
+    let environment = section("Environment");
+    assert!(
+        environment.contains("git") && environment.contains("tmux"),
+        "{environment}"
+    );
+    let hygiene = section("Hygiene");
+    assert!(
+        hygiene.contains("\u{26a0}") && hygiene.contains(".git-paw/tmp/"),
+        "the missing .gitignore entry warns:\n{hygiene}"
+    );
+}
+
+/// Scenario: JSON carries the not-evaluated checks.
+#[test]
+fn a_config_syntax_error_reports_skipped_checks_in_json_with_a_fail_status() {
+    let sandbox = Sandbox::new();
+    write_broken_config(&sandbox);
+    let (code, document) = sandbox.doctor_json();
+    assert_ne!(code, 0);
+    assert_eq!(document["status"], "fail", "{document}");
+    for group in ["Broker", "Supervisor", "Spec system"] {
+        let entries: Vec<_> = checks(&document)
+            .iter()
+            .filter(|c| c["group"] == group)
+            .collect();
+        assert_eq!(entries.len(), 1, "{group}: {document}");
+        assert_eq!(entries[0]["status"], "skipped", "{group}: {document}");
+        assert!(
+            entries[0]["detail"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("not evaluated")),
+            "{group}: {document}"
         );
     }
 }

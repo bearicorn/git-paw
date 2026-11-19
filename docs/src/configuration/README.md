@@ -11,6 +11,11 @@ git-paw uses TOML configuration files at two levels, with repo-level settings ov
 
 Both files are optional. git-paw works with sensible defaults when no config exists.
 
+To validate both files, run `git paw config check`. It checks each file on its own,
+lists every unknown, deprecated or invalid key with its file and a remedy, and
+never changes a file; add `--strict` in CI to fail on warnings too. See
+[`git paw config check`](../cli-reference.md#git-paw-config-check).
+
 ### User skill overrides
 
 Beside the global config file, git-paw reads personal skill overrides from

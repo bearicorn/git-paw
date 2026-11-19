@@ -3,7 +3,8 @@
 `git paw doctor` answers **"why won't it launch?"** in one command. It runs
 read-only preflight checks over your environment, configuration, repository and
 session state and prints a grouped report — every check carries a **✓**, **⚠**,
-or **✗**, and every non-✓ check prints an actionable remedy. With `--fix` it also
+**✗**, or **○** (skipped: not evaluated), and every non-✓ check prints an
+actionable remedy. With `--fix` it also
 [repairs git-paw's own session records](#repairing-session-state-with---fix).
 
 ```bash
@@ -52,8 +53,19 @@ Hygiene
   ✓ .gitignore              every git-paw entry is ignored
   ✓ orchestrator pointer    AGENTS.md carries the current orchestrator section, or none
 
-18 ✓ · 1 ⚠ · 1 ✗
+18 ✓ · 1 ⚠ · 1 ✗ · 0 ○
 ```
+
+## Diagnose vs. validate
+
+Doctor **diagnoses the environment**: tools, CLIs, broker, scripts and
+hygiene, with a summary of the configuration. To **validate the configuration
+files** themselves — every key in the global and the repo file, including keys
+git-paw would otherwise ignore — run [`git paw config check`](../cli-reference.md#git-paw-config-check).
+It needs no tmux and no installed CLI, so it is the one to run in CI. Both use
+the same validator: doctor's Config group reports its findings for each file,
+and when a file has several, its remedy points at `git paw config check` for
+the full list.
 
 ## Read-only unless you pass `--fix`
 
@@ -108,7 +120,23 @@ that blocks only on true blockers:
 | ⚠ | something worth fixing that will not stop a launch | `0` |
 | ✗ | a hard blocker | non-zero |
 
-A ⚠ alone never fails the process. Ambiguous states (a version banner that
+A ⚠ alone never fails the process. A ○ (skipped) check is left out of the worst
+check entirely: it never changes the overall status or the exit code.
+
+## When the configuration does not load
+
+If a config file cannot be loaded (a TOML syntax error, say), the Config group
+reports it as ✗ and doctor does **not** fall back to built-in defaults for the
+checks that depend on the configuration. Instead, the Spec system, Broker and
+Supervisor groups, the configured-CLI rows and the rendered-skill staleness
+check each report one ○ check whose detail starts with "not evaluated" and whose
+remedy points at the Config ✗ — so a broken config never reads as "broker
+disabled" or "no spec system configured". The worktree placement row is ○ for
+the same reason. Checks that do not read the configuration — Environment, the
+known-CLI roster on `PATH`, Python 3, the bundled helpers' presence, mode and
+content, and Hygiene — still run. In `--json` the skipped checks have status
+`skipped`; the overall `status` stays `fail` from the Config ✗. Fix the config
+and re-run doctor to evaluate the skipped groups. Ambiguous states (a version banner that
 cannot be parsed, a port probe that timed out) resolve to ⚠ rather than ✗, so
 doctor does not block you spuriously.
 
@@ -122,7 +150,7 @@ git paw doctor || echo "fix the ✗ findings before launching"
 |---|---|
 | **Environment** | `git` and `tmux` on `PATH` and at or above their minimum versions (git 2.5 for `git worktree`, tmux 1.8); the working directory is inside a git repository. Missing or too old is ✗. Also whether this OS's FS-scoped sandbox backend (`sandbox-exec` on macOS, `bwrap` on Linux/WSL) is on `PATH` — absent is ⚠ with a pointer to the [sandbox guide](sandbox.md), never ✗, because the sandbox is optional. |
 | **CLIs** | The AI CLIs that resolve on `PATH` — the known roster plus your `[clis.*]` entries. None resolving is ⚠, surfacing the `No AI CLIs found` launch failure before you hit it. One row per `[clis.<name>]` entry is ✗ when a launch would refuse it as an [ambiguous PATH shim](../supported-clis.md#migrating-from-path-shims) (a different `<name>` on `PATH` than its `command`), naming both paths. The [sandbox-mode check](#the-sandbox-mode-check) reports each worker CLI's declared sandbox mode. Plus three read-only reports about [per-CLI setup](cli-setup.md): **setup state**, **broad grants** and **grant residue** (below). |
-| **Config** | `.git-paw/config.toml` exists and parses (unparseable is ✗, absent is ⚠); the resolved `worktree_placement`; the file's [schema `version`](../configuration/README.md#version) — ✓ `version N` when declared, ✓ `version 1 (implicit)` when the key is absent, ✗ with the remedy "upgrade git-paw" when it is newer than this binary supports, ✗ with a remedy to correct the value when it is not a positive integer; any key this version does not recognise (⚠, naming the key — `version` is always recognised). |
+| **Config** | `.git-paw/config.toml` exists and parses (unparseable is ✗, absent is ⚠); the global config, when present, is checked too and a broken one is ✗ naming the global path; the resolved `worktree_placement`; the file's [schema `version`](../configuration/README.md#version) — ✓ `version N` when declared, ✓ `version 1 (implicit)` when the key is absent, ✗ with the remedy "upgrade git-paw" when it is newer than this binary supports, ✗ with a remedy to correct the value when it is not a positive integer; the findings of the shared config validator for each file — unknown keys, deprecated tables such as `[supervisor.auto_approve]`, an unknown `default_cli` — as one ⚠ per file naming each (`version` is always recognised; see [`git paw config check`](../cli-reference.md#git-paw-config-check)). |
 | **Spec system** | The explicitly configured spec format and how many specs it discovered. Unconfigured is ⚠ with the "add `[specs]` or pass `--specs-format`" guidance — there is no filesystem auto-detection. Also reports the effective spec-worker CLI: the CLI each discovered spec would actually launch with (its `paw_profile`'s CLI or its own `paw_cli` when set, else `default_spec_cli`). Warns (⚠) when a configured `default_spec_cli` is never actually reachable by any discovered spec — every one of them pins its own `paw_cli` instead — surfacing a silent mis-resolution (such as a spec-driven `--supervisor` launch quietly using an unexpected, unsandboxed CLI) rather than passing green. Informational (✓) when no specs or no `default_spec_cli` are configured — there's nothing to verify against yet. Finally, whether the workflow entry point the launch submits to spec-driven agents is **reachable** from your worktrees (below). |
 | **Bundled scripts** | Every bundled skill package is installed at the root under `.git-paw/skills/<package>/`: its `SKILL.md` is present (missing is ✗), and each of its helpers — `sweep.sh`, `broker.sh`, `docs-fetch.sh` and the shared `_paw_common.sh` preamble they source — exists under the package's `scripts/`, is executable, and matches this binary's embedded copy. Missing or non-executable is ✗ with the `git paw init` remedy; content drift is ⚠ ("stale"). A root `SKILL.md` or reference that differs from what this binary renders from the current config — a `[supervisor]` gate command added after `git paw init`, say — is ⚠ stale with the remedy `git paw start` or `git paw init`. The deprecated compatibility copies under `.git-paw/scripts/` are checked too, but a missing or stale copy is only ⚠: nothing bundled calls that path. A repository with no `.git-paw/config.toml` gets one ⚠ "not initialised — run `git paw init`" line instead of a line per package and helper, and never ✗ for them. Also checks for a Python 3 interpreter, which every bundled script needs — absent is ⚠, not ✗, because core `start`/`add`/`remove` needs no Python. A **skill sources** row names where each bundled skill resolves from — `embedded`, `repo <SKILL.md path>` or `user <SKILL.md path>` (see [skill resolution](skill-templates.md#skill-resolution)): ✓ when all resolve, ⚠ when a `cli-setup` override directory exists (it is ignored; remove it), ✗ naming the skill and override path when an override fails to load (fix or remove it — `start` would fail on it too). |
 | **Broker** | When `[broker] enabled = true`, that the configured `bind`/`port` is free or already serving a git-paw broker **for this repository**. A git-paw broker serving another repository is ⚠ with the `[broker] port` remedy — it is the clash that would refuse your next `git paw start`. A non-git-paw service on the port is a separate ⚠ with its own remedy. When disabled, an informational ✓ noting the pure-manual baseline. |

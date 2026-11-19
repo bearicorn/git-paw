@@ -115,6 +115,13 @@ pub enum PawError {
     #[error("doctor found {0} failing check(s) — fix the ✗ remedies above and re-run")]
     DoctorFailed(usize),
 
+    /// `git paw config check` found errors, or warnings under `--strict`.
+    ///
+    /// The findings are already printed; this variant only carries the
+    /// non-zero exit status and a one-line summary.
+    #[error("config check failed: {0}")]
+    ConfigCheckFailed(String),
+
     /// I/O operation failed.
     #[error("I/O: {0}")]
     IoError(#[from] std::io::Error),
