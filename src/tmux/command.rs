@@ -134,18 +134,38 @@ pub struct PaneSpec {
 ///   [`push_pane_title`]) is not clobbered, so the role label survives. A pane
 ///   without `@paw_role` (e.g. a user-created pane) falls back to `#{pane_title}`.
 ///
+/// With `NO_COLOR` set in the session environment (copied there from
+/// git-paw's own at launch) the styles carry attributes only:
+/// `pane-border-style default`, `pane-active-border-style bold` and a
+/// `#[bold,reverse]` label bar, so the focused pane stays distinct without
+/// colour.
+///
 /// Each is queued as a *soft* command: a non-zero exit on an older tmux that
 /// lacks the option produces a stderr warning and the build continues (D4).
-fn push_border_affordances(commands: &mut Vec<TmuxCommand>, session: &str) {
+fn push_border_affordances(
+    commands: &mut Vec<TmuxCommand>,
+    session: &str,
+    env_vars: &[(String, String)],
+) {
+    let no_color = no_color_entry(env_vars).is_some();
+    let (border, active, label) = if no_color {
+        ("default", "bold", "#[bold,reverse]")
+    } else {
+        (
+            "fg=colour238",
+            "fg=colour45,bold",
+            "#[fg=colour39,bold,reverse]",
+        )
+    };
+    let format = format!(
+        "{label} #{{pane_index}}: #{{?#{{@paw_role}},#{{@paw_role}},#{{pane_title}}}} #[default]"
+    );
     for (option, value) in [
         ("pane-border-lines", "double"),
-        ("pane-border-style", "fg=colour238"),
-        ("pane-active-border-style", "fg=colour45,bold"),
+        ("pane-border-style", border),
+        ("pane-active-border-style", active),
         ("pane-border-status", "top"),
-        (
-            "pane-border-format",
-            "#[fg=colour39,bold,reverse] #{pane_index}: #{?#{@paw_role},#{@paw_role},#{pane_title}} #[default]",
-        ),
+        ("pane-border-format", format.as_str()),
     ] {
         commands.push(TmuxCommand::new_soft(&[
             "set-option",
@@ -155,6 +175,24 @@ fn push_border_affordances(commands: &mut Vec<TmuxCommand>, session: &str) {
             value,
         ]));
     }
+}
+
+/// The `NO_COLOR` entry of `env_vars` when it asks for no colour.
+fn no_color_entry(env_vars: &[(String, String)]) -> Option<&(String, String)> {
+    env_vars.iter().find(|(key, value)| {
+        key == crate::terminal_env::NO_COLOR
+            && crate::terminal_env::no_color_requested(Some(std::ffi::OsStr::new(value)))
+    })
+}
+
+/// `new-session` arguments that start pane 0's process with `NO_COLOR` already
+/// set. `set-environment` only reaches processes started after it, and pane 0
+/// starts with the session, so on a tmux server that was already running
+/// without `NO_COLOR` the dashboard would otherwise never see it.
+fn new_session_no_color_args(env_vars: &[(String, String)]) -> Vec<String> {
+    no_color_entry(env_vars)
+        .map(|(key, value)| vec!["-e".to_string(), format!("{key}={value}")])
+        .unwrap_or_default()
 }
 
 /// Queue the pane-title invocations that label a pane. The title is the pane's
@@ -484,7 +522,8 @@ impl TmuxSessionBuilder {
         // attached client — required in non-TTY environments (CI, integration
         // tests). The user's real terminal resizes the session on attach.
         let first_worktree = &self.panes[0].worktree;
-        commands.push(TmuxCommand::new(&[
+        let no_color_args = new_session_no_color_args(&self.env_vars);
+        let mut new_session = vec![
             "new-session",
             "-d",
             "-s",
@@ -493,9 +532,10 @@ impl TmuxSessionBuilder {
             "480",
             "-y",
             "140",
-            "-c",
-            first_worktree,
-        ]));
+        ];
+        new_session.extend(no_color_args.iter().map(String::as_str));
+        new_session.extend(["-c", first_worktree.as_str()]);
+        commands.push(TmuxCommand::new(&new_session));
 
         // 2. Pin default-size globally so subsequent split-window operations
         // have a fallback size context. On Linux tmux 3.4+, `-x/-y` on
@@ -525,7 +565,7 @@ impl TmuxSessionBuilder {
         //    per-pane label strip. Gated by `border_affordances`; when off the
         //    session inherits the user's default tmux styling.
         if self.border_affordances {
-            push_border_affordances(&mut commands, &session_name);
+            push_border_affordances(&mut commands, &session_name, &self.env_vars);
         }
 
         // 4. Session-level environment variables (before any send-keys)
@@ -658,31 +698,30 @@ pub fn build_supervisor_session(
     // -x/-y give tmux explicit dimensions so it can start without an attached
     // client (required in non-TTY environments like CI). The real terminal
     // resizes the session on attach.
-    push(
-        &mut commands,
-        &[
-            "new-session",
-            "-d",
-            "-s",
-            &session_name,
-            "-x",
-            "480",
-            "-y",
-            "140",
-            // Suppress interactive shell startup prompts that would otherwise
-            // fire as pane 0's shell reads its rc and could swallow the first
-            // keystroke of the CLI-launch command (W2-2: oh-my-zsh's
-            // `Would you like to update? [Y/n]` ate the leading `c` of the CLI
-            // name). `-e` sets the variables BEFORE the shell starts, so the
-            // framework never prompts. Inert for shells that don't read them.
-            "-e",
-            "DISABLE_AUTO_UPDATE=true",
-            "-e",
-            "DISABLE_UPDATE_PROMPT=true",
-            "-c",
-            &dashboard.worktree,
-        ],
-    );
+    let no_color_args = new_session_no_color_args(env_vars);
+    let mut new_session = vec![
+        "new-session",
+        "-d",
+        "-s",
+        &session_name,
+        "-x",
+        "480",
+        "-y",
+        "140",
+        // Suppress interactive shell startup prompts that would otherwise
+        // fire as pane 0's shell reads its rc and could swallow the first
+        // keystroke of the CLI-launch command (W2-2: oh-my-zsh's
+        // `Would you like to update? [Y/n]` ate the leading `c` of the CLI
+        // name). `-e` sets the variables BEFORE the shell starts, so the
+        // framework never prompts. Inert for shells that don't read them.
+        "-e",
+        "DISABLE_AUTO_UPDATE=true",
+        "-e",
+        "DISABLE_UPDATE_PROMPT=true",
+    ];
+    new_session.extend(no_color_args.iter().map(String::as_str));
+    new_session.extend(["-c", dashboard.worktree.as_str()]);
+    push(&mut commands, &new_session);
 
     // 2. Pin default-size globally so subsequent split-window operations
     // have a fallback size context. On Linux tmux 3.4+, `-x/-y` on
@@ -726,7 +765,7 @@ pub fn build_supervisor_session(
         );
     }
     if border_affordances {
-        push_border_affordances(&mut commands, &session_name);
+        push_border_affordances(&mut commands, &session_name, env_vars);
     }
 
     // 3. Session-level environment variables (before any send-keys).

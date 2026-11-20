@@ -1516,6 +1516,8 @@ These options are scoped to git-paw-managed sessions (`paw-*`) only — your oth
 
 **This setting is purely visual.** Independently of it, git-paw tags every pane it creates with a pane-scoped `@paw_role` tmux option naming that pane's role (`supervisor`, `dashboard`, or the agent's branch). The option draws nothing on its own — only the label bar above renders it — but `git paw status` and `git paw doctor` use it to tell a coding-agent pane from an infrastructure pane when they check whether a session's agents are still running. Turning affordances off therefore changes how a session looks, never how accurately its state is reported.
 
+**Without colour.** With `NO_COLOR` set to a non-empty value when the session launches, the affordances carry text attributes only: the focused pane's border is bold (`pane-active-border-style bold`), the other borders use your terminal's default (`pane-border-style default`), and the label bar is reverse video without a colour. The double border lines and labels are unchanged.
+
 **When to disable.** Turn `border_affordances` off if you run a tmux theme you prefer, are on tmux older than 3.2 (where the double border lines aren't recognised — git-paw warns and continues, but you may prefer the consistent default look), or find the label strip noisy on small terminals.
 
 See [Supervisor](../user-guide/supervisor.md) for how the labelled layout looks in a supervisor session.

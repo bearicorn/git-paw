@@ -112,6 +112,23 @@ Open a new shell (or re-source your shell config) to pick up the completions.
 | Linux (ARM64 / aarch64) | Full support |
 | Windows | WSL only |
 
+### Terminal support
+
+git-paw assumes a UTF-8 terminal (status symbols and box-drawing borders). Its
+own output degrades cleanly elsewhere:
+
+- **Piped or redirected output** (CI logs, `| less`, `> file`) carries no
+  terminal escape sequences. Only `git paw replay --color` passes a recording's
+  colours through, because you asked for them.
+- **`NO_COLOR`** set to a non-empty value turns off every colour git-paw
+  renders: help text, the dashboard and the tmux pane borders. State stays
+  visible through bold and reverse video.
+- **Limited palettes**: the dashboard uses only the 16 named ANSI colours, never
+  256-colour or truecolor values.
+- **Small panes**: below its minimum size the dashboard shows a "terminal too
+  small" notice instead of a clipped layout. See
+  [Dashboard](user-guide/dashboard.md#small-terminals).
+
 ### Windows (WSL)
 
 git-paw requires tmux, which is not natively available on Windows. Use [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/install):

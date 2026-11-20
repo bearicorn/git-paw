@@ -1,4 +1,9 @@
-## ADDED Requirements
+# core-terminal-output Specification
+
+## Purpose
+TBD - created by archiving change terminal-output-robustness. Update Purpose after archive.
+
+## Requirements
 
 ### Requirement: Human-readable output carries no escape sequences when not on a terminal
 

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout};
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Paragraph, Row, Table};
+use ratatui::widgets::{Paragraph, Row, Table, Wrap};
 
 use crate::broker::{AgentStatusEntry, WaveStatus};
 
@@ -243,6 +243,7 @@ pub fn render(frame: &mut Frame, model: &Model) {
         &model.displayed_status_line(),
         &model.broker_log,
         model.panel_height,
+        model.colour,
     );
 }
 
@@ -259,7 +260,7 @@ pub fn render_dashboard(
     broker_log: &BrokerLog,
     panel_height: u16,
 ) {
-    draw_frame(frame, rows, status_line, broker_log, panel_height);
+    draw_frame(frame, rows, status_line, broker_log, panel_height, true);
 }
 
 /// Minimum number of rows the agent-status table keeps when the Broker log
@@ -269,6 +270,52 @@ pub fn render_dashboard(
 /// ratatui shrinks the panel's `Length` before driving the table below this
 /// floor — the enlarged panel cannot starve the table.
 pub(crate) const MIN_AGENT_TABLE_HEIGHT: u16 = 6;
+
+/// The agent table's column widths. Their floors, with the spacing between
+/// columns, set the dashboard's minimum width.
+const AGENT_TABLE_WIDTHS: [Constraint; 4] = [
+    Constraint::Min(15),
+    Constraint::Length(10),
+    Constraint::Length(15),
+    // Wide enough to render the full "Last Update" header label (11 chars)
+    // and relative-time values like "1h 15m ago" without truncation.
+    Constraint::Length(12),
+];
+
+/// Columns between two agent-table columns.
+const AGENT_TABLE_COLUMN_SPACING: u16 = 1;
+
+/// The smallest `(width, height)` the dashboard renders its layout in,
+/// derived from the layout constraints: the agent table's minimum column
+/// widths and spacing; the title, the table's minimum height and the status
+/// line, plus the Broker log panel's minimum when it is visible.
+#[must_use]
+pub fn minimum_size(show_panel: bool) -> (u16, u16) {
+    let floor = |c: &Constraint| match *c {
+        Constraint::Min(n) | Constraint::Length(n) | Constraint::Max(n) => n,
+        _ => 0,
+    };
+    let columns = u16::try_from(AGENT_TABLE_WIDTHS.len()).unwrap_or(u16::MAX);
+    let width = AGENT_TABLE_WIDTHS.iter().map(floor).sum::<u16>()
+        + AGENT_TABLE_COLUMN_SPACING * columns.saturating_sub(1);
+    let fixed_lines = 1 + 1; // title + status line
+    let panel = if show_panel {
+        broker_log::MIN_PANEL_HEIGHT
+    } else {
+        0
+    };
+    (width, fixed_lines + MIN_AGENT_TABLE_HEIGHT + panel)
+}
+
+/// The notice shown instead of the layout on a `width`×`height` terminal
+/// smaller than `min` in either dimension.
+#[must_use]
+pub fn too_small_notice(width: u16, height: u16, min: (u16, u16)) -> String {
+    format!(
+        "terminal too small: {width}\u{d7}{height} (need \u{2265} {}\u{d7}{})",
+        min.0, min.1
+    )
+}
 
 /// Returns the vertical layout constraints for the dashboard frame.
 ///
@@ -298,13 +345,34 @@ pub(crate) fn build_layout_constraints(show_panel: bool, panel_height: u16) -> V
 
 /// Renders one frame of the dashboard TUI. `panel_height` sizes the visible
 /// Broker log panel's segment (from `[dashboard.broker_log] height_lines`).
+/// `colour` off leaves every style without a colour. A terminal smaller than
+/// [`minimum_size`] gets [`too_small_notice`] instead of a clipped layout.
 fn draw_frame(
     frame: &mut Frame,
     rows: &[AgentRow],
     status_line: &str,
     broker_log: &BrokerLog,
     panel_height: u16,
+    colour: bool,
 ) {
+    let area = frame.area();
+    let min = minimum_size(broker_log.visible);
+    if area.width < min.0 || area.height < min.1 {
+        // Up to three rows, so the notice wraps rather than clips in a
+        // narrow pane.
+        let middle = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(3),
+            Constraint::Fill(1),
+        ])
+        .split(area)[1];
+        let notice = Paragraph::new(too_small_notice(area.width, area.height, min))
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true });
+        frame.render_widget(notice, middle);
+        return;
+    }
+
     // The prompt-inbox panel was removed in v0.5.0 (supervisor-as-pane-
     // followups D3). The supervisor pane is the human's input surface for
     // replying to `agent.question` events; the dashboard is observation-
@@ -313,7 +381,7 @@ fn draw_frame(
     // the v0.5.0 three-segment shape.
     let layout_constraints = build_layout_constraints(broker_log.visible, panel_height);
 
-    let chunks = Layout::vertical(layout_constraints).split(frame.area());
+    let chunks = Layout::vertical(layout_constraints).split(area);
 
     let title =
         Paragraph::new("git-paw dashboard").style(Style::default().add_modifier(Modifier::BOLD));
@@ -350,16 +418,9 @@ fn draw_frame(
                 .style(Style::default().add_modifier(Modifier::DIM)),
             })
             .collect();
-        let widths = [
-            Constraint::Min(15),
-            Constraint::Length(10),
-            Constraint::Length(15),
-            // Wide enough to render the full "Last Update" header label (11
-            // chars) and relative-time values like "1h 15m ago" without
-            // truncation — space reclaimed from the dropped Summary column.
-            Constraint::Length(12),
-        ];
-        let table = Table::new(table_rows, widths).header(header);
+        let table = Table::new(table_rows, AGENT_TABLE_WIDTHS)
+            .header(header)
+            .column_spacing(AGENT_TABLE_COLUMN_SPACING);
         frame.render_widget(table, chunks[1]);
     }
 
@@ -379,7 +440,7 @@ fn draw_frame(
     // When hidden there is no fourth chunk, so the layout above is identical
     // to v0.5.0's three-segment shape (spec: "Hidden layout matches v0.5.0").
     if broker_log.visible {
-        broker_log::render(frame, chunks[3], broker_log);
+        broker_log::render(frame, chunks[3], broker_log, colour);
     }
 }
 
@@ -972,7 +1033,16 @@ mod tests {
         let backend = TestBackend::new(140, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|f| draw_frame(f, &rows, "3 agents", &hidden_log(), default_panel_height()))
+            .draw(|f| {
+                draw_frame(
+                    f,
+                    &rows,
+                    "3 agents",
+                    &hidden_log(),
+                    default_panel_height(),
+                    true,
+                );
+            })
             .unwrap();
 
         // Flatten the buffer to a single string so we can check row order
@@ -1025,7 +1095,16 @@ mod tests {
         let backend = TestBackend::new(140, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|f| draw_frame(f, &rows, "1 agent", &hidden_log(), default_panel_height()))
+            .draw(|f| {
+                draw_frame(
+                    f,
+                    &rows,
+                    "1 agent",
+                    &hidden_log(),
+                    default_panel_height(),
+                    true,
+                );
+            })
             .unwrap();
 
         let buffer = terminal.backend().buffer().clone();
@@ -1111,7 +1190,16 @@ mod tests {
         let backend = TestBackend::new(140, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|f| draw_frame(f, &[], "0 agents", &hidden_log(), default_panel_height()))
+            .draw(|f| {
+                draw_frame(
+                    f,
+                    &[],
+                    "0 agents",
+                    &hidden_log(),
+                    default_panel_height(),
+                    true,
+                );
+            })
             .unwrap();
 
         let buffer = terminal.backend().buffer().clone();
@@ -1226,7 +1314,7 @@ mod tests {
         let backend = TestBackend::new(120, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|f| draw_frame(f, rows, status, log, default_panel_height()))
+            .draw(|f| draw_frame(f, rows, status, log, default_panel_height(), true))
             .unwrap();
         terminal.backend().buffer().clone()
     }
@@ -1443,6 +1531,182 @@ mod tests {
             first.backend().buffer(),
             second.backend().buffer(),
             "the View must be a pure function of the Model",
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Colourless rendering, minimum size and the chip row
+    // -----------------------------------------------------------------------
+
+    /// A Model with the panel visible, two agents and three log rows.
+    fn populated_model(colour: bool) -> Model {
+        let mut model = Model::new(500, true, default_panel_height());
+        model.colour = colour;
+        model.rows = vec![agent_row("supervisor"), agent_row("feat-auth")];
+        model.status_line = "2 agents: 2 working, 0 done, 0 blocked, 0 committed".to_string();
+        for seq in 1..=3 {
+            model
+                .broker_log
+                .push(log_entry_with_message(seq, &format!("message {seq}")));
+        }
+        model
+    }
+
+    fn render_model(model: &Model, width: u16, height: u16) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| render(f, model)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// The `(x, y)` of the first cell of `needle` in `buffer`.
+    fn find(buffer: &Buffer, needle: &str) -> Option<(u16, u16)> {
+        let text = buffer_text(buffer);
+        text.lines().enumerate().find_map(|(y, line)| {
+            let byte = line.find(needle)?;
+            let x = line[..byte].chars().count();
+            Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?))
+        })
+    }
+
+    fn assert_no_colour(buffer: &Buffer) {
+        use ratatui::style::Color;
+        for cell in buffer.content() {
+            assert_eq!(
+                (cell.fg, cell.bg),
+                (Color::Reset, Color::Reset),
+                "colours off must set no colour; cell {:?}",
+                cell.symbol()
+            );
+        }
+    }
+
+    // broker-dashboard "Selection visible under NO_COLOR".
+    #[test]
+    fn selection_is_reverse_video_without_colour() {
+        let mut model = populated_model(false);
+        broker_log::handle_key(&mut model.broker_log, KeyCode::Down);
+        let buffer = render_model(&model, 120, 30);
+
+        let selected = find(&buffer, "message 2").expect("selected row rendered");
+        let other = find(&buffer, "message 3").expect("other row rendered");
+        assert!(
+            buffer[selected].modifier.contains(Modifier::REVERSED),
+            "selected row must be reverse video"
+        );
+        assert!(
+            !buffer[other].modifier.contains(Modifier::REVERSED),
+            "an unselected row must not be reverse video"
+        );
+        assert_no_colour(&buffer);
+    }
+
+    // broker-dashboard "Active chip visible under NO_COLOR".
+    #[test]
+    fn active_chip_is_reverse_bold_without_colour() {
+        let mut model = populated_model(false);
+        broker_log::handle_key(&mut model.broker_log, KeyCode::Char('1'));
+        let buffer = render_model(&model, 120, 30);
+
+        let active = find(&buffer, "1:status").expect("status chip rendered");
+        assert!(
+            buffer[active]
+                .modifier
+                .contains(Modifier::REVERSED | Modifier::BOLD),
+            "the active chip must be reverse bold"
+        );
+        for inactive in ["2:artifact", " All "] {
+            let at = find(&buffer, inactive).expect("inactive chip rendered");
+            let at = if inactive == " All " {
+                (at.0 + 1, at.1)
+            } else {
+                at
+            };
+            assert!(
+                !buffer[at].modifier.contains(Modifier::REVERSED),
+                "inactive chip {inactive:?} must not be reverse video"
+            );
+        }
+        assert_no_colour(&buffer);
+    }
+
+    // broker-dashboard "Tiny terminal shows the notice".
+    #[test]
+    fn a_tiny_terminal_shows_the_too_small_notice() {
+        let model = populated_model(true);
+        let buffer = render_model(&model, 30, 8);
+        let raw = buffer_text(&buffer);
+        let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (w, h) = minimum_size(true);
+        assert!(text.contains("terminal too small"), "got:\n{raw}");
+        assert!(text.contains("30\u{d7}8"), "got:\n{raw}");
+        assert!(text.contains(&format!("{w}\u{d7}{h}")), "got:\n{text}");
+        assert!(!text.contains("Agent"), "no agent table; got:\n{text}");
+    }
+
+    // broker-dashboard "Growing the terminal restores the layout".
+    #[test]
+    fn growing_the_terminal_restores_the_layout() {
+        let model = populated_model(true);
+        let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
+        terminal.draw(|f| render(f, &model)).unwrap();
+        assert!(buffer_text(terminal.backend().buffer()).contains("too small"));
+
+        let (w, h) = minimum_size(true);
+        terminal.backend_mut().resize(w, h);
+        terminal
+            .resize(ratatui::layout::Rect::new(0, 0, w, h))
+            .unwrap();
+        terminal.draw(|f| render(f, &model)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(!text.contains("too small"), "got:\n{text}");
+        assert!(text.contains("Agent"), "agent table back; got:\n{text}");
+        assert!(text.contains("2 agents"), "status line back; got:\n{text}");
+    }
+
+    // broker-dashboard "Quit still works when too small".
+    #[test]
+    fn q_quits_while_the_notice_is_shown() {
+        let mut model = populated_model(true);
+        assert!(buffer_text(&render_model(&model, 30, 8)).contains("too small"));
+        crate::dashboard::update(&mut model, crate::dashboard::Msg::Key(KeyCode::Char('q')));
+        assert!(model.quit);
+    }
+
+    #[test]
+    fn the_minimum_size_follows_the_layout_constraints() {
+        // Four columns at their floors (15+10+15+12) plus three gaps; the
+        // title, table floor and status line, plus the panel's floor.
+        assert_eq!(minimum_size(false), (55, 1 + MIN_AGENT_TABLE_HEIGHT + 1));
+        assert_eq!(
+            minimum_size(true),
+            (
+                55,
+                1 + MIN_AGENT_TABLE_HEIGHT + 1 + broker_log::MIN_PANEL_HEIGHT
+            )
+        );
+    }
+
+    // broker-dashboard "Narrow panel abbreviates chips".
+    #[test]
+    fn a_sixty_column_panel_shows_every_chip_uncut() {
+        let model = populated_model(true);
+        let buffer = render_model(&model, 60, 30);
+        let text = buffer_text(&buffer);
+        let chip_row = text
+            .lines()
+            .find(|l| l.contains("All"))
+            .expect("chip row rendered");
+        for (i, label) in broker_log::chip_labels(58).iter().enumerate() {
+            let digit = if i == 9 { 0 } else { i + 1 };
+            assert!(label.starts_with(&digit.to_string()));
+            assert!(
+                chip_row.contains(&format!(" {label}")),
+                "chip {label:?} cut or missing in {chip_row:?}"
+            );
+        }
+        assert!(
+            !chip_row.contains("status"),
+            "a 60-column panel abbreviates; got {chip_row:?}"
         );
     }
 }

@@ -896,3 +896,43 @@ fn skills_resolve_from_is_reserved_for_the_skills_module_and_tests() {
          not resolve_from / SkillRoots: {offenders:?}"
     );
 }
+
+/// Spec `core-terminal-output`, scenario "Dashboard source uses only named
+/// colours": no RGB or 256-colour indexed colour under `src/dashboard/`, so a
+/// limited-palette terminal maps every dashboard colour through its own
+/// palette. A NEGATIVE over the whole module tree, hence a source audit.
+/// A `str::parse` of a colour annotated by its binding's type is not caught.
+#[test]
+fn dashboard_uses_only_named_colours() {
+    let dashboard = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("dashboard");
+    let files: Vec<(String, String)> = src_files()
+        .into_iter()
+        .filter(|(path, _)| {
+            std::path::Path::new(path).starts_with(&dashboard) || path.ends_with("src/dashboard.rs")
+        })
+        .collect();
+    assert!(
+        files.iter().any(|(p, _)| p.ends_with("broker_log.rs")),
+        "the audit must reach the dashboard's styled widgets"
+    );
+    for (path, body) in &files {
+        let code = production_code(body);
+        // `Rgb(`/`Indexed(` catch an imported variant, `from_u32` a packed
+        // RGB value, and `parse::<Color>` a `#rrggbb` or index string.
+        for forbidden in [
+            "Color::Rgb",
+            "Color::Indexed",
+            "Rgb(",
+            "Indexed(",
+            "from_u32",
+            "parse::<Color>",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{path} uses `{forbidden}`; the dashboard may use only the 16 named colours"
+            );
+        }
+    }
+}
