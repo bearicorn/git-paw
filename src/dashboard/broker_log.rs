@@ -701,38 +701,86 @@ pub fn handle_key(log: &mut BrokerLog, code: KeyCode) -> LogKeyAction {
 // Rendering (section 4 + 7)
 // ---------------------------------------------------------------------------
 
-/// Builds the header chip line: `[All] status artifact …`, highlighting `All`
-/// in `All` mode and any active chips otherwise.
-fn chip_line(filter: FilterMask) -> Line<'static> {
-    let active = Style::default()
-        .fg(Color::Black)
-        .bg(Color::Cyan)
-        .add_modifier(Modifier::BOLD);
-    let inactive = Style::default().fg(Color::DarkGray);
+/// Two-letter chip labels for the abbreviated chip row, in [`CHIPS`] order.
+const SHORT_CHIP_LABELS: [&str; CHIPS.len()] =
+    ["st", "ar", "bl", "ve", "fb", "qu", "in", "vn", "am", "le"];
+
+/// The `All` chip, identical in every form so it never moves.
+const ALL_CHIP: &str = " All ";
+
+/// The panel's smallest useful height: two border rows, the chip row and one
+/// message row.
+pub(crate) const MIN_PANEL_HEIGHT: u16 = 4;
+
+/// The chip labels that fit `width` columns, in [`CHIPS`] order, each prefixed
+/// with its hotkey digit: the full `digit:label` form when the whole row fits,
+/// else the abbreviated `digit:short` form, else the digits alone. Each chip
+/// is preceded by one space after the leading `All` chip, so the row never
+/// cuts a chip in half once the narrowest form fits.
+#[must_use]
+pub fn chip_labels(width: usize) -> Vec<String> {
+    // Chips 0-8 use `1`-`9`, and the tenth chip uses `0`.
+    let digit = |i: usize| if i == 9 { 0 } else { i + 1 };
+    let full: Vec<String> = CHIPS
+        .iter()
+        .enumerate()
+        .map(|(i, (_, label))| format!("{}:{label}", digit(i)))
+        .collect();
+    let short: Vec<String> = SHORT_CHIP_LABELS
+        .iter()
+        .enumerate()
+        .map(|(i, label)| format!("{}:{label}", digit(i)))
+        .collect();
+    let row_width = |labels: &[String]| {
+        ALL_CHIP.chars().count() + labels.iter().map(|l| 1 + l.chars().count()).sum::<usize>()
+    };
+    if row_width(&full) <= width {
+        full
+    } else if row_width(&short) <= width {
+        short
+    } else {
+        (0..CHIPS.len()).map(|i| digit(i).to_string()).collect()
+    }
+}
+
+/// Builds the header chip line for a row `width` columns wide: `All` then one
+/// chip per type, the active ones (or `All` in `All` mode) in reverse bold,
+/// the rest dim. With `colour` off no style sets a colour, so the attributes
+/// alone carry the state.
+fn chip_line(filter: FilterMask, width: usize, colour: bool) -> Line<'static> {
+    let mut active = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
+    if colour {
+        active = active.fg(Color::Cyan);
+    }
+    let inactive = Style::default().add_modifier(Modifier::DIM);
 
     let mut spans: Vec<Span<'static>> = Vec::with_capacity(CHIPS.len() * 2 + 2);
     spans.push(Span::styled(
-        " All ",
+        ALL_CHIP,
         if filter.is_all() { active } else { inactive },
     ));
-    for (i, (bit, label)) in CHIPS.iter().enumerate() {
+    for ((bit, _), label) in CHIPS.iter().zip(chip_labels(width)) {
         spans.push(Span::raw(" "));
         let style = if filter.is_chip_active(*bit) {
             active
         } else {
             inactive
         };
-        // Prefix each chip with its hotkey digit for discoverability: chips
-        // 0-8 use `1`-`9`, and the tenth chip uses `0`.
-        let digit = if i == 9 { 0 } else { i + 1 };
-        spans.push(Span::styled(format!("{digit}:{label}"), style));
+        spans.push(Span::styled(label, style));
     }
     Line::from(spans)
 }
 
+/// The highlighted row's style: reverse bold, coloured only with `colour` on.
+fn selection_style(colour: bool) -> Style {
+    let style = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
+    if colour { style.fg(Color::Blue) } else { style }
+}
+
 /// Renders the Broker log panel into `area` (section 4). When the details
-/// overlay is open, it is drawn on top of the panel (section 7).
-pub fn render(frame: &mut Frame, area: Rect, log: &BrokerLog) {
+/// overlay is open, it is drawn on top of the panel (section 7). With
+/// `colour` off no style sets a foreground or background colour.
+pub fn render(frame: &mut Frame, area: Rect, log: &BrokerLog, colour: bool) {
     // Build the collapsed row view once — the title, the empty check, and the
     // list items all read from it.
     let visible_rows = log.visible_rows();
@@ -749,19 +797,18 @@ pub fn render(frame: &mut Frame, area: Rect, log: &BrokerLog) {
 
     // Header chip row, then the scrolling list beneath it.
     let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(inner);
-    frame.render_widget(Paragraph::new(chip_line(log.filter)), rows[0]);
+    frame.render_widget(
+        Paragraph::new(chip_line(log.filter, rows[0].width as usize, colour)),
+        rows[0],
+    );
 
     let list_area = rows[1];
     let width = list_area.width as usize;
     if visible_rows.is_empty() {
         let empty = Paragraph::new("(no messages match the active filter)")
-            .style(Style::default().fg(Color::DarkGray));
+            .style(Style::default().add_modifier(Modifier::DIM));
         frame.render_widget(empty, list_area);
     } else {
-        let highlight = Style::default()
-            .bg(Color::Blue)
-            .fg(Color::White)
-            .add_modifier(Modifier::BOLD);
         let items: Vec<ListItem> = visible_rows
             .iter()
             .map(|row| ListItem::new(format_collapsed_row_line(row, width.max(1))))
@@ -770,20 +817,20 @@ pub fn render(frame: &mut Frame, area: Rect, log: &BrokerLog) {
         // selected row visible — `Up`/`Down`/`k`/`j` then reach every retained
         // message, not just the first screenful (a plain `List`/`render_widget`
         // draws from the top with no offset and cannot scroll).
-        let list = List::new(items).highlight_style(highlight);
+        let list = List::new(items).highlight_style(selection_style(colour));
         let mut state = ListState::default();
         state.select(Some(log.selected));
         frame.render_stateful_widget(list, list_area, &mut state);
     }
 
     if log.overlay_open {
-        render_overlay(frame, area, log);
+        render_overlay(frame, area, log, colour);
     }
 }
 
 /// Renders the details overlay (section 7): a centered modal showing the
 /// highlighted message's pretty-printed JSON, dismissed with `Esc`.
-fn render_overlay(frame: &mut Frame, area: Rect, log: &BrokerLog) {
+fn render_overlay(frame: &mut Frame, area: Rect, log: &BrokerLog, colour: bool) {
     let Some(entry) = log.selected_entry() else {
         return;
     };
@@ -793,7 +840,11 @@ fn render_overlay(frame: &mut Frame, area: Rect, log: &BrokerLog) {
         .borders(Borders::ALL)
         .title("Message details — Esc to close")
         .title_alignment(Alignment::Center)
-        .style(Style::default().bg(Color::Black));
+        .style(if colour {
+            Style::default().bg(Color::Black)
+        } else {
+            Style::default()
+        });
     let body = pretty_json(&entry.2);
     let paragraph = Paragraph::new(body).block(block).wrap(Wrap { trim: false });
     frame.render_widget(paragraph, overlay_area);

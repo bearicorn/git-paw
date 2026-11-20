@@ -95,6 +95,32 @@ actually advanced since the unanswered prompt.
 | `Enter` | Open the details overlay for the highlighted row |
 | `Esc` | Close the details overlay |
 
+## Small terminals
+
+The dashboard needs at least **55×8** cells (55 columns for the agent table's
+columns, 8 rows for the title, the table and the status line), or **55×12** while
+the Broker log panel is shown. In a smaller pane it shows one line instead of a
+clipped layout:
+
+```text
+terminal too small: 30×8 (need ≥ 55×12)
+```
+
+The keys keep working meanwhile (`q` still quits, `l` hides the panel, which
+lowers the minimum height), and the full layout returns on the first redraw
+after the pane grows.
+
+## Without colour (`NO_COLOR`)
+
+Set `NO_COLOR` to any non-empty value before launching git-paw and the
+dashboard sets no colour at all. Every state stays visible through text
+attributes: the highlighted Broker log row and the active filter chips render
+in reverse video (chips also bold), inactive chips dim. git-paw copies
+`NO_COLOR` into the session environment at launch, so the dashboard pane sees
+it even though tmux starts it. With colour on, the dashboard uses only the 16
+named ANSI colours, so a terminal with a limited palette maps them through its
+own palette.
+
 ## Broker log panel
 
 The **Broker log** panel fills the screen region freed when v0.5.0 removed the
@@ -160,6 +186,11 @@ the active chips.
 
 `agent.answer` messages have no chip of their own; they show in the default
 `All` view.
+
+The active chips render in reverse video (bold), the inactive ones dim. When
+the panel is too narrow for the full labels, the chips shorten to
+`digit:short` (`1:st 2:ar 3:bl 4:ve 5:fb 6:qu 7:in 8:vn 9:am 0:le`), and on an
+even narrower panel to the hotkey digits alone — a chip is never cut in half.
 
 ### Row format
 

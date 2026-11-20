@@ -557,7 +557,8 @@ pub fn start(
 
 /// The bare launch plan before any agent surface is added: a dashboard
 /// surface at the repository root and the broker URL in the session
-/// environment when the broker is enabled, nothing otherwise.
+/// environment when the broker is enabled, plus `NO_COLOR` when it is set at
+/// launch.
 fn bare_plan(
     session_name: &str,
     mouse: bool,
@@ -575,11 +576,11 @@ fn bare_plan(
             launch_command: dashboard_command(),
         }),
         surfaces: Vec::new(),
-        env: if broker {
-            vec![("GIT_PAW_BROKER_URL".to_string(), broker_config.url())]
-        } else {
-            Vec::new()
-        },
+        env: broker
+            .then(|| ("GIT_PAW_BROKER_URL".to_string(), broker_config.url()))
+            .into_iter()
+            .chain(crate::terminal_env::launch_no_color_entry())
+            .collect(),
         mouse,
         show_labels,
     }

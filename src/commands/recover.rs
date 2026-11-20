@@ -353,8 +353,10 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
             })
             .collect::<Result<_, PawError>>()?,
         env: broker_url
-            .map(|url| vec![("GIT_PAW_BROKER_URL".to_string(), url.to_string())])
-            .unwrap_or_default(),
+            .map(|url| ("GIT_PAW_BROKER_URL".to_string(), url.to_string()))
+            .into_iter()
+            .chain(crate::terminal_env::launch_no_color_entry())
+            .collect(),
         mouse,
         show_labels: border_affordances,
     };
@@ -431,8 +433,10 @@ fn recover_supervisor_session(
         .collect::<Result<_, PawError>>()?;
 
     let env_vars: Vec<(String, String)> = broker_url
-        .map(|url| vec![("GIT_PAW_BROKER_URL".to_string(), url.to_string())])
-        .unwrap_or_default();
+        .map(|url| ("GIT_PAW_BROKER_URL".to_string(), url.to_string()))
+        .into_iter()
+        .chain(crate::terminal_env::launch_no_color_entry())
+        .collect();
 
     let plan = SessionPlan {
         name: existing.session_name.clone(),

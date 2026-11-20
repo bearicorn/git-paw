@@ -69,6 +69,7 @@ pub mod supervisor;
 pub mod surface;
 pub mod task_prompts;
 pub mod terminal;
+pub mod terminal_env;
 #[cfg(test)]
 mod test_support;
 pub mod tmux;

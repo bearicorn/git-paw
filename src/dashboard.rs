@@ -23,7 +23,7 @@
 pub mod broker_log;
 pub mod view;
 
-use std::io::{self, Stdout};
+use std::io::{self, IsTerminal, Stdout};
 use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -258,6 +258,9 @@ fn should_exit(shutdown: bool, orphaned: bool, tty_gone: bool) -> bool {
 /// the draw loop, recomputed inline on every iteration. Collecting them into
 /// one value is what makes the state transitions testable: a [`Msg`] applied
 /// by [`update`] is a pure function of this struct, with no terminal attached.
+// Each flag is an independent render input the View reads directly; folding
+// them into enums would only hide which one a branch reacts to.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
 pub struct Model {
     /// The formatted agent rows rendered in the status table.
@@ -288,6 +291,10 @@ pub struct Model {
     /// Whether the session was saved without a broker, so there is none to
     /// poll: rendered as "broker disabled" instead of "broker unreachable".
     pub broker_disabled: bool,
+    /// Whether the View may colour its styles. Read once at startup from
+    /// `NO_COLOR` and the terminal ([`crate::terminal_env::colour_enabled`]);
+    /// when off, every state the View shows is carried by text attributes.
+    pub colour: bool,
 }
 
 impl Model {
@@ -306,6 +313,7 @@ impl Model {
             last_uptime: None,
             last_epoch: None,
             broker_disabled: false,
+            colour: true,
         }
     }
 
@@ -583,6 +591,10 @@ pub fn run_dashboard_with_panes(
     // a seq cursor and is never cleared, so a broker outage, pause or restart
     // leaves history intact. Every mutation below goes through `update`.
     let mut model = Model::new(max_messages, default_visible, height_lines);
+    model.colour = crate::terminal_env::colour_enabled(
+        std::env::var_os(crate::terminal_env::NO_COLOR).as_deref(),
+        io::stdout().is_terminal(),
+    );
     let mut client: Option<BrokerClient> = None;
 
     // Latches once the controlling terminal is observed to be gone — a poll

@@ -807,11 +807,12 @@ pub fn supervisor(
         worktree_entries.push(attached.entry);
     }
 
-    let env_vars: Vec<(String, String)> = if broker_config.enabled {
-        vec![("GIT_PAW_BROKER_URL".to_string(), broker_config.url())]
-    } else {
-        Vec::new()
-    };
+    let env_vars: Vec<(String, String)> = broker_config
+        .enabled
+        .then(|| ("GIT_PAW_BROKER_URL".to_string(), broker_config.url()))
+        .into_iter()
+        .chain(crate::terminal_env::launch_no_color_entry())
+        .collect();
     let backend = TmuxBackend::new();
     let plan = SessionPlan {
         name: session_name.clone(),

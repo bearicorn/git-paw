@@ -463,6 +463,113 @@ fn active_and_inactive_border_styles_applied() {
     );
 }
 
+/// Spec scenario "`NO_COLOR` uses attributes only" (`supervisor-launch`): with
+/// `NO_COLOR` in the session environment, both builders set attribute-only
+/// border and label styles with no `colour` or `fg=`/`bg=` term.
+#[test]
+fn no_color_border_styles_carry_attributes_only() {
+    let env = [("NO_COLOR".to_string(), "1".to_string())];
+    let bare = TmuxSessionBuilder::new("nocolor")
+        .set_environment("NO_COLOR", "1")
+        .add_pane(make_pane("feat/a", "/tmp/wt", "claude"))
+        .build()
+        .unwrap();
+    let supervised = build_supervisor_session(
+        "nocolor-sup",
+        None,
+        &make_pane("dashboard", "/tmp/repo", "git-paw __dashboard"),
+        &[make_pane("feat/a", "/tmp/wt", "claude")],
+        crate::surface::supervisor_layout(1, true).unwrap(),
+        false,
+        true,
+        &env,
+    )
+    .unwrap();
+    for session in [bare, supervised] {
+        let cmds = session.command_strings();
+        let value_of = |option: &str| {
+            cmds.iter()
+                .find(|c| c.contains("set-option") && c.contains(&format!(" {option} ")))
+                .unwrap_or_else(|| panic!("{option} set; cmds:\n{cmds:#?}"))
+                .split_once(&format!(" {option} "))
+                .map(|(_, v)| v.to_string())
+                .unwrap()
+        };
+        assert_eq!(value_of("pane-active-border-style"), "bold");
+        assert_eq!(value_of("pane-border-style"), "default");
+        assert!(value_of("pane-border-format").starts_with("#[bold,reverse] "));
+        for option in [
+            "pane-active-border-style",
+            "pane-border-style",
+            "pane-border-format",
+        ] {
+            let value = value_of(option);
+            for term in ["colour", "fg=", "bg="] {
+                assert!(!value.contains(term), "{option} {value:?} carries {term:?}");
+            }
+        }
+    }
+}
+
+/// Pane 0 starts with the session, before `set-environment` runs, so both
+/// builders pass `NO_COLOR` to `new-session -e` — and only when it is set.
+#[test]
+fn new_session_starts_pane_zero_with_no_color() {
+    let env = [("NO_COLOR".to_string(), "1".to_string())];
+    let build = |env: &[(String, String)]| {
+        let mut bare = TmuxSessionBuilder::new("nc-first");
+        for (k, v) in env {
+            bare = bare.set_environment(k, v);
+        }
+        let bare = bare
+            .add_pane(make_pane("feat/a", "/tmp/wt", "claude"))
+            .build()
+            .unwrap();
+        let supervised = build_supervisor_session(
+            "nc-first-sup",
+            None,
+            &make_pane("dashboard", "/tmp/repo", "git-paw __dashboard"),
+            &[make_pane("feat/a", "/tmp/wt", "claude")],
+            crate::surface::supervisor_layout(1, true).unwrap(),
+            false,
+            true,
+            env,
+        )
+        .unwrap();
+        [bare, supervised].map(|session| {
+            session
+                .command_strings()
+                .into_iter()
+                .find(|c| c.contains("new-session"))
+                .expect("new-session queued")
+        })
+    };
+    for new_session in build(&env) {
+        assert!(new_session.contains(" -e NO_COLOR=1 "), "{new_session}");
+    }
+    for new_session in build(&[]) {
+        assert!(!new_session.contains("NO_COLOR"), "{new_session}");
+    }
+}
+
+/// An empty `NO_COLOR` does not ask for no colour: the coloured styles stay.
+#[test]
+fn an_empty_no_color_keeps_the_coloured_border_styles() {
+    let session = TmuxSessionBuilder::new("emptync")
+        .set_environment("NO_COLOR", "")
+        .add_pane(make_pane("feat/a", "/tmp/wt", "claude"))
+        .build()
+        .unwrap();
+    let cmds = session.command_strings();
+    for (option, value) in AFFORDANCE_OPTIONS {
+        assert!(
+            cmds.iter()
+                .any(|c| c.contains(option) && c.ends_with(value)),
+            "expected `{option} {value}`; cmds:\n{cmds:#?}"
+        );
+    }
+}
+
 /// Spec scenario "Explicit false skips all affordances"
 /// (`supervisor-launch` / *`border_affordances` config field*): none of the
 /// five `set-option` invocations and none of the per-pane `select-pane -T`

@@ -23,3 +23,21 @@ test = "tests/agent_pane_liveness_e2e.rs::doctor_warns_that_the_agent_panes_exit
 symptom = "doctor does not report the agent panes as exited; a login shell still starting can briefly show a non-shell command (likely a prompt's git call), read as a live agent"
 first_seen = "2026-11-13"
 tracking = "DV-18, v0.20.0 dogfood"
+
+[[flake]]
+test = "tests/session_lock_concurrency.rs::remove_preserves_a_pause_recorded_while_it_waits"
+symptom = "remove never took its lock within the test's wait under parallel load; passes alone"
+first_seen = "2026-11-18"
+tracking = "W2-10, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/helpers/mod.rs::a_dead_owners_child_without_a_recorded_start_is_left_alone"
+symptom = "another test binary's reaper pass acts on the fixture's shared records dir mid-test, so the group is signalled; passes alone"
+first_seen = "2026-11-18"
+tracking = "W2-09, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/helpers/mod.rs::a_live_owners_tmux_server_is_left_alone"
+symptom = "another test binary's reaper pass acts on the fixture's shared socket dir mid-test; passes alone"
+first_seen = "2026-11-18"
+tracking = "W2-09, v0.21.0 dogfood"
