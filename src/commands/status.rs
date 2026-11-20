@@ -203,7 +203,7 @@ fn worker_usage(ctx: &CommandContext, existing: &session::Session) -> Vec<UsageR
 struct BrokerView {
     probe: broker::ProbeResult,
     host_alive: bool,
-    status: Option<broker::client::BrokerStatus>,
+    status: Option<broker::wire::StatusResponse>,
 }
 
 /// Formats an uptime for the `Broker:` line: `45s`, `12m`, `3h5m`.
@@ -562,13 +562,15 @@ mod tests {
 
     const URL: &str = "http://127.0.0.1:9119";
 
-    fn status_with(agents: usize, uptime_seconds: u64) -> broker::client::BrokerStatus {
-        broker::client::BrokerStatus {
+    fn status_with(agents: usize, uptime_seconds: u64) -> broker::wire::StatusResponse {
+        broker::wire::StatusResponse {
             git_paw: true,
+            version: "0.0.0".to_string(),
+            schema_version: broker::wire::SCHEMA_VERSION,
             uptime_seconds,
             repo_root: "/repo".to_string(),
             agents: (0..agents)
-                .map(|i| broker::client::StatusAgentRow {
+                .map(|i| broker::wire::AgentStatus {
                     agent_id: format!("feat-{i}"),
                     cli: "claude".to_string(),
                     status: "working".to_string(),

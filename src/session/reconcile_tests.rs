@@ -9,17 +9,18 @@ fn wt_path(name: &str) -> PathBuf {
 }
 
 fn entry(branch: &str, dir: &str) -> WorktreeEntry {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value::<crate::session::wire::WorktreeEntryFile>(serde_json::json!({
         "branch": branch,
         "worktree_path": wt_path(dir),
         "cli": "claude",
     }))
     .expect("a minimal worktree entry parses")
+    .into()
 }
 
 /// An active record with `feat/a`, `feat/b` and `feat/c`.
 fn record() -> Session {
-    let mut s: Session = serde_json::from_value(serde_json::json!({
+    let mut s: Session = crate::session::wire::decode_value(serde_json::json!({
         "session_name": NAME,
         "repo_path": REPO,
         "project_name": "repo",
@@ -39,6 +40,7 @@ fn record() -> Session {
 
 fn discovery_for(record: &Session) -> RepoSessionFile {
     RepoSessionFile {
+        schema_version: crate::session::REPO_SESSION_SCHEMA_VERSION,
         session_name: record.session_name.clone(),
         agents: record
             .worktrees

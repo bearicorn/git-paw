@@ -5,7 +5,7 @@ use tempfile::TempDir;
 const NAME: &str = "paw-store";
 
 fn session() -> Session {
-    serde_json::from_value(serde_json::json!({
+    crate::session::wire::decode_value(serde_json::json!({
         "session_name": NAME,
         "repo_path": "/tmp/store-repo",
         "project_name": "store-repo",
@@ -17,12 +17,19 @@ fn session() -> Session {
 }
 
 fn worktree(branch: &str) -> WorktreeEntry {
-    serde_json::from_value(serde_json::json!({
-        "branch": branch,
-        "worktree_path": format!("/tmp/{branch}"),
-        "cli": "claude",
-    }))
-    .expect("a minimal worktree entry parses")
+    WorktreeEntry {
+        branch: branch.to_string(),
+        worktree_path: PathBuf::from(format!("/tmp/{branch}")),
+        cli: "claude".to_string(),
+        branch_created: false,
+        base_branch: None,
+        pending_boot_prompt: None,
+        pending_entry_point: None,
+        runtime_slot: None,
+        profile: None,
+        cli_session_id: None,
+        spec_id: None,
+    }
 }
 
 fn leftover_temp_files(dir: &Path) -> Vec<PathBuf> {

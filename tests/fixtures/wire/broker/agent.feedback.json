@@ -1,0 +1,1 @@
+{"type":"agent.feedback","agent_id":"feat-x","payload":{"from":"supervisor","errors":["clippy: unused import"]}}

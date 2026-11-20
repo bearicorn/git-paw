@@ -1421,6 +1421,7 @@ mod tests {
     use crate::broker::messages::{
         ArtifactPayload, BlockedPayload, FeedbackPayload, QuestionPayload, VerifiedPayload,
     };
+    use crate::broker::wire::test_support::wire_json;
     use std::time::Duration;
     use tempfile::TempDir;
 
@@ -2090,7 +2091,7 @@ mod tests {
                 timestamp: "2026-05-28T12:01:01Z".to_string(),
             },
         };
-        let json = serde_json::to_string(&round).unwrap();
+        let json = wire_json(&round).unwrap();
         assert!(json.contains("\"type\":\"agent.learning\""));
     }
 
@@ -2280,7 +2281,7 @@ mod tests {
         ];
         for (record, expected_category) in records.iter().zip(expected_categories) {
             let msg = BrokerMessage::from(record);
-            let json = serde_json::to_string(&msg).unwrap();
+            let json = wire_json(&msg).unwrap();
             let back = BrokerMessage::from_json(&json)
                 .unwrap_or_else(|e| panic!("{expected_category} must round-trip: {e}"));
             let BrokerMessage::Learning { payload } = back else {

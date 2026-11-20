@@ -13,12 +13,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::BrokerState;
 use super::delivery;
 use super::messages::BrokerMessage;
 use super::origin;
+use super::wire::{
+    AgentStatus, ErrorBody, LogEntry, LogResponse, PollResponse, SCHEMA_VERSION, StatusResponse,
+};
 use super::{WatchTarget, watcher};
 use crate::static_regex::static_regex;
 
@@ -66,11 +69,11 @@ fn placeholder_regex() -> &'static Regex {
 fn agent_id_rejection(value: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
-        axum::Json(serde_json::json!({
-            "error": "invalid agent_id",
-            "value": value,
-            "detail": "agent_id must be 'supervisor' or a {prefix}/{name} / {prefix}-{name} slug (lowercase, e.g. feat/add-auth, fix-db-timeout)",
-        })),
+        axum::Json(ErrorBody {
+            value: Some(value.to_string()),
+            detail: Some("agent_id must be 'supervisor' or a {prefix}/{name} / {prefix}-{name} slug (lowercase, e.g. feat/add-auth, fix-db-timeout)".to_string()),
+            ..ErrorBody::new("invalid agent_id")
+        }),
     )
         .into_response()
 }
@@ -80,12 +83,12 @@ fn agent_id_rejection(value: &str) -> Response {
 fn placeholder_rejection(field: &str, value: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
-        axum::Json(serde_json::json!({
-            "error": "field looks like an unfilled placeholder",
-            "field": field,
-            "value": value,
-            "detail": "substitute the real value before publishing",
-        })),
+        axum::Json(ErrorBody {
+            field: Some(field.to_string()),
+            value: Some(value.to_string()),
+            detail: Some("substitute the real value before publishing".to_string()),
+            ..ErrorBody::new("field looks like an unfilled placeholder")
+        }),
     )
         .into_response()
 }
@@ -180,15 +183,6 @@ struct PollQuery {
     since: Option<String>,
 }
 
-/// Response body for the `GET /messages/:agent_id` endpoint.
-#[derive(Serialize)]
-struct PollResponse {
-    /// Messages newer than the requested cursor.
-    messages: Vec<BrokerMessage>,
-    /// Highest sequence number in the result (0 if empty).
-    last_seq: u64,
-}
-
 /// Query parameters for the `GET /log` endpoint.
 #[derive(Deserialize)]
 struct LogQuery {
@@ -203,33 +197,6 @@ struct LogQuery {
 /// longer is served at the cap rather than refused, so no caller can pin a
 /// handler task indefinitely.
 const MAX_LOG_WAIT_SECONDS: u64 = 60;
-
-/// Response body for the `GET /log` endpoint.
-#[derive(Serialize)]
-struct LogResponse {
-    /// All messages with `seq > since`, in chronological order.
-    /// Each entry is `[seq, timestamp_unix_secs, message]`.
-    entries: Vec<LogEntry>,
-    /// Highest sequence number in the result, or the request's `since` when
-    /// the result is empty — a reader's cursor must never rewind.
-    last_seq: u64,
-    /// The running broker instance's epoch (its start time, Unix seconds).
-    /// Sequence numbers restart at zero on every broker start, so a reader
-    /// whose recorded epoch differs from this one must reset its cursor to
-    /// `0` or it will silently skip the new broker's entries.
-    epoch: u64,
-}
-
-/// One entry in `GET /log`.
-#[derive(Serialize)]
-struct LogEntry {
-    /// Sequence number assigned at publish time.
-    seq: u64,
-    /// Wall-clock seconds since the Unix epoch when the message was published.
-    timestamp_unix_secs: u64,
-    /// The original broker message.
-    message: BrokerMessage,
-}
 
 /// Builds the axum [`Router`] with all broker endpoints, wrapped in the
 /// browser-exposure guard.
@@ -297,7 +264,7 @@ async fn origin_guard(
     {
         return (
             StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({ "error": rejection.error_message() })),
+            axum::Json(ErrorBody::new(rejection.error_message())),
         )
             .into_response();
     }
@@ -328,7 +295,7 @@ async fn publish(
     if !content_type.starts_with("application/json") {
         return (
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            axum::Json(serde_json::json!({"error": "Content-Type must be application/json"})),
+            axum::Json(ErrorBody::new("Content-Type must be application/json")),
         )
             .into_response();
     }
@@ -337,7 +304,7 @@ async fn publish(
     if body.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({"error": "request body must not be empty"})),
+            axum::Json(ErrorBody::new("request body must not be empty")),
         )
             .into_response();
     }
@@ -365,7 +332,7 @@ async fn publish(
             {
                 return (
                     StatusCode::FORBIDDEN,
-                    axum::Json(serde_json::json!({"error": "authority required"})),
+                    axum::Json(ErrorBody::new("authority required")),
                 )
                     .into_response();
             }
@@ -381,7 +348,7 @@ async fn publish(
             {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    axum::Json(serde_json::json!({"error": "publish task failed"})),
+                    axum::Json(ErrorBody::new("publish task failed")),
                 )
                     .into_response();
             }
@@ -389,7 +356,7 @@ async fn publish(
         }
         Err(e) => (
             StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({"error": e.to_string()})),
+            axum::Json(ErrorBody::new(e.to_string())),
         )
             .into_response(),
     }
@@ -445,14 +412,14 @@ async fn watch(
     if !content_type.starts_with("application/json") {
         return (
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            axum::Json(serde_json::json!({"error": "Content-Type must be application/json"})),
+            axum::Json(ErrorBody::new("Content-Type must be application/json")),
         )
             .into_response();
     }
     if body.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({"error": "request body must not be empty"})),
+            axum::Json(ErrorBody::new("request body must not be empty")),
         )
             .into_response();
     }
@@ -462,7 +429,7 @@ async fn watch(
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                axum::Json(serde_json::json!({"error": e.to_string()})),
+                axum::Json(ErrorBody::new(e.to_string())),
             )
                 .into_response();
         }
@@ -477,7 +444,7 @@ async fn watch(
     if req.worktree_path.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({"error": "worktree_path must not be empty"})),
+            axum::Json(ErrorBody::new("worktree_path must not be empty")),
         )
             .into_response();
     }
@@ -493,11 +460,9 @@ async fn watch(
     {
         return (
             StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({
-                "error": format!(
-                    "spec_id must be at most {MAX_SPEC_ID_LEN} characters of [A-Za-z0-9._/-]"
-                )
-            })),
+            axum::Json(ErrorBody::new(format!(
+                "spec_id must be at most {MAX_SPEC_ID_LEN} characters of [A-Za-z0-9._/-]"
+            ))),
         )
             .into_response();
     }
@@ -546,7 +511,7 @@ async fn messages(
     {
         return (
             StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({"error": "agent_id must match [a-z0-9-_]+"})),
+            axum::Json(ErrorBody::new("agent_id must match [a-z0-9-_]+")),
         )
             .into_response();
     }
@@ -557,7 +522,7 @@ async fn messages(
             Err(_) => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    axum::Json(serde_json::json!({"error": "since must be a valid u64"})),
+                    axum::Json(ErrorBody::new("since must be a valid u64")),
                 )
                     .into_response();
             }
@@ -569,6 +534,7 @@ async fn messages(
     (
         StatusCode::OK,
         axum::Json(PollResponse {
+            schema_version: SCHEMA_VERSION,
             messages: msgs,
             last_seq,
         }),
@@ -628,7 +594,7 @@ async fn log(State(state): State<Arc<BrokerState>>, Query(params): Query<LogQuer
             Err(_) => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    axum::Json(serde_json::json!({"error": "since must be a valid u64"})),
+                    axum::Json(ErrorBody::new("since must be a valid u64")),
                 )
                     .into_response();
             }
@@ -641,7 +607,7 @@ async fn log(State(state): State<Arc<BrokerState>>, Query(params): Query<LogQuer
             Err(_) => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    axum::Json(serde_json::json!({"error": "wait must be a valid u64"})),
+                    axum::Json(ErrorBody::new("wait must be a valid u64")),
                 )
                     .into_response();
             }
@@ -670,6 +636,7 @@ async fn log(State(state): State<Arc<BrokerState>>, Query(params): Query<LogQuer
     (
         StatusCode::OK,
         axum::Json(LogResponse {
+            schema_version: SCHEMA_VERSION,
             entries,
             last_seq,
             epoch: state.epoch(),
@@ -694,18 +661,19 @@ async fn status(State(state): State<Arc<BrokerState>>) -> Response {
         .unwrap_or_default();
     (
         StatusCode::OK,
-        axum::Json(serde_json::json!({
-            "git_paw": true,
-            "version": env!("CARGO_PKG_VERSION"),
-            "uptime_seconds": uptime,
-            "agents": agents,
-            "repo_root": repo_root,
+        axum::Json(StatusResponse {
+            git_paw: true,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            schema_version: SCHEMA_VERSION,
+            uptime_seconds: uptime,
+            agents: agents.iter().map(AgentStatus::from).collect(),
+            repo_root,
             // Wave-level progress, alongside the per-agent rows: `agents[]`
             // answers "is anyone alive", `wave` answers "has anything
             // moved" — the question a roster of repeated `working`
             // heartbeats cannot.
-            "wave": state.wave_status(),
-        })),
+            wave: Some(state.wave_status()),
+        }),
     )
         .into_response()
 }

@@ -579,6 +579,7 @@ pub(crate) fn write_repo_discovery_file_with_agents(
     out: &mut dyn Output,
 ) {
     let file = session::RepoSessionFile {
+        schema_version: session::REPO_SESSION_SCHEMA_VERSION,
         session_name: session_name.to_string(),
         agents,
         orchestrator: None,

@@ -184,7 +184,7 @@ fn broker_aggregator_writes_expected_sections_and_no_learning_variant_appears() 
             "unexpected status label in message log: {label}"
         );
     }
-    let json = serde_json::to_string(&inner.message_log[0].2).unwrap();
+    let json = git_paw::broker::wire::encode(&inner.message_log[0].2).unwrap();
     assert!(
         !json.contains("agent.learning"),
         "no new agent.learning variant should appear on the wire"

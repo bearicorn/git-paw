@@ -11,6 +11,7 @@
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command as StdCommand;
 use tempfile::TempDir;
@@ -78,7 +79,7 @@ fn write_log(repo_root: &Path, session: &str, entries: &[(&str, &str, bool, &str
             pattern: (*pattern).to_string(),
             first_seen: *first_seen,
         };
-        body.push_str(&serde_json::to_string(&appr).unwrap());
+        body.push_str(&manual_approvals::wire::encode(&appr).unwrap());
         body.push('\n');
     }
     std::fs::write(&path, body).unwrap();
@@ -117,6 +118,76 @@ fn aggregate_first_and_last_seen_track_min_and_max_timestamp() {
     assert_eq!(
         row.last_seen, "2026-07-10T15:00:00Z",
         "last_seen must be the latest timestamp regardless of log line order"
+    );
+}
+
+// --- versioned log lines ---
+
+#[test]
+fn recorded_lines_declare_schema_version_one() {
+    let tr = setup_repo();
+    let log = manual_approvals::log_path(tr.path(), "paw-v");
+    let appr = ManualApproval {
+        timestamp: "2026-11-17T09:00:00Z".into(),
+        agent_id: "feat-a".into(),
+        pattern: "cargo test".into(),
+        first_seen: true,
+    };
+    manual_approvals::append_line(&appr, &log).unwrap();
+    let line: serde_json::Value =
+        serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
+    assert_eq!(
+        line,
+        serde_json::json!({
+            "schema_version": 1,
+            "timestamp": "2026-11-17T09:00:00Z",
+            "agent_id": "feat-a",
+            "pattern": "cargo test",
+            "first_seen": true,
+        })
+    );
+}
+
+#[test]
+fn approvals_skips_newer_schema_lines_with_one_notice() {
+    let tr = setup_repo();
+    write_log(
+        tr.path(),
+        "paw-v2",
+        &[("feat/a", "cargo test", true, "2026-11-17T09:00:00Z")],
+    );
+    let log = manual_approvals::log_path(tr.path(), "paw-v2");
+    let mut body = std::fs::read_to_string(&log).unwrap();
+    for ts in ["2026-11-17T09:01:00Z", "2026-11-17T09:02:00Z"] {
+        writeln!(
+            body,
+            "{{\"schema_version\":2,\"timestamp\":\"{ts}\",\"agent_id\":\"feat/a\",\"pattern\":\"podman build\",\"first_seen\":true}}"
+        )
+        .unwrap();
+    }
+    std::fs::write(&log, body).unwrap();
+
+    let out = cmd()
+        .args(["approvals", "--session", "paw-v2", "--json"])
+        .current_dir(tr.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let patterns: Vec<&str> = doc["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["pattern"].as_str().unwrap())
+        .collect();
+    assert_eq!(patterns, ["cargo test"], "newer lines are excluded");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        stderr
+            .matches("skipped 2 manual-approval line(s) from a newer log schema")
+            .count(),
+        1,
+        "one notice naming the count: {stderr}"
     );
 }
 

@@ -28,6 +28,10 @@ The tmux session keeps running in the background. Run `git paw attach` (or `git 
 
 git-paw saves session state to disk. The next time you run `git paw`, it detects the saved state and automatically recovers: reuses existing worktrees, recreates the tmux session, and relaunches your AI CLIs.
 
+### Why does git-paw say a session file "declares schema_version 2" and to upgrade?
+
+A newer git-paw wrote that repository's session file, in a format this binary does not know. Rather than misread the file or treat the session as gone and overwrite it, git-paw stops with an error naming the file, the version it declares, and the version it supports. Upgrade git-paw to the version that wrote it (or newer). Session files from older git-paw releases always load.
+
 ### Can I run multiple git-paw sessions?
 
 One session per repository. To work with multiple repos, open separate terminals and run `git paw` in each repo directory.

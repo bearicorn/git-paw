@@ -1,0 +1,16 @@
+{
+  "session_name": "paw-repo",
+  "repo_path": "/repo",
+  "project_name": "repo",
+  "created_at": "2025-11-17T09:30:00Z",
+  "status": "active",
+  "worktrees": [
+    {
+      "branch": "feat/a",
+      "worktree_path": "/repo/.git-paw/worktrees/feat-a",
+      "cli": "claude",
+      "branch_created": true
+    }
+  ],
+  "mode": "bare"
+}

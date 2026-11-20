@@ -409,7 +409,14 @@ carries its `agent_id` inside `payload`; and `supervisor.verify-now` is
 emitted by the broker itself — carrying only the committing `branch_id` — to
 the supervisor inbox whenever an `agent.artifact { status: "committed" }`
 arrives and `[supervisor] verify_on_commit_nudge` is on (the default).
-`src/broker/messages.rs` is the source of truth for the payload schemas.
+
+Those are the eleven `type` values: `agent.status`, `agent.artifact`,
+`agent.blocked`, `agent.verified`, `agent.feedback`, `agent.answer`,
+`agent.question`, `agent.intent`, `agent.advanced-main`, `agent.learning`
+and `supervisor.verify-now`. A message carries no version field; the protocol
+version is reported by the broker's HTTP responses (see
+[Protocol schema version](#protocol-schema-version)). `src/broker/wire.rs` is
+the source of truth for the JSON form of every message and payload.
 
 > **`agent.status` and `agent.artifact` are normally automatic.** The
 > filesystem watcher publishes `agent.status` (with `modified_files`) whenever
@@ -624,7 +631,7 @@ as a whole — a supervisor, an external orchestrator, a monitoring script.
 curl -s "$GIT_PAW_BROKER_URL/log?since=0"
 ```
 
-The response is `{"entries": [...], "last_seq": N}`. `since` is the same
+The response is `{"schema_version": 1, "entries": [...], "last_seq": N, "epoch": E}`. `since` is the same
 cursor the inbox poll uses: the broker returns only entries whose sequence is
 greater than the value you pass, and `last_seq` is the cursor to send next.
 **An empty response reports `last_seq` equal to the `since` you sent**, so a
@@ -646,7 +653,7 @@ running broker instance (its start time in Unix milliseconds), and so do
 `sweep.sh events` and `wait_for_events`:
 
 ```json
-{ "entries": [ ... ], "last_seq": 57, "epoch": 1761500000123, "wave": { ... } }
+{ "schema_version": 1, "entries": [ ... ], "last_seq": 57, "epoch": 1761500000123 }
 ```
 
 **Record the epoch alongside your cursor, and whenever it differs from the
@@ -689,7 +696,9 @@ The supervisor-side helper wraps both reads in one call:
 ```
 
 `wait` defaults to **30** seconds. The verb calls `GET /log?since=&wait=` and
-`GET /status`, and prints **one** JSON object to stdout:
+`GET /status`, and prints **one** JSON object to stdout — the `/log` entries,
+cursor and epoch, plus the `wave` object copied from `/status` (this is the
+verb's own output, not a `/log` response, so it carries no `schema_version`):
 
 ```json
 { "entries": [ ... ], "last_seq": 57, "epoch": 1761500000123, "wave": { ... } }
@@ -711,6 +720,23 @@ The `/status` endpoint returns a summary of all agents and their latest state:
 ```bash
 curl -s "$GIT_PAW_BROKER_URL/status"
 ```
+
+### Protocol schema version
+
+The `GET /status`, `GET /log` and `GET /messages/<agent_id>` responses each
+carry a top-level `"schema_version": 1`. It is the version of the broker's
+HTTP protocol, and it is distinct from the `/status` `version` key, which is
+the git-paw package version:
+
+```json
+{ "git_paw": true, "version": "0.20.0", "schema_version": 1, "uptime_seconds": 42, "agents": [ ... ], ... }
+```
+
+Within one schema version the protocol only grows: new keys may appear and
+readers ignore keys they do not know. A client that needs a guarantee can
+refuse a response whose `schema_version` is higher than the one it was
+written for. Error responses share one body shape: `{"error": "..."}`, with
+optional `field`, `value` and `detail` keys.
 
 ### Wave staleness
 
@@ -824,7 +850,9 @@ routing, and the configuration knobs.
 
 ## Audit Trail
 
-The broker appends every message to a `<session_name>.broker.log` file in git-paw's session-state directory (`~/Library/Application Support/git-paw/sessions/` on macOS, `$XDG_DATA_HOME/git-paw/sessions/` — default `~/.local/share/git-paw/sessions/` — on Linux), outside the repository. Each line is plain text — `[<seq>] <unix-seconds> [<agent_id>] <message summary>` — and the file is flushed every 5 seconds, giving an audit trail of agent communication. For the full JSON of every message, query the broker's `GET /log` endpoint (see [Waiting for Events](#waiting-for-events)).
+The broker appends every message to a `<session_name>.broker.log` file in git-paw's session-state directory (`~/Library/Application Support/git-paw/sessions/` on macOS, `$XDG_DATA_HOME/git-paw/sessions/` — default `~/.local/share/git-paw/sessions/` — on Linux), outside the repository. Each line is plain text — `[<seq>] <unix-seconds> [<agent_id>] <message summary>` — and the file is flushed every 5 seconds, giving an audit trail of agent communication.
+
+`broker.log` is a diagnostic log for people to read. Its format is not a stable contract and may change in any release, so do not parse it. Machine consumers read the broker's history through `GET /log`, which returns the full JSON of every message (see [Waiting for Events](#waiting-for-events)).
 
 The log file is automatically cleaned up by `git paw purge`.
 

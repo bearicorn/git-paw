@@ -1,0 +1,19 @@
+{
+  "session_name": "paw-repo",
+  "repo_path": "/repo",
+  "project_name": "repo",
+  "created_at": "2025-11-17T09:30:00Z",
+  "status": "active",
+  "worktrees": [
+    {
+      "branch": "feat/a",
+      "worktree_path": "/repo/.git-paw/worktrees/feat-a",
+      "cli": "claude",
+      "branch_created": true
+    }
+  ],
+  "broker_port": 9120,
+  "broker_bind": "127.0.0.1",
+  "broker_log_path": "/data/git-paw/sessions/paw-repo.broker.log",
+  "mode": "bare"
+}

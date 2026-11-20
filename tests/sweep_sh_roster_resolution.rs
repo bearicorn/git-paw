@@ -55,29 +55,34 @@ fn install_sweep(repo: &Path) -> PathBuf {
     packages::install_helper("sweep.sh", &repo.join(".git-paw/scripts"))
 }
 
-/// Writes a per-repo discovery file in the shape `write_repo_discovery_file`
-/// produces: a `session_name` plus an `agents` roster of `branch_id` /
+/// Writes a per-repo discovery file through git-paw's own writer, so the
+/// helper reads exactly what `git paw start` produces: a versioned document
+/// with a `session_name` and an `agents` roster of `branch_id` /
 /// `worktree_path` / `cli` / `pane_index` entries.
 fn write_discovery_file(repo: &Path, session: &str, agents: &[(&str, &Path, usize)]) {
-    let dir = repo.join(".git-paw/sessions");
-    fs::create_dir_all(&dir).expect("mk sessions dir");
-    let roster: Vec<serde_json::Value> = agents
-        .iter()
-        .map(|(branch_id, worktree, pane)| {
-            serde_json::json!({
-                "branch_id": branch_id,
-                "worktree_path": worktree.to_string_lossy(),
-                "cli": "claude",
-                "pane_index": pane,
-            })
-        })
-        .collect();
-    let body = serde_json::json!({ "session_name": session, "agents": roster });
-    fs::write(
-        dir.join(format!("{session}.json")),
-        serde_json::to_string_pretty(&body).expect("serialize discovery file"),
-    )
-    .expect("write discovery file");
+    let file = git_paw::session::RepoSessionFile {
+        schema_version: git_paw::session::REPO_SESSION_SCHEMA_VERSION,
+        session_name: session.to_string(),
+        agents: agents
+            .iter()
+            .map(
+                |(branch_id, worktree, pane)| git_paw::session::RepoAgentEntry {
+                    branch_id: (*branch_id).to_string(),
+                    worktree_path: worktree.to_path_buf(),
+                    cli: "claude".to_string(),
+                    pane_index: *pane,
+                },
+            )
+            .collect(),
+        orchestrator: None,
+    };
+    git_paw::session::write_repo_session_file(repo, &file).expect("write discovery file");
+    let written = fs::read_to_string(git_paw::session::repo_session_path(repo, session))
+        .expect("read discovery file");
+    assert!(
+        written.contains("\"schema_version\": 1"),
+        "the helper is exercised against a versioned file:\n{written}"
+    );
 }
 
 /// Installs a fake `tmux` into `<repo>/fakebin/` that reports one coding pane
