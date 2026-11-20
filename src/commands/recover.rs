@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::agent_cli::{LaunchSession, resolve_for_launch};
+use crate::agent_cli::{CliProfile, LaunchSession, resolve_for_launch};
 use crate::broker;
 use crate::config::{self, ApprovalLevel, CustomCli, PawConfig, SupervisorConfig};
 use crate::error::PawError;
@@ -20,6 +20,7 @@ use super::helpers::{
     dashboard_command, launch_session, start_broker_host, warn_if_broker_is_exposed,
 };
 use super::launch::{LaunchOutcome, LaunchWarnings};
+use super::resume_summary::{self, Resume};
 use super::{CommandContext, Output};
 
 /// Builds the pane command that resumes `entry`'s recorded session id. A CLI
@@ -42,11 +43,7 @@ fn cli_command_for_recovery<S: std::hash::BuildHasher>(
     repo_root: &Path,
     warnings: &mut LaunchWarnings,
     out: &mut dyn Output,
-) -> Result<String, PawError> {
-    let session = entry
-        .cli_session_id
-        .as_deref()
-        .map_or(LaunchSession::None, LaunchSession::Resume);
+) -> Result<(String, Resume), PawError> {
     let (worker, warning) = crate::worker::WorkerLaunch::recorded(
         &entry.branch,
         &entry.cli,
@@ -60,7 +57,22 @@ fn cli_command_for_recovery<S: std::hash::BuildHasher>(
     let resolved = resolve_for_launch(&worker.cli, clis, &worker.approval, repo_root)?
         .with_profile_args(worker.profile_args.as_deref());
     let profile = warnings.admit(resolved, out);
-    Ok(profile.launch_command(&worker.approval, session))
+    let resume = resume_mode(entry, &profile);
+    let session = match &resume {
+        Resume::Session(id) => LaunchSession::Resume(id),
+        Resume::Fresh | Resume::Running => LaunchSession::None,
+    };
+    Ok((profile.launch_command(&worker.approval, session), resume))
+}
+
+/// How recovery relaunches `entry` with `cli_profile`: with its recorded
+/// session id when it has one and the CLI has a resume template, otherwise
+/// fresh.
+pub(crate) fn resume_mode(entry: &WorktreeEntry, cli_profile: &CliProfile) -> Resume {
+    match entry.cli_session_id.as_deref() {
+        Some(id) if cli_profile.resume_args(id).is_some() => Resume::Session(id.to_string()),
+        _ => Resume::Fresh,
+    }
 }
 
 /// Options for [`recover`].
@@ -85,12 +97,26 @@ pub fn recover(
     out: &mut dyn Output,
 ) -> Result<LaunchOutcome, PawError> {
     let RecoverOptions { session } = opts;
-    let session_name = recover_session_detached(ctx.repo_root(), &session, out)?;
-    Ok(LaunchOutcome::Attach { session_name })
+    let recovered = recover_session_detached(ctx.repo_root(), &session, out)?;
+    let resume =
+        resume_summary::probe_resume_facts(ctx.repo_root(), &session.worktrees, &recovered.resumes);
+    Ok(LaunchOutcome::Attach {
+        session_name: recovered.session_name,
+        resume,
+    })
+}
+
+/// A session [`recover_session_detached`] rebuilt.
+#[derive(Debug)]
+pub(crate) struct Recovered {
+    /// The rebuilt tmux session.
+    pub(crate) session_name: String,
+    /// How each recorded agent was relaunched, in receipt order.
+    pub(crate) resumes: Vec<Resume>,
 }
 
 /// Recovers a stopped/stale session by recreating the tmux session from saved
-/// state, and returns the rebuilt session's name once it is up. It never
+/// state, and returns the rebuilt session once it is up. It never
 /// attaches the terminal: `git paw start` attaches from the launch outcome,
 /// and an unattended re-attach binds a drive loop to the session instead —
 /// the recovery itself stays one implementation.
@@ -104,7 +130,7 @@ pub(crate) fn recover_session_detached(
     repo_root: &Path,
     existing: &Session,
     out: &mut dyn Output,
-) -> Result<String, PawError> {
+) -> Result<Recovered, PawError> {
     tmux::ensure_tmux_installed()?;
     let config = config::load_config(repo_root, None)?;
     let mouse = config.mouse.unwrap_or(true);
@@ -182,7 +208,7 @@ pub(crate) fn recover_session_detached(
         .unwrap_or(&default_sup)
         .agent_approval;
 
-    let (plan, layout) = match mode {
+    let (plan, layout, resumes) = match mode {
         SessionMode::Supervisor => recover_supervisor_session(
             repo_root,
             existing,
@@ -293,7 +319,10 @@ pub(crate) fn recover_session_detached(
         },
     )?;
 
-    Ok(plan.name)
+    Ok(Recovered {
+        session_name: plan.name,
+        resumes,
+    })
 }
 
 /// Copies the fields a recovery owns from `from` onto the freshly re-read
@@ -323,8 +352,33 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
     clis: &HashMap<String, CustomCli, S>,
     profiles: &std::collections::BTreeMap<crate::config::ProfileName, crate::config::ProfileEntry>,
     out: &mut dyn Output,
-) -> Result<(SessionPlan, SessionLayout), PawError> {
+) -> Result<(SessionPlan, SessionLayout, Vec<Resume>), PawError> {
     let mut warnings = LaunchWarnings::default();
+    let (surfaces, resumes): (Vec<SurfaceSpec>, Vec<Resume>) = existing
+        .worktrees
+        .iter()
+        .map(|entry| {
+            let (launch_command, resume) = cli_command_for_recovery(
+                entry,
+                approval,
+                clis,
+                profiles,
+                repo_root,
+                &mut warnings,
+                out,
+            )?;
+            Ok((
+                SurfaceSpec {
+                    label: entry.branch.clone(),
+                    owner: entry.worktree_path.clone(),
+                    launch_command,
+                },
+                resume,
+            ))
+        })
+        .collect::<Result<Vec<_>, PawError>>()?
+        .into_iter()
+        .unzip();
     let plan = SessionPlan {
         name: existing.session_name.clone(),
         mode: SessionMode::Bare,
@@ -333,25 +387,7 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
             owner: repo_root.to_path_buf(),
             launch_command: dashboard_command(),
         }),
-        surfaces: existing
-            .worktrees
-            .iter()
-            .map(|entry| {
-                Ok(SurfaceSpec {
-                    label: entry.branch.clone(),
-                    owner: entry.worktree_path.clone(),
-                    launch_command: cli_command_for_recovery(
-                        entry,
-                        approval,
-                        clis,
-                        profiles,
-                        repo_root,
-                        &mut warnings,
-                        out,
-                    )?,
-                })
-            })
-            .collect::<Result<_, PawError>>()?,
+        surfaces,
         env: broker_url
             .map(|url| ("GIT_PAW_BROKER_URL".to_string(), url.to_string()))
             .into_iter()
@@ -374,7 +410,7 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
     // The dashboard occupies pane 0 when the broker is enabled, so coding
     // agents start at pane 1; without it they start at pane 0.
     let layout = SessionLayout::planned(SessionMode::Bare, broker_url.is_some());
-    Ok((plan, layout))
+    Ok((plan, layout, resumes))
 }
 
 /// Rebuild a supervisor-mode session with the current layout: dashboard at
@@ -392,7 +428,7 @@ fn recover_supervisor_session(
     broker_url: Option<&str>,
     mouse: bool,
     out: &mut dyn Output,
-) -> Result<(SessionPlan, SessionLayout), PawError> {
+) -> Result<(SessionPlan, SessionLayout, Vec<Resume>), PawError> {
     let mut warnings = LaunchWarnings::default();
     // Fall back to a default config when [supervisor] is absent so a
     // re-launched session does not error on a config the prior boot
@@ -412,25 +448,31 @@ fn recover_supervisor_session(
         owner: repo_root.to_path_buf(),
         launch_command: dashboard_command(),
     };
-    let agent_panes: Vec<SurfaceSpec> = existing
+    let (agent_panes, resumes): (Vec<SurfaceSpec>, Vec<Resume>) = existing
         .worktrees
         .iter()
         .map(|entry| {
-            Ok(SurfaceSpec {
-                label: entry.branch.clone(),
-                owner: entry.worktree_path.clone(),
-                launch_command: cli_command_for_recovery(
-                    entry,
-                    supervisor_cfg.agent_approval,
-                    &config.clis,
-                    &config.profiles,
-                    repo_root,
-                    &mut warnings,
-                    out,
-                )?,
-            })
+            let (launch_command, resume) = cli_command_for_recovery(
+                entry,
+                supervisor_cfg.agent_approval,
+                &config.clis,
+                &config.profiles,
+                repo_root,
+                &mut warnings,
+                out,
+            )?;
+            Ok((
+                SurfaceSpec {
+                    label: entry.branch.clone(),
+                    owner: entry.worktree_path.clone(),
+                    launch_command,
+                },
+                resume,
+            ))
         })
-        .collect::<Result<_, PawError>>()?;
+        .collect::<Result<Vec<_>, PawError>>()?
+        .into_iter()
+        .unzip();
 
     let env_vars: Vec<(String, String)> = broker_url
         .map(|url| ("GIT_PAW_BROKER_URL".to_string(), url.to_string()))
@@ -451,6 +493,7 @@ fn recover_supervisor_session(
     Ok((
         plan,
         SessionLayout::planned(SessionMode::Supervisor, broker_url.is_some()),
+        resumes,
     ))
 }
 
@@ -473,6 +516,7 @@ mod tests {
             &mut crate::commands::CaptureOutput::default(),
         )
         .unwrap()
+        .0
     }
     use std::path::PathBuf;
 
@@ -539,7 +583,8 @@ mod tests {
             &mut LaunchWarnings::default(),
             &mut out,
         )
-        .unwrap();
+        .unwrap()
+        .0;
         (command, out)
     }
 
@@ -566,6 +611,33 @@ mod tests {
             .filter(|w| w.contains("feat/x") && w.contains("gone"))
             .collect();
         assert_eq!(warned.len(), 1, "{:?}", out.warnings);
+    }
+
+    #[test]
+    fn the_reported_resume_mode_is_the_one_the_launch_command_uses() {
+        let id = "3f2c1a90-aaaa-4bbb-8ccc-1234567890ab";
+        for (e, expected) in [
+            (entry("claude", Some(id)), Resume::Session(id.to_string())),
+            (entry("claude", None), Resume::Fresh),
+            (entry("my-agent", Some(id)), Resume::Fresh),
+        ] {
+            let (command, resume) = cli_command_for_recovery(
+                &e,
+                ApprovalLevel::Manual,
+                &HashMap::new(),
+                &std::collections::BTreeMap::new(),
+                Path::new("/"),
+                &mut LaunchWarnings::default(),
+                &mut crate::commands::CaptureOutput::default(),
+            )
+            .unwrap();
+            assert_eq!(resume, expected, "cli {}", e.cli);
+            assert_eq!(
+                command.contains(id),
+                matches!(resume, Resume::Session(_)),
+                "the command resumes exactly when the summary says so: {command}"
+            );
+        }
     }
 
     /// Spec scenario "Entry without an id launches fresh".
@@ -711,7 +783,7 @@ mod tests {
             broker_authority: None,
         };
         let clis = HashMap::new();
-        let (plan, layout) = recover_bare_session(
+        let (plan, layout, _) = recover_bare_session(
             Path::new("/repo"),
             &existing,
             Some("http://127.0.0.1:9119"),

@@ -116,6 +116,8 @@ git paw init
 
 Smart start: reattaches if a session is active, recovers if stopped/crashed, or launches a new interactive session. Reattach is checked before anything else — including entering supervisor mode — so re-running `start` against a repository that already has a live session never forks a second, parallel one; see [Reattaching instead of forking](user-guide/session-lifecycle.md#reattaching-instead-of-forking).
 
+On an existing session, `start` prints a resume summary before it attaches (or before the `Attach with:` hint when it is not run from a terminal): one line per agent with its branch, its CLI, how it comes back (`resumes session <id>`, `starts fresh` or `running`), its uncommitted file count, its commits ahead of the default branch, and its files changed / insertions / deletions against the merge base. A missing worktree is flagged with a pointer to `git paw doctor`. A fresh launch prints no summary. See [The resume summary](user-guide/session-lifecycle.md#the-resume-summary).
+
 Before any agent pane is launched, every `start` — bare, spec-driven or
 supervised — installs the bundled skill packages at the repository root
 exactly as `git paw init` does, writing only files that are missing or differ

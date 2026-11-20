@@ -689,6 +689,113 @@ pub fn unmerged_commit_count(
     unmerged_commit_count_with(&RealCommandRunner, repo_root, branch, default_branch)
 }
 
+/// The commit `git merge-base` finds for branches `a` and `b`.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if `git merge-base` cannot be spawned
+/// or exits non-zero (an unknown branch, or no common history).
+pub(crate) fn merge_base_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    a: &str,
+    b: &str,
+) -> Result<String, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let (a_ref, b_ref) = (heads_ref(a), heads_ref(b));
+    let output = runner
+        .run("git", &["-C", &cwd, "merge-base", &a_ref, &b_ref])
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git merge-base: {e}")))?;
+    if output.code != Some(0) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(PawError::WorktreeError(format!(
+            "git merge-base {a_ref} {b_ref} failed: {stderr}"
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// [`merge_base_with`] against [`RealCommandRunner`].
+///
+/// # Errors
+/// Propagates the errors of [`merge_base_with`].
+pub fn merge_base(repo_root: &Path, a: &str, b: &str) -> Result<String, PawError> {
+    merge_base_with(&RealCommandRunner, repo_root, a, b)
+}
+
+/// Files changed, insertions and deletions between two commits, as
+/// `git diff --shortstat` reports them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShortStat {
+    /// Number of files changed.
+    pub files_changed: usize,
+    /// Number of inserted lines.
+    pub insertions: usize,
+    /// Number of deleted lines.
+    pub deletions: usize,
+}
+
+/// Parses one `git diff --shortstat` line, such as
+/// `3 files changed, 10 insertions(+), 2 deletions(-)`. Git leaves out a part
+/// that is zero and prints nothing for an empty diff, so every part is
+/// optional and a missing one counts as zero.
+fn parse_shortstat(line: &str) -> Option<ShortStat> {
+    let mut stat = ShortStat::default();
+    for part in line.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (count, label) = part.split_once(' ')?;
+        let count = count.parse::<usize>().ok()?;
+        if label.starts_with("file") {
+            stat.files_changed = count;
+        } else if label.starts_with("insertion") {
+            stat.insertions = count;
+        } else if label.starts_with("deletion") {
+            stat.deletions = count;
+        } else {
+            return None;
+        }
+    }
+    Some(stat)
+}
+
+/// `git diff --shortstat <base>..<branch>`: what `branch` changed since the
+/// commit `base`.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if `git diff` cannot be spawned, exits
+/// non-zero, or prints a line that does not parse as a shortstat.
+pub(crate) fn diff_shortstat_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    base: &str,
+    branch: &str,
+) -> Result<ShortStat, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let range = format!("{base}..{}", heads_ref(branch));
+    let output = runner
+        .run("git", &["-C", &cwd, "diff", "--shortstat", &range])
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git diff: {e}")))?;
+    if output.code != Some(0) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(PawError::WorktreeError(format!(
+            "git diff --shortstat {range} failed: {stderr}"
+        )));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_shortstat(stdout.trim()).ok_or_else(|| {
+        PawError::WorktreeError(format!(
+            "git diff --shortstat {range} printed an unreadable summary: {}",
+            stdout.trim()
+        ))
+    })
+}
+
+/// [`diff_shortstat_with`] against [`RealCommandRunner`].
+///
+/// # Errors
+/// Propagates the errors of [`diff_shortstat_with`].
+pub fn diff_shortstat(repo_root: &Path, base: &str, branch: &str) -> Result<ShortStat, PawError> {
+    diff_shortstat_with(&RealCommandRunner, repo_root, base, branch)
+}
+
 /// A short SHA for `branch`'s tip — `git rev-parse --short <branch>` — used
 /// to identify an unmerged branch in the exit summary.
 ///
@@ -1500,7 +1607,9 @@ pub(crate) fn check_uncommitted_specs_with(
 
 /// Returns the list of files with uncommitted changes in `worktree_root`.
 ///
-/// Runs `git status --porcelain -z` inside the worktree and parses each
+/// Runs `git --no-optional-locks status --porcelain -z` inside the worktree —
+/// without the optional index refresh, so probing a worktree a running agent
+/// is using never takes its `index.lock` — and parses each
 /// NUL-terminated record's path (the portion after the 3-character XY-status
 /// prefix). NUL-delimiting — rather than newline-splitting — is what makes
 /// this robust: with `-z`, git emits paths verbatim (never quoted) and never
@@ -1523,7 +1632,17 @@ pub(crate) fn uncommitted_files_with(
 ) -> Result<Vec<String>, PawError> {
     let cwd = worktree_root.to_string_lossy();
     let output = runner
-        .run("git", &["-C", &cwd, "status", "--porcelain", "-z"])
+        .run(
+            "git",
+            &[
+                "--no-optional-locks",
+                "-C",
+                &cwd,
+                "status",
+                "--porcelain",
+                "-z",
+            ],
+        )
         .map_err(|e| {
             PawError::WorktreeError(format!(
                 "failed to run git status in {}: {e}",
@@ -2241,6 +2360,93 @@ mod tests {
         );
     }
 
+    #[test]
+    fn shortstat_lines_parse_with_every_part_optional() {
+        let stat = |files_changed, insertions, deletions| crate::git::ShortStat {
+            files_changed,
+            insertions,
+            deletions,
+        };
+        for (line, expected) in [
+            (
+                "3 files changed, 10 insertions(+), 2 deletions(-)",
+                Some(stat(3, 10, 2)),
+            ),
+            ("1 file changed, 1 insertion(+)", Some(stat(1, 1, 0))),
+            ("1 file changed, 4 deletions(-)", Some(stat(1, 0, 4))),
+            ("", Some(stat(0, 0, 0))),
+            ("three files changed", None),
+            ("3 widgets changed", None),
+        ] {
+            assert_eq!(super::parse_shortstat(line), expected, "line: {line:?}");
+        }
+    }
+
+    /// A branch two commits past `main`, with `main` itself one commit
+    /// further on: the shortstat against the merge base counts only the
+    /// branch's own work, never the upstream drift.
+    #[test]
+    fn diff_shortstat_against_the_merge_base_counts_only_the_branchs_work() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        run_git(repo, &["init", "-b", "main"]);
+        run_git(repo, &["config", "user.email", "test@test.com"]);
+        run_git(repo, &["config", "user.name", "Test"]);
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        run_git(repo, &["add", "."]);
+        run_git(repo, &["commit", "-m", "init"]);
+        let fork_point = capture_git(repo, &["rev-parse", "HEAD"]);
+
+        run_git(repo, &["checkout", "-b", "feat/x"]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        run_git(repo, &["add", "."]);
+        run_git(repo, &["commit", "-m", "a"]);
+        std::fs::write(repo.join("base.txt"), "changed\n").unwrap();
+        run_git(repo, &["commit", "-am", "b"]);
+
+        run_git(repo, &["checkout", "main"]);
+        std::fs::write(repo.join("upstream.txt"), "u1\nu2\nu3\n").unwrap();
+        run_git(repo, &["add", "."]);
+        run_git(repo, &["commit", "-m", "upstream"]);
+
+        let runner = crate::command_runner::RealCommandRunner;
+        let base = super::merge_base_with(&runner, repo, "main", "feat/x").unwrap();
+        assert_eq!(base, fork_point, "the merge base is where feat/x forked");
+
+        let stat = super::diff_shortstat_with(&runner, repo, &base, "feat/x").unwrap();
+        assert_eq!(
+            stat,
+            crate::git::ShortStat {
+                files_changed: 2,
+                insertions: 3,
+                deletions: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn merge_base_and_shortstat_fail_on_an_unknown_branch() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        run_git(repo, &["init", "-b", "main"]);
+        run_git(repo, &["config", "user.email", "test@test.com"]);
+        run_git(repo, &["config", "user.name", "Test"]);
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        run_git(repo, &["add", "."]);
+        run_git(repo, &["commit", "-m", "init"]);
+        let head = capture_git(repo, &["rev-parse", "HEAD"]);
+
+        let runner = crate::command_runner::RealCommandRunner;
+        assert!(matches!(
+            super::merge_base_with(&runner, repo, "main", "feat/gone"),
+            Err(PawError::WorktreeError(m)) if m.contains("git merge-base")
+        ));
+        assert!(matches!(
+            super::diff_shortstat_with(&runner, repo, &head, "feat/gone"),
+            Err(PawError::WorktreeError(m)) if m.contains("git diff --shortstat")
+        ));
+    }
+
     // --- CommandRunner seam (git-command-runner-seam) ---
     //
     // These exercise the `*_with(runner, …)` entry points against a
@@ -2385,7 +2591,14 @@ mod tests {
                 ),
                 (
                     "uncommitted_files",
-                    vec!["-C", "/repo", "status", "--porcelain", "-z"],
+                    vec![
+                        "--no-optional-locks",
+                        "-C",
+                        "/repo",
+                        "status",
+                        "--porcelain",
+                        "-z",
+                    ],
                     Box::new(|r| {
                         let _ = super::super::uncommitted_files_with(r, repo);
                     }),
@@ -3520,7 +3733,10 @@ mod tests {
             argv_sequence(fake)
                 .into_iter()
                 .filter(|argv| argv.iter().any(|a| a == "status"))
-                .map(|argv| argv[1].clone())
+                .filter_map(|argv| {
+                    let at = argv.iter().position(|a| a == "-C")?;
+                    argv.get(at + 1).cloned()
+                })
                 .collect()
         }
 

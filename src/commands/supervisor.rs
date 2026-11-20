@@ -30,7 +30,7 @@ use crate::tmux;
 use super::entry_points::{PendingEntryPoint, submit_entry_points};
 use super::helpers::{
     config_to_custom_defs, dashboard_command, launch_session, register_agents_with_host,
-    session_has_live_agents, start_broker_host, to_interactive_cli, warn_if_broker_is_exposed,
+    start_broker_host, to_interactive_cli, warn_if_broker_is_exposed,
 };
 use super::launch::{
     AttachContext, LaunchOutcome, LaunchWarnings, attach_agent, dry_run_launch_line,
@@ -39,8 +39,8 @@ use super::launch::{
 use super::recover::recover_session_detached;
 use super::spec_mode::{SpecMode, apply_spec_mode};
 use super::start::{
-    handle_existing_session, restart_from_pause_detached, selection_ignored_notice,
-    warn_if_recovering_stale,
+    ExistingSession, existing_session_for_start, handle_existing_session,
+    restart_from_pause_detached, selection_ignored_notice,
 };
 use super::{CommandContext, Output};
 use crate::config::resolve_submit_delay_ms;
@@ -396,10 +396,12 @@ pub fn supervisor(
     // instead of reattaching to the one already running.
     // A stale session is `Stopped` to `effective_status`, so it is recovered
     // (and, under `--unattended`, re-bound in supersede mode) like any other.
-    let existing_session = session::find_session_for_repo(repo_root)?;
-    if !dry_run && let Some(existing) = &existing_session {
-        warn_if_recovering_stale(existing, out);
-        let effective = existing.effective_status(|name| session_has_live_agents(name, existing));
+    let existing_session = existing_session_for_start(repo_root, dry_run, out)?;
+    if let ExistingSession::Resume {
+        session: existing,
+        effective,
+    } = &existing_session
+    {
         let has_selection = branches_flag.is_some() || *spec_mode != SpecMode::None;
         if unattended {
             // Nothing is touched here: the caller refuses a bare session and
@@ -411,11 +413,11 @@ pub fn supervisor(
                 repo_root: repo_root.to_path_buf(),
                 config: Box::new(config.clone()),
                 existing: Box::new(existing.clone()),
-                status: effective,
+                status: effective.clone(),
             });
         }
         if let Some(outcome) =
-            handle_existing_session(repo_root, existing, &effective, has_selection, out)?
+            handle_existing_session(repo_root, existing, effective, has_selection, out)?
         {
             return Ok(outcome);
         }
@@ -627,7 +629,7 @@ pub fn supervisor(
 
     // Dry-run: print the plan and exit without touching the filesystem.
     if dry_run {
-        if let Some(existing) = &existing_session {
+        if let ExistingSession::DryRun(existing) = &existing_session {
             out.warn(&format!(
                 "warning: session '{}' already exists — purge it before starting a new one\n",
                 existing.session_name
