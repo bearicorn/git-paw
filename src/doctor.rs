@@ -3208,11 +3208,13 @@ enum SessionLookup {
 fn declared_schema(file: &Path) -> Option<u64> {
     let raw = std::fs::read_to_string(file).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    value.get("schema_version")?.as_u64()
+    crate::session::wire::declared_version(&value)
 }
 
-/// A session file in `dir` for `repo_root` that declares a newer schema.
+/// A session file in `dir` for `repo_root` that the session decoder refuses
+/// as a newer schema.
 fn newer_schema_file(dir: &Path, repo_root: &Path) -> Option<(PathBuf, u64)> {
+    use crate::session::wire;
     let canonical = repo_root
         .canonicalize()
         .unwrap_or_else(|_| repo_root.to_path_buf());
@@ -3224,10 +3226,15 @@ fn newer_schema_file(dir: &Path, repo_root: &Path) -> Option<(PathBuf, u64)> {
         let value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
         let repo = PathBuf::from(value.get("repo_path")?.as_str()?);
-        let same = repo == repo_root || repo.canonicalize().is_ok_and(|c| c == canonical);
-        let declared = value.get("schema_version")?.as_u64()?;
-        (same && declared > crate::session::reconcile::SUPPORTED_SESSION_SCHEMA)
-            .then_some((path, declared))
+        if repo != repo_root && repo.canonicalize().ok()? != canonical {
+            return None;
+        }
+        let declared = wire::declared_version(&value)?;
+        matches!(
+            wire::decode_value(value),
+            Err(wire::DecodeError::Newer { .. })
+        )
+        .then_some((path, declared))
     })
 }
 
@@ -3687,6 +3694,7 @@ fn rewrite_discovery(
     crate::session::write_repo_session_file(
         repo_root,
         &crate::session::RepoSessionFile {
+            schema_version: crate::session::REPO_SESSION_SCHEMA_VERSION,
             session_name: name.to_string(),
             agents,
             orchestrator,

@@ -60,8 +60,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
-use serde::Deserialize;
-
 use crate::agent_cli::AgentProfiles;
 use crate::broker::messages::{BrokerMessage, FeedbackPayload};
 use crate::config::{CompiledPromptProfile, CorrectionConfig, CustomCli, OnExhausted};
@@ -3616,29 +3614,13 @@ pub fn run_drive_loop(
 // Broker `/status` access
 // ---------------------------------------------------------------------------
 
-/// Subset of an agent record returned by the broker `/status` endpoint that
-/// the drive loop cares about.
-#[derive(Debug, Clone, Deserialize)]
-pub struct AgentStatusRow {
-    /// Agent identifier (slugified branch name).
-    pub agent_id: String,
-    /// Status label (e.g. `"working"`, `"done"`).
-    pub status: String,
-    /// Seconds since the agent was last seen.
-    pub last_seen_seconds: u64,
-    /// CLI running in this agent's pane (e.g. `"claude"`), as reported by the
-    /// broker. Empty when the broker has no CLI on record for the agent.
-    #[serde(default)]
-    pub cli: String,
-    /// The agent's most recently reported modified-file set (the broker
-    /// watcher's tracked cleanliness signal). Empty when the broker has none
-    /// on record, or the field is absent from an older broker response.
-    /// Consumed by `supervisor-branch-refresh`'s cleanliness gate (design
-    /// D1) so a caller with only HTTP `/status` access never needs a second
-    /// working-tree probe.
-    #[serde(default)]
-    pub modified_files: Vec<String>,
-}
+/// One agent row of the broker `/status` endpoint — the shared
+/// [`wire::AgentStatus`](crate::broker::wire::AgentStatus). `cli` is empty
+/// when the broker has no CLI on record; `modified_files` (the watcher's
+/// cleanliness signal) feeds `supervisor-branch-refresh`'s gate (design D1)
+/// so a caller with only HTTP `/status` access never needs a second
+/// working-tree probe.
+pub use crate::broker::wire::AgentStatus as AgentStatusRow;
 
 /// Fetches the broker `/status` endpoint and returns the agent summary.
 ///
@@ -3647,15 +3629,9 @@ pub struct AgentStatusRow {
 /// decide whether to retry. Still `pub` because
 /// `tests/unattended_drive_e2e.rs` drives the broker through it.
 pub fn fetch_status_over_http(broker_url: &str) -> Result<Vec<AgentStatusRow>, PawError> {
-    let body = crate::broker::client::BrokerClient::new(broker_url).status_body()?;
-    let parsed: StatusResponse = serde_json::from_str(&body)
-        .map_err(|e| PawError::SessionError(format!("broker /status parse error: {e}")))?;
-    Ok(parsed.agents)
-}
-
-#[derive(Deserialize)]
-struct StatusResponse {
-    agents: Vec<AgentStatusRow>,
+    Ok(crate::broker::client::BrokerClient::new(broker_url)
+        .status()?
+        .agents)
 }
 
 #[cfg(test)]
@@ -4232,6 +4208,7 @@ mod tests {
     fn row(agent: &str, status: &str) -> AgentStatusRow {
         AgentStatusRow {
             agent_id: agent.to_string(),
+            phase: None,
             status: status.to_string(),
             last_seen_seconds: 0,
             cli: String::new(),

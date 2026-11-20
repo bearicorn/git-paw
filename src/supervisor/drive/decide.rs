@@ -798,6 +798,7 @@ mod tests {
     fn row(id: &str, status: &str) -> AgentStatusRow {
         AgentStatusRow {
             agent_id: id.to_string(),
+            phase: None,
             status: status.to_string(),
             last_seen_seconds: 0,
             cli: String::new(),

@@ -1,0 +1,1 @@
+{"type":"agent.artifact","agent_id":"feat-errors","payload":{"status":"committed","exports":["PawError"],"modified_files":["src/error.rs"]}}

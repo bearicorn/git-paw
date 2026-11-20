@@ -1,0 +1,1 @@
+{"type":"agent.intent","agent_id":"feat-x","payload":{"files":["src/main.rs",{"path":"src/lib.rs","regions":[{"kind":"function","name":"run"},{"kind":"class","name":"Config"},{"kind":"block","anchor":"## Usage"},{"kind":"range","start_line":10,"end_line":20}]},{"path":"docs/a.md"}],"summary":"wire the parser","valid_for_seconds":600}}

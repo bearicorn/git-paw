@@ -44,8 +44,8 @@ It describes the code as it is today. For the structure the code is moving towar
 │  ├── conflict.rs       ├── drive.rs              ├── superpowers.rs   │
 │  ├── learnings.rs      ├── keys.rs               └── resolve.rs       │
 │  ├── watcher.rs        ├── loop_binding.rs                            │
-│  └── publish.rs        ├── manual_approvals.rs   opsx/                │
-│                        └── permission_prompt.rs  ├── mod.rs           │
+│  ├── publish.rs        ├── manual_approvals.rs   opsx/                │
+│  └── wire.rs           └── permission_prompt.rs  ├── mod.rs           │
 │                                                  └── role_guard.rs    │
 │                                                                       │
 │                                                  coordination/        │
@@ -75,7 +75,7 @@ It describes the code as it is today. For the structure the code is moving towar
 | **Git** | `src/git.rs` | Validates git repos, lists branches (local + remote, deduplicated), creates/removes worktrees, derives safe directory names. |
 | **Terminal** | `src/terminal/` | The terminal port. `mod.rs` defines `TerminalBackend` — every orchestration-path terminal operation (open/close a session from a `SessionPlan`, spawn/kill/label a surface, list surfaces with their owning worktree, send text and named keys as separate operations, read a screen tail and a surface's foreground process, relaunch a surface's CLI or answer its first-run dialog, stream output to a log, grid layout, attach/detach, and run / stop / query a detached **service** outside the agent grid — the broker host) in git-paw's terms, keyed by an opaque `SurfaceId`. `tmux.rs` is the tmux adapter (`TmuxBackend`) over the `src/tmux/` builders and the `CommandRunner` seam; it alone converts a layout position to a tmux target, implements a service as a detached named window (`new-window -d -n <name>`), and `fixtures/` pins its argv to the pre-port behaviour. `fake.rs` (`FakeBackend`) records operations and answers scripted screens, owners and processes for logic tests. |
 | **Tmux** | `src/tmux/` | Tmux orchestration. `command.rs` holds the `TmuxSessionBuilder` plus the supervisor-session, add-agent, and remove-retile command builders (pure argv assembly, pane titles, the agent grid every session uses); `layout.rs` the equal-width agent-row rebalance; `readiness.rs` the launch-readiness gate; `session.rs` runtime operations on live sessions (liveness probes, session-name resolution, attach/detach, pane and session teardown, pane-to-worktree reconciliation). |
-| **Session** | `src/session.rs` | Persists session state to JSON files under `~/.local/share/git-paw/sessions/`. Atomic writes, crash recovery. Also writes the per-repo discovery file (see below). |
+| **Session** | `src/session.rs`, `src/session/` | Persists session state to JSON files under `~/.local/share/git-paw/sessions/`. Atomic writes, crash recovery. Also writes the per-repo discovery file (see below). `session.rs` holds the `Session` / `WorktreeEntry` model (no serde); `session/wire.rs` is the file format — `SessionFile` / `WorktreeEntryFile`, mapped to and from the model, with a leading `schema_version`. A file declaring a newer version than the binary supports is never read as absent and never overwritten. `session/store.rs` runs every write under the per-session lock. |
 | **Surface** | `src/surface.rs` | The session's pane-layout record and the role each surface plays. `SessionLayout` — derived from a saved session or from a launch plan, never persisted — owns every reserved-index fact: which index holds the dashboard, where coding agents start, and what each launch records. No surface runs the supervisor: the orchestrator drives the session from outside it. `SurfaceRole` (`Dashboard` / `Coding(agent id)` / `Unknown`) is produced by the single resolver `SessionLayout::resolve`, which matches a surface's owning worktree path through the core owner rule `resolve_agent` (exact canonical path) before consulting the dashboard's reserved index; a pre-relocation session's old supervisor pane resolves as `Unknown`. Decision code matches on the role instead of comparing a pane index to a literal or an agent id to `"supervisor"`; the supervisor's broker wire identity is defined here once. The supervisor-window grid geometry (`SupervisorLayout`, `supervisor_layout`, `layout_for`, `SUPERVISOR_PANE_OFFSET`) lives here too so `src/tmux/` depends on core rather than on `src/supervisor/`. |
 | **Config** | `src/config/` | Parses TOML from global (`~/.config/git-paw/config.toml`) and per-repo (`.git-paw/config.toml`). Merges with repo-wins semantics. `mod.rs` holds `PawConfig` (the in-memory model, no serde) and loading; `wire.rs` is the file format — serde types mirroring each section, mapped to and from the model; `migrate.rs` holds `CURRENT_CONFIG_VERSION` and the in-memory migration chain run on the parsed document before the typed deserialize; one file per section: `broker.rs`, `cli.rs` (custom CLIs and presets), `dashboard.rs`, `layout.rs`, `prompt_profile.rs` (per-CLI prompt-shape profiles), `specs.rs`, `supervisor.rs`. |
 | **Interactive** | `src/interactive/` | Terminal prompts, split by altitude behind the `Prompter` trait seam: `resolver.rs` (terminal-free selection logic, `PickerState`, spec grouping), `prompter.rs` (the dialoguer `TerminalPrompter`), `picker.rs` (the ratatui/crossterm fuzzy multi-select and its terminal lifecycle). The branch and spec multi-selects are fuzzy-filter pickers (type to filter, space to toggle); the mode and CLI single-selects use dialoguer. Skips prompts when flags are provided. |
@@ -110,7 +110,8 @@ It describes the code as it is today. For the structure the code is moving towar
 |------|---------|
 | `src/broker/mod.rs` | Public surface (start/stop entry points, shared state types). |
 | `src/broker/server.rs` | `axum` HTTP server: `/publish`, `/watch`, `/messages/:agent_id`, `/status`, `/log`. Validates each incoming `/publish` body (message schema, `agent_id` pattern, unfilled-placeholder rejection) before handing it to delivery. |
-| `src/broker/messages.rs` | `BrokerMessage` enum + payload types + slug validation. Source of truth for the wire format used in user-facing examples. |
+| `src/broker/messages.rs` | `BrokerMessage` enum + payload types + slug validation. The in-memory model; it derives no serde. |
+| `src/broker/wire.rs` | The broker's wire formats. `WireMessage` and the payload wire structs define every message's JSON (the source of truth for the wire format used in user-facing examples), mapped to and from `BrokerMessage` by two exhaustive matches. The HTTP bodies — `StatusResponse` / `AgentStatus`, `LogResponse` / `LogEntry`, `PollResponse`, `ErrorBody` — are defined here once: the server encodes them, every client decodes them, and `/status`, `/log` and `/messages` carry the protocol `schema_version`. |
 | `src/broker/client.rs` | `BrokerClient`: the one HTTP client every process other than the broker host uses — bounded-timeout `GET /status`, `GET /log?since=&wait=`, `POST /publish`, `POST /watch` (with an optional spec id), and the repository-scoped stale-broker probe. The dashboard, the launcher, `add`, `status`, the drive loop and the MCP server all go through it. |
 | `src/broker/publish.rs` | Client-side helpers for callers outside the broker process (thin wrappers over `BrokerClient`): build `BrokerMessage` values and publish them over HTTP, register a live `/watch` target, fetch `/log` (by cursor, optionally long-polling), and fetch the wave-progress object from `/status`. Shared by `commands::supervisor::supervisor`, `git paw status`, and the MCP query and publish tools. |
 | `src/broker/delivery.rs` | Delivery layer: assigns each message its sequence number, updates the sender's record, appends it to the message log, and routes it into inboxes (broadcast, supervisor inbox, targeted delivery). Also cursor-based polling, the dashboard snapshot, and the broker-log flush loop. |
@@ -152,7 +153,7 @@ format_agent_rows, …}` resolving from the parent module.
 | `src/supervisor/drive/budget.rs` | The budget guardrail: `BudgetGuard` compares attributed usage (workers plus the headless orchestrator invocations the loop started) against `[supervisor] budget_max_tokens` / `budget_max_cost`, read through the `UsageReader` port, with a `UsageLedger` that never subtracts spend already seen. |
 | `src/supervisor/keys.rs` | The `KeyDispatcher` seam (`&self`), implemented by every terminal backend (`src/terminal/`) and used directly — no adapter — by the drive loop's nudge and input-recovery paths and by `__send`. |
 | `src/supervisor/loop_binding.rs` | The drive-loop binding: a refreshed lease file (`.git-paw/tmp/drive-loop.binding`) that keeps at most one drive loop on a session instance, so a re-attach never runs a second loop beside a live one. |
-| `src/supervisor/manual_approvals.rs` | Records each prompt the drive loop escalates for a human decision to `.git-paw/sessions/<session>.manual-approvals.jsonl`, aggregates the log, and suggests which of the agent CLI's own allowlists could absorb the pattern for `git paw approvals`. |
+| `src/supervisor/manual_approvals.rs` | Records each prompt the drive loop escalates for a human decision to `.git-paw/sessions/<session>.manual-approvals.jsonl`, aggregates the log, and suggests which of the agent CLI's own allowlists could absorb the pattern for `git paw approvals`. Each line is written through `manual_approvals/wire.rs` with a `schema_version`; lines from a newer schema are skipped with one notice. |
 | `src/supervisor/permission_prompt.rs` | All permission-prompt detection over a screen read through the terminal port: the approval-marker scan, the live-prompt gate and its anchoring windows, input-box and rule-line parsing, and extraction of the prompted command slice or file-operation target path. Reports what is on screen; decides nothing about the command. Every detector is a pure function of `(captured text, &CompiledPromptProfile)` — e.g. `is_live_prompt(capture, profile)`, `extract_command_slice(capture, profile)` — taking the profile of the CLI on the surface it reads, so a recorded capture replays through it with no terminal or broker. |
 | `src/supervisor/screen.rs` | Pure readers `__send` consults before it presses a key: whether a selection menu shows (the profile's `menu_cursor_glyphs` / `menu_footer_markers`) and whether the input box's text is drawn dim (a prompt suggestion, not typed text). |
 
@@ -667,6 +668,7 @@ Session state is persisted as JSON under `~/.local/share/git-paw/sessions/`
 
 ```json
 {
+  "schema_version": 1,
   "session_name": "paw-my-app",
   "repo_path": "/home/you/projects/my-app",
   "project_name": "my-app",
@@ -706,6 +708,17 @@ already-merged branch from an unmerged one), `pending_boot_prompt`,
 `runtime_slot`, `cli_session_id`, and `spec_id` (the id of the spec the agent
 was launched from, absent for a bare `git paw start` or a `git paw add`
 without `--from-spec`); each is omitted when unset.
+
+`schema_version` is the file format's version, written first. A file without
+it was written before the field existed and reads as version 1. The format
+grows only additively within a version. When the session lookup finds a file
+for the current repository that declares a newer version than this binary
+supports, the command fails with an error naming the file and both versions
+and asking you to upgrade git-paw. It does not report "no session", and
+`git paw start` never overwrites that file. A newer file belonging to another
+repository is skipped. The per-repo discovery file
+(`.git-paw/sessions/<session>.json`) carries a `schema_version` too; `sweep.sh`
+ignores it.
 
 ### Atomic writes
 

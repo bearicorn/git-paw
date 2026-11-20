@@ -2461,15 +2461,16 @@ fn fix_rechecks_liveness_under_the_lock_before_writing() {
         let dir = tempfile::TempDir::new().unwrap();
         let repo = tempfile::TempDir::new().unwrap();
         let missing = repo.path().join(".git-paw/worktrees/gone");
-        let record: crate::session::Session = serde_json::from_value(serde_json::json!({
-            "session_name": "paw-recheck",
-            "repo_path": repo.path(),
-            "project_name": "recheck",
-            "created_at": "2024-03-23T13:20:00Z",
-            "status": "active",
-            "worktrees": [{"branch": "feat/gone", "worktree_path": missing, "cli": "cat"}],
-        }))
-        .unwrap();
+        let record: crate::session::Session =
+            crate::session::wire::decode_value(serde_json::json!({
+                "session_name": "paw-recheck",
+                "repo_path": repo.path(),
+                "project_name": "recheck",
+                "created_at": "2024-03-23T13:20:00Z",
+                "status": "active",
+                "worktrees": [{"branch": "feat/gone", "worktree_path": missing, "cli": "cat"}],
+            }))
+            .unwrap();
         crate::session::save_session_in(&record, dir.path()).unwrap();
         let store = crate::session::store::SessionStore::in_dir(dir.path());
         let backend = crate::terminal::fake::FakeBackend::new();

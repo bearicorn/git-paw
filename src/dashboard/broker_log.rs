@@ -615,7 +615,7 @@ fn compose_row_line(entry: &LogEntry, repeat: usize, width: usize) -> String {
 /// fails (it should not for a well-formed message).
 #[must_use]
 pub fn pretty_json(msg: &BrokerMessage) -> String {
-    serde_json::to_string_pretty(msg).unwrap_or_else(|_| msg.to_string())
+    crate::broker::wire::encode_pretty(msg).unwrap_or_else(|_| msg.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -874,6 +874,7 @@ mod tests {
         AnswerPayload, ArtifactPayload, BlockedPayload, FeedbackPayload, FileIntent, IntentPayload,
         QuestionPayload, StatusPayload, VerifiedPayload,
     };
+    use crate::broker::wire::test_support::wire_from_str;
 
     fn ts(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)
@@ -1741,7 +1742,7 @@ mod tests {
         assert!(json.contains("agent.status"));
         assert!(json.contains("feat-auth"));
         // Round-trips back to the same message.
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
     }
 }

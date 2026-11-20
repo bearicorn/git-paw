@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use super::{RepoSessionFile, Session, SessionStatus};
 
-/// The highest session-file `schema_version` this binary understands. A file
-/// that declares none is version 1.
-pub const SUPPORTED_SESSION_SCHEMA: u64 = 1;
+/// The highest session-file `schema_version` this binary understands:
+/// [`super::wire::SCHEMA_VERSION`]. A file that declares none is version 1.
+pub const SUPPORTED_SESSION_SCHEMA: u64 = super::wire::SCHEMA_VERSION as u64;
 
 /// How old a session temp file must be before it counts as left over. A
 /// younger one may belong to a save still in flight.

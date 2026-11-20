@@ -10,12 +10,13 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::error::PawError;
 
 pub mod reconcile;
 pub mod store;
+pub mod wire;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -159,8 +160,9 @@ impl fmt::Display for DisplayStatus {
     }
 }
 
-/// A worktree entry within a session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A worktree entry within a session. Written to disk through
+/// [`wire::WorktreeEntryFile`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeEntry {
     /// The branch checked out in this worktree.
     pub branch: String,
@@ -170,7 +172,6 @@ pub struct WorktreeEntry {
     pub cli: String,
     /// Whether git-paw created this branch (vs. it already existing).
     /// When `true`, `purge` will delete the branch after removing the worktree.
-    #[serde(default)]
     pub branch_created: bool,
 
     /// The branch this worktree's branch was created from, when git-paw
@@ -190,7 +191,6 @@ pub struct WorktreeEntry {
     /// could not be read (a detached `HEAD`), and on every session file written
     /// before this field existed. Omitted from JSON when `None`, so a session
     /// that predates it round-trips byte-identically.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
 
     /// Boot+task prompt awaiting submission.
@@ -202,7 +202,6 @@ pub struct WorktreeEntry {
     /// any entry carrying a pending prompt and clears the field. `None` for
     /// every start-time agent and for adds to an active session (submitted
     /// immediately). Omitted from JSON when `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_boot_prompt: Option<String>,
 
     /// Workflow entry point held alongside [`Self::pending_boot_prompt`].
@@ -221,7 +220,6 @@ pub struct WorktreeEntry {
     /// existed — those restart exactly as they did, their held prompt still
     /// carrying whatever the older binary embedded in it. Omitted from JSON
     /// when `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_entry_point: Option<String>,
 
     /// Runtime port slot assigned to this worktree, when `[worktree.ports]` is
@@ -238,7 +236,6 @@ pub struct WorktreeEntry {
     /// written before this field existed. Omitted from JSON when `None`, so a
     /// session created without port allocation serializes byte-identically to
     /// prior versions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_slot: Option<u16>,
 
     /// The worker profile this worktree's agent was launched with
@@ -248,7 +245,6 @@ pub struct WorktreeEntry {
     /// written before this field existed. Omitted from JSON when `None`, so a
     /// session launched without profiles serializes byte-identically to
     /// prior versions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
 
     /// The worker CLI's assigned session/conversation identifier, when the
@@ -259,7 +255,6 @@ pub struct WorktreeEntry {
     /// and on every session file written before this field existed. Omitted
     /// from JSON when `None`, so an entry without an id serializes
     /// byte-identically to before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_session_id: Option<String>,
 
     /// Id of the [`SpecEntry`](crate::specs::SpecEntry) this agent was
@@ -276,12 +271,12 @@ pub struct WorktreeEntry {
     /// `git paw add <branch>`), and on every session file written before this
     /// field existed. Omitted from JSON when `None`, so an entry without a
     /// spec serializes byte-identically to before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_id: Option<String>,
 }
 
-/// Persisted session state for a git-paw session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Persisted session state for a git-paw session. Written to disk through
+/// [`wire::SessionFile`], which alone defines the file format.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::struct_field_names)]
 pub struct Session {
     /// Tmux session name (also used as the filename stem).
@@ -291,10 +286,6 @@ pub struct Session {
     /// Human-readable project name (derived from the repo directory name).
     pub project_name: String,
     /// ISO 8601 timestamp of session creation (UTC).
-    #[serde(
-        serialize_with = "serialize_system_time",
-        deserialize_with = "deserialize_system_time"
-    )]
     pub created_at: SystemTime,
     /// Current session status.
     pub status: SessionStatus,
@@ -302,27 +293,22 @@ pub struct Session {
     pub worktrees: Vec<WorktreeEntry>,
 
     /// Broker port (when broker is enabled).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broker_port: Option<u16>,
 
     /// Broker bind address (when broker is enabled).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broker_bind: Option<String>,
 
     /// Path to the broker log file (when broker is enabled).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broker_log_path: Option<PathBuf>,
 
     /// Pane-layout shape this session was launched with. Missing on sessions
     /// saved by v0.4 binaries, in which case [`SessionMode::Bare`] is assumed
     /// for backwards compatibility.
-    #[serde(default)]
     pub mode: SessionMode,
 
     /// Pane index of the dashboard pane (when broker is enabled). Used by the
     /// restart-from-pause flow to recreate the dashboard pane in its original
     /// position. `None` on v0.4-saved sessions; consumers SHALL default to `0`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dashboard_pane: Option<u32>,
 
     /// Pane layout this session's window was built with. Written as
@@ -336,7 +322,6 @@ pub struct Session {
     /// to the earlier whole-window tiled layout for a bare one. Consumers that
     /// depend on the geometry (`add`, `remove`) decide from that, never from
     /// [`Session::mode`] alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<PaneLayout>,
 
     /// Per-session broker authority credential (hex). The broker accepts a
@@ -345,7 +330,6 @@ pub struct Session {
     /// Lives only in this user-data file (written `0600`), never in the
     /// per-repo discovery file. `None` on sessions saved before it existed
     /// and on sessions without a broker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broker_authority: Option<String>,
 }
 
@@ -461,6 +445,9 @@ pub fn find_session_for_repo_or_owner(repo_path: &Path) -> Result<Option<Session
 ///
 /// This is the raw write. Callers that mutate a live session go through
 /// [`store::SessionStore`], which runs it under the per-session lock.
+///
+/// An existing file that declares a newer `schema_version` is never
+/// replaced: the write fails with the upgrade error instead.
 pub fn save_session_in(session: &Session, dir: &Path) -> Result<(), PawError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -468,10 +455,11 @@ pub fn save_session_in(session: &Session, dir: &Path) -> Result<(), PawError> {
     fs::create_dir_all(dir)
         .map_err(|e| PawError::SessionError(format!("failed to create sessions dir: {e}")))?;
 
-    let json = serde_json::to_string_pretty(session)
+    let json = wire::encode(session)
         .map_err(|e| PawError::SessionError(format!("failed to serialize session: {e}")))?;
 
     let final_path = dir.join(format!("{}.json", session.session_name));
+    refuse_newer_schema(&final_path)?;
     let tmp_path = dir.join(format!(
         "{}.json.{}.{}.tmp",
         session.session_name,
@@ -489,6 +477,23 @@ pub fn save_session_in(session: &Session, dir: &Path) -> Result<(), PawError> {
         let _ = fs::remove_file(&tmp_path);
     }
     written
+}
+
+/// Fails when the session file at `path` declares a schema newer than this
+/// binary supports, or a `schema_version` that is not a readable version
+/// (`"2"`, `2.0`). A missing, unreadable or malformed file is not refused:
+/// there is nothing a newer git-paw wrote to protect.
+fn refuse_newer_schema(path: &Path) -> Result<(), PawError> {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+        return Ok(());
+    };
+    if let Some(found) = wire::unsupported_version(&value) {
+        return Err(wire::newer_schema_error(path, &found));
+    }
+    Ok(())
 }
 
 /// Writes `bytes` to a fresh file at `path` with owner-only permissions
@@ -532,10 +537,13 @@ pub fn load_session_from(session_name: &str, dir: &Path) -> Result<Option<Sessio
         }
     };
 
-    let session: Session = serde_json::from_str(&contents)
-        .map_err(|e| PawError::SessionError(format!("failed to parse session file: {e}")))?;
-
-    Ok(Some(session))
+    match wire::decode(&contents) {
+        Ok(session) => Ok(Some(session)),
+        Err(wire::DecodeError::Newer { found }) => Err(wire::newer_schema_error(&path, &found)),
+        Err(wire::DecodeError::Malformed(e)) => Err(PawError::SessionError(format!(
+            "failed to parse session file: {e}"
+        ))),
+    }
 }
 
 /// Finds the session whose `repo_path` is EXACTLY `repo_path`, scanning the
@@ -572,13 +580,23 @@ pub fn find_session_for_repo_in(repo_path: &Path, dir: &Path) -> Result<Option<S
             PawError::SessionError(format!("failed to read {}: {e}", path.display()))
         })?;
 
-        let session: Session = match serde_json::from_str(&contents) {
-            Ok(s) => s,
-            Err(_) => continue, // skip malformed files
+        // Read the repository first, so a newer-schema file for THIS
+        // repository fails loudly instead of reading as "no session".
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+            continue; // skip malformed files
         };
-
-        if canonical_or_raw(&session.repo_path) == want_canonical {
-            return Ok(Some(session));
+        let Some(recorded) = value.get("repo_path").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if canonical_or_raw(Path::new(recorded)) != want_canonical {
+            continue;
+        }
+        match wire::decode_value(value) {
+            Ok(session) => return Ok(Some(session)),
+            Err(wire::DecodeError::Newer { found }) => {
+                return Err(wire::newer_schema_error(&path, &found));
+            }
+            Err(wire::DecodeError::Malformed(_)) => {}
         }
     }
 
@@ -655,8 +673,8 @@ pub fn session_belongs_to_repo(session: &Session, repo_root: &Path) -> bool {
 /// Loads every session receipt in the given directory.
 ///
 /// Used by `purge --stale` to enumerate all sessions on the machine and probe
-/// each for staleness. Malformed files are skipped (matching
-/// [`find_session_for_repo_in`]). A missing directory yields an empty list.
+/// each for staleness. Malformed files and files from a newer schema are
+/// skipped. A missing directory yields an empty list.
 pub fn load_all_sessions_in(dir: &Path) -> Result<Vec<Session>, PawError> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -681,7 +699,7 @@ pub fn load_all_sessions_in(dir: &Path) -> Result<Vec<Session>, PawError> {
         let Ok(contents) = fs::read_to_string(&path) else {
             continue;
         };
-        if let Ok(session) = serde_json::from_str::<Session>(&contents) {
+        if let Ok(session) = wire::decode(&contents) {
             out.push(session);
         }
     }
@@ -867,10 +885,22 @@ pub struct RepoOrchestratorEntry {
     pub pane_index: usize,
 }
 
+/// The discovery-file schema this binary writes.
+pub const REPO_SESSION_SCHEMA_VERSION: u32 = 1;
+
+fn repo_session_version_one() -> u32 {
+    1
+}
+
 /// The per-repo discovery document written to
 /// `<repo>/.git-paw/sessions/<session_name>.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoSessionFile {
+    /// Schema version, written as [`REPO_SESSION_SCHEMA_VERSION`] and first in
+    /// the file. A file without it predates the field and is version 1;
+    /// `sweep.sh` ignores the key.
+    #[serde(default = "repo_session_version_one")]
+    pub schema_version: u32,
     /// The tmux session name (also the file stem).
     pub session_name: String,
     /// The coding-agent roster for the session.
@@ -1138,20 +1168,6 @@ fn civil_to_secs(year: u64, month: u64, day: u64, hour: u64, min: u64, sec: u64)
 
     #[allow(clippy::cast_sign_loss)]
     Some(days.cast_unsigned() * 86400 + hour * 3600 + min * 60 + sec)
-}
-
-// ---------------------------------------------------------------------------
-// Serde helpers for SystemTime ↔ ISO 8601
-// ---------------------------------------------------------------------------
-
-fn serialize_system_time<S: Serializer>(time: &SystemTime, ser: S) -> Result<S::Ok, S::Error> {
-    let s = format_iso8601(*time).map_err(serde::ser::Error::custom)?;
-    ser.serialize_str(&s)
-}
-
-fn deserialize_system_time<'de, D: Deserializer<'de>>(de: D) -> Result<SystemTime, D::Error> {
-    let s: String = Deserialize::deserialize(de)?;
-    parse_iso8601(&s).map_err(serde::de::Error::custom)
 }
 
 // ---------------------------------------------------------------------------
@@ -1635,6 +1651,7 @@ mod tests {
         std::os::unix::fs::symlink(&victim, dir.join("paw-x.tmp")).unwrap();
 
         let file = RepoSessionFile {
+            schema_version: REPO_SESSION_SCHEMA_VERSION,
             session_name: "paw-x".to_string(),
             agents: Vec::new(),
             orchestrator: None,
@@ -2449,6 +2466,7 @@ mod tests {
 
     fn sample_repo_file() -> RepoSessionFile {
         RepoSessionFile {
+            schema_version: REPO_SESSION_SCHEMA_VERSION,
             session_name: "paw-my-project".to_string(),
             agents: vec![
                 RepoAgentEntry {
@@ -2488,6 +2506,7 @@ mod tests {
         // Shape round-trips with the exact field names sweep.sh expects.
         let raw = fs::read_to_string(&path).expect("read");
         let parsed: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        assert_eq!(parsed["schema_version"], 1);
         assert_eq!(parsed["session_name"], "paw-my-project");
         let agents = parsed["agents"].as_array().expect("agents array");
         assert_eq!(agents.len(), 2);

@@ -13,11 +13,10 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
 
-use serde::Deserialize;
-
+use super::ProbeResult;
 use super::messages::BrokerMessage;
-use super::publish::{BrokerLogEntry, BrokerLogPage};
-use super::{AgentStatusEntry, ProbeResult, WaveStatus};
+use super::publish::BrokerLogPage;
+use super::wire::{LogResponse, StatusResponse};
 use crate::error::PawError;
 
 /// How long a connection attempt may take before the broker counts as
@@ -32,68 +31,6 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokerClient {
     url: String,
-}
-
-/// One agent row of a `GET /status` answer.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct StatusAgentRow {
-    /// Agent identifier (slugified branch name).
-    pub agent_id: String,
-    /// CLI label; empty when the broker does not know it.
-    #[serde(default)]
-    pub cli: String,
-    /// Current status label.
-    #[serde(default)]
-    pub status: String,
-    /// Seconds since the agent was last seen.
-    #[serde(default)]
-    pub last_seen_seconds: u64,
-    /// Most recently published phase, if any.
-    #[serde(default)]
-    pub phase: Option<String>,
-    /// The agent's most recently reported modified files.
-    #[serde(default)]
-    pub modified_files: Vec<String>,
-}
-
-impl StatusAgentRow {
-    /// The row as the dashboard's in-memory snapshot entry, aged from `now`.
-    #[must_use]
-    pub fn into_entry(self, now: std::time::Instant) -> AgentStatusEntry {
-        let last_seen = now
-            .checked_sub(Duration::from_secs(self.last_seen_seconds))
-            .unwrap_or(now);
-        AgentStatusEntry {
-            agent_id: self.agent_id,
-            cli: self.cli,
-            status: self.status,
-            last_seen_seconds: self.last_seen_seconds,
-            last_seen,
-            phase: self.phase,
-            modified_files: self.modified_files,
-        }
-    }
-}
-
-/// A parsed `GET /status` answer.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct BrokerStatus {
-    /// The git-paw broker marker.
-    #[serde(default)]
-    pub git_paw: bool,
-    /// Seconds since this broker host started. A value lower than one seen
-    /// earlier means the host restarted.
-    #[serde(default)]
-    pub uptime_seconds: u64,
-    /// The repository the broker serves; empty when it declares none.
-    #[serde(default)]
-    pub repo_root: String,
-    /// Every agent the broker knows.
-    #[serde(default)]
-    pub agents: Vec<StatusAgentRow>,
-    /// Wave progress; absent from a broker predating the field.
-    #[serde(default)]
-    pub wave: Option<WaveStatus>,
 }
 
 impl BrokerClient {
@@ -114,7 +51,7 @@ impl BrokerClient {
     /// # Errors
     /// Returns [`PawError::SessionError`] when the broker cannot be reached,
     /// answers non-200, or answers something that is not `/status` JSON.
-    pub fn status(&self) -> Result<BrokerStatus, PawError> {
+    pub fn status(&self) -> Result<StatusResponse, PawError> {
         let body = self.status_body()?;
         serde_json::from_str(&body)
             .map_err(|e| PawError::SessionError(format!("broker /status parse error: {e}")))
@@ -180,7 +117,7 @@ impl BrokerClient {
         msg: &BrokerMessage,
         authority: Option<&str>,
     ) -> Result<(), PawError> {
-        let body = serde_json::to_string(msg).map_err(|e| {
+        let body = super::wire::encode(msg).map_err(|e| {
             PawError::SessionError(format!("failed to serialize broker message: {e}"))
         })?;
         let header = match authority {
@@ -372,44 +309,17 @@ fn parse_response(response: &str) -> Result<(u16, String), PawError> {
     Ok((code, body))
 }
 
-/// Parses a `GET /log` JSON body.
+/// Parses a `GET /log` JSON body, skipping entries whose message does not
+/// decode.
 fn parse_log_page(body: &str) -> Result<BrokerLogPage, PawError> {
-    let parsed: serde_json::Value = serde_json::from_str(body)
-        .map_err(|e| PawError::SessionError(format!("broker /log returned invalid JSON: {e}")))?;
-    let entries = parsed
-        .get("entries")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| {
-            PawError::SessionError("broker /log response missing entries array".to_string())
-        })?;
-
-    let mut out = Vec::with_capacity(entries.len());
-    for entry in entries {
-        if let Some(msg_value) = entry.get("message")
-            && let Ok(msg) = serde_json::from_value::<BrokerMessage>(msg_value.clone())
-        {
-            out.push(BrokerLogEntry {
-                seq: entry
-                    .get("seq")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0),
-                timestamp_unix_secs: entry
-                    .get("timestamp_unix_secs")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0),
-                message: msg,
-            });
-        }
-    }
+    let response = LogResponse::decode_lenient(body)
+        .map_err(|e| PawError::SessionError(format!("broker /log response: {e}")))?;
     Ok(BrokerLogPage {
-        entries: out,
+        entries: response.entries,
         // A broker predating the field reports no epoch. `0` is then constant
         // across its responses, so a reader never sees a change and keeps its
         // cursor — the pre-epoch behaviour.
-        epoch: parsed
-            .get("epoch")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0),
+        epoch: response.epoch,
     })
 }
 
@@ -559,7 +469,7 @@ mod tests {
     #[test]
     fn a_status_row_ages_from_its_last_seen_seconds() {
         let now = std::time::Instant::now();
-        let row = StatusAgentRow {
+        let row = crate::broker::wire::AgentStatus {
             agent_id: "feat-x".to_string(),
             cli: "claude".to_string(),
             status: "working".to_string(),

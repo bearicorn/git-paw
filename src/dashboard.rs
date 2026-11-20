@@ -31,7 +31,8 @@ use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use crate::broker::client::{BrokerClient, BrokerStatus};
+use crate::broker::client::BrokerClient;
+use crate::broker::wire::StatusResponse;
 use crate::broker::{AgentStatusEntry, WaveStatus};
 use crate::dashboard::broker_log::{BrokerLog, LogEntry, LogKeyAction};
 use crate::error::PawError;
@@ -524,7 +525,7 @@ pub fn run_dashboard(
 
 /// One poll of the broker: the status snapshot, then the log entries after
 /// `since`. `None` when the broker could not be reached.
-fn poll_broker(client: &BrokerClient, since: u64) -> Option<(BrokerStatus, u64, Vec<LogEntry>)> {
+fn poll_broker(client: &BrokerClient, since: u64) -> Option<(StatusResponse, u64, Vec<LogEntry>)> {
     let status = client.status().ok()?;
     let page = client.log_page(since, None).ok()?;
     let entries = page

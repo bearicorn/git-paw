@@ -31,6 +31,13 @@ fn fixture(name: &str) -> String {
     text.strip_suffix('\n').unwrap_or(&text).to_string()
 }
 
+/// `original` as a current writer emits it: the pre-refactor bytes with the
+/// `schema_version` key the format gained since (`session-state`) first.
+fn versioned(original: &str) -> String {
+    let rest = original.strip_prefix("{\n").expect("a JSON object");
+    format!("{{\n  \"schema_version\": 1,\n{rest}")
+}
+
 /// Scenario "Session files round-trip byte-identically" — the user-data
 /// `Session`, `dashboard_pane` included.
 #[test]
@@ -46,7 +53,7 @@ fn a_saved_session_round_trips_byte_identically() {
     let dst = tempfile::TempDir::new().unwrap();
     save_session_in(&session, dst.path()).unwrap();
     let resaved = std::fs::read_to_string(dst.path().join("paw-proj.json")).unwrap();
-    assert_eq!(resaved, original);
+    assert_eq!(resaved, versioned(&original));
 }
 
 /// Scenario "Session files round-trip byte-identically" — the per-repo
@@ -67,7 +74,7 @@ fn a_discovery_file_round_trips_byte_identically() {
 
     write_repo_session_file(repo.path(), &file).unwrap();
     let resaved = std::fs::read_to_string(dir.join("paw-proj.json")).unwrap();
-    assert_eq!(resaved, original);
+    assert_eq!(resaved, versioned(&original));
 }
 
 /// Runs `sweep.sh`'s `resolve_agent_for_path` — extracted verbatim from the

@@ -196,20 +196,13 @@ impl CursorReader {
 }
 
 /// One entry from the broker's `GET /log` response, preserving the
-/// publish-time wall-clock timestamp alongside the message.
+/// publish-time wall-clock timestamp alongside the message — the shared
+/// [`wire::LogEntry`](crate::broker::wire::LogEntry).
 ///
 /// [`fetch_log_over_http`] discards the timestamp; callers that need to
 /// reconstruct relative state (e.g. intent TTL expiry, conflict
 /// `detected_at`) use [`fetch_log_entries_over_http`] instead.
-#[derive(Debug, Clone)]
-pub struct BrokerLogEntry {
-    /// Sequence number assigned at publish time.
-    pub seq: u64,
-    /// Wall-clock seconds since the Unix epoch when the message was published.
-    pub timestamp_unix_secs: u64,
-    /// The original broker message.
-    pub message: BrokerMessage,
-}
+pub use crate::broker::wire::LogEntry as BrokerLogEntry;
 
 /// Fetches the broker's message log over HTTP via `GET /log`, preserving
 /// each entry's sequence number and publish timestamp.
@@ -273,6 +266,7 @@ pub fn fetch_log_over_http(broker_url: &str) -> Result<Vec<BrokerMessage>, PawEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::wire::test_support::wire_json;
     use std::io::{Read, Write};
 
     /// `mcp-agent-publish` scenario "Rejected message does not corrupt the
@@ -472,7 +466,7 @@ mod tests {
         assert_eq!(payload.cli, None);
         assert_eq!(payload.phase, None);
 
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         assert!(
             !json.contains("\"cli\""),
             "cli key must be omitted from JSON when None; got {json}"

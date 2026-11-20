@@ -21,6 +21,7 @@ pub mod origin;
 pub mod publish;
 pub mod server;
 pub mod watcher;
+pub mod wire;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -94,9 +95,9 @@ pub struct AgentRecord {
     pub last_status_and_phase: Option<(String, Option<String>)>,
 }
 
-/// JSON-serializable snapshot of an agent's status for the `/status` endpoint
-/// and the dashboard TUI.
-#[derive(Debug, Clone, Serialize)]
+/// In-memory snapshot of an agent's status for the dashboard TUI. Reported
+/// over `GET /status` as [`wire::AgentStatus`].
+#[derive(Debug, Clone)]
 pub struct AgentStatusEntry {
     /// Agent identifier (slugified branch name).
     pub agent_id: String,
@@ -107,19 +108,16 @@ pub struct AgentStatusEntry {
     /// Seconds since the agent was last seen.
     pub last_seen_seconds: u64,
     /// When the agent was last seen (for age calculations in the dashboard).
-    #[serde(skip)]
     pub last_seen: Instant,
     /// Most recently published `payload.phase` on an `agent.status`, if any.
     /// The dashboard prefers this label over the message-type-derived
     /// `status_label()` when rendering the agent's row.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     /// The agent's most recently reported modified-file set (see
     /// [`AgentRecord::modified_files`]). Carried over `/status` so a caller
     /// with only HTTP access — the unattended drive loop's post-merge branch
     /// refresh — can read the watcher's cleanliness signal without a second
     /// working-tree probe.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modified_files: Vec<String>,
 }
 
@@ -797,18 +795,12 @@ fn canonical_or_owned(path: &std::path::Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Extracts the `repo_root` field from a raw `GET /status` HTTP response.
-///
-/// Parses the body as JSON when it can be isolated; a response whose body is
-/// unparseable, carries no `repo_root`, or carries an empty one yields
-/// `None`, which callers treat as "owner unknown" — the safe direction.
-fn parse_repo_root(response: &str) -> Option<String> {
+/// Decodes the body of a raw `GET /status` HTTP response as the shared
+/// [`wire::StatusResponse`]. A body that cannot be isolated or does not
+/// decode yields `None`: the listener is not a git-paw broker.
+fn parse_status(response: &str) -> Option<wire::StatusResponse> {
     let body = response.split_once("\r\n\r\n").map(|(_, b)| b)?;
-    let json: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
-    json.get("repo_root")?
-        .as_str()
-        .filter(|root| !root.is_empty())
-        .map(ToString::to_string)
+    serde_json::from_str(body.trim()).ok()
 }
 
 /// Probes the listener at `url`, classifying it against `expected_repo_root`.
@@ -854,24 +846,47 @@ fn probe_existing_broker(url: &str, expected_repo_root: Option<&std::path::Path>
         }
     };
 
-    if response.contains("\"git_paw\":true") || response.contains("\"git_paw\": true") {
-        let Some(expected) = expected_repo_root else {
-            return ProbeResult::LiveBroker;
-        };
-        let reported = parse_repo_root(&response);
-        match reported.as_deref() {
-            Some(root) if canonical_or_owned(std::path::Path::new(root)).as_path() == expected => {
-                ProbeResult::LiveBroker
-            }
-            _ => ProbeResult::OtherRepoBroker {
-                repo_root: reported,
-            },
+    classify_status_response(&response, expected_repo_root)
+}
+
+/// Classifies a raw `GET /status` response against `expected_repo_root`.
+///
+/// A response the probe cut off at [`MAX_PROBE_RESPONSE_BYTES`] cannot decode,
+/// yet a real broker with a large roster can send one. When such a body opens
+/// with the `git_paw` marker the server always writes first, it counts as a
+/// git-paw broker whose owner is unknown — the safe side — rather than a
+/// foreign server.
+fn classify_status_response(
+    response: &str,
+    expected_repo_root: Option<&std::path::Path>,
+) -> ProbeResult {
+    let reported = match parse_status(response) {
+        Some(status) if status.git_paw => Some(status.repo_root).filter(|root| !root.is_empty()),
+        None if is_cut_off_git_paw_status(response) => None,
+        _ if response.starts_with("HTTP/") => return ProbeResult::ForeignServer,
+        _ => return ProbeResult::Timeout,
+    };
+    let Some(expected) = expected_repo_root else {
+        return ProbeResult::LiveBroker;
+    };
+    match reported.as_deref() {
+        Some(root) if canonical_or_owned(std::path::Path::new(root)).as_path() == expected => {
+            ProbeResult::LiveBroker
         }
-    } else if response.starts_with("HTTP/") {
-        ProbeResult::ForeignServer
-    } else {
-        ProbeResult::Timeout
+        _ => ProbeResult::OtherRepoBroker {
+            repo_root: reported,
+        },
     }
+}
+
+/// Whether `response` filled the probe's read bound and its body opens with
+/// the git-paw status marker.
+fn is_cut_off_git_paw_status(response: &str) -> bool {
+    let filled = u64::try_from(response.len()).unwrap_or(u64::MAX) >= MAX_PROBE_RESPONSE_BYTES;
+    filled
+        && response
+            .split_once("\r\n\r\n")
+            .is_some_and(|(_, body)| body.trim_start().starts_with(r#"{"git_paw":true"#))
 }
 
 /// Pause before the single re-probe that follows a reset or EOF.
@@ -1876,9 +1891,37 @@ mod tests {
         let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n\
              {\"git_paw\":true,\"repo_root\":\"/repos/alpha\",\"agents\":[]}";
         assert_eq!(
-            parse_repo_root(response),
+            parse_status(response).map(|s| s.repo_root),
             Some("/repos/alpha".to_string()),
             "a reported repository is read back verbatim"
+        );
+    }
+
+    #[test]
+    fn a_status_body_cut_off_at_the_read_bound_is_a_broker_with_unknown_owner() {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+        let body = format!(
+            r#"{{"git_paw":true,"version":"0.0.0","agents":[{}"#,
+            r#"{"agent_id":"feat-x","modified_files":["a"]},"#.repeat(2000)
+        );
+        let bound = usize::try_from(MAX_PROBE_RESPONSE_BYTES).unwrap();
+        let cut = format!("{head}{body}")[..bound].to_string();
+        let repo = std::path::Path::new("/repos/alpha");
+
+        assert_eq!(
+            classify_status_response(&cut, Some(repo)),
+            ProbeResult::OtherRepoBroker { repo_root: None }
+        );
+        assert_eq!(
+            classify_status_response(&cut, None),
+            ProbeResult::LiveBroker
+        );
+
+        // Short of the bound the same malformed body is not a broker.
+        let short = format!("{head}{{\"git_paw\":true,\"agents\":[");
+        assert_eq!(
+            classify_status_response(&short, None),
+            ProbeResult::ForeignServer
         );
     }
 
@@ -1888,8 +1931,11 @@ mod tests {
         // repository reports it empty. Both mean "owner unknown".
         let absent = "HTTP/1.1 200 OK\r\n\r\n{\"git_paw\":true,\"agents\":[]}";
         let empty = "HTTP/1.1 200 OK\r\n\r\n{\"git_paw\":true,\"repo_root\":\"\"}";
-        assert_eq!(parse_repo_root(absent), None);
-        assert_eq!(parse_repo_root(empty), None);
+        for response in [absent, empty] {
+            let status = parse_status(response).expect("a git-paw status body decodes");
+            assert!(status.git_paw);
+            assert_eq!(status.repo_root, "");
+        }
     }
 
     #[test]

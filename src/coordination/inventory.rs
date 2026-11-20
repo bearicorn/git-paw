@@ -18,8 +18,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-
 use crate::agent_cli::AgentProfiles;
 use crate::config::CliPromptProfile;
 use crate::error::PawError;
@@ -138,32 +136,10 @@ fn normalize_id(id: &str) -> String {
     crate::broker::messages::slugify_branch(trimmed)
 }
 
-/// One agent row parsed from the broker `/status` JSON.
-///
-/// Mirrors the public fields of `broker::AgentStatusEntry`; only the fields
-/// the inventory needs are deserialised. Kept `pub(crate)` so the join and
-/// its fixtures-based unit tests can construct rows directly.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct StatusAgent {
-    /// Agent identifier (slug form).
-    pub agent_id: String,
-    /// Status label.
-    #[serde(default)]
-    pub status: String,
-    /// Seconds since last seen.
-    #[serde(default)]
-    pub last_seen_seconds: u64,
-    /// CLI name; the `/status` endpoint emits an empty string when unknown,
-    /// which the join maps to `None`.
-    #[serde(default)]
-    pub cli: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct StatusBody {
-    #[serde(default)]
-    agents: Vec<StatusAgent>,
-}
+/// One agent row of the broker `/status` JSON — the shared
+/// [`wire::AgentStatus`](crate::broker::wire::AgentStatus). The `/status`
+/// endpoint emits an empty `cli` when unknown, which the join maps to `None`.
+pub use crate::broker::wire::AgentStatus as StatusAgent;
 
 /// Parses the broker `GET /status` JSON body into agent rows.
 ///
@@ -171,7 +147,7 @@ struct StatusBody {
 /// Returns [`PawError::SessionError`] when the body is not valid `/status`
 /// JSON.
 pub fn parse_status_agents(json: &str) -> Result<Vec<StatusAgent>, PawError> {
-    let body: StatusBody = serde_json::from_str(json)
+    let body: crate::broker::wire::StatusResponse = serde_json::from_str(json)
         .map_err(|e| PawError::SessionError(format!("broker /status parse error: {e}")))?;
     Ok(body.agents)
 }

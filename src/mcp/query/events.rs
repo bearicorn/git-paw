@@ -149,7 +149,7 @@ pub fn wait_for_events(ctx: &RepoContext, since: u64, timeout_seconds: u64) -> E
         .map(|e| EventEntry {
             seq: e.seq,
             timestamp_unix_secs: e.timestamp_unix_secs,
-            message: serde_json::to_value(&e.message).unwrap_or(serde_json::Value::Null),
+            message: crate::broker::wire::to_value(&e.message).unwrap_or(serde_json::Value::Null),
         })
         .collect();
 

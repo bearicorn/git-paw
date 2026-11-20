@@ -62,7 +62,7 @@ fn init_git_repo(dir: &Path) {
 }
 
 fn session(name: &str, repo: &Path, worktrees: Vec<WorktreeEntry>) -> Session {
-    let mut s: Session = serde_json::from_value(serde_json::json!({
+    let mut s: Session = git_paw::session::wire::decode_value(serde_json::json!({
         "session_name": name,
         "repo_path": repo,
         "project_name": "lock-test",
@@ -77,12 +77,19 @@ fn session(name: &str, repo: &Path, worktrees: Vec<WorktreeEntry>) -> Session {
 }
 
 fn worktree(branch: &str, path: &Path) -> WorktreeEntry {
-    serde_json::from_value(serde_json::json!({
-        "branch": branch,
-        "worktree_path": path,
-        "cli": "claude",
-    }))
-    .expect("a minimal worktree entry parses")
+    WorktreeEntry {
+        branch: branch.to_string(),
+        worktree_path: path.to_path_buf(),
+        cli: "claude".to_string(),
+        branch_created: false,
+        base_branch: None,
+        pending_boot_prompt: None,
+        pending_entry_point: None,
+        runtime_slot: None,
+        profile: None,
+        cli_session_id: None,
+        spec_id: None,
+    }
 }
 
 /// A seeded session in an isolated `HOME`.
@@ -290,6 +297,7 @@ fn rewrite_with_discovery(
                     })
                     .collect();
                 let file = RepoSessionFile {
+                    schema_version: git_paw::session::REPO_SESSION_SCHEMA_VERSION,
                     session_name: saved.session_name.clone(),
                     agents,
                     orchestrator: None,

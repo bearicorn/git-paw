@@ -403,11 +403,12 @@ fn dashboard_view_reads_only_the_model_and_performs_no_io() {
 #[test]
 fn no_broker_message_variant_is_dedicated_to_permission_prompts() {
     let messages = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/broker/messages.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/broker/wire.rs"),
     )
-    .expect("messages.rs is readable");
+    .expect("wire.rs is readable");
 
-    // The wire name of every variant, read from its serde rename.
+    // The wire name of every variant, read from its serde rename in the wire
+    // type, which alone defines the message JSON.
     let wire_names: Vec<String> = messages
         .lines()
         .filter_map(|l| {

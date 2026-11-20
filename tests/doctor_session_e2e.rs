@@ -213,6 +213,7 @@ impl Fixture {
         };
         git_paw::session::save_session_in(&session, &self.sessions_dir()).expect("save receipt");
         let file = git_paw::session::RepoSessionFile {
+            schema_version: git_paw::session::REPO_SESSION_SCHEMA_VERSION,
             session_name: self.session_name.clone(),
             agents: worktrees
                 .iter()

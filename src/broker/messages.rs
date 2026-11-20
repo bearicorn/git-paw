@@ -6,7 +6,6 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 
 use super::learnings::fnv1a64;
 
@@ -98,7 +97,7 @@ pub enum MessageError {
 ///
 /// `Eq` is intentionally not derived: `detail` carries a
 /// [`serde_json::Value`], which is `PartialEq` but not `Eq`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatusPayload {
     /// Current status label (e.g. `"working"`, `"idle"`).
     pub status: String,
@@ -108,7 +107,6 @@ pub struct StatusPayload {
     /// publisher that omits the key still parses. Serialisation is unchanged —
     /// there is deliberately no `skip_serializing_if`, so an empty list is
     /// still emitted as `[]` on the wire.
-    #[serde(default)]
     pub modified_files: Vec<String>,
     /// Optional human-readable message.
     pub message: Option<String>,
@@ -116,7 +114,6 @@ pub struct StatusPayload {
     /// publishing agent's pane. The supervisor pane resolves this from
     /// `[supervisor].cli` configuration; coding-agent panes typically omit
     /// the field and rely on the broker's watch-target map.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<String>,
     /// Optional free-form phase label (e.g. `"watching"`, `"merging"`) for
     /// the publishing agent's current lifecycle phase. An open string — the
@@ -125,7 +122,6 @@ pub struct StatusPayload {
     /// `learnings`, `idle`, `checkpoint`) can grow without a wire change. The
     /// dashboard prefers this label over the message-type-derived
     /// `status_label()` when rendering the supervisor's row.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     /// Optional phase-specific structured detail body. Free-form JSON; the
     /// broker does not validate its shape. Populated by the supervisor's
@@ -133,7 +129,6 @@ pub struct StatusPayload {
     /// "tests" }` for `phase = "audit"`) and surfaced by the MCP
     /// `get_session_status` tool. Consumers treat an unrecognised shape
     /// gracefully — extracting documented fields and ignoring the rest.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<serde_json::Value>,
     /// Optional short free-text phrase describing what the agent is doing
     /// right now (e.g. `"running cargo test"`, `"editing drive.rs"`). Purely
@@ -141,12 +136,11 @@ pub struct StatusPayload {
     /// dashboard's broker-log panel renders the phrase on the status line, so
     /// a heartbeat can convey *what* rather than only a bare `working`.
     /// Entirely optional: a status without it renders exactly as before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
 }
 
 /// Payload for `agent.artifact` messages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactPayload {
     /// Current status label (e.g. `"done"`).
     pub status: String,
@@ -155,18 +149,16 @@ pub struct ArtifactPayload {
     /// Defaults to an empty vector when absent from the input JSON. As with
     /// [`StatusPayload::modified_files`], serialisation is unchanged: an empty
     /// list is still emitted as `[]`.
-    #[serde(default)]
     pub exports: Vec<String>,
     /// List of files modified by the agent.
     ///
     /// Defaults to an empty vector when absent from the input JSON;
     /// serialisation still emits `[]` for an empty list.
-    #[serde(default)]
     pub modified_files: Vec<String>,
 }
 
 /// Payload for `agent.blocked` messages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedPayload {
     /// What the agent needs to proceed.
     pub needs: String,
@@ -175,7 +167,7 @@ pub struct BlockedPayload {
 }
 
 /// Payload for `agent.verified` messages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedPayload {
     /// Agent ID of the verifier (typically `"supervisor"`).
     pub verified_by: String,
@@ -188,7 +180,7 @@ pub struct VerifiedPayload {
 /// Wire format: `{"type": "agent.question", "agent_id": "<slug>", "payload": {"question": "<text>"}}`.
 /// The `question` field MUST NOT be empty. Question messages are routed to the
 /// `"supervisor"` inbox by the broker delivery layer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuestionPayload {
     /// The question text the agent is asking.
     pub question: String,
@@ -203,8 +195,7 @@ pub struct QuestionPayload {
 /// variant serde tries first — a dropped region would weaken the detector's
 /// signal. The set is closed at four kinds in v0.6.0; adding a kind is an
 /// additive wire change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Region {
     /// A named function / method symbol.
     Function {
@@ -257,8 +248,7 @@ impl fmt::Display for Region {
 /// [`FileIntent::Detailed`] round-trips to an object. An empty `regions` vec
 /// is omitted from the wire bytes (a detailed entry with no regions is
 /// equivalent to the plain string form).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileIntent {
     /// File-level intent: just a path, no declared regions (v0.5.0 shape).
     Path(String),
@@ -268,7 +258,6 @@ pub enum FileIntent {
         path: String,
         /// Declared regions within the file; empty / omitted means
         /// file-level intent.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         regions: Vec<Region>,
     },
 }
@@ -311,7 +300,7 @@ impl From<&str> for FileIntent {
 /// optional [`Region`] hints. `summary` is a one-line human description.
 /// `valid_for_seconds` is a relative TTL after which a consumer MAY treat the
 /// intent as stale.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntentPayload {
     /// File intents the agent intends to modify — plain paths or
     /// `{ path, regions }` objects.
@@ -323,7 +312,7 @@ pub struct IntentPayload {
 }
 
 /// Payload for `agent.feedback` messages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedbackPayload {
     /// Agent ID of the sender (typically `"supervisor"`).
     pub from: String,
@@ -338,7 +327,7 @@ pub struct FeedbackPayload {
 /// the sender lives in the payload's `from` field, mirroring
 /// [`FeedbackPayload`]. Unlike feedback, an answer is authoritative guidance
 /// to act on — not a corrective error list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnswerPayload {
     /// Agent ID of the sender (typically `"supervisor"`).
     pub from: String,
@@ -346,7 +335,6 @@ pub struct AnswerPayload {
     pub answer: String,
     /// Optional short free-text reference to the question being answered;
     /// omitted from the wire bytes when `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub re: Option<String>,
 }
 
@@ -356,13 +344,13 @@ pub struct AnswerPayload {
 /// default branch so downstream agents learn the base moved without polling
 /// git directly. The wire shape is flat — the payload fields sit at the top
 /// level of the envelope alongside the `"type"` discriminator (see
-/// [`BrokerMessage::AdvancedMain`]'s `#[serde(flatten)]`), matching the curl
+/// the `#[serde(flatten)]` on its wire type in [`crate::broker::wire`]), matching the curl
 /// example the supervisor skill teaches.
 ///
 /// All fields are required except `summary`, which the publishing supervisor
 /// LLM populates with a one-line human-readable description and which
 /// serialises with `skip_serializing_if = "Option::is_none"`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdvancedMainPayload {
     /// Who advanced main — typically `"supervisor"`.
     pub from: String,
@@ -378,7 +366,6 @@ pub struct AdvancedMainPayload {
     /// When the merge landed, as a UTC timestamp.
     pub merged_at: DateTime<Utc>,
     /// Optional one-line human-readable summary of what merged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
 }
 
@@ -446,7 +433,7 @@ pub fn advanced_main_id(
 /// Note: unlike the other `agent.*` variants, the sender `agent_id` lives in
 /// the payload rather than the envelope (this variant has no separate
 /// envelope `agent_id`). [`BrokerMessage::agent_id`] resolves it from here.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LearningPayload {
     /// Deterministic dedup id — a stable 16-hex-char (64-bit) hash over the
     /// record's canonical serialisation. Stable for the same logical record
@@ -457,7 +444,6 @@ pub struct LearningPayload {
     pub agent_id: String,
     /// Branch the learning is scoped to; `None` (and omitted on the wire) for
     /// cross-cutting records.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_id: Option<String>,
     /// Open category tag — one of `conflict_event`, `stuck_duration`,
     /// `recovery_cycles`, `permission_pattern`, or any value added by a
@@ -473,6 +459,10 @@ pub struct LearningPayload {
 
 /// Envelope for all inter-agent messages.
 ///
+/// This is the in-memory model and derives no serde: the JSON form is defined
+/// by [`crate::broker::wire`] alone, which every encode and decode goes
+/// through.
+///
 /// The wire format uses JSON with an internally tagged `"type"` discriminator
 /// whose values are `"agent.status"`, `"agent.artifact"`, `"agent.blocked"`,
 /// `"agent.verified"`, `"agent.feedback"`, `"agent.answer"`,
@@ -483,11 +473,9 @@ pub struct LearningPayload {
 ///
 /// `Eq` is intentionally not derived: the `agent.learning` payload carries a
 /// [`serde_json::Value`] body, which is `PartialEq` but not `Eq`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BrokerMessage {
     /// Status heartbeat -- not routed to inboxes.
-    #[serde(rename = "agent.status")]
     Status {
         /// Sender agent ID (slugified branch name).
         agent_id: String,
@@ -495,7 +483,6 @@ pub enum BrokerMessage {
         payload: StatusPayload,
     },
     /// Artifact announcement -- broadcast to all peers.
-    #[serde(rename = "agent.artifact")]
     Artifact {
         /// Sender agent ID.
         agent_id: String,
@@ -503,7 +490,6 @@ pub enum BrokerMessage {
         payload: ArtifactPayload,
     },
     /// Blocked notification -- sent to the target agent.
-    #[serde(rename = "agent.blocked")]
     Blocked {
         /// Sender agent ID.
         agent_id: String,
@@ -511,7 +497,6 @@ pub enum BrokerMessage {
         payload: BlockedPayload,
     },
     /// Verification acknowledgement -- broadcast to all peers.
-    #[serde(rename = "agent.verified")]
     Verified {
         /// Target agent ID (the agent whose work was verified).
         agent_id: String,
@@ -519,7 +504,6 @@ pub enum BrokerMessage {
         payload: VerifiedPayload,
     },
     /// Feedback from a verifier -- delivered to the target agent only.
-    #[serde(rename = "agent.feedback")]
     Feedback {
         /// Target agent ID (the agent receiving feedback).
         agent_id: String,
@@ -531,7 +515,6 @@ pub enum BrokerMessage {
     /// Answers an `agent.question` with authoritative guidance; corrective
     /// errors stay on `agent.feedback`. Routed like feedback: the envelope's
     /// `agent_id` names the TARGET agent and the sender is `payload.from`.
-    #[serde(rename = "agent.answer")]
     Answer {
         /// Target agent ID (the agent being answered).
         agent_id: String,
@@ -539,7 +522,6 @@ pub enum BrokerMessage {
         payload: AnswerPayload,
     },
     /// Agent question -- delivered to the `"supervisor"` inbox for human reply.
-    #[serde(rename = "agent.question")]
     Question {
         /// Sender agent ID (the agent asking the question).
         agent_id: String,
@@ -550,7 +532,6 @@ pub enum BrokerMessage {
     ///
     /// Lets peers (and the broker conflict detector) see which files an
     /// agent is about to modify before any commit lands.
-    #[serde(rename = "agent.intent")]
     Intent {
         /// Sender agent ID (the agent declaring the intent).
         agent_id: String,
@@ -566,11 +547,9 @@ pub enum BrokerMessage {
     /// wire shape matches the curl example the supervisor skill teaches. The
     /// sender identity is the payload's `from` field (typically
     /// `"supervisor"`), surfaced through [`BrokerMessage::agent_id`].
-    #[serde(rename = "agent.advanced-main")]
     AdvancedMain {
         /// Flattened advanced-main payload (`from`, `merged_branch`,
         /// `new_main_sha`, `base`, `merged_at`, optional `summary`).
-        #[serde(flatten)]
         payload: AdvancedMainPayload,
     },
     /// Structured learning record -- published by the broker's learnings
@@ -581,7 +560,6 @@ pub enum BrokerMessage {
     /// always retained in the broker message log. The variant is additive --
     /// existing consumers ignore unknown types per the broker-messages
     /// contract.
-    #[serde(rename = "agent.learning")]
     Learning {
         /// Learning payload (carries its own `agent_id`).
         payload: LearningPayload,
@@ -597,7 +575,6 @@ pub enum BrokerMessage {
     /// (the committing branch) rather than a sender `agent_id` plus a payload
     /// -- the message originates from the broker itself, so there is no
     /// publishing agent.
-    #[serde(rename = "supervisor.verify-now")]
     VerifyNow {
         /// The committing branch whose commit should be verified now. Copied
         /// verbatim from the triggering artifact's `agent_id`.
@@ -611,7 +588,7 @@ impl BrokerMessage {
     /// Returns [`MessageError`] if the JSON is malformed or the `agent_id` is
     /// invalid.
     pub fn from_json(input: &str) -> Result<Self, MessageError> {
-        let msg: Self = serde_json::from_str(input)?;
+        let msg = super::wire::decode(input)?;
         msg.validate()?;
         Ok(msg)
     }
@@ -1038,6 +1015,9 @@ pub fn ensure_distinct_agent_ids(new: &[&str], existing: &[&str]) -> Option<Agen
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::wire::test_support::{
+        wire_from_str, wire_from_value, wire_json, wire_value,
+    };
 
     fn make_status(agent_id: &str, status: &str) -> BrokerMessage {
         BrokerMessage::Status {
@@ -1361,8 +1341,8 @@ mod tests {
     #[test]
     fn serde_roundtrip_status() {
         let msg = make_status("feat-x", "working");
-        let json = serde_json::to_string(&msg).unwrap();
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let json = wire_json(&msg).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back.agent_id(), "feat-x");
         assert_eq!(back.status_label(), "working");
     }
@@ -1394,7 +1374,7 @@ mod tests {
                 Some("merging"),
             ),
         ] {
-            let payload: StatusPayload = serde_json::from_str(json).unwrap();
+            let payload: StatusPayload = wire_from_str(json).unwrap();
             assert_eq!(payload.cli.as_deref(), expected_cli, "cli for {label}");
             assert_eq!(
                 payload.phase.as_deref(),
@@ -1440,7 +1420,7 @@ mod tests {
             ),
         ];
         for (label, payload, expected_cli, expected_phase) in cases {
-            let json = serde_json::to_string(&payload).unwrap();
+            let json = wire_json(&payload).unwrap();
             match expected_cli {
                 Some(v) => assert!(
                     json.contains(&format!("\"cli\":\"{v}\"")),
@@ -1461,7 +1441,7 @@ mod tests {
                     "{label}: phase key must be omitted; got {json}"
                 ),
             }
-            let back: StatusPayload = serde_json::from_str(&json).unwrap();
+            let back: StatusPayload = wire_from_str(&json).unwrap();
             assert_eq!(back, payload, "{label}: round-trip must preserve payload");
         }
     }
@@ -1474,10 +1454,10 @@ mod tests {
         // WHEN it is deserialised and re-serialised THEN the JSON must be
         // byte-equivalent — no `phase`/`detail`/`cli` null keys appear.
         let json = r#"{"status":"working","modified_files":["src/a.rs"],"message":"booting"}"#;
-        let payload: StatusPayload = serde_json::from_str(json).unwrap();
+        let payload: StatusPayload = wire_from_str(json).unwrap();
         assert_eq!(payload.phase, None);
         assert_eq!(payload.detail, None);
-        let round_tripped = serde_json::to_string(&payload).unwrap();
+        let round_tripped = wire_json(&payload).unwrap();
         assert_eq!(
             round_tripped, json,
             "v0.5.0 payload must round-trip byte-equivalently; got {round_tripped}"
@@ -1500,10 +1480,10 @@ mod tests {
             })),
             activity: None,
         };
-        let json = serde_json::to_string(&payload).unwrap();
+        let json = wire_json(&payload).unwrap();
         assert!(json.contains("\"phase\":\"audit\""));
         assert!(json.contains("\"audit_step\":\"tests\""));
-        let back: StatusPayload = serde_json::from_str(&json).unwrap();
+        let back: StatusPayload = wire_from_str(&json).unwrap();
         assert_eq!(back, payload);
         assert_eq!(
             back.detail.as_ref().unwrap()["branch"],
@@ -1543,12 +1523,12 @@ mod tests {
         };
         assert_eq!(payload.activity.as_deref(), Some("running cargo test"));
 
-        let round_tripped = serde_json::to_string(payload).unwrap();
+        let round_tripped = wire_json(payload).unwrap();
         assert!(
             round_tripped.contains(r#""activity":"running cargo test""#),
             "activity must survive re-serialisation; got {round_tripped}"
         );
-        let back: StatusPayload = serde_json::from_str(&round_tripped).unwrap();
+        let back: StatusPayload = wire_from_str(&round_tripped).unwrap();
         assert_eq!(&back, payload, "activity round-trip must be lossless");
     }
 
@@ -1560,10 +1540,10 @@ mod tests {
         // re-serialised payload carries no `activity` key at all — the wire
         // bytes are identical to the pre-activity shape (back-compat, 6.3).
         let json = r#"{"status":"working","modified_files":["src/a.rs"],"message":"booting"}"#;
-        let payload: StatusPayload = serde_json::from_str(json).unwrap();
+        let payload: StatusPayload = wire_from_str(json).unwrap();
         assert_eq!(payload.activity, None, "absent activity must parse as None");
 
-        let round_tripped = serde_json::to_string(&payload).unwrap();
+        let round_tripped = wire_json(&payload).unwrap();
         assert!(
             !round_tripped.contains("activity"),
             "an unset activity must be omitted, not emitted as null; got {round_tripped}"
@@ -1577,8 +1557,8 @@ mod tests {
     #[test]
     fn serde_roundtrip_artifact() {
         let msg = make_artifact("feat-x", "done", &["PawError"]);
-        let json = serde_json::to_string(&msg).unwrap();
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let json = wire_json(&msg).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back.agent_id(), "feat-x");
         assert_eq!(back.status_label(), "done");
     }
@@ -1589,7 +1569,7 @@ mod tests {
     fn status_payload_absent_modified_files_defaults_to_empty() {
         // GIVEN a status payload JSON with no `modified_files` key
         // WHEN it is deserialised THEN it succeeds with an empty vec.
-        let payload: StatusPayload = serde_json::from_str(r#"{"status":"idle"}"#).unwrap();
+        let payload: StatusPayload = wire_from_str(r#"{"status":"idle"}"#).unwrap();
         assert_eq!(payload.status, "idle");
         assert!(
             payload.modified_files.is_empty(),
@@ -1613,7 +1593,7 @@ mod tests {
     fn artifact_payload_absent_lists_default_to_empty() {
         // GIVEN an artifact payload JSON with neither `exports` nor
         // `modified_files` WHEN deserialised THEN both default to empty.
-        let payload: ArtifactPayload = serde_json::from_str(r#"{"status":"done"}"#).unwrap();
+        let payload: ArtifactPayload = wire_from_str(r#"{"status":"done"}"#).unwrap();
         assert!(payload.exports.is_empty(), "exports must default to empty");
         assert!(
             payload.modified_files.is_empty(),
@@ -1630,7 +1610,7 @@ mod tests {
             exports: vec![],
             modified_files: vec![],
         };
-        let json = serde_json::to_string(&payload).unwrap();
+        let json = wire_json(&payload).unwrap();
         assert_eq!(
             json,
             r#"{"status":"done","exports":[],"modified_files":[]}"#
@@ -1643,10 +1623,10 @@ mod tests {
         // THEN the JSON is byte-equivalent — defaulting must not perturb the
         // wire bytes of a message that carries both lists.
         let json = r#"{"status":"done","exports":["PawError","BrokerMessage"],"modified_files":["src/a.rs","src/b.rs"]}"#;
-        let payload: ArtifactPayload = serde_json::from_str(json).unwrap();
+        let payload: ArtifactPayload = wire_from_str(json).unwrap();
         assert_eq!(payload.exports, ["PawError", "BrokerMessage"]);
         assert_eq!(payload.modified_files, ["src/a.rs", "src/b.rs"]);
-        let round_tripped = serde_json::to_string(&payload).unwrap();
+        let round_tripped = wire_json(&payload).unwrap();
         assert_eq!(
             round_tripped, json,
             "populated artifact payload must round-trip byte-equivalently; got {round_tripped}"
@@ -1702,8 +1682,8 @@ mod tests {
     #[test]
     fn serde_roundtrip_blocked() {
         let msg = make_blocked("a", "types", "b");
-        let json = serde_json::to_string(&msg).unwrap();
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let json = wire_json(&msg).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back.agent_id(), "a");
         assert_eq!(back.status_label(), "blocked");
     }
@@ -1737,18 +1717,18 @@ mod tests {
     #[test]
     fn serde_roundtrip_verified_with_message() {
         let msg = make_verified("feat-errors", "supervisor", Some("all 12 tests pass"));
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         assert!(json.contains("\"type\":\"agent.verified\""));
         assert!(json.contains("all 12 tests pass"));
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
     }
 
     #[test]
     fn serde_roundtrip_verified_without_message() {
         let msg = make_verified("feat-errors", "supervisor", None);
-        let json = serde_json::to_string(&msg).unwrap();
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let json = wire_json(&msg).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
     }
 
@@ -1759,9 +1739,9 @@ mod tests {
             "supervisor",
             &["test failed", "missing doc comment"],
         );
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         assert!(json.contains("\"type\":\"agent.feedback\""));
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
     }
 
@@ -1835,10 +1815,10 @@ mod tests {
                 Some("add crate X?"),
             )
         );
-        let back = serde_json::to_string(&msg).unwrap();
+        let back = wire_json(&msg).unwrap();
         assert!(back.contains("\"type\":\"agent.answer\""));
         assert!(back.contains("\"re\":\"add crate X?\""));
-        let reparsed: BrokerMessage = serde_json::from_str(&back).unwrap();
+        let reparsed: BrokerMessage = wire_from_str(&back).unwrap();
         assert_eq!(reparsed, msg);
     }
 
@@ -1846,13 +1826,13 @@ mod tests {
     fn serde_roundtrip_answer_without_re_omits_field() {
         // Spec scenario: `re` is optional and omitted from serialization.
         let msg = make_answer("feat-x", "supervisor", "yes, proceed", None);
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         assert!(json.contains("\"type\":\"agent.answer\""));
         assert!(
             !json.contains("\"re\""),
             "absent re must be omitted: {json}"
         );
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
     }
 
@@ -1921,10 +1901,10 @@ mod tests {
     #[test]
     fn serde_roundtrip_question() {
         let msg = make_question("feat-config", "Should I skip tests?");
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         assert!(json.contains("\"type\":\"agent.question\""));
         assert!(json.contains("\"agent_id\":\"feat-config\""));
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
     }
 
@@ -1968,12 +1948,12 @@ mod tests {
     #[test]
     fn serde_roundtrip_question_feat_x() {
         let msg = make_question("feat-x", "Should I rebase?");
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         assert!(json.contains("\"type\":\"agent.question\""));
         assert!(json.contains("\"agent_id\":\"feat-x\""));
         assert!(json.contains("\"payload\""));
         assert!(json.contains("\"question\":\"Should I rebase?\""));
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
     }
 
@@ -2015,11 +1995,11 @@ mod tests {
     #[test]
     fn intent_message_round_trips_through_serde() {
         let msg = make_intent("feat-auth", &["src/auth.rs"], "wire AuthClient", 900);
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         assert!(json.contains("\"type\":\"agent.intent\""));
         assert!(json.contains("\"agent_id\":\"feat-auth\""));
         assert!(json.contains("\"payload\""));
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
     }
 
@@ -2031,8 +2011,8 @@ mod tests {
             "wire AuthClient",
             900,
         );
-        let json = serde_json::to_string(&msg).unwrap();
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let json = wire_json(&msg).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
         // files preserved in order
         if let BrokerMessage::Intent { payload, .. } = back {
@@ -2046,8 +2026,8 @@ mod tests {
     #[test]
     fn intent_payload_with_single_file_round_trips() {
         let msg = make_intent("feat-x", &["README.md"], "doc fix", 300);
-        let json = serde_json::to_string(&msg).unwrap();
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let json = wire_json(&msg).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
     }
 
@@ -2152,17 +2132,17 @@ mod tests {
     fn file_intent_string_entry_round_trips_to_bare_string() {
         // The v0.5.0 plain-string shape parses to a file-level intent and
         // serialises back to a bare JSON string (no object wrapper).
-        let parsed: FileIntent = serde_json::from_str(r#""src/main.rs""#).unwrap();
+        let parsed: FileIntent = wire_from_str(r#""src/main.rs""#).unwrap();
         assert_eq!(parsed, FileIntent::Path("src/main.rs".to_string()));
         assert!(parsed.regions().is_none(), "string entry has no regions");
-        assert_eq!(serde_json::to_string(&parsed).unwrap(), r#""src/main.rs""#);
+        assert_eq!(wire_json(&parsed).unwrap(), r#""src/main.rs""#);
     }
 
     #[test]
     fn file_intent_object_entry_with_regions_round_trips() {
         let json =
             r#"{"path":"src/auth.rs","regions":[{"kind":"function","name":"validate_token"}]}"#;
-        let parsed: FileIntent = serde_json::from_str(json).unwrap();
+        let parsed: FileIntent = wire_from_str(json).unwrap();
         assert_eq!(parsed.path(), "src/auth.rs");
         assert_eq!(
             parsed.regions(),
@@ -2173,7 +2153,7 @@ mod tests {
             )
         );
         // Re-serialises to the same object shape.
-        assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+        assert_eq!(wire_json(&parsed).unwrap(), json);
     }
 
     #[test]
@@ -2184,12 +2164,9 @@ mod tests {
             path: "src/main.rs".to_string(),
             regions: vec![],
         };
-        assert_eq!(
-            serde_json::to_string(&entry).unwrap(),
-            r#"{"path":"src/main.rs"}"#
-        );
+        assert_eq!(wire_json(&entry).unwrap(), r#"{"path":"src/main.rs"}"#);
         // And `{"path": "..."}` parses back as a Detailed with no regions.
-        let parsed: FileIntent = serde_json::from_str(r#"{"path":"src/main.rs"}"#).unwrap();
+        let parsed: FileIntent = wire_from_str(r#"{"path":"src/main.rs"}"#).unwrap();
         assert_eq!(parsed.path(), "src/main.rs");
         assert!(parsed.regions().is_none());
     }
@@ -2209,7 +2186,7 @@ mod tests {
         assert_eq!(payload.files[1].path(), "src/auth.rs");
         assert_eq!(payload.files[1].regions().unwrap().len(), 1);
         // Round-trips byte-equivalently.
-        assert_eq!(serde_json::to_string(&msg).unwrap(), json);
+        assert_eq!(wire_json(&msg).unwrap(), json);
     }
 
     #[test]
@@ -2242,9 +2219,9 @@ mod tests {
             ),
         ];
         for (region, expected_json) in cases {
-            let json = serde_json::to_string(&region).unwrap();
+            let json = wire_json(&region).unwrap();
             assert_eq!(json, expected_json);
-            let back: Region = serde_json::from_str(&json).unwrap();
+            let back: Region = wire_from_str(&json).unwrap();
             assert_eq!(back, region);
         }
     }
@@ -2252,7 +2229,7 @@ mod tests {
     #[test]
     fn region_unknown_kind_rejected_with_clear_error() {
         let json = r#"{"kind":"macro","name":"vec"}"#;
-        let err = serde_json::from_str::<Region>(json).unwrap_err();
+        let err = wire_from_str::<Region>(json).unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("macro"),
@@ -2275,7 +2252,7 @@ mod tests {
         let json = r#"{"type":"agent.intent","agent_id":"feat-x","payload":{"files":["src/foo.rs","src/bar.rs"],"summary":"s","valid_for_seconds":900}}"#;
         let msg = BrokerMessage::from_json(json).unwrap();
         assert_eq!(
-            serde_json::to_string(&msg).unwrap(),
+            wire_json(&msg).unwrap(),
             json,
             "v0.5.0 string-only intent must round-trip byte-equivalently"
         );
@@ -2459,7 +2436,7 @@ mod tests {
         );
 
         for (msg, expected_tag) in &variants {
-            let value = serde_json::to_value(msg).expect("serialise BrokerMessage");
+            let value = wire_value(msg).expect("serialise BrokerMessage");
             let obj = value.as_object().unwrap_or_else(|| {
                 panic!("BrokerMessage must serialise as JSON object; got {value:?}")
             });
@@ -2486,7 +2463,7 @@ mod tests {
         assert_eq!(branch_id, "feat/foo");
 
         // Re-serialise and confirm the discriminator + field survive.
-        let value = serde_json::to_value(&msg).expect("serialise VerifyNow");
+        let value = wire_value(&msg).expect("serialise VerifyNow");
         assert_eq!(
             value.get("type").and_then(|v| v.as_str()),
             Some("supervisor.verify-now")
@@ -2530,7 +2507,7 @@ mod tests {
 
         // Re-serialise: the payload fields must be flat (top-level), not
         // nested under a `payload` key, and the discriminator must survive.
-        let value = serde_json::to_value(&msg).expect("serialise AdvancedMain");
+        let value = wire_value(&msg).expect("serialise AdvancedMain");
         assert_eq!(
             value.get("type").and_then(|v| v.as_str()),
             Some("agent.advanced-main")
@@ -2546,8 +2523,7 @@ mod tests {
         );
 
         // Full round-trip equality.
-        let back: BrokerMessage =
-            serde_json::from_value(value).expect("deserialise re-serialised value");
+        let back: BrokerMessage = wire_from_value(value).expect("deserialise re-serialised value");
         assert_eq!(back, msg);
     }
 
@@ -2560,7 +2536,7 @@ mod tests {
         };
         assert_eq!(payload.summary, None);
         // `summary` must be skipped on the wire when None.
-        let serialised = serde_json::to_string(&msg).unwrap();
+        let serialised = wire_json(&msg).unwrap();
         assert!(
             !serialised.contains("summary"),
             "summary key must be omitted when None; got {serialised}"
@@ -2683,9 +2659,9 @@ mod tests {
                 "resolved": true
             }),
         );
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         assert!(json.contains("\"type\":\"agent.learning\""));
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
         assert_eq!(back.agent_id(), "supervisor");
         assert_eq!(back.status_label(), "learning");
@@ -2701,12 +2677,12 @@ mod tests {
             "`cargo check` auto-approved 23 times",
             serde_json::json!({"command_class": "cargo check", "count": 23}),
         );
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         assert!(
             !json.contains("branch_id"),
             "branch_id must be omitted when None; got {json}"
         );
-        let back: BrokerMessage = serde_json::from_str(&json).unwrap();
+        let back: BrokerMessage = wire_from_str(&json).unwrap();
         if let BrokerMessage::Learning { payload } = back {
             assert_eq!(payload.branch_id, None);
         } else {
@@ -2735,7 +2711,7 @@ mod tests {
     #[test]
     fn learning_empty_category_rejected() {
         let msg = make_learning("x", "supervisor", None, "  ", "t", serde_json::json!({}));
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         let err = BrokerMessage::from_json(&json).unwrap_err();
         assert!(matches!(err, MessageError::EmptyCategory));
     }
@@ -2750,7 +2726,7 @@ mod tests {
             "",
             serde_json::json!({}),
         );
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         let err = BrokerMessage::from_json(&json).unwrap_err();
         assert!(matches!(err, MessageError::EmptyTitle));
     }
@@ -2768,7 +2744,7 @@ mod tests {
                 timestamp: "   ".to_string(),
             },
         };
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         let err = BrokerMessage::from_json(&json).unwrap_err();
         assert!(matches!(err, MessageError::EmptyTimestamp));
     }
@@ -2783,7 +2759,7 @@ mod tests {
             "t",
             serde_json::json!({}),
         );
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         let err = BrokerMessage::from_json(&json).unwrap_err();
         assert!(matches!(err, MessageError::EmptyAgentId));
     }
@@ -2886,7 +2862,7 @@ mod tests {
             "agent kept re-reading the same file",
             serde_json::json!({"note": "thrash"}),
         );
-        let json = serde_json::to_string(&msg).unwrap();
+        let json = wire_json(&msg).unwrap();
         let back = BrokerMessage::from_json(&json).expect("unknown category must be accepted");
         assert_eq!(back.agent_id(), "supervisor");
     }
@@ -2896,7 +2872,7 @@ mod tests {
         let payload = QuestionPayload {
             question: "what?".to_string(),
         };
-        let value = serde_json::to_value(&payload).expect("serialise QuestionPayload");
+        let value = wire_value(&payload).expect("serialise QuestionPayload");
         let obj = value
             .as_object()
             .expect("QuestionPayload must serialise as JSON object");

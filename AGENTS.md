@@ -283,6 +283,10 @@ mid-flight discovery costs a blocked round-trip). Two enums carry this hazard:
   - `src/dashboard/broker_log.rs` — `message_bit()`, `type_short()`,
     `derive_summary()`.
   - `src/broker/learnings.rs` — `observe()`.
+  - `src/broker/wire.rs` — the `WireMessage` enum and its two mappers
+    (model → wire, wire → model); the new variant's wire name and serde
+    attributes live here, and its golden fixture belongs in
+    `tests/fixtures/wire/broker/`.
   - `src/broker/delivery.rs` — `message_is_progress()`, the wave-progress
     classifier. A new variant must be placed on one side or the other:
     counting it as progress masks a stall, and the wave signal exists to

@@ -29,20 +29,21 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::{SecondsFormat, Utc};
-use serde::{Deserialize, Serialize};
 
 use crate::broker::learnings::{CATEGORY_PERMISSION_PATTERN, LearningRecord};
 use crate::broker::messages::BrokerMessage;
 use crate::config::CompiledPromptProfile;
 
-/// One manual-approval log entry — the in-memory shape of a single JSONL line.
+pub mod wire;
+
+/// One manual-approval log entry — the in-memory model of a single JSONL line.
 ///
-/// Serialised one-per-line to
-/// `.git-paw/sessions/<session>.manual-approvals.jsonl`. `timestamp` is an
+/// Written one-per-line to `.git-paw/sessions/<session>.manual-approvals.jsonl`
+/// through [`wire::ApprovalLogLine`], which alone defines the bytes. `timestamp` is an
 /// ISO-8601 UTC instant (`2026-05-29T12:34:56Z`), `pattern` is the approved
 /// command as captured, and `first_seen` is `true` the first time the pattern
 /// is approved within the session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManualApproval {
     /// ISO-8601 UTC timestamp of the approval.
     pub timestamp: String,
@@ -95,7 +96,7 @@ pub fn append_line(approval: &ManualApproval, log_path: &Path) -> std::io::Resul
     {
         std::fs::create_dir_all(parent)?;
     }
-    let mut line = serde_json::to_string(approval)
+    let mut line = wire::encode(approval)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     line.push('\n');
     let mut file = OpenOptions::new()
@@ -261,7 +262,8 @@ pub struct AggregatedApproval {
 ///
 /// A missing log file is not an error — it yields an empty vector (the session
 /// simply recorded no manual approvals). Malformed lines are skipped so a
-/// single corrupt line does not abort the report.
+/// single corrupt line does not abort the report. Lines from a newer log
+/// schema are skipped too, and their count is reported once on stderr.
 pub fn aggregate(jsonl_path: &Path) -> std::io::Result<Vec<AggregatedApproval>> {
     let contents = match std::fs::read_to_string(jsonl_path) {
         Ok(c) => c,
@@ -273,14 +275,20 @@ pub fn aggregate(jsonl_path: &Path) -> std::io::Result<Vec<AggregatedApproval>> 
     // the final sort.
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, AggregatedApproval> = HashMap::new();
+    let mut newer = 0usize;
 
     for line in contents.lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<ManualApproval>(line) else {
-            continue;
+        let entry = match wire::decode(line) {
+            Ok(wire::Decoded::Approval(entry)) => entry,
+            Ok(wire::Decoded::Newer(_)) => {
+                newer += 1;
+                continue;
+            }
+            Err(_) => continue,
         };
         if let Some(agg) = groups.get_mut(&entry.pattern) {
             agg.count += 1;
@@ -302,6 +310,14 @@ pub fn aggregate(jsonl_path: &Path) -> std::io::Result<Vec<AggregatedApproval>> 
                 },
             );
         }
+    }
+
+    if newer > 0 {
+        eprintln!(
+            "warning: skipped {newer} manual-approval line(s) from a newer log schema \
+             (this git-paw reads version {}); upgrade git-paw to include them",
+            wire::SCHEMA_VERSION
+        );
     }
 
     let mut rows: Vec<AggregatedApproval> = order
@@ -559,7 +575,11 @@ mod tests {
         .unwrap();
         let content = std::fs::read_to_string(&path).unwrap();
         assert_eq!(content.lines().count(), 1);
-        let parsed: ManualApproval = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+        let wire::Decoded::Approval(parsed) =
+            wire::decode(content.lines().next().unwrap()).unwrap()
+        else {
+            panic!("a freshly written line is current-schema");
+        };
         assert_eq!(parsed.pattern, "make it");
         assert!(parsed.first_seen);
     }
