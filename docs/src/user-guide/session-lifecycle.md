@@ -226,6 +226,7 @@ session exactly as it recovers a stopped one — the panes are rebuilt on the
 recorded worktrees, each agent is relaunched (resuming its conversation where
 its CLI supports it), and the broker host is restarted. Nothing is removed:
 every worktree, its uncommitted changes, every branch and the receipt stay.
+Like any other recovery, it then prints the [resume summary](#the-resume-summary).
 
 ```
 notice: session 'paw-x' was active but its tmux session no longer exists (last seen <time>);
@@ -262,6 +263,45 @@ deletes no worktree or branch and starts no process. See
 session — its worktrees and the branches git-paw created — so the next `start`
 launches fresh. Use it when you do not want the old session's work in progress
 back.
+
+## The resume summary
+
+Whenever `git paw start` brings an existing session back — restarting a
+paused session, recovering a stopped one, or reattaching to one that is
+still running — it prints a summary before attaching, with one line per
+coding agent:
+
+```text
+Resume summary:
+  feat/auth    claude  resumes session 3f2c1a90-…  2 uncommitted, 3 ahead, 4 files changed +120 -8
+  feat/search  codex   starts fresh  0 uncommitted, 0 ahead, 0 files changed +0 -0
+  feat/old     claude  starts fresh  worktree missing — run `git paw doctor`
+```
+
+Each line gives:
+
+- the **branch** and the **CLI**;
+- **how the agent comes back**: `resumes session <id>` when recovery
+  relaunches it with its recorded CLI session id, `starts fresh` when it is
+  relaunched without one (no id was recorded, or the CLI has no resume
+  template), and `running` when the agent never stopped (a paused restart or
+  a reattach). The mode is the same decision recovery uses to build the
+  agent's launch command, so the summary never disagrees with what runs;
+- **the work in its worktree**: uncommitted files (git-paw's own managed
+  files left out), commits on the branch that are not on the default branch,
+  and files changed, insertions and deletions of the branch against its merge
+  base with the default branch — the branch's own work, not upstream drift.
+
+A worktree directory that no longer exists is flagged on its line, pointing
+at `git paw doctor`; the summary only reports it and changes nothing. A git
+check that fails shows `?` for that field and never fails the start.
+
+The summary goes to stdout, so it stays in the scrollback after you detach.
+When `start` is not run from an interactive terminal it is printed before
+the `Attach with:` hint. A non-interactive `start` against a session that is
+still running refuses (see
+[Reattaching instead of forking](#reattaching-instead-of-forking)) and prints
+no summary, and a fresh launch prints none either.
 
 ## Adding and removing branches mid-session
 

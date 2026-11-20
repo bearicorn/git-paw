@@ -37,6 +37,7 @@ use super::launch::{
 };
 use super::purge::created_branch_base;
 use super::recover::recover_session_detached;
+use super::resume_summary;
 use super::spec_mode::{SpecMode, apply_spec_mode};
 use super::supervisor::{SupervisorOptions, supervisor};
 use crate::agent_cli::{LaunchSession, resolve_for_launch};
@@ -91,15 +92,15 @@ pub fn start(
     let repo_root = ctx.repo_root().to_path_buf();
 
     // Check for existing session (skip reattach/recovery during dry-run).
-    // A stale session (receipt `active`, tmux session gone) is `Stopped` to
-    // `effective_status`, so it is recovered on its recorded worktrees.
-    let existing_session = session::find_session_for_repo(&repo_root)?;
-    if !dry_run && let Some(existing) = &existing_session {
-        warn_if_recovering_stale(existing, out);
-        let effective = existing.effective_status(|name| session_has_live_agents(name, existing));
+    let existing_session = existing_session_for_start(&repo_root, dry_run, out)?;
+    if let ExistingSession::Resume {
+        session: existing,
+        effective,
+    } = &existing_session
+    {
         let has_selection = branches_flag.is_some();
         if let Some(outcome) =
-            handle_existing_session(&repo_root, existing, &effective, has_selection, out)?
+            handle_existing_session(&repo_root, existing, effective, has_selection, out)?
         {
             return Ok(outcome);
         }
@@ -232,7 +233,7 @@ pub fn start(
     let session_name = tmux::resolve_session_name(&project)?;
 
     if dry_run {
-        if let Some(ref existing) = existing_session {
+        if let ExistingSession::DryRun(existing) = &existing_session {
             out.warn(&format!(
                 "warning: session '{}' already exists — purge it before starting a new one\n",
                 existing.session_name
@@ -552,7 +553,10 @@ pub fn start(
     }
 
     // The caller attaches (or prints the hint when stdin is non-TTY).
-    Ok(LaunchOutcome::Attach { session_name })
+    Ok(LaunchOutcome::Attach {
+        session_name,
+        resume: Vec::new(),
+    })
 }
 
 /// The bare launch plan before any agent surface is added: a dashboard
@@ -644,15 +648,15 @@ pub fn start_with_specs(
     let repo_root = ctx.repo_root().to_path_buf();
 
     // Check for existing session (skip reattach/recovery during dry-run).
-    // A stale session (receipt `active`, tmux session gone) is `Stopped` to
-    // `effective_status`, so it is recovered on its recorded worktrees.
-    let existing_session = session::find_session_for_repo(&repo_root)?;
-    if !dry_run && let Some(existing) = &existing_session {
-        warn_if_recovering_stale(existing, out);
-        let effective = existing.effective_status(|name| session_has_live_agents(name, existing));
+    let existing_session = existing_session_for_start(&repo_root, dry_run, out)?;
+    if let ExistingSession::Resume {
+        session: existing,
+        effective,
+    } = &existing_session
+    {
         let has_selection = *spec_mode != SpecMode::None;
         if let Some(outcome) =
-            handle_existing_session(&repo_root, existing, &effective, has_selection, out)?
+            handle_existing_session(&repo_root, existing, effective, has_selection, out)?
         {
             return Ok(outcome);
         }
@@ -728,7 +732,7 @@ pub fn start_with_specs(
 
     // Dry run — print plan and exit
     if dry_run {
-        if let Some(ref existing) = existing_session {
+        if let ExistingSession::DryRun(existing) = &existing_session {
             out.warn(&format!(
                 "warning: session '{}' already exists — purge it before starting a new one\n",
                 existing.session_name
@@ -1106,7 +1110,10 @@ fn launch_spec_session(
     // the spec formats that have one, each once its own pane goes idle.
     submit_entry_points(&backend, &session_name, pending_entry_points, out);
 
-    Ok(LaunchOutcome::Attach { session_name })
+    Ok(LaunchOutcome::Attach {
+        session_name,
+        resume: Vec::new(),
+    })
 }
 
 /// Whether a surface's foreground `process` name is this git-paw binary.
@@ -1121,7 +1128,7 @@ fn runs_git_paw(process: &str) -> bool {
 /// restarts a paused session, recovers a stopped one, and leaves an active
 /// one alone. The outcome tells the caller what to do with the terminal —
 /// attach to the revived session, or reattach-or-refuse for one that was
-/// already running.
+/// already running. Every outcome carries the session's resume summary facts.
 pub(crate) fn revive_existing(
     repo_root: &Path,
     existing: &Session,
@@ -1135,20 +1142,30 @@ pub(crate) fn revive_existing(
                 existing.session_name
             ));
             restart_from_pause_detached(repo_root, existing, out)?;
+            // A pause keeps the agent panes, so every agent is still running.
             Ok(LaunchOutcome::Attach {
                 session_name: existing.session_name.clone(),
+                resume: resume_summary::probe_running_facts(repo_root, &existing.worktrees),
             })
         }
         SessionStatus::Active => Ok(LaunchOutcome::AlreadyRunning {
             session_name: existing.session_name.clone(),
+            resume: resume_summary::probe_running_facts(repo_root, &existing.worktrees),
         }),
         SessionStatus::Stopped => {
             out.line(&format!(
                 "Recovering session '{}'...",
                 existing.session_name
             ));
-            let session_name = recover_session_detached(repo_root, existing, out)?;
-            Ok(LaunchOutcome::Attach { session_name })
+            let recovered = recover_session_detached(repo_root, existing, out)?;
+            Ok(LaunchOutcome::Attach {
+                session_name: recovered.session_name,
+                resume: resume_summary::probe_resume_facts(
+                    repo_root,
+                    &existing.worktrees,
+                    &recovered.resumes,
+                ),
+            })
         }
     }
 }
@@ -1219,6 +1236,50 @@ pub(crate) fn selection_ignored_notice(session_name: &str) -> String {
         "notice: session '{session_name}' already has agents, so the launch selection was not \
          applied{ADD_AGENTS_CLI_HINT}"
     )
+}
+
+/// What `git paw start` found for the repository's existing session.
+#[derive(Debug)]
+pub(crate) enum ExistingSession {
+    /// No session: launch fresh.
+    None,
+    /// A dry run found a session. It is reported, never touched.
+    DryRun(Session),
+    /// A session to bring back, with its effective status.
+    Resume {
+        /// The session's receipt.
+        session: Session,
+        /// Its effective status (active, paused or stopped).
+        effective: SessionStatus,
+    },
+}
+
+/// The resume decision `start`, `start --from-specs` and the supervisor
+/// launch share: finds the repository's session and, outside a dry run,
+/// resolves its effective status. A stale session (receipt `active`, tmux
+/// session gone) is `Stopped` to `effective_status`, so it is recovered on its
+/// recorded worktrees.
+///
+/// # Errors
+///
+/// Returns an error when the session cannot be read.
+pub(crate) fn existing_session_for_start(
+    repo_root: &Path,
+    dry_run: bool,
+    out: &mut dyn Output,
+) -> Result<ExistingSession, PawError> {
+    let Some(existing) = session::find_session_for_repo(repo_root)? else {
+        return Ok(ExistingSession::None);
+    };
+    if dry_run {
+        return Ok(ExistingSession::DryRun(existing));
+    }
+    warn_if_recovering_stale(&existing, out);
+    let effective = existing.effective_status(|name| session_has_live_agents(name, &existing));
+    Ok(ExistingSession::Resume {
+        session: existing,
+        effective,
+    })
 }
 
 /// Applies [`existing_session_action`] to `existing`. Returns the outcome when

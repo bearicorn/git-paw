@@ -30,6 +30,7 @@ use git_paw::git;
 use git_paw::interactive;
 use git_paw::session::{self, Session, SessionStatus};
 use git_paw::supervisor::loop_binding::BindMode;
+use git_paw::terminal::tmux::TmuxBackend;
 use git_paw::tmux;
 
 fn main() {
@@ -519,17 +520,60 @@ fn is_interactive_stdin() -> bool {
     std::io::stdin().is_terminal()
 }
 
-/// Calls `tmux::attach` when stdin is interactive; otherwise prints an
-/// attach-hint to stdout and returns `Ok(())` so the launch flow exits
-/// cleanly without making the session look broken.
-fn attach_or_print_hint(session_name: &str) -> Result<(), PawError> {
-    if is_interactive_stdin() {
-        tmux::attach(session_name)
+/// Hands the terminal a session that was just launched, restarted or
+/// recovered (`LaunchOutcome::Attach`): prints its resume summary, then
+/// attaches when `interactive`, else prints the detached-mode attach hint.
+///
+/// # Errors
+///
+/// Returns an error when the attach fails.
+fn attach_or_print_hint(
+    session_name: &str,
+    resume: &[commands::resume_summary::ResumeFacts],
+    interactive: bool,
+    terminal: &dyn git_paw::terminal::TerminalBackend,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
+    commands::resume_summary::print_resume_summary(resume, out);
+    if interactive {
+        terminal.attach(session_name)
     } else {
-        println!("Session '{session_name}' started in detached mode.");
-        println!("Attach with:  tmux attach -t {session_name}");
+        out.line(&format!(
+            "Session '{session_name}' started in detached mode."
+        ));
+        out.line(&format!("Attach with:  tmux attach -t {session_name}"));
         Ok(())
     }
+}
+
+/// Hands the terminal a session that was already running
+/// (`LaunchOutcome::AlreadyRunning`): from an interactive terminal, prints
+/// its resume summary and reattaches. This is the GP-13 reattach guard:
+/// `start` reaches it instead of forking a `-N`-suffixed parallel session.
+///
+/// # Errors
+///
+/// Non-interactively there is no terminal to attach to, and silently printing
+/// a hint and exiting `Ok` would let an automated caller believe a fresh
+/// launch happened — so this refuses with an actionable error instead. Also
+/// returns an error when the attach fails.
+fn reattach_or_refuse(
+    session_name: &str,
+    resume: &[commands::resume_summary::ResumeFacts],
+    interactive: bool,
+    terminal: &dyn git_paw::terminal::TerminalBackend,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
+    if !interactive {
+        return Err(PawError::SessionError(format!(
+            "session '{session_name}' is already running for this repository. Re-running \
+             `git paw start` non-interactively would otherwise fork a second, parallel session. \
+             Attach from an interactive terminal, or run: tmux attach -t {session_name}"
+        )));
+    }
+    commands::resume_summary::print_resume_summary(resume, out);
+    out.line(&format!("Reattaching to session '{session_name}'..."));
+    terminal.attach(session_name)
 }
 
 /// `git paw purge`: with `--stale`, sweeps stale receipts (this repository's,
@@ -572,10 +616,26 @@ fn purge(force: bool, stale: bool, all_repos: bool) -> Result<(), PawError> {
 fn finish_launch(outcome: LaunchOutcome) -> Result<(), PawError> {
     match outcome {
         LaunchOutcome::Done => Ok(()),
-        LaunchOutcome::Attach { session_name } => attach_or_print_hint(&session_name),
-        LaunchOutcome::AlreadyRunning { session_name } => {
-            reattach_active_session_or_refuse(&session_name)
-        }
+        LaunchOutcome::Attach {
+            session_name,
+            resume,
+        } => attach_or_print_hint(
+            &session_name,
+            &resume,
+            is_interactive_stdin(),
+            &TmuxBackend::new(),
+            &mut CliOutput,
+        ),
+        LaunchOutcome::AlreadyRunning {
+            session_name,
+            resume,
+        } => reattach_or_refuse(
+            &session_name,
+            &resume,
+            is_interactive_stdin(),
+            &TmuxBackend::new(),
+            &mut CliOutput,
+        ),
         LaunchOutcome::DriveFresh {
             repo_root,
             config,
@@ -676,28 +736,6 @@ fn run_drive_loop(run: commands::supervisor::UnattendedRun) -> Result<(), PawErr
         ));
     }
     Ok(())
-}
-
-/// GP-13 reattach guard: called when a live session already exists for the
-/// repository, right before a fresh launch would otherwise reach
-/// `resolve_session_name` and fork a `-N`-suffixed parallel one.
-///
-/// Interactively, attaches to the existing session (identical to
-/// [`attach_or_print_hint`]'s interactive branch). Non-interactively there is
-/// no terminal to attach to, and silently printing a hint and exiting `Ok`
-/// would let an automated caller (a script, the drive loop, a scanner
-/// advancing a phase) believe a fresh launch happened when it did not — so
-/// this refuses with an actionable error instead.
-fn reattach_active_session_or_refuse(session_name: &str) -> Result<(), PawError> {
-    if !is_interactive_stdin() {
-        return Err(PawError::SessionError(format!(
-            "session '{session_name}' is already running for this repository. Re-running \
-             `git paw start` non-interactively would otherwise fork a second, parallel session. \
-             Attach from an interactive terminal, or run: tmux attach -t {session_name}"
-        )));
-    }
-    println!("Reattaching to session '{session_name}'...");
-    tmux::attach(session_name)
 }
 
 // ---------------------------------------------------------------------------
@@ -1511,5 +1549,155 @@ fn confirm_setup(args: &SetupCliArgs<'_>, prompt: &str) -> Result<(), PawError> 
         Err(PawError::NotAttempted(
             "nothing was written: the plan was not approved".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod terminal_handoff_tests {
+    //! `start`'s terminal hand-off after a resume, driven against a fake
+    //! terminal: the resume summary is printed before the session is
+    //! attached, and before the detached-mode attach hint.
+
+    use git_paw::commands::Output;
+    use git_paw::commands::resume_summary::{Resume, ResumeFacts};
+    use git_paw::error::PawError;
+    use git_paw::terminal::fake::{FakeBackend, Operation};
+
+    use super::{attach_or_print_hint, reattach_or_refuse};
+
+    /// Records each stdout line together with whether the fake terminal had
+    /// already been attached when it was written.
+    struct Recorder<'a> {
+        terminal: &'a FakeBackend,
+        lines: Vec<(String, bool)>,
+    }
+
+    impl Output for Recorder<'_> {
+        fn line(&mut self, text: &str) {
+            let attached = self
+                .terminal
+                .operations()
+                .iter()
+                .any(|op| matches!(op, Operation::Attach(_)));
+            self.lines.push((text.to_string(), attached));
+        }
+
+        fn warn(&mut self, _text: &str) {}
+    }
+
+    fn running(branch: &str) -> ResumeFacts {
+        ResumeFacts {
+            branch: branch.to_string(),
+            cli: "claude".to_string(),
+            resume: Resume::Running,
+            worktree_present: true,
+            uncommitted: Some(0),
+            ahead: Some(1),
+            shortstat: None,
+        }
+    }
+
+    fn line_index(lines: &[(String, bool)], needle: &str) -> usize {
+        lines
+            .iter()
+            .position(|(l, _)| l.contains(needle))
+            .unwrap_or_else(|| panic!("no line containing {needle:?} in {lines:?}"))
+    }
+
+    /// Spec scenario "Reattach shows running agents".
+    #[test]
+    fn an_interactive_reattach_marks_each_agent_running_before_attaching() {
+        let terminal = FakeBackend::new();
+        let mut out = Recorder {
+            terminal: &terminal,
+            lines: Vec::new(),
+        };
+        reattach_or_refuse(
+            "paw-demo",
+            &[running("feat/a"), running("feat/b")],
+            true,
+            &terminal,
+            &mut out,
+        )
+        .unwrap();
+
+        let lines = out.lines;
+        for branch in ["feat/a", "feat/b"] {
+            let (line, attached) = &lines[line_index(&lines, branch)];
+            assert!(line.contains("running"), "{line}");
+            assert!(!attached, "the summary precedes the attach: {line}");
+        }
+        assert_eq!(
+            terminal.operations(),
+            vec![Operation::Attach("paw-demo".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_non_interactive_reattach_refuses_without_a_summary() {
+        let terminal = FakeBackend::new();
+        let mut out = Recorder {
+            terminal: &terminal,
+            lines: Vec::new(),
+        };
+        let err = reattach_or_refuse("paw-demo", &[running("feat/a")], false, &terminal, &mut out)
+            .unwrap_err();
+        assert!(
+            matches!(&err, PawError::SessionError(m) if m.contains("already running")),
+            "{err:?}"
+        );
+        assert!(out.lines.is_empty());
+        assert!(terminal.operations().is_empty(), "nothing was attached");
+    }
+
+    #[test]
+    fn the_summary_precedes_the_attach_or_the_detached_hint() {
+        for interactive in [true, false] {
+            let terminal = FakeBackend::new();
+            let mut out = Recorder {
+                terminal: &terminal,
+                lines: Vec::new(),
+            };
+            attach_or_print_hint(
+                "paw-demo",
+                &[running("feat/a")],
+                interactive,
+                &terminal,
+                &mut out,
+            )
+            .unwrap();
+
+            let lines = out.lines;
+            let summary = line_index(&lines, "feat/a");
+            assert!(!lines[summary].1, "printed before any attach");
+            if interactive {
+                assert_eq!(
+                    terminal.operations(),
+                    vec![Operation::Attach("paw-demo".to_string())]
+                );
+            } else {
+                assert!(summary < line_index(&lines, "Attach with"), "{lines:?}");
+                assert!(terminal.operations().is_empty());
+            }
+        }
+    }
+
+    /// A fresh launch carries no facts, so nothing but the hint is printed.
+    #[test]
+    fn a_fresh_launch_prints_no_summary() {
+        let terminal = FakeBackend::new();
+        let mut out = Recorder {
+            terminal: &terminal,
+            lines: Vec::new(),
+        };
+        attach_or_print_hint("paw-demo", &[], false, &terminal, &mut out).unwrap();
+        let lines: Vec<String> = out.lines.into_iter().map(|(l, _)| l).collect();
+        assert_eq!(
+            lines,
+            [
+                "Session 'paw-demo' started in detached mode.",
+                "Attach with:  tmux attach -t paw-demo",
+            ]
+        );
     }
 }

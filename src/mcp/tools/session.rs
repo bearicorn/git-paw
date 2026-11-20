@@ -25,6 +25,7 @@ use crate::agents::SIDECAR_REL_PATH;
 use crate::commands::launch::LaunchOutcome;
 use crate::commands::pause::{PauseOptions, PauseOutcome};
 use crate::commands::purge::{BranchFate, PurgeOptions, PurgeOutcome};
+use crate::commands::resume_summary::{Resume, ResumeFacts};
 use crate::commands::spec_mode::SpecMode;
 use crate::commands::stop::{StopOptions, StopOutcome};
 use crate::commands::supervisor::{SupervisorOptions, SupervisorPrompt, resolve_supervisor_mode};
@@ -164,6 +165,57 @@ pub struct StartSessionResponse {
     pub output: Vec<String>,
     /// The command's warnings, in order.
     pub warnings: Vec<String>,
+    /// The resume summary, one entry per agent, when an existing session was
+    /// restarted, recovered or found running; empty for a fresh launch.
+    pub resume: Vec<ResumeAgent>,
+}
+
+/// One agent's line of the resume summary, as `start_session` returns it.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct ResumeAgent {
+    /// The agent's branch.
+    pub branch: String,
+    /// The agent's CLI.
+    pub cli: String,
+    /// How the agent comes back: `session` (relaunched with
+    /// `cli_session_id`), `fresh`, or `running`.
+    pub resume: String,
+    /// The CLI session id it is relaunched with, for `session`.
+    pub cli_session_id: Option<String>,
+    /// Whether the agent's worktree directory exists.
+    pub worktree_present: bool,
+    /// Uncommitted files, or `null` when unknown.
+    pub uncommitted: Option<usize>,
+    /// Commits ahead of the default branch, or `null` when unknown.
+    pub ahead: Option<usize>,
+    /// Files changed against the merge base, or `null` when unknown.
+    pub files_changed: Option<usize>,
+    /// Inserted lines against the merge base, or `null` when unknown.
+    pub insertions: Option<usize>,
+    /// Deleted lines against the merge base, or `null` when unknown.
+    pub deletions: Option<usize>,
+}
+
+impl From<&ResumeFacts> for ResumeAgent {
+    fn from(f: &ResumeFacts) -> Self {
+        let (resume, cli_session_id) = match &f.resume {
+            Resume::Session(id) => ("session", Some(id.clone())),
+            Resume::Fresh => ("fresh", None),
+            Resume::Running => ("running", None),
+        };
+        Self {
+            branch: f.branch.clone(),
+            cli: f.cli.clone(),
+            resume: resume.to_string(),
+            cli_session_id,
+            worktree_present: f.worktree_present,
+            uncommitted: f.uncommitted,
+            ahead: f.ahead,
+            files_changed: f.shortstat.map(|s| s.files_changed),
+            insertions: f.shortstat.map(|s| s.insertions),
+            deletions: f.shortstat.map(|s| s.deletions),
+        }
+    }
 }
 
 /// Response for [`GitPawMcpServer::pause_session`] and
@@ -426,15 +478,21 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
         )?
     };
 
-    let (outcome, session_name) = match outcome {
-        LaunchOutcome::Attach { session_name } => ("launched", Some(session_name)),
-        LaunchOutcome::AlreadyRunning { session_name } => ("already_running", Some(session_name)),
-        LaunchOutcome::Done if p.dry_run => ("dry_run", None),
+    let (outcome, session_name, resume) = match outcome {
+        LaunchOutcome::Attach {
+            session_name,
+            resume,
+        } => ("launched", Some(session_name), resume),
+        LaunchOutcome::AlreadyRunning {
+            session_name,
+            resume,
+        } => ("already_running", Some(session_name), resume),
+        LaunchOutcome::Done if p.dry_run => ("dry_run", None, Vec::new()),
         // A supervised launch reports its own hint and returns `Done`; the
         // session it saved names what came up.
         LaunchOutcome::Done => match crate::session::find_session_for_repo(root)? {
-            Some(session) => ("launched", Some(session.session_name)),
-            None => ("nothing_launched", None),
+            Some(session) => ("launched", Some(session.session_name), Vec::new()),
+            None => ("nothing_launched", None, Vec::new()),
         },
         LaunchOutcome::DriveFresh { .. } | LaunchOutcome::DriveExisting { .. } => {
             return Err(PawError::McpError(
@@ -456,6 +514,7 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
         orchestrator_context,
         output: out.lines,
         warnings: out.warnings.iter().map(|w| mcp_wording(w)).collect(),
+        resume: resume.iter().map(ResumeAgent::from).collect(),
     })
 }
 
@@ -638,6 +697,42 @@ impl GitPawMcpServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `start_session` returns each agent's resume mode and work as fields,
+    /// so a caller never parses the rendered summary.
+    #[test]
+    fn resume_facts_map_to_the_start_session_response() {
+        let facts = |resume, shortstat| ResumeFacts {
+            branch: "feat/a".to_string(),
+            cli: "claude".to_string(),
+            resume,
+            worktree_present: true,
+            uncommitted: Some(2),
+            ahead: Some(3),
+            shortstat,
+        };
+        let stat = crate::git::ShortStat {
+            files_changed: 4,
+            insertions: 10,
+            deletions: 1,
+        };
+        for (f, mode, id, changed) in [
+            (
+                facts(Resume::Session("abc".to_string()), Some(stat)),
+                "session",
+                Some("abc"),
+                Some(4),
+            ),
+            (facts(Resume::Fresh, Some(stat)), "fresh", None, Some(4)),
+            (facts(Resume::Running, None), "running", None, None),
+        ] {
+            let agent = ResumeAgent::from(&f);
+            assert_eq!(agent.resume, mode);
+            assert_eq!(agent.cli_session_id.as_deref(), id);
+            assert_eq!(agent.files_changed, changed);
+            assert_eq!((agent.uncommitted, agent.ahead), (Some(2), Some(3)));
+        }
+    }
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;

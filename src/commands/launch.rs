@@ -14,6 +14,7 @@ use crate::tmux;
 
 use super::Output;
 use super::purge::created_branch_base;
+use super::resume_summary::ResumeFacts;
 
 /// What a launch left for its caller to do with the terminal.
 ///
@@ -29,12 +30,17 @@ pub enum LaunchOutcome {
     Attach {
         /// The tmux session to attach to.
         session_name: String,
+        /// The resume summary facts, one per agent, when an existing session
+        /// was restarted or recovered; empty for a fresh launch.
+        resume: Vec<ResumeFacts>,
     },
     /// The repository already has a live session. The caller reattaches when
     /// interactive, else refuses rather than fork a parallel session.
     AlreadyRunning {
         /// The running tmux session.
         session_name: String,
+        /// The resume summary facts, one per (running) agent.
+        resume: Vec<ResumeFacts>,
     },
     /// `--unattended` launched a fresh supervised session. The caller takes
     /// the drive-loop binding and runs the loop on it.
