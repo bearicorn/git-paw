@@ -1,7 +1,7 @@
 # core-terminal-output Specification
 
 ## Purpose
-TBD - created by archiving change terminal-output-robustness. Update Purpose after archive.
+How git-paw's own output behaves on terminals that cannot or should not show colour: human-readable output of every subcommand carries no terminal escape sequences when stdout is not a terminal or `NO_COLOR` is set (an explicit `replay --color` is the only exception), every colour git-paw renders itself (the dashboard, tmux pane borders) honours `NO_COLOR` and is carried into launched sessions, and the dashboard stays readable without colour and in small terminals.
 
 ## Requirements
 

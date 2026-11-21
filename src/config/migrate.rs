@@ -199,4 +199,74 @@ mod tests {
             assert_eq!(declared_version(&doc(src)), expected, "src: {src}");
         }
     }
+
+    /// Appends `"<version>"` to the document's `trail` array, so a test sees
+    /// which steps ran, in what order, and what `version` each one saw.
+    fn record_version(doc: &mut toml::Value) -> Vec<MigrationNote> {
+        let table = doc.as_table_mut().expect("document is a table");
+        let seen = table
+            .get("version")
+            .map_or_else(|| "none".to_string(), ToString::to_string);
+        let trail = table
+            .entry("trail")
+            .or_insert_with(|| toml::Value::Array(Vec::new()));
+        trail
+            .as_array_mut()
+            .expect("trail is an array")
+            .push(toml::Value::String(seen.clone()));
+        vec![MigrationNote(seen)]
+    }
+
+    fn step(from: u32) -> MigrationStep {
+        MigrationStep {
+            from,
+            apply: record_version,
+        }
+    }
+
+    #[test]
+    fn steps_run_in_version_order_and_stop_at_a_gap() {
+        for (case, steps, expected_trail, expected_version) in [
+            (
+                "registered out of order",
+                vec![step(3), step(1), step(2)],
+                vec!["none", "2", "3"],
+                Some(4),
+            ),
+            (
+                "gap after the first step",
+                vec![step(1), step(3)],
+                vec!["none"],
+                Some(2),
+            ),
+            ("gap before any step", vec![step(2)], vec![], None),
+        ] {
+            let (out, notes) = to_current(doc(""), 1, &steps);
+            let trail: Vec<&str> = out
+                .get("trail")
+                .and_then(toml::Value::as_array)
+                .map(|a| a.iter().filter_map(toml::Value::as_str).collect())
+                .unwrap_or_default();
+            assert_eq!(trail, expected_trail, "{case}");
+            assert_eq!(notes.len(), expected_trail.len(), "{case}");
+            assert_eq!(
+                out.get("version").and_then(toml::Value::as_integer),
+                expected_version,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn version_errors_name_the_value_and_the_supported_version() {
+        let current = CURRENT_CONFIG_VERSION.to_string();
+        for (error, value) in [
+            (VersionError::Unsupported(7), "7"),
+            (VersionError::Invalid("\"seven\"".into()), "\"seven\""),
+        ] {
+            let message = error.to_string();
+            assert!(message.contains(value), "{message}");
+            assert!(message.contains(&current), "{message}");
+        }
+    }
 }

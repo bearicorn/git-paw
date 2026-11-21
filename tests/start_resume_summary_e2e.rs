@@ -115,8 +115,6 @@ impl Fixture {
         self.seed_session(name, "stopped", agents);
     }
 
-    /// Writes a session receipt with `status` naming `agents`, as
-    /// [`Self::seed_stopped_session`] does.
     fn seed_session(&self, name: &str, status: &str, agents: &[(&str, &Path, Option<&str>)]) {
         let worktrees: Vec<serde_json::Value> = agents
             .iter()
@@ -308,9 +306,8 @@ fn a_fresh_launch_prints_no_resume_summary() {
     );
 }
 
-/// A stale session (receipt `active`, tmux session gone) is recovered on its
-/// existing worktrees, so its uncommitted work survives and `start` prints
-/// the resume summary as for any other recovery.
+/// The receipt says `active`, but the tmux session is gone. Recovery must
+/// reuse the existing worktrees so uncommitted work is kept.
 #[test]
 #[serial]
 fn recovering_a_stale_session_keeps_its_work_and_prints_the_resume_summary() {
@@ -319,7 +316,8 @@ fn recovering_a_stale_session_keeps_its_work_and_prints_the_resume_summary() {
         return;
     }
     let fx = Fixture::new();
-    let wt_a = fx.worktree("feat/a", 1);
+    let ahead = 1;
+    let wt_a = fx.worktree("feat/a", ahead);
     let dirty = wt_a.join("uncommitted.txt");
     fs::write(&dirty, "keep me\n").expect("write uncommitted file");
     // No tmux session by this name exists on the test's socket, so the
@@ -341,6 +339,11 @@ fn recovering_a_stale_session_keeps_its_work_and_prints_the_resume_summary() {
     );
     assert_line_has(
         line_for(&stdout, "feat/a"),
-        &["agent", "starts fresh", "1 uncommitted", "1 ahead"],
+        &[
+            "agent",
+            "starts fresh",
+            "1 uncommitted",
+            &format!("{ahead} ahead"),
+        ],
     );
 }
