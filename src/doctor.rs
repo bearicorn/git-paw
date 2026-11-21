@@ -578,6 +578,9 @@ pub struct HygieneProbe {
     /// the one this binary writes (for example one written before the section
     /// was scoped to the root session).
     pub stale_orchestrator_pointer: bool,
+    /// Files tracked in the main checkout's index under the paths init
+    /// ignores, or `None` when git could not be asked.
+    pub tracked_generated: Option<Vec<crate::init::TrackedGenerated>>,
 }
 
 /// The reconciled state of the repository's session.
@@ -2117,11 +2120,53 @@ fn session_check(
     }
 }
 
-/// Hygiene checks: required `.gitignore` entries and the orchestrator pointer.
-/// Session-state findings are the Session group's ([`check_session`]).
+/// The number of findings `git paw init` repairs: missing `.gitignore`
+/// entries, missing, non-executable or stale package helpers and
+/// compatibility copies, and a stale orchestrator pointer. Tracked generated
+/// files are not counted: init reports them but does not untrack them.
 #[must_use]
-pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
+pub fn init_repairable_count(bundled: &BundledScriptsProbe, hygiene: &HygieneProbe) -> usize {
+    let helpers = if bundled.initialised {
+        bundled
+            .packages
+            .iter()
+            .flat_map(|p| &p.scripts)
+            .chain(&bundled.compatibility)
+            .filter(|s| !(s.present && s.executable && s.matches_embedded))
+            .count()
+    } else {
+        0
+    };
+    hygiene.missing_gitignore_entries.len()
+        + helpers
+        + usize::from(hygiene.stale_orchestrator_pointer)
+}
+
+/// Hygiene checks: one summary row when the repository setup is behind this
+/// binary (`init_repairable`, from [`init_repairable_count`]), required
+/// `.gitignore` entries, the orchestrator pointer, and tracked generated
+/// files. Session-state findings are the Session group's ([`check_session`]).
+#[must_use]
+pub fn check_hygiene(probe: &HygieneProbe, init_repairable: usize) -> Vec<CheckResult> {
     let mut checks = Vec::new();
+
+    // On top of the individual rows, which say what is wrong: one command
+    // fixes them all.
+    if init_repairable > 0 {
+        checks.push(
+            CheckResult::warn(
+                GROUP_HYGIENE,
+                "repository setup",
+                format!(
+                    "behind this git-paw version: {init_repairable} item{} that `git paw init` \
+                     repairs (listed in this report)",
+                    if init_repairable == 1 { "" } else { "s" }
+                ),
+                "run `git paw init`",
+            )
+            .with_id("hygiene.repository-setup"),
+        );
+    }
 
     checks.push(if probe.missing_gitignore_entries.is_empty() {
         CheckResult::ok(
@@ -2167,6 +2212,31 @@ pub fn check_hygiene(probe: &HygieneProbe) -> Vec<CheckResult> {
             .with_id("hygiene.orchestrator-pointer"),
         );
     }
+
+    checks.push(
+        match &probe.tracked_generated {
+            None => CheckResult::skipped(
+                GROUP_HYGIENE,
+                "tracked generated files",
+                "not evaluated: git could not list the index",
+                "run `git ls-files .git-paw/` to see why",
+            ),
+            Some(tracked) if tracked.is_empty() => CheckResult::ok(
+                GROUP_HYGIENE,
+                "tracked generated files",
+                "no file git-paw generates is tracked",
+            ),
+            // A warning, not a failure: the session runs, but a launch rewrites
+            // these files in every worktree, where an agent can commit them.
+            Some(tracked) => CheckResult::warn(
+                GROUP_HYGIENE,
+                "tracked generated files",
+                crate::init::tracked_generated_detail(tracked),
+                crate::init::tracked_generated_remedy(tracked),
+            ),
+        }
+        .with_id("hygiene.tracked-generated"),
+    );
 
     checks
 }
@@ -2270,7 +2340,10 @@ pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
         ));
     }
     checks.extend(check_session(&probes.session));
-    checks.extend(check_hygiene(&probes.hygiene));
+    checks.extend(check_hygiene(
+        &probes.hygiene,
+        init_repairable_count(&probes.bundled_scripts, &probes.hygiene),
+    ));
     checks
 }
 
@@ -3161,7 +3234,8 @@ fn probe_supervisor(config: &PawConfig, repo_root: &Path) -> SupervisorProbe {
     }
 }
 
-/// Collects `.gitignore` gaps and whether the orchestrator pointer is current.
+/// Collects `.gitignore` gaps, whether the orchestrator pointer is current,
+/// and the generated files tracked in the index. Read-only.
 fn probe_hygiene(repo_root: &Path) -> HygieneProbe {
     let ignored: Vec<String> = std::fs::read_to_string(repo_root.join(".gitignore"))
         .map(|content| content.lines().map(|l| l.trim().to_string()).collect())
@@ -3180,6 +3254,10 @@ fn probe_hygiene(repo_root: &Path) -> HygieneProbe {
     HygieneProbe {
         missing_gitignore_entries,
         stale_orchestrator_pointer,
+        tracked_generated: crate::init::tracked_generated_files(
+            &crate::command_runner::RealCommandRunner,
+            repo_root,
+        ),
     }
 }
 

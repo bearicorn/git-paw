@@ -460,10 +460,21 @@ fn init_writes_the_same_files() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    // Init must keep writing exactly these files.
+    // Init must keep writing exactly these files: the helpers and the
+    // directory's self-ignoring `.gitignore`.
     assert_eq!(
         names,
-        ["_paw_common.sh", "broker.sh", "docs-fetch.sh", "sweep.sh"]
+        [
+            ".gitignore",
+            "_paw_common.sh",
+            "broker.sh",
+            "docs-fetch.sh",
+            "sweep.sh"
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(scripts_dir.join(".gitignore")).expect("read .gitignore"),
+        "*\n"
     );
     for (name, content) in git_paw::init::bundled_scripts() {
         let path = scripts_dir.join(name);

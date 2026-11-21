@@ -258,6 +258,10 @@ fn every_non_ok_check_carries_a_remedy() {
         hygiene: HygieneProbe {
             missing_gitignore_entries: vec![".git-paw/logs/".into()],
             stale_orchestrator_pointer: true,
+            tracked_generated: Some(vec![crate::init::TrackedGenerated {
+                entry: ".git-paw/scripts/",
+                files: vec![".git-paw/scripts/broker.sh".into()],
+            }]),
         },
     };
 
@@ -1536,10 +1540,13 @@ fn supervisor_check_reports_only_the_configured_stack_verbs() {
 
 #[test]
 fn missing_gitignore_entry_warns_and_names_the_entry() {
-    let checks = check_hygiene(&HygieneProbe {
-        missing_gitignore_entries: vec![".git-paw/worktrees/".into()],
-        ..HygieneProbe::default()
-    });
+    let checks = check_hygiene(
+        &HygieneProbe {
+            missing_gitignore_entries: vec![".git-paw/worktrees/".into()],
+            ..HygieneProbe::default()
+        },
+        0,
+    );
     let check = named(&checks, ".gitignore");
     assert_eq!(check.status, CheckStatus::Warn);
     assert!(
@@ -1651,7 +1658,7 @@ fn gone_session_warns_in_the_session_group_with_recovery_remedies() {
         assert!(remedy.contains(needle), "remedy lacks {needle}: {remedy}");
     }
     assert!(
-        check_hygiene(&HygieneProbe::default())
+        check_hygiene(&HygieneProbe::default(), 0)
             .iter()
             .all(|c| !c.name.contains("session")),
         "Hygiene no longer reports session state"
@@ -1778,10 +1785,13 @@ fn repairs_render_as_fixed_skipped_and_failed_lines() {
 /// preflight-diagnostics scenario "An out-of-date pointer section warns".
 #[test]
 fn an_out_of_date_orchestrator_pointer_warns_with_the_init_remedy() {
-    let checks = check_hygiene(&HygieneProbe {
-        stale_orchestrator_pointer: true,
-        ..HygieneProbe::default()
-    });
+    let checks = check_hygiene(
+        &HygieneProbe {
+            stale_orchestrator_pointer: true,
+            ..HygieneProbe::default()
+        },
+        0,
+    );
     let check = named(&checks, "orchestrator pointer");
     assert_eq!(check.status, CheckStatus::Warn);
     assert!(
@@ -1796,9 +1806,148 @@ fn an_out_of_date_orchestrator_pointer_warns_with_the_init_remedy() {
 
 #[test]
 fn a_clean_repository_passes_every_hygiene_check() {
-    for check in check_hygiene(&HygieneProbe::default()) {
+    for check in check_hygiene(
+        &HygieneProbe {
+            tracked_generated: Some(Vec::new()),
+            ..HygieneProbe::default()
+        },
+        0,
+    ) {
         assert_eq!(check.status, CheckStatus::Ok, "check: {check:?}");
     }
+}
+
+/// preflight-diagnostics / Scenario: Committed helper copies are flagged.
+#[test]
+fn tracked_generated_files_warn_with_the_untrack_command() {
+    let checks = check_hygiene(
+        &HygieneProbe {
+            tracked_generated: Some(vec![crate::init::TrackedGenerated {
+                entry: ".git-paw/scripts/",
+                files: vec![
+                    ".git-paw/scripts/broker.sh".into(),
+                    ".git-paw/scripts/sweep.sh".into(),
+                ],
+            }]),
+            ..HygieneProbe::default()
+        },
+        0,
+    );
+    let check = named(&checks, "tracked generated files");
+    assert_eq!(check.status, CheckStatus::Warn);
+    for file in [".git-paw/scripts/broker.sh", ".git-paw/scripts/sweep.sh"] {
+        assert!(check.detail.contains(file), "detail: {}", check.detail);
+    }
+    let remedy = check.remedy.as_deref().unwrap_or_default();
+    assert!(
+        remedy.contains("git rm -r --cached .git-paw/scripts/") && remedy.contains("commit"),
+        "remedy: {remedy}"
+    );
+}
+
+/// preflight-diagnostics / Scenario: A tracked config is not flagged.
+#[test]
+fn no_tracked_generated_file_passes() {
+    let checks = check_hygiene(
+        &HygieneProbe {
+            tracked_generated: Some(Vec::new()),
+            ..HygieneProbe::default()
+        },
+        0,
+    );
+    assert_eq!(
+        named(&checks, "tracked generated files").status,
+        CheckStatus::Ok
+    );
+}
+
+#[test]
+fn a_failed_index_query_is_not_evaluated() {
+    let checks = check_hygiene(&HygieneProbe::default(), 0);
+    assert_eq!(
+        named(&checks, "tracked generated files").status,
+        CheckStatus::Skipped
+    );
+}
+
+/// preflight-diagnostics / Scenario: A repository set up by an older release.
+#[test]
+fn an_older_setup_adds_one_init_summary_row_and_keeps_the_findings() {
+    let gitignore: Vec<String> = [
+        ".git-paw/skills/",
+        ".git-paw/scripts/",
+        ".git-paw/sessions/",
+        ".git-paw/AGENTS.local.md",
+        ".git-paw/.add-remove.lock",
+    ]
+    .map(String::from)
+    .to_vec();
+    let hygiene = HygieneProbe {
+        missing_gitignore_entries: gitignore,
+        tracked_generated: Some(Vec::new()),
+        ..HygieneProbe::default()
+    };
+    let stale_copy = ScriptProbe {
+        path: ".git-paw/scripts/sweep.sh".into(),
+        matches_embedded: false,
+        ..healthy_script()
+    };
+    let bundled = initialised(vec![package_with(healthy_script())], vec![stale_copy]);
+    let probes = Probes {
+        bundled_scripts: bundled.clone(),
+        hygiene: hygiene.clone(),
+        ..Probes::default()
+    };
+
+    assert_eq!(init_repairable_count(&bundled, &hygiene), 6);
+    let checks = run_checks(&probes);
+    let summaries: Vec<_> = checks
+        .iter()
+        .filter(|c| c.name == "repository setup")
+        .collect();
+    assert_eq!(summaries.len(), 1, "checks: {checks:?}");
+    assert_eq!(summaries[0].group, GROUP_HYGIENE);
+    assert_eq!(summaries[0].status, CheckStatus::Warn);
+    assert!(summaries[0].detail.contains('6'), "{}", summaries[0].detail);
+    assert_eq!(summaries[0].remedy.as_deref(), Some("run `git paw init`"));
+    assert_eq!(named(&checks, ".gitignore").status, CheckStatus::Warn);
+    assert_eq!(
+        named(&checks, "sweep.sh (compatibility copy)").status,
+        CheckStatus::Warn
+    );
+}
+
+/// preflight-diagnostics / Scenario: An up-to-date repository has no upgrade
+/// row.
+#[test]
+fn an_up_to_date_setup_has_no_summary_row() {
+    let bundled = initialised(vec![package_with(healthy_script())], vec![healthy_script()]);
+    let hygiene = HygieneProbe::default();
+    assert_eq!(init_repairable_count(&bundled, &hygiene), 0);
+    assert!(
+        check_hygiene(&hygiene, 0)
+            .iter()
+            .all(|c| c.name != "repository setup")
+    );
+}
+
+#[test]
+fn the_summary_counts_a_stale_pointer_and_skips_an_uninitialised_repository() {
+    let hygiene = HygieneProbe {
+        stale_orchestrator_pointer: true,
+        ..HygieneProbe::default()
+    };
+    let missing = ScriptProbe {
+        present: false,
+        ..healthy_script()
+    };
+    let uninitialised = BundledScriptsProbe {
+        initialised: false,
+        ..initialised(vec![package_with(missing)], Vec::new())
+    };
+    // The Bundled-scripts group already says "not initialised — run
+    // `git paw init`" once; its per-helper state is not counted.
+    assert_eq!(init_repairable_count(&uninitialised, &hygiene), 1);
 }
 
 // -- Live smoke -----------------------------------------------------------

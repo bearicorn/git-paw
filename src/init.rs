@@ -80,6 +80,100 @@ pub fn required_gitignore_entries() -> &'static [&'static str] {
     GITIGNORE_ENTRIES
 }
 
+/// Files tracked in the index under one managed `.gitignore` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedGenerated {
+    /// The `.gitignore` entry, e.g. `.git-paw/scripts/`.
+    pub entry: &'static str,
+    /// The tracked files under it, repository-relative.
+    pub files: Vec<String>,
+}
+
+/// The files tracked in the main checkout's index under the paths init
+/// ignores ([`required_gitignore_entries`]), grouped by entry, in entry order.
+/// Ignoring a path does not untrack it, so a repository that committed
+/// generated files before an entry existed keeps them in the index.
+///
+/// Read-only: one `git ls-files`. `None` when the main checkout cannot be
+/// located or git fails.
+#[must_use]
+pub fn tracked_generated_files(
+    runner: &dyn crate::command_runner::CommandRunner,
+    repo_root: &Path,
+) -> Option<Vec<TrackedGenerated>> {
+    let main = crate::cli_setup::shell::resolve_layout(runner, repo_root)
+        .ok()?
+        .main_checkout;
+    let root = main.display().to_string();
+    let mut args = vec!["-C", root.as_str(), "ls-files", "-z", "--"];
+    args.extend(GITIGNORE_ENTRIES.iter().copied());
+    let out = runner.run("git", &args).ok().filter(|o| o.success)?;
+    let listed = String::from_utf8_lossy(&out.stdout);
+    let files: Vec<&str> = listed.split('\0').filter(|f| !f.is_empty()).collect();
+    Some(
+        GITIGNORE_ENTRIES
+            .iter()
+            .filter_map(|&entry| {
+                let under: Vec<String> = files
+                    .iter()
+                    .filter(|f| {
+                        if entry.ends_with('/') {
+                            f.starts_with(entry)
+                        } else {
+                            **f == entry
+                        }
+                    })
+                    .map(ToString::to_string)
+                    .collect();
+                (!under.is_empty()).then_some(TrackedGenerated {
+                    entry,
+                    files: under,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// One line naming the tracked generated files, shared by doctor, init and
+/// start.
+#[must_use]
+pub fn tracked_generated_detail(tracked: &[TrackedGenerated]) -> String {
+    const SHOWN: usize = 10;
+    let files: Vec<&str> = tracked
+        .iter()
+        .flat_map(|t| t.files.iter().map(String::as_str))
+        .collect();
+    let mut named = files
+        .iter()
+        .take(SHOWN)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if files.len() > SHOWN {
+        let _ = write!(named, " and {} more", files.len() - SHOWN);
+    }
+    let noun = if files.len() == 1 {
+        "file is"
+    } else {
+        "files are"
+    };
+    format!(
+        "{} generated {noun} tracked in the index: {named}",
+        files.len()
+    )
+}
+
+/// The command that untracks [`TrackedGenerated`] entries, one argument per
+/// entry, followed by the commit it needs.
+#[must_use]
+pub fn tracked_generated_remedy(tracked: &[TrackedGenerated]) -> String {
+    let entries: Vec<&str> = tracked.iter().map(|t| t.entry).collect();
+    format!(
+        "run `git rm -r --cached {}` and commit the removal (the files stay on disk)",
+        entries.join(" ")
+    )
+}
+
 /// Runs the `git paw init` command.
 ///
 /// Creates `.git-paw/` directory structure, generates a default config,
@@ -129,15 +223,23 @@ pub fn run_init() -> Result<(), PawError> {
     //    only appends absent ones.
     let mut placement_before = None;
     let (created_config, migration) = if config_path.exists() {
+        // A config that does not load is never replaced by the defaults:
+        // reconcile `.gitignore`, then stop before migrating or rendering
+        // anything from values the user did not write. The error names the
+        // file.
+        let loaded = match config::load_config(&repo_root, None) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                if ensure_gitignore_entry(&repo_root)? {
+                    println!("  Updated .gitignore");
+                }
+                return Err(e);
+            }
+        };
         // Resolve the placement BEFORE migrating, so a backfilled
         // `worktree_placement` can be compared against what the repo actually
-        // resolved. An unreadable or invalid config resolves to the default,
-        // exactly as the rest of git-paw would treat it.
-        placement_before = Some(
-            config::load_config(&repo_root, None)
-                .unwrap_or_default()
-                .worktree_placement(),
-        );
+        // resolved.
+        placement_before = Some(loaded.worktree_placement());
         let migration = migrate_existing_config(&config_path)?;
         (false, migration)
     } else {
@@ -189,6 +291,17 @@ pub fn run_init() -> Result<(), PawError> {
         } else {
             println!("  Created AGENTS.md (orchestrator pointer section)");
         }
+    }
+
+    // 8. Report generated files still tracked in the index. Untracking is a
+    //    commit the user makes, so init never touches the index, and the
+    //    report is not a change.
+    if let Some(tracked) =
+        tracked_generated_files(&crate::command_runner::RealCommandRunner, &repo_root)
+            .filter(|t| !t.is_empty())
+    {
+        println!("  {}", tracked_generated_detail(&tracked));
+        println!("    {}", tracked_generated_remedy(&tracked));
     }
 
     if !created_dir
@@ -320,8 +433,9 @@ pub fn provision_worktree_helpers(
 /// compatibility copy — `_paw_common.sh` included — under
 /// `<root>/.git-paw/scripts/`, from the same embedded constants, through the
 /// atomic [`write_managed_file`]. Also writes the self-ignoring
-/// `.git-paw/skills/.gitignore`, which keeps the packages out of `git add -A`
-/// even where `.gitignore` predates the `.git-paw/skills/` entry.
+/// `.git-paw/skills/.gitignore` and `.git-paw/scripts/.gitignore`, which keep
+/// the packages and copies out of `git add -A` even where `.gitignore`
+/// predates their entries.
 fn install_packages(
     root: &Path,
     rendered: &[(
@@ -350,11 +464,13 @@ fn install_packages(
     }
 
     create_dir_if_missing(&root.join(SKILLS_DIR))?;
-    let ignore_rel = format!("{SKILLS_DIR}/.gitignore");
-    let mut outcomes = vec![(
-        ignore_rel.clone(),
-        write_managed_file(&root.join(&ignore_rel), "*\n")?,
-    )];
+    create_dir_if_missing(&root.join(COMPAT_SCRIPTS_DIR))?;
+    let mut outcomes = Vec::new();
+    for dir in [SKILLS_DIR, COMPAT_SCRIPTS_DIR] {
+        let ignore_rel = format!("{dir}/.gitignore");
+        let outcome = write_managed_file(&root.join(&ignore_rel), "*\n")?;
+        outcomes.push((ignore_rel, outcome));
+    }
     let mut compat: Vec<(&'static str, &'static str)> = Vec::new();
     for (package, files) in rendered {
         for file in files {
@@ -375,9 +491,6 @@ fn install_packages(
                 compat.push((script.file_name(), script.content));
             }
         }
-    }
-    if !compat.is_empty() {
-        create_dir_if_missing(&root.join(COMPAT_SCRIPTS_DIR))?;
     }
     for (name, content) in compat {
         let rel = format!("{COMPAT_SCRIPTS_DIR}/{name}");
@@ -2314,5 +2427,116 @@ test_command = "just check"
         assert!(outcomes.iter().any(|(rel, o)| {
             rel == ".git-paw/skills/orchestrator/SKILL.md" && *o == WriteOutcome::Updated
         }));
+    }
+
+    // --- tracked_generated_files ---
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A repository with `files` written and force-added to the index.
+    fn repo_tracking(files: &[&str]) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        for rel in files {
+            let path = dir.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "x\n").unwrap();
+            git(dir.path(), &["add", "-f", rel]);
+        }
+        dir
+    }
+
+    fn tracked(root: &Path) -> Vec<TrackedGenerated> {
+        tracked_generated_files(&crate::command_runner::RealCommandRunner, root)
+            .expect("git query succeeds")
+    }
+
+    // preflight-diagnostics / Scenario: Committed helper copies are flagged.
+    #[test]
+    fn tracked_helper_copies_are_found_under_their_entry() {
+        let dir = repo_tracking(&[".git-paw/scripts/broker.sh", ".git-paw/scripts/sweep.sh"]);
+        assert_eq!(
+            tracked(dir.path()),
+            vec![TrackedGenerated {
+                entry: ".git-paw/scripts/",
+                files: vec![
+                    ".git-paw/scripts/broker.sh".to_string(),
+                    ".git-paw/scripts/sweep.sh".to_string(),
+                ],
+            }]
+        );
+    }
+
+    // preflight-diagnostics / Scenario: A tracked config is not flagged.
+    #[test]
+    fn a_tracked_config_is_never_listed() {
+        let dir = repo_tracking(&[".git-paw/config.toml"]);
+        assert_eq!(tracked(dir.path()), Vec::new());
+    }
+
+    #[test]
+    fn an_untracked_generated_file_is_not_listed() {
+        let dir = repo_tracking(&[]);
+        let path = dir.path().join(".git-paw/scripts/broker.sh");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "x\n").unwrap();
+        assert_eq!(tracked(dir.path()), Vec::new());
+    }
+
+    #[test]
+    fn a_tracked_file_entry_matches_only_itself() {
+        let dir = repo_tracking(&[
+            ".git-paw/session-summary.md",
+            ".git-paw/session-summary.md.bak",
+        ]);
+        assert_eq!(
+            tracked(dir.path()),
+            vec![TrackedGenerated {
+                entry: ".git-paw/session-summary.md",
+                files: vec![".git-paw/session-summary.md".to_string()],
+            }]
+        );
+    }
+
+    #[test]
+    fn outside_a_repository_the_query_reports_nothing() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(
+            tracked_generated_files(&crate::command_runner::RealCommandRunner, dir.path()),
+            None
+        );
+    }
+
+    #[test]
+    fn the_remedy_names_each_entry_once() {
+        let tracked = vec![
+            TrackedGenerated {
+                entry: ".git-paw/scripts/",
+                files: vec![
+                    ".git-paw/scripts/broker.sh".to_string(),
+                    ".git-paw/scripts/sweep.sh".to_string(),
+                ],
+            },
+            TrackedGenerated {
+                entry: ".git-paw/session-summary.md",
+                files: vec![".git-paw/session-summary.md".to_string()],
+            },
+        ];
+        assert_eq!(
+            tracked_generated_detail(&tracked),
+            "3 generated files are tracked in the index: .git-paw/scripts/broker.sh, \
+             .git-paw/scripts/sweep.sh, .git-paw/session-summary.md"
+        );
+        assert!(
+            tracked_generated_remedy(&tracked)
+                .contains("`git rm -r --cached .git-paw/scripts/ .git-paw/session-summary.md`")
+        );
     }
 }

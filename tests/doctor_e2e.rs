@@ -683,6 +683,72 @@ fn an_out_of_date_orchestrator_pointer_warns() {
     );
 }
 
+/// The five managed entries a 0.19 repository's `.gitignore` lacked.
+const ENTRIES_ADDED_AFTER_0_19: [&str; 5] = [
+    ".git-paw/skills/",
+    ".git-paw/scripts/",
+    ".git-paw/sessions/",
+    ".git-paw/AGENTS.local.md",
+    ".git-paw/.add-remove.lock",
+];
+
+fn check_named<'a>(doc: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
+    checks(doc).iter().find(|c| c["name"] == name)
+}
+
+// preflight-diagnostics / Scenario: A repository set up by an older release;
+// An up-to-date repository has no upgrade row. core-init / Scenario:
+// Upgrading from an older release.
+#[test]
+#[serial]
+fn an_older_setup_names_init_once_and_init_clears_it() {
+    let sandbox = Sandbox::new();
+    sandbox.init();
+    let gitignore = sandbox.repo.join(".gitignore");
+    let mut kept = String::new();
+    for line in std::fs::read_to_string(&gitignore)
+        .expect("read .gitignore")
+        .lines()
+        .filter(|l| !ENTRIES_ADDED_AFTER_0_19.contains(&l.trim()))
+    {
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    std::fs::write(&gitignore, kept).expect("write .gitignore");
+    let sweep = sandbox.repo.join(".git-paw/scripts/sweep.sh");
+    std::fs::write(&sweep, "#!/usr/bin/env bash\n# an older release\n").expect("write sweep.sh");
+
+    let (_, doc) = sandbox.doctor_json();
+    let summary = check_named(&doc, "repository setup")
+        .unwrap_or_else(|| panic!("the report should carry the summary row: {doc}"));
+    assert_eq!(summary["status"], "warn", "{summary}");
+    assert_eq!(summary["group"], "Hygiene", "{summary}");
+    assert!(
+        summary["remedy"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("git paw init"),
+        "{summary}"
+    );
+    assert_eq!(check_named(&doc, ".gitignore").unwrap()["status"], "warn");
+    assert_eq!(
+        check_named(&doc, "sweep.sh (compatibility copy)").unwrap()["status"],
+        "warn"
+    );
+
+    sandbox.init();
+
+    let (_, doc) = sandbox.doctor_json();
+    assert!(check_named(&doc, "repository setup").is_none(), "{doc}");
+    assert_eq!(check_named(&doc, ".gitignore").unwrap()["status"], "ok");
+    let bundled_findings: Vec<_> = checks(&doc)
+        .iter()
+        .filter(|c| c["group"] == "Bundled scripts" && c["name"] != "python3")
+        .filter(|c| c["status"] != "ok")
+        .collect();
+    assert!(bundled_findings.is_empty(), "{bundled_findings:?}");
+}
+
 #[test]
 fn a_family_variant_finds_its_familys_workflow_definitions() {
     // preflight-diagnostics scenario "A family variant uses its family's
