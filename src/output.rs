@@ -238,6 +238,10 @@ pub struct AddOutput {
     pub worktree_path: String,
     /// Whether the session is paused, so the agent starts on `git paw start`.
     pub paused: bool,
+    /// Whether this is an `add --dry-run` plan: nothing was attached.
+    pub dry_run: bool,
+    /// The pane's launch command (for a dry run, the one it would run).
+    pub launch_command: String,
 }
 
 /// `git paw remove --json`.

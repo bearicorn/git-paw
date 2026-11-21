@@ -158,6 +158,7 @@ fn run(command: Command) -> Result<(), PawError> {
             from_spec,
             no_rebase,
             json,
+            dry_run,
         } => {
             let opts = commands::add::AddOptions {
                 branch,
@@ -166,6 +167,7 @@ fn run(command: Command) -> Result<(), PawError> {
                 from_spec,
                 no_rebase,
                 json,
+                dry_run,
             };
             commands::add::add(&repo_context()?, opts, &mut CliOutput)?;
             Ok(())

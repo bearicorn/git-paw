@@ -1015,6 +1015,29 @@ fn rebase_skip_reason_with(
         .and_then(|worktree| worktree_skip_reason(runner, &worktree)))
 }
 
+/// Refuses `branch` when the main checkout has it checked out: git-paw never
+/// rebases there and git cannot also check it out in a worktree.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] when the main checkout holds `branch`,
+/// or when `git worktree list` cannot run.
+pub(crate) fn refuse_main_checkout_branch(repo_root: &Path, branch: &str) -> Result<(), PawError> {
+    match find_worktree_for_branch_with(&RealCommandRunner, repo_root, branch)? {
+        Some(worktree) if same_path(&worktree, repo_root) => {
+            Err(main_checkout_branch_error(branch))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn main_checkout_branch_error(branch: &str) -> PawError {
+    PawError::WorktreeError(format!(
+        "branch '{branch}' is checked out in the main checkout, which git-paw never rebases \
+         and git cannot also check out in a worktree; switch the main checkout to another \
+         branch, then retry"
+    ))
+}
+
 /// Whether `a` and `b` name the same directory, comparing canonical paths
 /// when both resolve.
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -1149,11 +1172,7 @@ pub(crate) fn create_worktree_with(
         if branch_exists {
             match find_worktree_for_branch_with(runner, repo_root, branch)? {
                 Some(worktree) if same_path(&worktree, repo_root) => {
-                    return Err(PawError::WorktreeError(format!(
-                        "branch '{branch}' is checked out in the main checkout, which git-paw \
-                         never rebases and git cannot also check out in a worktree; switch the \
-                         main checkout to another branch, then retry"
-                    )));
+                    return Err(main_checkout_branch_error(branch));
                 }
                 Some(worktree) => {
                     rebase_skipped = worktree_skip_reason(runner, &worktree);

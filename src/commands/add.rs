@@ -22,7 +22,8 @@ use super::helpers::{
     session_has_live_agents,
 };
 use super::launch::{
-    AttachContext, AttachedAgent, attach_agent, gate_pane_or_fail_on_dialog, submit_prompt_to_pane,
+    AttachContext, AttachedAgent, LaunchWarnings, attach_agent, dry_run_launch_command,
+    gate_pane_or_fail_on_dialog, runs_line, submit_prompt_to_pane, worker_label,
     write_repo_discovery_file,
 };
 use super::{CommandContext, Output};
@@ -43,6 +44,8 @@ pub struct AddOptions {
     /// `--json`: print the result as a JSON document instead of the
     /// confirmation line.
     pub json: bool,
+    /// `--dry-run`: print the plan and change nothing.
+    pub dry_run: bool,
 }
 
 /// What [`add`] attached.
@@ -60,6 +63,10 @@ pub struct AddOutcome {
     pub worktree_path: std::path::PathBuf,
     /// Whether the session is paused (the agent starts on `git paw start`).
     pub paused: bool,
+    /// Whether this was a `--dry-run` preview that attached nothing.
+    pub dry_run: bool,
+    /// The new pane's launch command (for a dry run, the one it would run).
+    pub launch_command: String,
 }
 
 /// `git paw add <branch>` — hot-attach a worktree + agent pane to a running
@@ -68,65 +75,148 @@ pub struct AddOutcome {
 /// With `--json` the progress lines go to stderr, the confirmation line is
 /// suppressed, and the result is printed as an [`AddOutput`] document.
 ///
+/// With `--dry-run` the add is resolved and refused exactly as a real one,
+/// then its plan is printed and nothing is changed.
+///
 /// # Errors
 ///
 /// Returns an error when the repository has no running session, the branch
 /// is already an agent, no CLI can be resolved, or a launch step fails.
+// By value: the command library's `add` takes its options like every command.
+#[allow(clippy::needless_pass_by_value)]
 pub fn add(
     ctx: &CommandContext,
     opts: AddOptions,
     out: &mut dyn Output,
 ) -> Result<AddOutcome, PawError> {
-    if !opts.json {
-        return attach_new_agent(ctx, opts, out);
+    // A `--profile` that names no worker profile (or a delegate one) is
+    // refused before anything else is looked at.
+    if let Some(name) = opts.profile.as_deref() {
+        crate::worker::profile_flag_choice(ctx.config()?, name)?;
     }
-    let outcome = attach_new_agent(ctx, opts, &mut output::ProgressToStderr(out))?;
-    let doc = AddOutput {
-        schema_version: output::SCHEMA_VERSION,
-        session: outcome.session_name.clone(),
-        branch: outcome.branch.clone(),
-        agent_id: broker::messages::slugify_branch(&outcome.branch),
-        cli: outcome.cli.clone(),
-        worktree_path: outcome.worktree_path.to_string_lossy().into_owned(),
-        paused: outcome.paused,
+    let json = opts.json;
+    let outcome = if opts.dry_run {
+        preview_add(ctx, &opts, out)?
+    } else if json {
+        attach_new_agent(ctx, &opts, &mut output::ProgressToStderr(out))?
+    } else {
+        return attach_new_agent(ctx, &opts, out);
     };
-    output::print_json(out, &doc, true)?;
+    if json {
+        let doc = AddOutput {
+            schema_version: output::SCHEMA_VERSION,
+            session: outcome.session_name.clone(),
+            branch: outcome.branch.clone(),
+            agent_id: broker::messages::slugify_branch(&outcome.branch),
+            cli: outcome.cli.clone(),
+            worktree_path: outcome.worktree_path.to_string_lossy().into_owned(),
+            paused: outcome.paused,
+            dry_run: outcome.dry_run,
+            launch_command: outcome.launch_command.clone(),
+        };
+        output::print_json(out, &doc, true)?;
+    }
     Ok(outcome)
 }
 
-#[allow(clippy::too_many_lines)]
-fn attach_new_agent(
+/// An add resolved up to its first mutation: everything a real add checks
+/// before it touches the world, shared by the real add and its dry run.
+struct AddPlan {
+    session: session::Session,
+    paused: bool,
+    session_layout: SessionLayout,
+    config: crate::config::PawConfig,
+    branch: String,
+    spec_entry: Option<crate::specs::SpecEntry>,
+    worker: crate::worker::WorkerLaunch,
+}
+
+/// What `add --dry-run` prints: the resolved worker, where its worktree would
+/// go and the command its pane would run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AddPreview {
+    session_name: String,
+    paused: bool,
+    branch: String,
+    worker_label: String,
+    worktree_display: String,
+    launch_command: String,
+}
+
+/// The `add --dry-run` plan, in `start --dry-run`'s shape.
+fn render_add_plan(preview: &AddPreview) -> Vec<String> {
+    let mut lines = vec![
+        "Dry run — add plan:".to_string(),
+        String::new(),
+        format!("  Session:  {}", preview.session_name),
+    ];
+    if preview.paused {
+        lines.push("  Status:   paused — the agent starts on the next `git paw start`".to_string());
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "  {} \u{2192} {} ({})",
+        preview.branch, preview.worker_label, preview.worktree_display
+    ));
+    lines.push(runs_line(&preview.launch_command));
+    lines
+}
+
+/// `add --dry-run`: resolve without the add/remove lock, print the plan and
+/// change nothing.
+fn preview_add(
     ctx: &CommandContext,
-    opts: AddOptions,
+    opts: &AddOptions,
     out: &mut dyn Output,
 ) -> Result<AddOutcome, PawError> {
-    let AddOptions {
-        branch: branch_arg,
-        cli: cli_flag,
-        profile: profile_flag,
-        from_spec,
-        no_rebase,
-        json,
-    } = opts;
-    let branch_arg = branch_arg.as_deref();
-    let cli_flag = cli_flag.as_deref();
-    let profile_flag = profile_flag.as_deref();
-    let from_spec = from_spec.as_deref();
-    let repo_root = ctx.repo_root().to_path_buf();
-
-    // A `--profile` that names no worker profile (or a delegate one) is
-    // refused before anything else is looked at.
-    if let Some(name) = profile_flag {
-        crate::worker::profile_flag_choice(ctx.config()?, name)?;
+    let repo_root = ctx.repo_root();
+    let plan = resolve_add(ctx, opts)?;
+    let placement = plan.config.worktree_placement();
+    let launch_command = dry_run_launch_command(
+        &plan.worker,
+        &plan.config.clis,
+        repo_root,
+        &mut LaunchWarnings::default(),
+        out,
+    )?;
+    let preview = AddPreview {
+        session_name: plan.session.session_name.clone(),
+        paused: plan.paused,
+        branch: plan.branch.clone(),
+        worker_label: worker_label(&plan.worker),
+        worktree_display: git::worktree_display_path(repo_root, &plan.branch, placement)?,
+        launch_command,
+    };
+    if !opts.json {
+        for line in render_add_plan(&preview) {
+            out.line(&line);
+        }
     }
+    Ok(AddOutcome {
+        pane_index: agent_pane_offset(&plan.session) + plan.session.worktrees.len(),
+        worktree_path: git::worktree_path_for(repo_root, &plan.branch, placement)?,
+        cli: plan.worker.cli,
+        session_name: preview.session_name,
+        branch: preview.branch,
+        paused: preview.paused,
+        dry_run: true,
+        launch_command: preview.launch_command,
+    })
+}
 
-    // 4.5 Take the advisory lock BEFORE reading the session, and hold it for
-    // the rest of the critical section, so a session change made by another
-    // process before this point is the one this add builds on.
-    let _lock = crate::lock::SessionLock::acquire(&repo_root)?;
+/// Resolve the add: the session and its effective status, the branch or
+/// spec, the worker and its CLI, the agent-id clash and the agent cap —
+/// refusing wherever a real add refuses, and changing nothing.
+#[allow(clippy::too_many_lines)]
+fn resolve_add(ctx: &CommandContext, opts: &AddOptions) -> Result<AddPlan, PawError> {
+    let branch_arg = opts.branch.as_deref();
+    let cli_flag = opts.cli.as_deref();
+    let profile_flag = opts.profile.as_deref();
+    let from_spec = opts.from_spec.as_deref();
+    let repo_root = ctx.repo_root();
 
     // 4.1 Resolve the active session; error cleanly when none.
-    let Some(existing) = session::find_session_for_repo(&repo_root)? else {
+    let Some(existing) = session::find_session_for_repo(repo_root)? else {
         return Err(PawError::SessionError(
             "no active session for this repository. Start one with `git paw start`.".to_string(),
         ));
@@ -163,14 +253,12 @@ fn attach_new_agent(
 
     tmux::ensure_tmux_installed()?;
     let config = ctx.config()?.clone();
-    let broker_config = config.broker.clone();
-    let project = git::project_name(&repo_root);
 
     // 4.2 Resolve the branch (and spec) from the positional arg or
     // --from-spec.
     let (branch, spec_entry): (String, Option<crate::specs::SpecEntry>) =
         if let Some(spec_name) = from_spec {
-            let discovered = crate::specs::scan_specs(&config, &repo_root)?;
+            let discovered = crate::specs::scan_specs(&config, repo_root)?;
             // resolve_specs errors with the discovered candidate list on an
             // unknown name — exactly the UX `--specs NAME` gives.
             let mut resolved =
@@ -196,6 +284,7 @@ fn attach_new_agent(
             existing.session_name
         )));
     }
+    git::refuse_main_checkout_branch(repo_root, &branch)?;
 
     // Effective worker: --profile / --cli > spec paw_profile / paw_cli >
     // the session's first worker (its recorded profile, else its CLI) >
@@ -221,7 +310,7 @@ fn attach_new_agent(
     let supervisor_cfg = config.supervisor.as_ref().unwrap_or(&default_sup);
     let worker =
         crate::worker::WorkerLaunch::resolve(&choice, &config, supervisor_cfg.agent_approval)?;
-    let agent_cli = worker.cli.clone();
+    let agent_cli = worker.cli.as_str();
 
     // 4.3 Validate the CLI against detected CLIs — before mutating anything.
     // A CLI already in use by a session agent is trusted (it was accepted at
@@ -231,7 +320,7 @@ fn attach_new_agent(
     // common "fall back to the session's CLI" path.
     let custom_defs = config_to_custom_defs(&config);
     let detected = detect::detect_clis(&custom_defs);
-    let agent_profile = CliProfile::resolve(&agent_cli, &config.clis);
+    let agent_profile = CliProfile::resolve(agent_cli, &config.clis);
     let agent_cli_base = agent_profile.id();
     let cli_in_session = existing
         .worktrees
@@ -260,7 +349,7 @@ fn attach_new_agent(
     // Only when the broker is enabled: an agent id exists to address an agent
     // ON the broker, so with it off nothing derives, publishes or routes by
     // one and a shared id has no observable effect.
-    if broker_config.enabled {
+    if config.broker.enabled {
         let live_branches: Vec<&str> = existing
             .worktrees
             .iter()
@@ -278,8 +367,51 @@ fn attach_new_agent(
     // grid has a top row comes from the session's own layout record, so a
     // broker-less session (agents from pane 0, rows sharing the full height)
     // re-tiles to its own geometry rather than a dashboard-bearing one.
+    crate::surface::layout_for(existing.worktrees.len() + 1, session_layout.has_top_row())?;
+
+    Ok(AddPlan {
+        session: existing,
+        paused,
+        session_layout,
+        config,
+        branch,
+        spec_entry,
+        worker,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn attach_new_agent(
+    ctx: &CommandContext,
+    opts: &AddOptions,
+    out: &mut dyn Output,
+) -> Result<AddOutcome, PawError> {
+    let repo_root = ctx.repo_root().to_path_buf();
+
+    // 4.5 Take the advisory lock BEFORE reading the session, and hold it for
+    // the rest of the critical section, so a session change made by another
+    // process before this point is the one this add builds on.
+    let _lock = crate::lock::SessionLock::acquire(&repo_root)?;
+
+    let AddPlan {
+        session: existing,
+        paused,
+        session_layout,
+        config,
+        branch,
+        spec_entry,
+        worker,
+    } = resolve_add(ctx, opts)?;
+    let AddOptions {
+        no_rebase, json, ..
+    } = *opts;
+    let broker_config = config.broker.clone();
+    let project = git::project_name(&repo_root);
+    let default_sup = SupervisorConfig::default();
+    let supervisor_cfg = config.supervisor.as_ref().unwrap_or(&default_sup);
+    let agent_cli = worker.cli.clone();
+    let agent_profile = CliProfile::resolve(&agent_cli, &config.clis);
     let prev_agent_count = existing.worktrees.len();
-    crate::surface::layout_for(prev_agent_count + 1, session_layout.has_top_row())?;
 
     // Never rebase over uncommitted work: a dirty reused worktree attaches on
     // its current HEAD instead, exactly as if --no-rebase had been passed.
@@ -543,6 +675,8 @@ fn attach_new_agent(
         cli: agent_cli,
         worktree_path: new_worktree_path,
         paused,
+        dry_run: false,
+        launch_command: pane.launch_command,
     })
 }
 
@@ -552,4 +686,36 @@ fn add_rebase_skip_notice(branch: &str, reason: &str) -> String {
         "notice: rebase skipped for '{branch}': {reason}. \
          Pass --no-rebase to attach without a rebase."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_add_plan_shows_status_only_for_a_paused_session() {
+        for paused in [false, true] {
+            let preview = AddPreview {
+                session_name: "paw-proj".to_string(),
+                paused,
+                branch: "feat/x".to_string(),
+                worker_label: "routine [claude]".to_string(),
+                worktree_display: ".git-paw/worktrees/feat-x".to_string(),
+                launch_command: "claude --model small".to_string(),
+            };
+            let mut expected = vec![
+                "Dry run — add plan:",
+                "",
+                "  Session:  paw-proj",
+                "  Status:   paused — the agent starts on the next `git paw start`",
+                "",
+                "  feat/x → routine [claude] (.git-paw/worktrees/feat-x)",
+                "      runs: claude --model small",
+            ];
+            if !paused {
+                expected.remove(3);
+            }
+            assert_eq!(render_add_plan(&preview), expected, "paused: {paused}");
+        }
+    }
 }

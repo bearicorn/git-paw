@@ -388,10 +388,29 @@ pub(crate) fn dry_run_launch_line(
     warnings: &mut LaunchWarnings,
     out: &mut dyn Output,
 ) -> Result<String, PawError> {
+    dry_run_launch_command(worker, clis, cwd, warnings, out).map(|command| runs_line(&command))
+}
+
+/// The command a dry-run `runs:` line shows for `worker`, without the prefix.
+///
+/// # Errors
+///
+/// As [`dry_run_launch_line`].
+pub(crate) fn dry_run_launch_command(
+    worker: &crate::worker::WorkerLaunch,
+    clis: &std::collections::HashMap<String, config::CustomCli>,
+    cwd: &Path,
+    warnings: &mut LaunchWarnings,
+    out: &mut dyn Output,
+) -> Result<String, PawError> {
     let resolved = worker.resolve_for_launch(clis, cwd)?;
     let profile = warnings.admit(resolved, out);
-    let command = profile.launch_command(&worker.approval, LaunchSession::None);
-    Ok(format!("      runs: {command}"))
+    Ok(profile.launch_command(&worker.approval, LaunchSession::None))
+}
+
+/// A dry-run plan's `runs:` line for `command`.
+pub(crate) fn runs_line(command: &str) -> String {
+    format!("      runs: {command}")
 }
 
 /// What a dry-run plan line shows a worker as: the CLI, or

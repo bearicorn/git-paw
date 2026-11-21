@@ -324,7 +324,10 @@ placement the directory's slug need not equal the `agent_id`. The recorded
 `worktree_path` is the only authority.
 
 Read the roster when you need the pane of an agent — do not keep a pane map
-from the start of the session. In any case re-read it after `git paw add` or
+from the start of the session. (To check what a `git paw add` would launch
+before you spend a worker on it, run it with `--dry-run`: it prints the pane's
+worktree path and `runs:` command, refuses where the real add would, and
+changes nothing.) In any case re-read it after `git paw add` or
 `git paw remove`, since the roster changes and tmux renumbers panes on layout
 changes, and whenever you notice an inconsistency (e.g. a pane has clearly
 moved). The bundled `{{SWEEP_HELPER}}`

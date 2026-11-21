@@ -353,7 +353,8 @@ pub enum Command {
                       git paw add --from-spec add-export\n  \
                       git paw add feat/api --cli codex --no-rebase\n  \
                       git paw add feat/api --profile routine   # worker profile from [profiles.routine]\n  \
-                      git paw add feat/api --json              # report the added agent as JSON"
+                      git paw add feat/api --json              # report the added agent as JSON\n  \
+                      git paw add feat/api --cli codex --dry-run  # preview the pane, change nothing"
     )]
     Add {
         /// Branch to attach. Omit when using --from-spec (the branch is
@@ -402,6 +403,13 @@ pub enum Command {
         /// Emit machine-readable JSON instead of the confirmation line.
         #[arg(long, help = "Emit machine-readable JSON")]
         json: bool,
+
+        /// Preview the added pane's plan without changing anything.
+        #[arg(
+            long,
+            help = "Preview the added pane's plan without changing anything; the `runs:` line is its pane command"
+        )]
+        dry_run: bool,
     },
 
     /// Detach a single agent from a running session
@@ -1712,6 +1720,39 @@ mod tests {
                 assert!(!no_rebase, "add without --no-rebase parses no_rebase false");
             }
             other => panic!("expected Add, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn add_dry_run_parses() {
+        for (args, branch, from_spec, dry_run) in [
+            (
+                &["add", "feat/x", "--dry-run"][..],
+                Some("feat/x"),
+                None,
+                true,
+            ),
+            (&["add", "feat/x"][..], Some("feat/x"), None, false),
+            (
+                &["add", "--from-spec", "add-export", "--dry-run"][..],
+                None,
+                Some("add-export"),
+                true,
+            ),
+        ] {
+            match parse(args).command.unwrap() {
+                Command::Add {
+                    branch: b,
+                    from_spec: f,
+                    dry_run: d,
+                    ..
+                } => {
+                    assert_eq!(b.as_deref(), branch, "{args:?}");
+                    assert_eq!(f.as_deref(), from_spec, "{args:?}");
+                    assert_eq!(d, dry_run, "{args:?}");
+                }
+                other => panic!("expected Add for {args:?}, got {other:?}"),
+            }
         }
     }
 

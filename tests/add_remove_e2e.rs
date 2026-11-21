@@ -2749,3 +2749,216 @@ fn a_failed_add_rebase_names_no_rebase_and_attaches_nothing() {
         std::panic::resume_unwind(e);
     }
 }
+
+// ---------------------------------------------------------------------------
+// add --dry-run
+// ---------------------------------------------------------------------------
+
+/// A supervisor config whose `routine` worker profile runs the `cat` stand-in
+/// with profile arguments.
+fn write_routine_config(repo: &Path) {
+    let paw_dir = repo.join(".git-paw");
+    fs::create_dir_all(&paw_dir).expect("create .git-paw");
+    fs::write(
+        paw_dir.join("config.toml"),
+        "default_cli = \"cat\"\n\n[clis.cat]\ncommand = \"cat\"\n\n\
+         [profiles.routine]\nkind = \"worker\"\ndescription = \"Routine\"\n\
+         cli = \"cat\"\nargs = \"--model small\"\n\n\
+         [supervisor]\nenabled = true\ncli = \"cat\"\n",
+    )
+    .expect("write config");
+}
+
+fn run_paw(
+    repo: &Path,
+    home: &Path,
+    tmux_env: &TmuxTestEnv,
+    args: &[&str],
+) -> std::process::Output {
+    let path = std::env::var("PATH").unwrap_or_default();
+    paw(repo, home, tmux_env, &path, args)
+}
+
+/// The `runs:` line a dry-run plan prints.
+fn runs_line(stdout: &str) -> String {
+    stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with("runs:"))
+        .unwrap_or_else(|| panic!("no runs: line in:\n{stdout}"))
+        .to_string()
+}
+
+/// git-add-remove-branch scenarios "No session is refused as in a real add",
+/// "A stopped session is refused", "A branch that is already an agent is
+/// refused" and "An unknown CLI is refused", plus the main checkout's own
+/// branch, which a real add refuses before creating its worktree.
+#[test]
+#[serial]
+fn add_dry_run_refuses_exactly_where_a_real_add_refuses() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    write_supervisor_config(tr.path());
+    let home = TempDir::new().unwrap();
+    let tmux_env = tmux_test_env();
+    let refusals = |args: &[&str], expected: &str| {
+        let mut dry: Vec<&str> = args.to_vec();
+        dry.push("--dry-run");
+        let real = run_paw(tr.path(), home.path(), &tmux_env, args);
+        let preview = run_paw(tr.path(), home.path(), &tmux_env, &dry);
+        for (out, what) in [(&real, "add"), (&preview, "add --dry-run")] {
+            assert!(!out.status.success(), "{what} {args:?} must refuse");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(expected),
+                "{what} {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&preview.stderr),
+            String::from_utf8_lossy(&real.stderr),
+            "{args:?}: the dry run refuses with the real add's error"
+        );
+        assert!(preview.stdout.is_empty(), "{args:?}: no plan on a refusal");
+    };
+
+    refusals(&["add", "feat/y"], "no active session");
+
+    let session = start_session(tr.path(), home.path(), &tmux_env, "a,feat/x");
+    refusals(&["add", "feat/x"], "already an agent");
+    refusals(&["add", "feat/y", "--cli", "nonesuch"], "Detected CLIs");
+    refusals(&["add", "main"], "checked out in the main checkout");
+    kill(&tmux_env, &session);
+    refusals(&["add", "feat/y"], "git paw start");
+    assert!(
+        !tr.path()
+            .parent()
+            .expect("parent")
+            .join("repo-feat-y")
+            .exists(),
+        "no refusal creates a worktree"
+    );
+}
+
+/// git-add-remove-branch scenarios "Active session plan", "Paused session
+/// plan", "Profile worker matches start's preview", "Nothing is created" and
+/// "A held add/remove lock does not block a preview".
+#[test]
+#[serial]
+fn add_dry_run_prints_the_plan_and_changes_nothing() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    write_routine_config(tr.path());
+    let home = TempDir::new().unwrap();
+    let tmux_env = tmux_test_env();
+    let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
+    let receipt = fs::read(session_receipt_path(home.path(), &session)).expect("read receipt");
+    let panes = list_pane_count(&tmux_env, &session);
+
+    // Another add holds the repository's add/remove lock throughout.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(tr.path().join(".git-paw/.add-remove.lock"))
+        .expect("open lock");
+    lock.lock().expect("hold the add/remove lock");
+
+    let plan = run_paw(
+        tr.path(),
+        home.path(),
+        &tmux_env,
+        &["add", "feat/x", "--dry-run"],
+    );
+    let profile_plan = run_paw(
+        tr.path(),
+        home.path(),
+        &tmux_env,
+        &["add", "feat/x", "--profile", "routine", "--dry-run"],
+    );
+    let start_plan = run_paw(
+        tr.path(),
+        home.path(),
+        &tmux_env,
+        &[
+            "start",
+            "--branches",
+            "feat/x",
+            "--profile",
+            "routine",
+            "--dry-run",
+        ],
+    );
+    let receipt_after = fs::read(session_receipt_path(home.path(), &session)).expect("re-read");
+    let panes_after = list_pane_count(&tmux_env, &session);
+    let _ = run_paw(tr.path(), home.path(), &tmux_env, &["pause"]);
+    let paused_plan = run_paw(
+        tr.path(),
+        home.path(),
+        &tmux_env,
+        &["add", "feat/x", "--dry-run"],
+    );
+    drop(lock);
+    kill(&tmux_env, &session);
+
+    let text = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    for (out, what) in [
+        (&plan, "plan"),
+        (&profile_plan, "profile plan"),
+        (&start_plan, "start plan"),
+        (&paused_plan, "paused plan"),
+    ] {
+        assert!(
+            out.status.success(),
+            "{what} failed; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let plan = text(&plan);
+    assert!(plan.contains("Dry run — add plan:"), "{plan}");
+    assert!(plan.contains(&format!("Session:  {session}")), "{plan}");
+    assert!(plan.contains("feat/x → cat ("), "{plan}");
+    assert!(runs_line(&plan).contains("cat"), "{plan}");
+    assert!(
+        !plan.contains("Status:"),
+        "an active session has no Status line: {plan}"
+    );
+
+    let profile_plan = text(&profile_plan);
+    assert!(
+        profile_plan.contains("feat/x → routine [cat] ("),
+        "{profile_plan}"
+    );
+    assert_eq!(
+        runs_line(&profile_plan),
+        runs_line(&text(&start_plan)),
+        "add and start preview the same worker byte for byte"
+    );
+
+    let paused_plan = text(&paused_plan);
+    assert!(
+        paused_plan.contains("Status:") && paused_plan.contains("next `git paw start`"),
+        "{paused_plan}"
+    );
+
+    assert_eq!(receipt_after, receipt, "the session file is untouched");
+    assert_eq!(panes_after, panes, "no pane is created");
+    assert!(
+        !tr.path()
+            .parent()
+            .expect("parent")
+            .join("repo-feat-x")
+            .exists(),
+        "no worktree is created"
+    );
+    assert_eq!(
+        git_ok(tr.path(), &["branch", "--list", "feat/x"]),
+        "",
+        "no branch is created"
+    );
+}
