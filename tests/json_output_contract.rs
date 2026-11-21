@@ -190,6 +190,8 @@ const ADD_KEYS: &[(&str, Ty)] = &[
     ("cli", Ty::Str),
     ("worktree_path", Ty::Str),
     ("paused", Ty::Bool),
+    ("dry_run", Ty::Bool),
+    ("launch_command", Ty::Str),
 ];
 const REMOVE_KEYS: &[(&str, Ty)] = &[
     ("schema_version", Ty::Int),
@@ -786,14 +788,23 @@ fn kill(tmux: &TmuxTestEnv, session: &str) {
 fn add_json_without_a_session_leaves_stdout_empty() {
     let repo = setup_test_repo();
     let home = TempDir::new().expect("home");
-    let out = run(repo.path(), home.path(), None, &["add", "feat/x", "--json"]);
-    assert!(!out.status.success(), "add with no session fails");
-    assert!(out.stdout.is_empty(), "stdout: {}", text(&out.stdout));
-    assert!(
-        text(&out.stderr).contains("no active session"),
-        "{}",
-        text(&out.stderr)
-    );
+    for args in [
+        &["add", "feat/x", "--json"][..],
+        &["add", "feat/x", "--dry-run", "--json"][..],
+    ] {
+        let out = run(repo.path(), home.path(), None, args);
+        assert!(!out.status.success(), "{args:?} with no session fails");
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?} stdout: {}",
+            text(&out.stdout)
+        );
+        assert!(
+            text(&out.stderr).contains("no active session"),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+    }
 }
 
 #[test]
@@ -812,6 +823,7 @@ fn a_live_session_reports_its_broker_and_adds_and_removes_agents_as_json() {
 
     // status: the broker the session recorded, running.
     let status = json(&["status", "--json"]);
+    let plan_x = json(&["add", "feat/x", "--cli", "cat", "--dry-run", "--json"]);
     let add_x = json(&["add", "feat/x", "--cli", "cat", "--json"]);
     let remove_x = json(&["remove", "feat/x", "--json"]);
     let add_y = json(&["add", "feat/y", "--cli", "cat", "--json"]);
@@ -835,9 +847,40 @@ fn a_live_session_reports_its_broker_and_adds_and_removes_agents_as_json() {
         serde_json::json!({"url": format!("http://127.0.0.1:{port}"), "state": "running"}),
     );
 
+    assert!(plan_x.status.success(), "{}", text(&plan_x.stderr));
+    let plan_x = document(&plan_x);
+    assert_keys(&plan_x, ADD_KEYS);
+    assert_eq!(plan_x["branch"], "feat/x");
+    assert_eq!(plan_x["cli"], "cat");
+    assert_eq!(plan_x["dry_run"], true);
+    assert_eq!(plan_x["paused"], false);
+    assert!(
+        PathBuf::from(plan_x["worktree_path"].as_str().expect("path")).is_absolute(),
+        "{plan_x}"
+    );
+    assert!(
+        !plan_x["launch_command"]
+            .as_str()
+            .expect("command")
+            .is_empty(),
+        "{plan_x}"
+    );
+
     assert!(add_x.status.success(), "{}", text(&add_x.stderr));
     let add_x = document(&add_x);
     assert_keys(&add_x, ADD_KEYS);
+    assert_eq!(add_x["dry_run"], false);
+    assert!(
+        !add_x["launch_command"]
+            .as_str()
+            .expect("command")
+            .is_empty(),
+        "{add_x}"
+    );
+    assert_eq!(
+        plan_x["worktree_path"], add_x["worktree_path"],
+        "the plan names the worktree the real add creates"
+    );
     assert_eq!(add_x["session"], session.as_str());
     assert_eq!(add_x["branch"], "feat/x");
     assert_eq!(add_x["agent_id"], "feat-x");

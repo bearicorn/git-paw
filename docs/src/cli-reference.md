@@ -309,6 +309,7 @@ Options:
       --from-spec <FROM_SPEC>  Derive branch + CLI from a spec (OpenSpec change, Markdown spec, Spec Kit feature, or Superpowers plan)
       --no-rebase              Skip rebasing the existing branch onto the default branch before opening its worktree
       --json                   Emit machine-readable JSON
+      --dry-run                Preview the added pane's plan without changing anything; the `runs:` line is its pane command
   -h, --help                   Print help
 ```
 
@@ -320,7 +321,30 @@ git paw add --from-spec add-export
 git paw add feat/api --cli codex --no-rebase
 git paw add feat/api --profile routine   # worker profile from [profiles.routine]
 git paw add feat/api --json              # report the added agent as JSON
+git paw add feat/api --cli codex --dry-run  # preview the pane, change nothing
 ```
+
+**Previewing an add.** `--dry-run` resolves the add exactly as a real one — the
+session and its status, the branch or `--from-spec` spec, the worker and its
+CLI, the broker agent-id clash and the agent cap — and refuses in the same cases
+with the same error. On success it prints the plan in `start --dry-run`'s shape
+and changes nothing: no worktree, rebase, pane, session-file write or broker
+contact, and it does not wait on another `add` or `remove` in progress.
+
+```
+Dry run — add plan:
+
+  Session:  paw-my-project
+  Status:   paused — the agent starts on the next `git paw start`
+
+  feat/x → routine [claude] (.git-paw/worktrees/feat-x)
+      runs: claude --model small …
+```
+
+The `Status:` line appears only for a paused session. The worker line and the
+`runs:` line are built as `start --dry-run` builds them, so both previews of
+the same worker match. Like `start --dry-run`, the `runs:` line omits the
+session-id arguments the real launch appends.
 
 With `--json`, `add` prints the [`add` document](#git-paw-add---json) instead of
 its confirmation line. Progress and warnings stay on stderr, and nothing else changes:
@@ -1284,11 +1308,15 @@ attempted or skipped:
 ```json
 {"schema_version": 1, "session": "paw-my-project", "branch": "feat/x",
  "agent_id": "feat-x", "cli": "claude",
- "worktree_path": "/path/to/my-project-feat-x", "paused": false}
+ "worktree_path": "/path/to/my-project-feat-x", "paused": false,
+ "dry_run": false, "launch_command": "claude --permission-mode acceptEdits"}
 ```
 
 `agent_id` is the branch's broker id. `paused` is `true` when the agent joined a
-paused session and starts on `git paw start`.
+paused session and starts on `git paw start`. `launch_command` is the command the
+new pane runs. With `--dry-run`, `dry_run` is `true`, nothing is attached,
+`worktree_path` is the absolute path the worktree would be created at, and
+`launch_command` is the command the `runs:` line shows.
 
 ### `git paw remove --json`
 
