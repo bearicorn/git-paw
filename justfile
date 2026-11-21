@@ -7,12 +7,8 @@ check: lint test
 test:
     cargo test
 
-# Trustworthy full verification: runs the WHOLE test suite (no fail-fast) plus
-# lint + supply-chain gates. Use this for verification instead of
-# `check`/`test`: plain `cargo test` is fail-fast across binaries, so one early
-# failure masks every later suite. The test runner (scripts/test-runner.sh)
-# isolates every test process from the live session, so this is safe to run
-# inside a session and in a worker pane.
+# No fail-fast, so one failing test binary does not hide the rest. Safe inside
+# a tmux session: the test runner isolates each test.
 verify: lint deny
     cargo test --no-fail-fast
     cargo audit

@@ -1555,7 +1555,24 @@ fn missing_gitignore_entry_warns_and_names_the_entry() {
 fn every_drift() -> Vec<crate::session::reconcile::Drift> {
     use crate::session::SessionStatus;
     use crate::session::reconcile::Drift;
-    vec![
+    // No wildcard arm, so a new variant breaks the build here; add it to the
+    // list below too, or it escapes the remedy test.
+    fn every_variant_listed(drift: &Drift) {
+        match drift {
+            Drift::NewerSchema { .. }
+            | Drift::SessionGone { .. }
+            | Drift::AgentsExited { .. }
+            | Drift::WorktreeMissing { .. }
+            | Drift::RegistrationStale { .. }
+            | Drift::SurfaceMissing { .. }
+            | Drift::UntrackedWorktree { .. }
+            | Drift::BrokerUnreachable { .. }
+            | Drift::BrokerForeign { .. }
+            | Drift::DiscoveryStale { .. }
+            | Drift::TempLeftover { .. } => {}
+        }
+    }
+    let drifts = vec![
         Drift::NewerSchema { declared: 2 },
         Drift::SessionGone {
             session: "paw-demo".into(),
@@ -1592,7 +1609,9 @@ fn every_drift() -> Vec<crate::session::reconcile::Drift> {
         Drift::TempLeftover {
             path: "/s/paw-demo.json.1.0.tmp".into(),
         },
-    ]
+    ];
+    drifts.iter().for_each(every_variant_listed);
+    drifts
 }
 
 fn reconciled(drifts: Vec<crate::session::reconcile::Drift>) -> Vec<CheckResult> {
@@ -1610,9 +1629,6 @@ fn session_check_by_id<'a>(checks: &'a [CheckResult], id: &str) -> &'a CheckResu
         .unwrap_or_else(|| panic!("no check {id} in {checks:?}"))
 }
 
-/// Spec scenario "Stale session detected" / "A killed terminal session is
-/// reported with recovery remedies": reported under Session with the
-/// `doctor --fix` + `start` and `purge --stale` remedies, and not by Hygiene.
 #[test]
 fn gone_session_warns_in_the_session_group_with_recovery_remedies() {
     use crate::session::SessionStatus;
@@ -1642,9 +1658,7 @@ fn gone_session_warns_in_the_session_group_with_recovery_remedies() {
     );
 }
 
-/// Spec scenarios "Session whose agent panes exited" / "Exited agent CLIs in
-/// a live terminal session are reported": `start`/`stop`, never "gone" or
-/// `purge --stale`.
+/// Remedies are start and stop, never gone or `purge --stale`.
 #[test]
 fn exited_agents_warn_with_the_start_and_stop_remedies() {
     use crate::session::reconcile::Drift;
@@ -1668,8 +1682,6 @@ fn exited_agents_warn_with_the_start_and_stop_remedies() {
     );
 }
 
-/// Spec scenarios "A hand-deleted worktree is reported" and "A missing
-/// worktree entry of a live session is kept and reported".
 #[test]
 fn missing_worktree_names_the_branch_and_path_with_a_liveness_aware_remedy() {
     use crate::session::reconcile::Drift;
@@ -1699,8 +1711,6 @@ fn missing_worktree_names_the_branch_and_path_with_a_liveness_aware_remedy() {
     }
 }
 
-/// Spec scenario "A broker serving another repository fails the check", and
-/// the newer-schema ✗.
 #[test]
 fn foreign_broker_and_newer_schema_fail_every_other_drift_warns() {
     let checks = reconciled(every_drift());
@@ -1726,8 +1736,6 @@ fn foreign_broker_and_newer_schema_fail_every_other_drift_warns() {
     assert_ne!(exit_code(&checks), 0, "a ✗ Session check exits non-zero");
 }
 
-/// One check per drift kind, each ✓ when its kind is absent; spec scenario
-/// "No session is informational".
 #[test]
 fn session_group_lists_every_kind_and_one_ok_without_a_session() {
     use crate::session::reconcile::DriftKind;

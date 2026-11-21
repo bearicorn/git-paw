@@ -394,8 +394,7 @@ pub fn supervisor(
     // fell straight through to `resolve_session_name`, which — finding the
     // base name already alive — forked a `-N`-suffixed parallel session
     // instead of reattaching to the one already running.
-    // A stale session is `Stopped` to `effective_status`, so it is recovered
-    // (and, under `--unattended`, re-bound in supersede mode) like any other.
+    // Stale sessions count as stopped, so they take the same recovery path.
     let existing_session = existing_session_for_start(repo_root, dry_run, out)?;
     if let ExistingSession::Resume {
         session: existing,
