@@ -40,7 +40,7 @@ use super::recover::recover_session_detached;
 use super::spec_mode::{SpecMode, apply_spec_mode};
 use super::start::{
     ExistingSession, existing_session_for_start, handle_existing_session,
-    restart_from_pause_detached, selection_ignored_notice,
+    restart_from_pause_detached, selection_ignored_notice, warn_tracked_generated,
 };
 use super::{CommandContext, Output};
 use crate::config::resolve_submit_delay_ms;
@@ -725,6 +725,7 @@ pub fn supervisor(
             .clone()
             .unwrap_or_else(|| agent_cli.clone()),
     )?;
+    warn_tracked_generated(repo_root, out);
 
     let worktree_inputs = crate::skills::WorktreeInputs {
         broker_enabled: broker_config.enabled,
@@ -1088,6 +1089,7 @@ pub fn revive_for_drive(
                 "Restarting paused session '{}' (broker + drive loop)...",
                 existing.session_name
             ));
+            warn_tracked_generated(repo_root, out);
             restart_from_pause_detached(repo_root, existing, out)?;
         }
         SessionStatus::Stopped => {
@@ -1095,6 +1097,7 @@ pub fn revive_for_drive(
                 "Recovering session '{}'...",
                 existing.session_name
             ));
+            warn_tracked_generated(repo_root, out);
             recover_session_detached(repo_root, existing, out)?;
         }
     }

@@ -107,6 +107,16 @@ A re-run reports a binary-managed file (a helper, an exported skill, the
 pointer section) as `Updated` only when its content changed, and closes with
 `Already initialized. Nothing to do.` only when nothing was created or changed.
 
+Init also writes a self-ignoring `.git-paw/scripts/.gitignore` (`*`), so the
+compatibility copies stay out of `git add -A` even where `.gitignore` predates
+the entry. When files under those ignored paths are still tracked in the index,
+init prints the `git rm -r --cached <paths>` command to untrack them; it never
+changes the index itself, and the report is not counted as a change. When an
+existing `.git-paw/config.toml` fails to load, init still creates missing
+directories and reconciles `.gitignore`, but renders nothing from defaults and
+exits non-zero naming the file and the error. See
+[Upgrading git-paw](user-guide/doctor.md#upgrading-git-paw).
+
 **Example:**
 ```bash
 git paw init
@@ -129,6 +139,11 @@ receives the packages selected for it — `coordination` when the broker is
 enabled, `docs-fetch` when `docs_base_url` is set — under its own
 `.git-paw/skills/`, and the same packages' skills are injected into its
 managed block.
+
+When generated files under `.git-paw/` are tracked in the index, each `start`
+that launches or recovers a session prints one warning on stderr naming them
+and the `git rm -r --cached <paths>` command; it does not change the launch or
+its exit code. See [Upgrading git-paw](user-guide/doctor.md#upgrading-git-paw).
 
 A session left with **no agents** never silently drops a launch selection
 (`--branches`, `--specs`, `--from-all-specs`): a stopped one is replaced by a fresh

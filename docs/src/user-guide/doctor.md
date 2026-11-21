@@ -50,11 +50,38 @@ Session
   ✓ session state           no session to reconcile in this repository
 
 Hygiene
+  ⚠ repository setup        behind this git-paw version: 1 item that `git paw init` repairs (listed in this report)
+      ↳ run `git paw init`
   ✓ .gitignore              every git-paw entry is ignored
   ✓ orchestrator pointer    AGENTS.md carries the current orchestrator section, or none
+  ✓ tracked generated files no file git-paw generates is tracked
 
-18 ✓ · 1 ⚠ · 1 ✗ · 0 ○
+20 ✓ · 2 ⚠ · 1 ✗ · 0 ○
 ```
+
+## Upgrading git-paw
+
+After installing a new git-paw release, bring each repository up to date:
+
+1. Run `git paw doctor`. A Hygiene **repository setup** ⚠ means the repository
+   was set up by an older release: `.gitignore` entries, bundled helpers or the
+   orchestrator pointer are missing or out of date.
+2. Run `git paw init`. One run adds the missing `.gitignore` entries and
+   rewrites every missing or stale helper, compatibility copy and the
+   orchestrator pointer, printing each change. A second run prints
+   "Already initialized. Nothing to do.". If `.git-paw/config.toml` does not
+   load, init reconciles `.gitignore`, renders nothing from defaults and exits
+   non-zero naming the file and the error — fix the config and run it again.
+3. If doctor (or init) names **tracked generated files**, untrack them with the
+   `git rm -r --cached <paths>` command it prints and commit the removal. The
+   files stay on disk. Ignoring a path does not untrack a file committed before
+   the entry existed, and every launch rewrites those files in each agent's
+   worktree, where they show up as changes an agent can commit.
+
+`git paw start` also prints one warning on stderr, naming the same command,
+each time it launches or recovers a session while generated files are tracked.
+It does not change the launch or its exit code. Neither doctor, init nor start
+ever changes the index: untracking is your commit.
 
 ## Diagnose vs. validate
 
@@ -156,7 +183,7 @@ git paw doctor || echo "fix the ✗ findings before launching"
 | **Broker** | When `[broker] enabled = true`, that the configured `bind`/`port` is free or already serving a git-paw broker **for this repository**. A git-paw broker serving another repository is ⚠ with the `[broker] port` remedy — it is the clash that would refuse your next `git paw start`. A non-git-paw service on the port is a separate ⚠ with its own remedy. When disabled, an informational ✓ noting the pure-manual baseline. |
 | **Supervisor** | When `[supervisor] enabled = true`, that each configured gate command's binary resolves on `PATH` (✗ per missing binary) and that `sweep.sh` is installed. Warns (⚠) when `budget_max_cost` is set but not every configured worker CLI reports cost, so the cap cannot fire. When disabled, an informational ✓. |
 | **Session** | Reconciles this repository's session record and its discovery file with what is actually there — the terminal session and its panes, git's worktree registrations, the broker, the filesystem — one check per kind of drift, each ✓ when absent. **terminal session** ⚠: recorded active or paused but the terminal session is gone — remedy `git paw doctor --fix` then `git paw start` to recover it, or `git paw purge --stale` to discard it. **agent CLIs** ⚠: the terminal session is up but every agent CLI has exited past a short launch grace period — remedy `git paw start` (relaunches them) or `git paw stop`; never reported as gone. **recorded worktrees** ⚠: names each branch and path whose directory is missing. **worktree registrations** ⚠: git still registers a missing git-paw worktree — remedy `git worktree prune`. **agent surfaces** ⚠: a recorded agent's worktree has no live pane — remedy `git paw remove <branch>` then `git paw add <branch>`. **untracked worktrees** ⚠: a directory under `.git-paw/worktrees/` the session does not record — inspect it, then `git worktree remove <path>`. **broker reachability** ⚠: the recorded broker does not answer while the session runs — `git paw pause` then `git paw start`. **broker identity** ✗: the recorded broker address answers for another repository — set a distinct `[broker] port`. **discovery file** ⚠ and **temp files** ⚠: repaired by `--fix`. **session schema** ✗: the session file is from a newer git-paw — upgrade. A check that cannot be made (tmux missing, a probe timing out) reports nothing rather than a false finding. With no session, one informational ✓. |
-| **Hygiene** | The required `.gitignore` entries (including `.git-paw/worktrees/`) — ⚠ with the `git paw init` remedy when any is missing. An **orchestrator pointer** row is ⚠ when the root `AGENTS.md` carries the `git-paw orchestrator` section but not the one this binary writes — typically one written before the section was scoped to the root session, which worktree agents could read as theirs; its remedy is `git paw init`, which rewrites the section in place. Session-state findings are reported by the Session group, not here. |
+| **Hygiene** | The required `.gitignore` entries (including `.git-paw/worktrees/`) — ⚠ with the `git paw init` remedy when any is missing. An **orchestrator pointer** row is ⚠ when the root `AGENTS.md` carries the `git-paw orchestrator` section but not the one this binary writes — typically one written before the section was scoped to the root session, which worktree agents could read as theirs; its remedy is `git paw init`, which rewrites the section in place. A **repository setup** row is ⚠ "behind this git-paw version" with the count of findings `git paw init` repairs — missing `.gitignore` entries, missing or stale bundled helpers and compatibility copies, and a stale orchestrator pointer — and the remedy `git paw init`; it is absent when there are none, and the individual rows are still listed. A **tracked generated files** row is ⚠ when any file under the paths `git paw init` ignores (everything git-paw writes under `.git-paw/` except `config.toml`) is tracked in the main checkout's index, naming the files, with the remedy `git rm -r --cached <paths>` and a commit; it is ○ when git cannot list the index. Session-state findings are reported by the Session group, not here. |
 
 ### The sandbox-mode check
 

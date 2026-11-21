@@ -294,6 +294,7 @@ pub fn start(
     // (a fresh clone gets its root helpers without `git paw init`); only
     // missing or differing files are written.
     crate::init::refresh_root_scripts(&repo_root, &config)?;
+    warn_tracked_generated(&repo_root, out);
 
     // Resolve the worktree package selection once: the same packages are
     // provisioned into each worktree and injected into its managed block.
@@ -825,6 +826,7 @@ fn launch_spec_session(
     // Install the bundled packages at the repository root before any pane,
     // as the bare path does.
     crate::init::refresh_root_scripts(repo_root, config)?;
+    warn_tracked_generated(repo_root, out);
 
     // Resolve the worktree package selection once: the same packages are
     // provisioned into each worktree and injected into its managed block.
@@ -1141,6 +1143,7 @@ pub(crate) fn revive_existing(
                 "Restarting paused session '{}' (broker + reattach)...",
                 existing.session_name
             ));
+            warn_tracked_generated(repo_root, out);
             restart_from_pause_detached(repo_root, existing, out)?;
             // A pause keeps the agent panes, so every agent is still running.
             Ok(LaunchOutcome::Attach {
@@ -1157,6 +1160,7 @@ pub(crate) fn revive_existing(
                 "Recovering session '{}'...",
                 existing.session_name
             ));
+            warn_tracked_generated(repo_root, out);
             let recovered = recover_session_detached(repo_root, existing, out)?;
             Ok(LaunchOutcome::Attach {
                 session_name: recovered.session_name,
@@ -1168,6 +1172,25 @@ pub(crate) fn revive_existing(
             })
         }
     }
+}
+
+/// Warns once, on stderr, about generated files tracked in the main
+/// checkout's index: a launch rewrites them in every worktree, where an agent
+/// can commit them. Prints nothing when none are tracked or git cannot be
+/// asked, and never fails the launch.
+pub(crate) fn warn_tracked_generated(repo_root: &Path, out: &mut dyn Output) {
+    let Some(tracked) =
+        crate::init::tracked_generated_files(&crate::command_runner::RealCommandRunner, repo_root)
+            .filter(|t| !t.is_empty())
+    else {
+        return;
+    };
+    out.warn(&format!(
+        "warning: {}
+         {}",
+        crate::init::tracked_generated_detail(&tracked),
+        crate::init::tracked_generated_remedy(&tracked)
+    ));
 }
 
 /// What `start` does with an existing (not stale) session it found.

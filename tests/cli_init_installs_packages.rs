@@ -227,4 +227,21 @@ fn runtime_state_is_not_staged_by_git_add() {
     git(tmp.path(), &["add", ".git-paw/"]);
     let staged = git(tmp.path(), &["diff", "--cached", "--name-only"]);
     assert_eq!(staged.trim(), ".git-paw/config.toml", "staged:\n{staged}");
+
+    // core-init / Scenario: Copies stay unstaged under an old .gitignore — the
+    // compatibility directory ignores itself.
+    let gitignore = tmp.path().join(".gitignore");
+    let old: String = fs::read_to_string(&gitignore)
+        .unwrap()
+        .lines()
+        .filter(|l| l.trim() != ".git-paw/scripts/")
+        .fold(String::new(), |mut acc, l| {
+            acc.push_str(l);
+            acc.push('\n');
+            acc
+        });
+    fs::write(&gitignore, old).unwrap();
+    git(tmp.path(), &["add", "-A"]);
+    let staged = git(tmp.path(), &["diff", "--cached", "--name-only"]);
+    assert!(!staged.contains(".git-paw/scripts/"), "staged:\n{staged}");
 }
