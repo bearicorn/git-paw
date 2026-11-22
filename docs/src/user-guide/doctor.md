@@ -266,7 +266,11 @@ or interpreter wrapper, a state-changing `git` or `git-paw` subcommand, a
 far-reaching command like `rm` or `curl` (a loopback `curl` is exempt), a
 file-tool rule anchored at the filesystem root or your home directory, or a
 helper grant — at its package path or at its `.git-paw/scripts/` compatibility
-path — broader than git-paw's own entry for that helper.
+path — broader than git-paw's own entry for that helper. The state-changing
+git-paw subcommands are `start`, `add`, `remove`, `stop`, `pause`, `purge`,
+`init`, `add-cli`, `remove-cli`, `setup-cli` and `finish` — so a durable
+`git paw finish` grant, which would let an agent integrate a branch without a
+prompt, is listed.
 
 Entries are abbreviated to the tool name and the first two words of the
 specifier, each capped in length (a bundled helper path is always printed

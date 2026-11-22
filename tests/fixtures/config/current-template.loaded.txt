@@ -39,5 +39,6 @@ PawConfig {
         Child,
     ),
     docs_base_url: None,
+    finish: None,
     worktree: None,
 }

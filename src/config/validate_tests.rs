@@ -375,6 +375,9 @@ fn every_field() -> wire::ConfigFile {
         },
         worktree_placement: Some(WorktreePlacement::Child),
         docs_base_url: s(),
+        finish: Some(wire::FinishConfig {
+            strategy: Some(crate::config::FinishStrategy::MergeCommit),
+        }),
         worktree: Some(wire::WorktreeConfig {
             env: Some(wire::WorktreeEnvConfig {
                 copy: vec!["x".into()],

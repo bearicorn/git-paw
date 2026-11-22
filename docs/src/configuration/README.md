@@ -58,6 +58,11 @@ worktree_placement = "child"
 # [layout]
 # border_affordances = true
 
+# How `git paw finish` integrates a branch the target cannot fast-forward to
+# (default: "ff-only"; --ff-only / --merge-commit override it per invocation)
+# [finish]
+# strategy = "ff-only"   # or "merge-commit"
+
 # Per-worktree runtime isolation (all opt-in; absent = no copying, no
 # .env.local, no hook). Files are copied verbatim into each worktree; each
 # worktree gets its own port block base + slot * stride (keep stride >= vars
@@ -1522,6 +1527,21 @@ These options are scoped to git-paw-managed sessions (`paw-*`) only — your oth
 
 See [Supervisor](../user-guide/supervisor.md) for how the labelled layout looks in a supervisor session.
 
+## Finish
+
+Choose how [`git paw finish`](../cli-reference.md#git-paw-finish) integrates a branch whose target has commits the branch does not contain.
+
+```toml
+[finish]
+strategy = "ff-only"  # default
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `strategy` | `"ff-only"` | `"ff-only"` integrates only by fast-forward and refuses a diverged branch with exit code 3. `"merge-commit"` fast-forwards when it can and otherwise creates a merge commit whose parents are the target tip and the branch tip; a conflicting merge is still refused with exit code 3. `--ff-only` and `--merge-commit` override this for one invocation. |
+
+A config without `[finish]` loads unchanged and resolves to `"ff-only"`. The table is top-level because `finish` works for every session, supervised or not.
+
 ## Merging Rules
 
 When both global and repo configs exist, they merge with these rules:
@@ -1543,6 +1563,7 @@ When both global and repo configs exist, they merge with these rules:
 | `dashboard` | Repo wins |
 | `governance` | Per-field merge (repo wins on each set field, unset fields fall back to global) |
 | `layout` | Repo wins |
+| `finish` | Repo wins |
 | `opsx` | Repo wins |
 | `mcp` | Per-field merge (repo wins on each set field, unset fields fall back to global) |
 | `worktree` | Repo wins (the whole table, including its `env`, `ports`, and `hooks` sub-tables) |

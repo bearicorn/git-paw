@@ -187,6 +187,29 @@ fn run(command: Command) -> Result<(), PawError> {
             commands::remove::remove(&repo_context()?, opts, &mut CliOutput)?;
             Ok(())
         }
+        Command::Finish {
+            branch,
+            into,
+            merge_commit,
+            ff_only,
+            json,
+        } => {
+            let strategy = if merge_commit {
+                Some(config::FinishStrategy::MergeCommit)
+            } else if ff_only {
+                Some(config::FinishStrategy::FfOnly)
+            } else {
+                None
+            };
+            let opts = commands::finish::FinishOptions {
+                branch,
+                into,
+                strategy,
+                json,
+            };
+            commands::finish::finish(&repo_context()?, opts, &mut CliOutput)?;
+            Ok(())
+        }
         Command::Pause => {
             commands::pause::pause(
                 &repo_context()?,

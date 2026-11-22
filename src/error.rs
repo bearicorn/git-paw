@@ -15,6 +15,9 @@ pub mod exit_code {
     /// met. Shares the cancellation code: nothing was attempted, so this is
     /// not a failure the caller should treat as an error.
     pub const NOT_ATTEMPTED: i32 = USER_CANCELLED;
+    /// `git paw finish` declined the integration under its merge policy and
+    /// changed nothing: rebase the branch and retry, or change the policy.
+    pub const INTEGRATION_REFUSED: i32 = 3;
 }
 
 /// Central error type for git-paw operations.
@@ -67,6 +70,11 @@ pub enum PawError {
     /// deliberate no-op apart from a silent cancellation.
     #[error("{0}")]
     NotAttempted(String),
+
+    /// `git paw finish` declined an integration under its merge policy (not
+    /// fast-forwardable, or a conflicting merge) and changed nothing.
+    #[error("{0}")]
+    IntegrationRefused(String),
 
     /// tmux operation failed.
     #[error("Tmux: {0}")]
@@ -133,6 +141,7 @@ impl PawError {
         match self {
             Self::UserCancelled => exit_code::USER_CANCELLED,
             Self::NotAttempted(_) => exit_code::NOT_ATTEMPTED,
+            Self::IntegrationRefused(_) => exit_code::INTEGRATION_REFUSED,
             _ => exit_code::ERROR,
         }
     }
@@ -236,9 +245,16 @@ mod tests {
     }
 
     #[test]
+    fn test_integration_refused_exit_code() {
+        let err = PawError::IntegrationRefused("target has 1 commit not in feat/x".into());
+        assert_eq!(err.exit_code(), exit_code::INTEGRATION_REFUSED);
+        assert_eq!(err.exit_code(), 3, "the contract pins the code itself");
+    }
+
+    #[test]
     fn test_general_errors_exit_code() {
-        // Every variant other than `UserCancelled` and `NotAttempted`, which
-        // have their own cases above.
+        // Every variant other than `UserCancelled`, `NotAttempted` and
+        // `IntegrationRefused`, which have their own cases.
         let errors: Vec<PawError> = vec![
             PawError::NotAGitRepo,
             PawError::TmuxNotInstalled,

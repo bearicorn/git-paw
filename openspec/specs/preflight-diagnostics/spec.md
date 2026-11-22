@@ -520,7 +520,7 @@ For each CLI identity whose fact row declares an allowlist item, when that item'
 2. a single-word prefix grant (for example `Bash(cargo:*)`, `Bash(git *)`, `Bash(rm*)`);
 3. a prefix grant whose first word is a shell, an interpreter or a command wrapper (`sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `python`, `python3`, `node`, `deno`, `bun`, `ruby`, `perl`, `php`, `lua`, `env`, `xargs`, `timeout`, `nohup`, `nice`, `sudo`, `su`, `doas`, `eval`, `exec`, `ssh`);
 4. a prefix grant for a git subcommand that publishes, rewrites or discards history or working-tree state (`push`, `reset`, `clean`, `rebase`, `branch`, `checkout`, `restore`, `stash`, `worktree`, `update-ref`, `reflog`, `gc`, `filter-branch`, `config`);
-5. a prefix grant for git-paw itself (`git paw` or `git-paw`) with no subcommand or with a subcommand that changes state (`start`, `add`, `remove`, `stop`, `pause`, `purge`, `init`, `add-cli`, `remove-cli`, `setup-cli`);
+5. a prefix grant for git-paw itself (`git paw` or `git-paw`) with no subcommand or with a subcommand that changes state (`start`, `add`, `remove`, `stop`, `pause`, `purge`, `init`, `add-cli`, `remove-cli`, `setup-cli`, `finish`);
 6. a prefix grant whose first word is `rm`, `chmod`, `chown`, `dd`, `curl` or `wget`, except a `curl` grant to a loopback address;
 7. a file-tool rule (`Read`, `Edit`, `Write`) anchored at the filesystem root or the home directory and ending in a wildcard;
 8. a grant naming a git-paw helper script, at its package path or at its compatibility path, that is broader than the setup item's own entry for that helper (for example `Bash(.git-paw/skills/orchestrator/scripts/sweep.sh *)` or `Bash(.git-paw/scripts/sweep.sh *)`).
@@ -535,6 +535,12 @@ The check SHALL be ⚠ when at least one entry matches, listing the file and eac
 - **AND** it SHALL NOT list `Bash(npm run test:*)`
 
 Test: `cli_setup::doctor::tests::broad_grants_left_by_earlier_approvals_are_listed, tests/doctor_e2e.rs::doctor_lists_a_broad_grant_the_user_already_had`
+
+#### Scenario: A durable grant to finish a branch is listed
+
+- **GIVEN** a main-checkout `.claude/settings.local.json` whose `permissions.allow` holds `Bash(git paw finish:*)`
+- **WHEN** `git paw doctor` runs
+- **THEN** the advisory check SHALL be ⚠ listing `Bash(git paw finish:*)`
 
 #### Scenario: git-paw's own setup entries are not listed
 

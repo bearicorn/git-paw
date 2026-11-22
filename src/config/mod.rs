@@ -15,6 +15,7 @@ use crate::error::PawError;
 mod broker;
 mod cli;
 mod dashboard;
+mod finish;
 mod layout;
 pub mod migrate;
 mod profiles;
@@ -33,6 +34,7 @@ pub use cli::{
     remove_custom_cli_from, resolve_headless_args, resolve_submit_delay_ms,
 };
 pub use dashboard::{BrokerLogConfig, DashboardConfig};
+pub use finish::{FinishConfig, FinishStrategy};
 pub use layout::LayoutConfig;
 pub use profiles::{
     DEFAULT_DELEGATE_TIMEOUT_SECONDS, PROFILE_KEYS, ProfileEntry, ProfileKind, ProfileName,
@@ -446,6 +448,13 @@ pub struct PawConfig {
     /// byte-stable.
     pub docs_base_url: Option<String>,
 
+    /// `git paw finish` merge policy (`[finish]`).
+    ///
+    /// Absent (every config written before this table existed) loads as
+    /// `None`, which [`PawConfig::finish_strategy`] resolves to
+    /// [`FinishStrategy::FfOnly`].
+    pub finish: Option<FinishConfig>,
+
     /// Per-worktree runtime provisioning (`[worktree.env]` /
     /// `[worktree.ports]`).
     ///
@@ -566,6 +575,7 @@ impl PawConfig {
                 .docs_base_url
                 .clone()
                 .or_else(|| self.docs_base_url.clone()),
+            finish: overlay.finish.clone().or_else(|| self.finish.clone()),
             worktree: overlay.worktree.clone().or_else(|| self.worktree.clone()),
         }
     }
@@ -592,6 +602,16 @@ impl PawConfig {
     #[must_use]
     pub fn worktree_placement(&self) -> WorktreePlacement {
         self.worktree_placement.unwrap_or_default()
+    }
+
+    /// Resolves the `git paw finish` merge policy, defaulting to
+    /// [`FinishStrategy::FfOnly`] when `[finish]` or its `strategy` is absent.
+    #[must_use]
+    pub fn finish_strategy(&self) -> FinishStrategy {
+        self.finish
+            .as_ref()
+            .and_then(|f| f.strategy)
+            .unwrap_or_default()
     }
 
     /// Resolves the effective opsx role-gating mode for this config,
@@ -1294,6 +1314,12 @@ worktree_placement = "child"
 # Set false to inherit your own tmux styling (default: true).
 # [layout]
 # border_affordances = true
+
+# How `git paw finish` integrates a branch the target cannot fast-forward to:
+# "ff-only" refuses it (default), "merge-commit" creates a merge commit.
+# --ff-only / --merge-commit override this for one invocation.
+# [finish]
+# strategy = "ff-only"
 
 # Spec scanning configuration.
 # [specs]

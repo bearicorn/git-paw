@@ -555,6 +555,9 @@ fn config_survives_save_and_load() {
         mcp: McpConfig::default(),
         worktree_placement: Some(WorktreePlacement::Child),
         docs_base_url: Some("https://docs.example.test".into()),
+        finish: Some(FinishConfig {
+            strategy: Some(FinishStrategy::MergeCommit),
+        }),
         worktree: None,
     };
 
@@ -4415,5 +4418,85 @@ fn default_template_declares_the_current_version_before_any_section() {
     assert!(
         version < first_section,
         "version must precede the first section"
+    );
+}
+
+// --- [finish] (git-branch-finish) ---
+
+/// `git-branch-finish` scenario "Config without the finish table loads".
+#[test]
+fn a_config_without_the_finish_table_loads_and_resolves_to_ff_only() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("config.toml");
+    write_file(
+        &path,
+        "default_cli = \"claude\"\n[layout]\nborder_affordances = false\n",
+    );
+
+    let config = load_config_file(&path).unwrap().unwrap();
+    assert_eq!(config.finish, None);
+    assert_eq!(config.finish_strategy(), FinishStrategy::FfOnly);
+
+    let round_trip_path = tmp.path().join("round-trip.toml");
+    save_config_to(&round_trip_path, &config).unwrap();
+    let written = std::fs::read_to_string(&round_trip_path).unwrap();
+    assert!(
+        !written.contains("[finish]"),
+        "an absent table must not be written, got:\n{written}"
+    );
+}
+
+#[test]
+fn finish_strategy_parses_and_round_trips() {
+    for (value, expected) in [
+        ("ff-only", FinishStrategy::FfOnly),
+        ("merge-commit", FinishStrategy::MergeCommit),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        write_file(&path, &format!("[finish]\nstrategy = \"{value}\"\n"));
+
+        let config = load_config_file(&path).unwrap().unwrap();
+        assert_eq!(config.finish_strategy(), expected, "for {value}");
+
+        let round_trip_path = tmp.path().join("round-trip.toml");
+        save_config_to(&round_trip_path, &config).unwrap();
+        let reloaded = load_config_file(&round_trip_path).unwrap().unwrap();
+        assert_eq!(reloaded.finish, config.finish, "for {value}");
+    }
+}
+
+#[test]
+fn an_unknown_finish_strategy_is_rejected() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("config.toml");
+    write_file(&path, "[finish]\nstrategy = \"rebase\"\n");
+
+    assert!(load_config_file(&path).is_err());
+}
+
+#[test]
+fn the_repo_finish_table_wins_over_the_global_one() {
+    let global = PawConfig {
+        finish: Some(FinishConfig {
+            strategy: Some(FinishStrategy::MergeCommit),
+        }),
+        ..Default::default()
+    };
+    let repo_without = PawConfig::default();
+    let repo_with = PawConfig {
+        finish: Some(FinishConfig {
+            strategy: Some(FinishStrategy::FfOnly),
+        }),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        global.merged_with(&repo_without).finish_strategy(),
+        FinishStrategy::MergeCommit
+    );
+    assert_eq!(
+        global.merged_with(&repo_with).finish_strategy(),
+        FinishStrategy::FfOnly
     );
 }

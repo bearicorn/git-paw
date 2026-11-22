@@ -420,11 +420,17 @@ pub fn purge_stale(
 /// `on_remove` is the configured `[worktree.hooks] on_remove` command, or `None`
 /// when the consumer declared no hook (in which case nothing is run).
 ///
+/// `compare_to` is the branch a created branch must be contained in to be
+/// deleted (see [`retire_created_branch`]): the default branch for `remove`
+/// and `purge`, the integration target for `finish`. `None` (unresolvable)
+/// leaves only the recorded base to compare against.
+///
 /// Returns the fate of the branch when git-paw created it, `None` otherwise.
 pub(crate) fn detach_worktree(
     repo_root: &Path,
     entry: &WorktreeEntry,
     on_remove: Option<&str>,
+    compare_to: Option<&str>,
     out: &mut dyn Output,
 ) -> Option<BranchFate> {
     // Before the directory is deleted, so the hook can still read the checkout.
@@ -457,7 +463,7 @@ pub(crate) fn detach_worktree(
 
     entry
         .branch_created
-        .then(|| retire_created_branch(repo_root, entry, out))
+        .then(|| retire_created_branch(repo_root, entry, compare_to, out))
 }
 
 /// The start point to record on a worktree entry git-paw just created a branch
@@ -574,8 +580,8 @@ pub(crate) fn discard_flag(repo_root: &Path, branch: &str) -> &'static str {
 /// the branch reflog with the ref, and the worktree whose `HEAD` reflog was the
 /// other recovery path has just been removed. So the deletion is gated on the
 /// read-only check in [`branch_merge_state`] — the branch is deleted only when
-/// its tip is an ancestor of the default branch or of the branch it was created
-/// from.
+/// its tip is an ancestor of `compare_to` (the default branch, or `finish`'s
+/// integration target) or of the branch it was created from.
 ///
 /// The gate fails **closed**: a branch carrying commits in neither, a branch
 /// whose comparison errors, and a branch in a repository whose default branch
@@ -587,13 +593,13 @@ pub(crate) fn discard_flag(repo_root: &Path, branch: &str) -> &'static str {
 pub(crate) fn retire_created_branch(
     repo_root: &Path,
     entry: &WorktreeEntry,
+    compare_to: Option<&str>,
     out: &mut dyn Output,
 ) -> BranchFate {
     let tip =
         git::branch_tip_short(repo_root, &entry.branch).unwrap_or_else(|_| "unknown".to_string());
 
-    let default_branch = git::default_branch(repo_root).ok();
-    let retention_reason = match branch_merge_state(repo_root, entry, default_branch.as_deref()) {
+    let retention_reason = match branch_merge_state(repo_root, entry, compare_to) {
         MergeState::Merged => None,
         MergeState::Unmerged {
             count: Some(count),
@@ -816,9 +822,16 @@ pub(crate) fn teardown(
         .unwrap_or_default()
         .worktree_runtime();
     let on_remove = worktree_runtime.on_remove_hook();
+    let default_branch = git::default_branch(repo_root).ok();
     let mut fates = Vec::new();
     for entry in &session.worktrees {
-        fates.extend(detach_worktree(repo_root, entry, on_remove, out));
+        fates.extend(detach_worktree(
+            repo_root,
+            entry,
+            on_remove,
+            default_branch.as_deref(),
+            out,
+        ));
     }
 
     if let Some(ref log_path) = session.broker_log_path {
@@ -1138,7 +1151,13 @@ mod tests {
         );
 
         let mut stderr = CaptureOutput::default();
-        detach_worktree(&sb.repo, entry, None, &mut stderr);
+        detach_worktree(
+            &sb.repo,
+            entry,
+            None,
+            crate::git::default_branch(&sb.repo).ok().as_deref(),
+            &mut stderr,
+        );
 
         let err_text = warn_text(&stderr);
         assert_eq!(
@@ -1173,7 +1192,13 @@ mod tests {
         );
 
         let mut stderr = CaptureOutput::default();
-        detach_worktree(&sb.repo, entry, None, &mut stderr);
+        detach_worktree(
+            &sb.repo,
+            entry,
+            None,
+            crate::git::default_branch(&sb.repo).ok().as_deref(),
+            &mut stderr,
+        );
 
         let err_text = warn_text(&stderr);
         assert!(
@@ -1198,7 +1223,13 @@ mod tests {
         let tip_before = branch_tip(&sb.repo, "feature/test").expect("branch exists");
 
         let mut stderr = CaptureOutput::default();
-        detach_worktree(&sb.repo, entry, None, &mut stderr);
+        detach_worktree(
+            &sb.repo,
+            entry,
+            None,
+            crate::git::default_branch(&sb.repo).ok().as_deref(),
+            &mut stderr,
+        );
 
         let err_text = warn_text(&stderr);
         assert_eq!(
@@ -1231,7 +1262,13 @@ mod tests {
         let worktree_path = entry.worktree_path.display().to_string();
 
         let mut stderr = CaptureOutput::default();
-        detach_worktree(&sb.repo, entry, None, &mut stderr);
+        detach_worktree(
+            &sb.repo,
+            entry,
+            None,
+            crate::git::default_branch(&sb.repo).ok().as_deref(),
+            &mut stderr,
+        );
 
         let err_text = warn_text(&stderr);
         assert!(
@@ -1253,7 +1290,13 @@ mod tests {
         let entry = &sb.session.worktrees[0];
 
         let mut stderr = CaptureOutput::default();
-        detach_worktree(&sb.repo, entry, None, &mut stderr);
+        detach_worktree(
+            &sb.repo,
+            entry,
+            None,
+            crate::git::default_branch(&sb.repo).ok().as_deref(),
+            &mut stderr,
+        );
 
         let err_text = warn_text(&stderr);
         assert!(
@@ -1273,7 +1316,13 @@ mod tests {
         let worktree_path = entry.worktree_path.clone();
 
         let mut stderr = CaptureOutput::default();
-        detach_worktree(&sb.repo, entry, None, &mut stderr);
+        detach_worktree(
+            &sb.repo,
+            entry,
+            None,
+            crate::git::default_branch(&sb.repo).ok().as_deref(),
+            &mut stderr,
+        );
 
         let err_text = warn_text(&stderr);
         assert!(!worktree_path.exists(), "worktree should be removed");
@@ -1311,7 +1360,13 @@ mod tests {
         let short_tip = &tip_before[..7];
 
         let mut stderr = CaptureOutput::default();
-        detach_worktree(&sb.repo, entry, None, &mut stderr);
+        detach_worktree(
+            &sb.repo,
+            entry,
+            None,
+            crate::git::default_branch(&sb.repo).ok().as_deref(),
+            &mut stderr,
+        );
 
         let err_text = warn_text(&stderr);
         assert!(
@@ -1334,7 +1389,13 @@ mod tests {
         let tip_before = branch_tip(&sb.repo, &entry.branch).expect("branch exists");
 
         let mut stderr = CaptureOutput::default();
-        detach_worktree(&sb.repo, entry, None, &mut stderr);
+        detach_worktree(
+            &sb.repo,
+            entry,
+            None,
+            crate::git::default_branch(&sb.repo).ok().as_deref(),
+            &mut stderr,
+        );
 
         let err_text = warn_text(&stderr);
         assert_eq!(
@@ -1359,7 +1420,13 @@ mod tests {
         let entry = &sb.session.worktrees[0];
 
         let mut stderr = CaptureOutput::default();
-        detach_worktree(&sb.repo, entry, None, &mut stderr);
+        detach_worktree(
+            &sb.repo,
+            entry,
+            None,
+            crate::git::default_branch(&sb.repo).ok().as_deref(),
+            &mut stderr,
+        );
 
         let err_text = warn_text(&stderr);
         assert!(
