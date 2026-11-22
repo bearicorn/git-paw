@@ -622,7 +622,7 @@ fn permission_marker_is_stuck_on_prompt_not_no_progress() {
 }
 
 /// 4.5a — a supervisor-targeted block unanswered past the window publishes
-/// `phase: "blocked-on-supervisor"`.
+/// `phase: "blocked-on-orchestrator"`.
 #[test]
 #[serial]
 fn blocked_on_supervisor_past_window_publishes() {
@@ -643,7 +643,7 @@ fn blocked_on_supervisor_past_window_publishes() {
     let bodies = fx.bodies.lock().unwrap();
     assert_eq!(bodies.len(), 1, "expected one publish, got {bodies:?}");
     let v: serde_json::Value = serde_json::from_str(&bodies[0]).expect("valid json");
-    assert_eq!(v["payload"]["phase"], "blocked-on-supervisor");
+    assert_eq!(v["payload"]["phase"], "blocked-on-orchestrator");
     assert_eq!(v["payload"]["detail"]["unanswered_for_seconds"], 1200);
 }
 

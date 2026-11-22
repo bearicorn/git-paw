@@ -59,7 +59,7 @@ type = "markdown"
         .env_remove("XDG_CONFIG_HOME")
         .args([
             "start",
-            "--supervisor",
+            "--coordinated",
             "--dry-run",
             "--branches",
             "feat/agent-1,feat/agent-2",
@@ -118,7 +118,7 @@ cli = "echo"
         .env_remove("XDG_CONFIG_HOME")
         .args([
             "start",
-            "--supervisor",
+            "--coordinated",
             "--dry-run",
             "--branches",
             "feat/test",
@@ -182,7 +182,7 @@ type = "markdown"
         .env_remove("XDG_CONFIG_HOME")
         .args([
             "start",
-            "--supervisor",
+            "--coordinated",
             "--dry-run",
             "--branches",
             "feat/test",
@@ -245,7 +245,7 @@ agent_approval = "full-auto"
         .env_remove("XDG_CONFIG_HOME")
         .args([
             "start",
-            "--supervisor",
+            "--coordinated",
             "--dry-run",
             "--branches",
             "feat/test",
@@ -294,7 +294,7 @@ fn dry_run_with_config_and(config_content: &str, extra: &[&str]) -> (String, Str
         .env_remove("XDG_CONFIG_HOME")
         .args([
             "start",
-            "--supervisor",
+            "--coordinated",
             "--dry-run",
             "--branches",
             "feat/test",
@@ -326,11 +326,14 @@ fn dry_run_with_config_and(config_content: &str, extra: &[&str]) -> (String, Str
 fn dry_run_reports_the_agent_approval_level_only() {
     let (stdout, stderr) = dry_run_with_config(
         r#"
-[supervisor]
-enabled = true
+default_mode = "coordinated"
+
+[orchestrator]
 cli = "claude"
 approval = "full-auto"
-agent_approval = "auto"
+
+[workers]
+approval = "auto"
 "#,
     );
 

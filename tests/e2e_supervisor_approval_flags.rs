@@ -120,7 +120,7 @@ fn pane_roles(env: &TmuxTestEnv, session: &str) -> Vec<String> {
         .collect()
 }
 
-/// Launches `git paw start --supervisor --branches a,b` with `config` and
+/// Launches `git paw start --coordinated --branches a,b` with `config` and
 /// returns `(session name, stdout, stderr)`; the caller kills the session.
 fn launch(tr: &TestRepo, env: &TmuxTestEnv, config: &str) -> (Option<String>, String, String) {
     let paw_dir = tr.path().join(".git-paw");
@@ -150,7 +150,7 @@ fn launch(tr: &TestRepo, env: &TmuxTestEnv, config: &str) -> (Option<String>, St
         .env("PATH", &path_env)
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--supervisor", "--branches", "a,b"])
+        .args(["start", "--coordinated", "--branches", "a,b"])
         .timeout(Duration::from_secs(15))
         .output()
         .expect("run start");
@@ -280,8 +280,12 @@ approval = "full-auto"
         kill_session(&tmux_env, name);
     }
     assert!(session.is_some(), "the launch proceeds to a session");
+    // The version-1 spelling earns its one deprecation line; nothing else
+    // may mention approval.
     assert!(
-        !stderr.contains("approval"),
+        !stderr.lines().any(|l| l.contains("approval")
+            && !l.contains("is deprecated since")
+            && !l.contains("are deprecated since")),
         "setting approval must produce no warning; stderr:\n{stderr}"
     );
 }

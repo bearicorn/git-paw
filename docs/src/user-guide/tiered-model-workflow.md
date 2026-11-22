@@ -5,22 +5,22 @@ is built for: one capable model supervises, and several lower-cost models do the
 implementation in parallel worktrees, with little-to-no human babysitting. This
 chapter is the *process* — how to set a run up so the cheap fleet actually
 succeeds. For the mechanics of how the orchestrator drives the wave, see
-[Supervisor → the loop is a pump, the supervisor is the brain](supervisor.md#the-loop-is-a-pump-the-supervisor-is-the-brain).
+[Coordinated mode → the loop is a pump, the orchestrator is the brain](supervisor.md#the-loop-is-a-pump-the-orchestrator-is-the-brain).
 
 ## The two roles
 
 git-paw already gives you both halves:
 
 - **Orchestrator** — your own agent session outside the tmux session, reading the
-  context a `--supervisor` launch renders into `.git-paw/AGENTS.local.md`
-  (`[supervisor].cli` names its CLI). Its job is judgment: spawn order, answering cross-agent questions, sequencing merges,
+  context a `--coordinated` launch renders into `.git-paw/AGENTS.local.md`
+  (`[orchestrator] cli` names its CLI). Its job is judgment: spawn order, answering cross-agent questions, sequencing merges,
   and deciding when a worker is unrecoverable. Give it your most capable model.
 - **Worker** — an ordinary CLI in a worktree (`default_spec_cli` / `--cli`). Its job
   is execution: implement one change against a concrete task list. This is where a
   cheaper model earns its keep — *if* the task list is concrete enough (see below).
 
 Two things make the cheap fleet viable rather than a prompt-storm: the orchestrator
-[handles the judgment calls the loop can't](supervisor.md#the-loop-is-a-pump-the-supervisor-is-the-brain)
+[handles the judgment calls the loop can't](supervisor.md#the-loop-is-a-pump-the-orchestrator-is-the-brain)
 instead of parking them in an inbox nobody reads, and the
 [self-healing correction loop](supervisor.md#unattended-correction-loop) turns a
 gate failure into an automatic re-engagement rather than a human hop. Both ship in
@@ -67,7 +67,7 @@ the `cheap` workers' spend shows against the `deep` ones (each worktree also
 carries its `profile`, `cli` and `usage`). With per-model `[clis.*]` shims
 instead, group by `cli`. The
 unattended drive loop's exit summary prints the same split (workers by CLI
-id, then the orchestrator invocations it started), and a `[supervisor]`
+id, then the orchestrator invocations it started), and a `[drive]`
 `budget_max_tokens` cap stops the loop dispatching once the known total —
 every token kind, cache reads included, the formula `usage_total.tokens` uses —
 reaches it. A custom tier pointing at Claude Code needs `family = "claude"`
@@ -121,11 +121,11 @@ criteria, the definition of done — is a **per-project convention**, so it live
 your repo's injected instructions (`AGENTS.md` / `CLAUDE.md`), never baked into
 git-paw. This is the [export-agnosticism](../architecture.md) principle: git-paw
 ships only the generic five-gate *scaffold* — testing → regression → spec audit →
-doc audit → security — and the supervisor follows *your* concrete gates when it
+doc audit → security — and the orchestrator follows *your* concrete gates when it
 verifies a worker's branch. Spell them out, or the orchestrator falls back to the
 scaffold and guesses at your commands.
 
-Wire the gate commands into `[supervisor]` (`test_command`, `lint_command`,
+Wire the gate commands into `[orchestrator.gates]` (`test_command`, `lint_command`,
 `build_command`, `doc_build_command`, `spec_validate_command`, `fmt_check_command`,
 `security_audit_command`) and write the definition of done into `AGENTS.md`.
 git-paw's own `AGENTS.md` — its "Change Checklist" and "Supervisor verification is a
@@ -137,18 +137,18 @@ With the plan authored and "verified" defined:
 
 ```bash
 # Attended: you watch the panes and answer the permission prompts yourself.
-git paw start --specs my-change --supervisor
+git paw start --specs my-change --coordinated
 
 # Unattended: the in-process loop drives to completion, escalating every
 # permission prompt to you rather than answering it.
-git paw start --specs my-change --supervisor --unattended
+git paw start --specs my-change --coordinated --unattended
 ```
 
 Turn on the self-healing loop so a gate failure re-engages the worker automatically
 instead of waiting for you:
 
 ```toml
-[supervisor.correction]
+[drive.correction]
 auto_loopback = true      # re-engage a gate-failed worker's pane with the feedback
 max_cycles = 5            # give up on a branch after this many verify-fix rounds
 on_exhausted = "escalate" # escalate | abandon
@@ -163,8 +163,8 @@ declare the sandbox on the worker profile and set the level explicitly —
 declaring a sandbox never raises the level on its own.
 
 ```toml
-[supervisor]
-agent_approval = "full-auto"
+[workers]
+approval = "full-auto"
 
 [clis.sonnet]
 command = "/home/me/bin/claude-sandboxed"   # your FS-sandbox wrapper
@@ -183,7 +183,7 @@ for the `native` form.
 
 From here the orchestrator answers questions, sequences merges, and re-engages
 failing workers on its own; see [the correction loop](supervisor.md#unattended-correction-loop)
-and [the pump-to-brain hand-off](supervisor.md#the-loop-is-a-pump-the-supervisor-is-the-brain)
+and [the pump-to-brain hand-off](supervisor.md#the-loop-is-a-pump-the-orchestrator-is-the-brain)
 for exactly what it handles.
 
 ## Where the human still comes in

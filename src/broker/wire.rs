@@ -74,8 +74,12 @@ pub(crate) enum WireMessage {
     },
     #[serde(rename = "agent.learning")]
     Learning { payload: LearningPayload },
-    #[serde(rename = "supervisor.verify-now")]
+    #[serde(rename = "orchestrator.verify-now")]
     VerifyNow { branch_id: String },
+    /// The deprecated spelling of `orchestrator.verify-now`: decoded (with a
+    /// deprecation warning), never encoded.
+    #[serde(rename = "supervisor.verify-now")]
+    LegacyVerifyNow { branch_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -630,9 +634,99 @@ impl From<&m::LearningPayload> for LearningPayload {
 // Wire -> model
 // ---------------------------------------------------------------------------
 
+/// Rewrites the deprecated root identity `supervisor` to `orchestrator`,
+/// warning once per process. Every identity field a request carries passes
+/// through here when it is decoded, so validation, the verdict-authority
+/// check, routing, the correction loop and the log only ever see the
+/// current spelling.
+#[must_use]
+pub fn normalize_root_identity(id: String) -> String {
+    if id == crate::surface::DEPRECATED_ROOT_AGENT_ID {
+        crate::deprecation::warn(&crate::deprecation::ROOT_IDENTITY, None);
+        return crate::surface::ROOT_AGENT_ID.to_string();
+    }
+    id
+}
+
+/// Rewrites the deprecated root spelling in every identity field a decoded
+/// message carries (see [`normalize_root_identity`]).
+fn normalize_root_fields(msg: WireMessage) -> WireMessage {
+    match msg {
+        WireMessage::Status { agent_id, payload } => WireMessage::Status {
+            agent_id: normalize_root_identity(agent_id),
+            payload,
+        },
+        WireMessage::Artifact { agent_id, payload } => WireMessage::Artifact {
+            agent_id: normalize_root_identity(agent_id),
+            payload,
+        },
+        WireMessage::Blocked {
+            agent_id,
+            mut payload,
+        } => {
+            payload.from = normalize_root_identity(payload.from);
+            WireMessage::Blocked {
+                agent_id: normalize_root_identity(agent_id),
+                payload,
+            }
+        }
+        WireMessage::Verified {
+            agent_id,
+            mut payload,
+        } => {
+            payload.verified_by = normalize_root_identity(payload.verified_by);
+            WireMessage::Verified {
+                agent_id: normalize_root_identity(agent_id),
+                payload,
+            }
+        }
+        WireMessage::Feedback {
+            agent_id,
+            mut payload,
+        } => {
+            payload.from = normalize_root_identity(payload.from);
+            WireMessage::Feedback {
+                agent_id: normalize_root_identity(agent_id),
+                payload,
+            }
+        }
+        WireMessage::Answer {
+            agent_id,
+            mut payload,
+        } => {
+            payload.from = normalize_root_identity(payload.from);
+            WireMessage::Answer {
+                agent_id: normalize_root_identity(agent_id),
+                payload,
+            }
+        }
+        WireMessage::Question { agent_id, payload } => WireMessage::Question {
+            agent_id: normalize_root_identity(agent_id),
+            payload,
+        },
+        WireMessage::Intent { agent_id, payload } => WireMessage::Intent {
+            agent_id: normalize_root_identity(agent_id),
+            payload,
+        },
+        WireMessage::AdvancedMain { mut payload } => {
+            payload.from = normalize_root_identity(payload.from);
+            WireMessage::AdvancedMain { payload }
+        }
+        WireMessage::Learning { mut payload } => {
+            payload.agent_id = normalize_root_identity(payload.agent_id);
+            WireMessage::Learning { payload }
+        }
+        WireMessage::LegacyVerifyNow { branch_id } => {
+            crate::deprecation::warn(&crate::deprecation::VERIFY_NOW_TYPE, None);
+            WireMessage::VerifyNow { branch_id }
+        }
+        other @ WireMessage::VerifyNow { .. } => other,
+    }
+}
+
 impl From<WireMessage> for BrokerMessage {
     fn from(msg: WireMessage) -> Self {
-        match msg {
+        match normalize_root_fields(msg) {
             WireMessage::Status { agent_id, payload } => Self::Status {
                 agent_id,
                 payload: payload.into(),
@@ -671,7 +765,9 @@ impl From<WireMessage> for BrokerMessage {
             WireMessage::Learning { payload } => Self::Learning {
                 payload: payload.into(),
             },
-            WireMessage::VerifyNow { branch_id } => Self::VerifyNow { branch_id },
+            WireMessage::VerifyNow { branch_id } | WireMessage::LegacyVerifyNow { branch_id } => {
+                Self::VerifyNow { branch_id }
+            }
         }
     }
 }

@@ -461,7 +461,7 @@ impl BudgetGuard {
             .max_cost
             .filter(|_| !costed)
             .map(|cap| Escalation {
-                agent_id: crate::surface::SUPERVISOR_AGENT_ID.to_string(),
+                agent_id: crate::surface::ROOT_AGENT_ID.to_string(),
                 verdict: COST_CAP_UNENFORCEABLE_VERDICT.to_string(),
                 command: format!(
                     "budget_max_cost {cap} cannot be evaluated: not every worker CLI reports cost"
@@ -488,7 +488,7 @@ impl BudgetGuard {
         let reason = breach(self.caps, &snapshot)?;
         self.exhausted = true;
         Some(Escalation {
-            agent_id: crate::surface::SUPERVISOR_AGENT_ID.to_string(),
+            agent_id: crate::surface::ROOT_AGENT_ID.to_string(),
             verdict: BUDGET_EXHAUSTED_VERDICT.to_string(),
             command: reason,
         })

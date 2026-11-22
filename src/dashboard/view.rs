@@ -31,7 +31,7 @@ const UNKNOWN_CLI: &str = "?";
 // introspection field is surfaced unconditionally in the agent table (see
 // `format_agent_rows`). Comparisons against it here identify a *roster row*,
 // not the role of a session surface.
-use crate::surface::SUPERVISOR_AGENT_ID;
+use crate::surface::ROOT_AGENT_ID;
 
 /// The one `phase` value the dashboard honours on a *non-supervisor* row.
 ///
@@ -121,7 +121,7 @@ pub fn format_agent_rows(agents: &[AgentStatusEntry], now: Instant) -> Vec<Agent
             // Surface `phase` for the supervisor row, plus the one
             // supervisor-authored `stuck-on-prompt` alert that targets a
             // coding agent's row. Every other non-supervisor phase is ignored.
-            let honour_phase = agent.agent_id == SUPERVISOR_AGENT_ID
+            let honour_phase = agent.agent_id == ROOT_AGENT_ID
                 || agent.phase.as_deref() == Some(STUCK_ON_PROMPT_PHASE);
             let label = match agent.phase.as_deref() {
                 Some(phase) if honour_phase => phase,
@@ -166,7 +166,7 @@ pub fn arrange_with_supervisor_pinned(rows: Vec<AgentRow>) -> Vec<AgentTableRow>
     let mut supervisor: Option<AgentRow> = None;
     let mut coding: Vec<AgentRow> = Vec::with_capacity(rows.len());
     for row in rows {
-        if row.agent_id == SUPERVISOR_AGENT_ID {
+        if row.agent_id == ROOT_AGENT_ID {
             supervisor = Some(row);
         } else {
             coding.push(row);
@@ -653,7 +653,7 @@ mod tests {
         let now = Instant::now();
         let agents = vec![
             AgentStatusEntry {
-                agent_id: "supervisor".to_string(),
+                agent_id: "orchestrator".to_string(),
                 cli: "claude-oss".to_string(),
                 status: "working".to_string(),
                 last_seen: now,
@@ -816,7 +816,7 @@ mod tests {
     fn format_agent_rows_prefers_phase_over_status_for_supervisor() {
         let now = Instant::now();
         let agents = vec![AgentStatusEntry {
-            agent_id: "supervisor".to_string(),
+            agent_id: "orchestrator".to_string(),
             cli: "claude".to_string(),
             status: "feedback".to_string(),
             last_seen: now,
@@ -880,7 +880,7 @@ mod tests {
     fn format_agent_rows_supervisor_shows_introspection_phase() {
         // Scenario: supervisor row shows phase when present.
         let now = Instant::now();
-        let agents = vec![entry_with_phase("supervisor", "working", Some("audit"))];
+        let agents = vec![entry_with_phase("orchestrator", "working", Some("audit"))];
         let rows = format_agent_rows(&agents, now);
         assert!(
             rows[0].status.contains("audit"),
@@ -894,7 +894,7 @@ mod tests {
         // Scenario: supervisor row falls back to the status label when phase
         // absent (v0.5.0 layout preserved).
         let now = Instant::now();
-        let agents = vec![entry_with_phase("supervisor", "working", None)];
+        let agents = vec![entry_with_phase("orchestrator", "working", None)];
         let rows = format_agent_rows(&agents, now);
         assert!(
             rows[0].status.contains("working"),
@@ -949,13 +949,13 @@ mod tests {
         // v0.5.0 `{symbol} {status}` layout.
         let now = Instant::now();
         let with_phase = format_agent_rows(
-            &[entry_with_phase("supervisor", "feedback", Some("merge"))],
+            &[entry_with_phase("orchestrator", "feedback", Some("merge"))],
             now,
         );
         assert_eq!(with_phase[0].status, "⚪ merge");
 
         let without_phase =
-            format_agent_rows(&[entry_with_phase("supervisor", "working", None)], now);
+            format_agent_rows(&[entry_with_phase("orchestrator", "working", None)], now);
         assert_eq!(without_phase[0].status, "🔵 working");
     }
 
@@ -977,12 +977,12 @@ mod tests {
         let rows = vec![
             agent_row("feat-broker"),
             agent_row("feat-dashboard"),
-            agent_row("supervisor"),
+            agent_row("orchestrator"),
         ];
         let arranged = arrange_with_supervisor_pinned(rows);
         assert_eq!(arranged.len(), 4, "supervisor + divider + 2 coding agents");
         assert!(
-            matches!(&arranged[0], AgentTableRow::Agent(r) if r.agent_id == "supervisor"),
+            matches!(&arranged[0], AgentTableRow::Agent(r) if r.agent_id == "orchestrator"),
             "supervisor must be at row 0; got {:?}",
             arranged[0]
         );
@@ -1027,7 +1027,7 @@ mod tests {
         let rows = vec![
             agent_row("feat-broker"),
             agent_row("feat-dashboard"),
-            agent_row("supervisor"),
+            agent_row("orchestrator"),
         ];
 
         let backend = TestBackend::new(140, 30);
@@ -1057,7 +1057,7 @@ mod tests {
         }
 
         let pos_supervisor = rendered
-            .find("supervisor")
+            .find("orchestrator")
             .expect("supervisor row should be in rendered frame");
         let pos_broker = rendered
             .find("feat-broker")
@@ -1486,7 +1486,7 @@ mod tests {
         // `render_dashboard` with that Model's fields spread out — the Model
         // carries the render inputs and nothing more.
         let mut model = Model::new(500, true, default_panel_height());
-        model.rows = vec![agent_row("supervisor"), agent_row("feat-auth")];
+        model.rows = vec![agent_row("orchestrator"), agent_row("feat-auth")];
         model.status_line = "2 agents: 2 working, 0 done, 0 blocked, 0 committed".to_string();
         model.broker_log.push(sample_log_entry(1));
 
@@ -1542,7 +1542,7 @@ mod tests {
     fn populated_model(colour: bool) -> Model {
         let mut model = Model::new(500, true, default_panel_height());
         model.colour = colour;
-        model.rows = vec![agent_row("supervisor"), agent_row("feat-auth")];
+        model.rows = vec![agent_row("orchestrator"), agent_row("feat-auth")];
         model.status_line = "2 agents: 2 working, 0 done, 0 blocked, 0 committed".to_string();
         for seq in 1..=3 {
             model

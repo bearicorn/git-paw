@@ -1,6 +1,7 @@
 PawConfig {
     default_cli: None,
     default_spec_cli: None,
+    default_mode: None,
     default_profile: None,
     branch_prefix: None,
     mouse: None,

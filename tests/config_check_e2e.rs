@@ -323,3 +323,85 @@ fn a_broken_repo_file_still_lets_the_global_file_be_validated() {
     assert_eq!(global_found.len(), 1, "{doc}");
     assert_eq!(global_found[0]["key_path"], "broker.prot");
 }
+
+/// The `files` entry of `doc` for `file`.
+fn file_entry<'a>(doc: &'a Value, file: &Path) -> &'a Value {
+    doc["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .find(|f| same_file(&f["path"], file))
+        .unwrap_or_else(|| panic!("no files entry for {}: {doc}", file.display()))
+}
+
+/// Scenario "Each old key is a finding with its new name".
+#[test]
+fn each_version1_key_is_a_finding_with_its_version2_name() {
+    let env = Env::new();
+    let repo = env
+        .write_repo("[supervisor]\ntest_command = \"just check\"\nagent_approval = \"manual\"\n");
+    let out = env.run(&["--json"]);
+    assert_eq!(out.status.code(), Some(0), "warnings alone exit 0");
+    let doc = json(&out);
+    let found = findings_for(&doc, &repo);
+    for (old, new) in [
+        (
+            "supervisor.test_command",
+            "[orchestrator.gates] test_command",
+        ),
+        ("supervisor.agent_approval", "[workers] approval"),
+    ] {
+        let finding = found
+            .iter()
+            .find(|f| f["key_path"] == old)
+            .unwrap_or_else(|| panic!("no finding for {old}: {doc}"));
+        assert_eq!(finding["severity"], "warning", "{finding}");
+        let message = finding["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(new) && message.contains("0.21.0"),
+            "{finding}"
+        );
+    }
+    assert_eq!(file_entry(&doc, &repo)["config_version"], 1, "{doc}");
+    assert_eq!(env.run(&["--json", "--strict"]).status.code(), Some(1));
+}
+
+/// Scenario "A dropped table has no version-2 name": its finding comes from
+/// the registry ("Config findings come from the registry").
+#[test]
+fn a_dropped_table_has_no_version2_name() {
+    let env = Env::new();
+    let repo = env.write_repo("[supervisor.common_dev_allowlist]\nstacks = [\"rust\"]\n");
+    let doc = json(&env.run(&["--json"]));
+    let found = findings_for(&doc, &repo);
+    assert_eq!(found.len(), 1, "{doc}");
+    let message = found[0]["message"].as_str().unwrap_or_default();
+    let dep = git_paw::deprecation::lookup("[supervisor.common_dev_allowlist]")
+        .expect("the table is a registry entry");
+    assert!(
+        message.contains(dep.since) && message.contains("no effect"),
+        "{message}"
+    );
+    assert!(!doc.to_string().contains("workers."), "{doc}");
+}
+
+/// Scenario "A conflict is an error finding".
+#[test]
+fn a_conflict_is_an_error_finding() {
+    let env = Env::new();
+    let repo = env.write_repo("[supervisor]\ncli = \"a\"\n[orchestrator]\ncli = \"b\"\n");
+    let out = env.run(&["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let doc = json(&out);
+    let errors: Vec<_> = findings_for(&doc, &repo)
+        .into_iter()
+        .filter(|f| f["severity"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{doc}");
+    let message = errors[0]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("[supervisor] cli") && message.contains("[orchestrator] cli"),
+        "{message}"
+    );
+    assert_eq!(errors[0]["key_path"], "supervisor.cli");
+}

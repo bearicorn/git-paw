@@ -109,7 +109,7 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_mins(25);
 /// single alert within this window (W15-19).
 pub const DEDUP_WINDOW: Duration = Duration::from_mins(5);
 
-pub use crate::surface::SUPERVISOR_AGENT_ID;
+pub use crate::surface::ROOT_AGENT_ID;
 
 /// Learning category recorded when the loop absorbs friction it could not
 /// auto-approve (per `learnings-supervisor-observation-channel`).
@@ -419,7 +419,7 @@ pub fn detect_completion(
     rows: &[AgentStatusRow],
     coding_agent_ids: &[String],
 ) -> Option<CompletionReason> {
-    if let Some(sup) = rows.iter().find(|r| r.agent_id == SUPERVISOR_AGENT_ID)
+    if let Some(sup) = rows.iter().find(|r| r.agent_id == ROOT_AGENT_ID)
         && SUPERVISOR_VERDICT_STATUSES.contains(&sup.status.as_str())
     {
         return Some(CompletionReason::Verdict);
@@ -450,11 +450,11 @@ const CORRECTION_SLOW_VERDICT: &str = "correction-slow";
 /// `None` when the feedback is not a gate failure addressed to a branch.
 ///
 /// Only feedback published by the supervisor and tagged with one of
-/// `gate_tags` (`[supervisor.correction] gate_tags`) counts; everything else
+/// `gate_tags` (`[drive.correction] gate_tags`) counts; everything else
 /// on the shared `agent.feedback` channel passes through untouched.
 #[must_use]
 pub fn gate_failure(payload: &FeedbackPayload, gate_tags: &[String]) -> Option<String> {
-    if payload.from != SUPERVISOR_AGENT_ID {
+    if payload.from != ROOT_AGENT_ID {
         return None;
     }
     payload
@@ -620,7 +620,7 @@ fn one_line_capped(text: &str) -> String {
 #[must_use]
 pub fn reengagement_text(gate: &str, feedback: &str) -> String {
     one_line_capped(&format!(
-        "Supervisor gate '{gate}' failed - fix the reported errors in your worktree, \
+        "Verification gate '{gate}' failed - fix the reported errors in your worktree, \
          then commit and stand by for re-verification. Feedback: {feedback}"
     ))
 }
@@ -682,7 +682,7 @@ pub struct Escalation {
 }
 
 impl Escalation {
-    /// Renders the supervisor-facing question text for this escalation.
+    /// Renders the orchestrator-facing question text for this escalation.
     ///
     /// The framing follows the verdict, because the kinds ask the human for
     /// different things. A `permission-prompt` verdict means a pane is waiting
@@ -694,13 +694,13 @@ impl Escalation {
     pub fn question(&self) -> String {
         match self.verdict.as_str() {
             CORRECTION_EXHAUSTED_VERDICT => format!(
-                "{} has exhausted its supervisor correction budget without passing its \
-                 gate; the unattended loop will not re-engage it again. Please review the \
-                 branch and decide how to proceed. Detail: {}",
+                "{} has exhausted its correction budget (`[drive.correction] max_cycles`) \
+                 without passing its gate; the unattended loop will not re-engage it \
+                 again. Please review the branch and decide how to proceed. Detail: {}",
                 self.agent_id, self.command
             ),
             CORRECTION_SLOW_VERDICT => format!(
-                "{} is converging slowly under the supervisor correction loop — a heads-up \
+                "{} is converging slowly under the correction loop — a heads-up \
                  before its correction budget is spent; no action is required yet. \
                  Detail: {}",
                 self.agent_id, self.command
@@ -788,7 +788,7 @@ pub enum DriveOutcome {
     /// session's panes.
     SessionTornDown,
     /// A `[supervisor]` budget cap was reached under
-    /// `[supervisor] budget_on_exhausted = "abandon"`; every worker is left
+    /// `[drive] budget_on_exhausted = "abandon"`; every worker is left
     /// running.
     BudgetExhausted,
 }
@@ -1165,7 +1165,7 @@ pub struct DriveDeps<'a> {
     pub wedged: Vec<Escalation>,
     /// The headless orchestrator hand-off (`orchestrator-escalation-handoff`):
     /// `Some` only when a headless invocation is resolvable and
-    /// `[supervisor.escalation] enabled`. `None` keeps the broker-only path.
+    /// `[orchestrator.escalation] enabled`. `None` keeps the broker-only path.
     pub handoff: Option<&'a mut dyn HandoffPort>,
 }
 
@@ -1198,10 +1198,10 @@ pub struct DriveConfig {
     pub heartbeat: Duration,
     /// Dedup window.
     pub dedup_window: Duration,
-    /// Correction-loop policy (`[supervisor.correction]`). The default leaves
+    /// Correction-loop policy (`[drive.correction]`). The default leaves
     /// `auto_loopback` off, so the loop sends no re-engagement keystrokes.
     pub correction: CorrectionConfig,
-    /// Whether `[supervisor] learnings` is enabled — gates the exhaustion
+    /// Whether `[drive.learnings] enabled` is enabled — gates the exhaustion
     /// learning (no telemetry without consent).
     pub learnings_enabled: bool,
     /// Broker log pointer for the summary.
@@ -1209,7 +1209,7 @@ pub struct DriveConfig {
     /// Learnings file pointer for the summary.
     pub learnings_hint: Option<String>,
     /// Whether `supervisor-branch-refresh` is enabled
-    /// (`[supervisor] branch_refresh`). Default-off: a live agent's branch is
+    /// (`[drive] branch_refresh`). Default-off: a live agent's branch is
     /// rewritten only on explicit opt-in.
     pub branch_refresh_enabled: bool,
     /// `[clis.<name>]` table, consulted by [`resolve_submit_delay_ms`] to
@@ -1257,7 +1257,7 @@ impl Default for DriveConfig {
             default_branch: String::new(),
             // The loop runs only under `commands::supervisor::supervisor`, so the supervised
             // layout (dashboard 0, agents 1+) is the default.
-            layout: SessionLayout::planned(crate::session::SessionMode::Supervisor, true),
+            layout: SessionLayout::planned(crate::session::SessionMode::Coordinated, true),
             roster: None,
             handoff_unavailable: None,
             usage: None,
@@ -1759,7 +1759,7 @@ fn drain_handoff(
     if handoff.has_in_flight() {
         eprintln!(
             "drive: waiting for the running headless orchestrator hand-off to finish \
-             (bounded by [supervisor.escalation] timeout_seconds)"
+             (bounded by [orchestrator.escalation] timeout_seconds)"
         );
     }
     while handoff.has_in_flight() {
@@ -3116,7 +3116,7 @@ impl AlertSink for BrokerAlertSink {
         };
         let question = escalation.question();
         let msg = crate::broker::messages::BrokerMessage::Question {
-            agent_id: SUPERVISOR_AGENT_ID.to_string(),
+            agent_id: ROOT_AGENT_ID.to_string(),
             payload: crate::broker::messages::QuestionPayload { question },
         };
         if let Err(e) = crate::broker::publish::publish_to_broker_http(url, &msg) {
@@ -3211,7 +3211,7 @@ fn wait_bounded(child: &mut std::process::Child, timeout: Duration) -> bool {
 /// Production [`ManualDecisionSink`]: appends to the session's
 /// manual-decision JSONL log and publishes the first-seen learning.
 ///
-/// The recorder owns the opt-out (`[supervisor] manual_approvals_log`) and
+/// The recorder owns the opt-out (`[drive] manual_approvals_log`) and
 /// the learnings gate, so this wrapper adds only the broker publish: on the
 /// first sighting of a pattern `record_forwarded` hands back a
 /// `permission_pattern` learning, which goes out over HTTP.
@@ -3324,7 +3324,7 @@ impl BranchRefresher for GitBranchRefresher {
         let msg = crate::broker::messages::BrokerMessage::Feedback {
             agent_id: agent_id.to_string(),
             payload: crate::broker::messages::FeedbackPayload {
-                from: SUPERVISOR_AGENT_ID.to_string(),
+                from: ROOT_AGENT_ID.to_string(),
                 errors: vec![super::branch_refresh::refreshed_notification_text(
                     default_branch,
                 )],
@@ -3382,12 +3382,12 @@ pub struct DriveRunOptions {
     /// Broker `/status` + publish endpoint, or `None` when the broker is off.
     pub broker_url: Option<String>,
     /// Sink for the manual-decision log, built from the supervisor config so
-    /// the `[supervisor] manual_approvals_log` opt-out and the learnings gate
+    /// the `[drive] manual_approvals_log` opt-out and the learnings gate
     /// are resolved once, in the caller.
     pub manual_decisions: Box<dyn ManualDecisionSink>,
-    /// Correction-loop policy resolved from `[supervisor.correction]`.
+    /// Correction-loop policy resolved from `[drive.correction]`.
     pub correction: CorrectionConfig,
-    /// Whether `[supervisor] learnings` is enabled (gates the exhaustion
+    /// Whether `[drive.learnings] enabled` is enabled (gates the exhaustion
     /// learning).
     pub learnings_enabled: bool,
     /// Broker-log pointer for the exit summary.
@@ -3395,7 +3395,7 @@ pub struct DriveRunOptions {
     /// Learnings-file pointer for the exit summary.
     pub learnings_hint: Option<String>,
     /// Whether `supervisor-branch-refresh` is enabled
-    /// (`[supervisor] branch_refresh`). Default-off.
+    /// (`[drive] branch_refresh`). Default-off.
     pub branch_refresh_enabled: bool,
     /// The session receipt's creation timestamp — the durable instance token
     /// [`SessionInstanceGuard`] binds to (GP-06), so the loop can tell its own
@@ -3421,7 +3421,7 @@ pub struct DriveRunOptions {
     /// `[supervisor]`, `default_cli` and `[clis]`
     /// (`orchestrator-escalation-handoff`).
     pub handoff: super::escalation::HandoffResolution,
-    /// `[supervisor.escalation] timeout_seconds`.
+    /// `[orchestrator.escalation] timeout_seconds`.
     pub handoff_timeout: Duration,
     /// The `[supervisor]` budget caps (`worker-usage-budget`).
     pub budget: BudgetCaps,
@@ -3643,7 +3643,7 @@ mod tests {
     /// The layout the loop runs under in production: `commands::supervisor::supervisor` is its
     /// only caller, so the dashboard sits at 0 and coding agents from 1.
     fn supervised_layout() -> SessionLayout {
-        SessionLayout::planned(crate::session::SessionMode::Supervisor, true)
+        SessionLayout::planned(crate::session::SessionMode::Coordinated, true)
     }
 
     /// The embedded default, as profile resolution hands it to an agent with
@@ -4278,7 +4278,7 @@ mod tests {
         BrokerMessage::Feedback {
             agent_id: agent.to_string(),
             payload: FeedbackPayload {
-                from: SUPERVISOR_AGENT_ID.to_string(),
+                from: ROOT_AGENT_ID.to_string(),
                 errors: vec![format!("[{gate}] {message}")],
             },
         }
@@ -5242,7 +5242,7 @@ mod tests {
         let capturer = SequencedCapturer::new(&[&stuck, &stuck, IDLE_PANE]);
         let (events, _alerts) = run_stranded_idle_pane_case(
             &capturer,
-            &ScriptedStatus::new(vec![vec![row("supervisor", "done")]]),
+            &ScriptedStatus::new(vec![vec![row("orchestrator", "done")]]),
         );
         assert_eq!(
             events,
@@ -5261,7 +5261,7 @@ mod tests {
         let capturer = SequencedCapturer::new(&[&stuck, &stuck, &stuck, IDLE_PANE]);
         let (events, alerts) = run_stranded_idle_pane_case(
             &capturer,
-            &ScriptedStatus::new(vec![vec![row("supervisor", "done")]]),
+            &ScriptedStatus::new(vec![vec![row("orchestrator", "done")]]),
         );
         assert_eq!(
             events,
@@ -5286,7 +5286,7 @@ mod tests {
         let capturer = SequencedCapturer::new(&[&placeholder, &placeholder, &placeholder]);
         let (events, alerts) = run_stranded_idle_pane_case(
             &capturer,
-            &ScriptedStatus::new(vec![vec![row("supervisor", "done")]]),
+            &ScriptedStatus::new(vec![vec![row("orchestrator", "done")]]),
         );
         assert_eq!(
             events,
@@ -5309,8 +5309,8 @@ mod tests {
         // shows the same stuck line — a genuinely wedged pane.
         let capturer = FakeCapturer::new(&[(2, &stuck)]);
         let status = ScriptedStatus::new(vec![
-            vec![row("feat-a", "working")],  // tick 1: not yet complete
-            vec![row("supervisor", "done")], // tick 2: complete
+            vec![row("feat-a", "working")],    // tick 1: not yet complete
+            vec![row("orchestrator", "done")], // tick 2: complete
         ]);
         let (_events, alerts) = run_stranded_idle_pane_case(&capturer, &status);
         assert_eq!(
@@ -5356,7 +5356,7 @@ mod tests {
 
     #[test]
     fn completion_on_supervisor_verdict() {
-        let rows = vec![row("supervisor", "done"), row("feat-a", "working")];
+        let rows = vec![row("orchestrator", "done"), row("feat-a", "working")];
         assert_eq!(
             detect_completion(&rows, &["feat-a".to_string()]),
             Some(CompletionReason::Verdict)
@@ -5480,7 +5480,7 @@ mod tests {
         let placeholder = idle_input_box("[Pasted text #1 +5 lines]");
         let capturer = FakeCapturer::new(&[(1, &placeholder)]);
         let dispatcher = RecordingDispatcher::default();
-        let status = ScriptedStatus::new(vec![vec![], vec![row("supervisor", "done")]]);
+        let status = ScriptedStatus::new(vec![vec![], vec![row("orchestrator", "done")]]);
         let clock = FakeClock::new();
         let mut alerts = RecordingAlerts::default();
         let mut learnings = RecordingLearnings::default();
@@ -5544,7 +5544,7 @@ mod tests {
         let status = ScriptedStatus::new(vec![
             vec![row("feat-a", "verified"), row("feat-b", "committed")],
             vec![
-                row("supervisor", "done"),
+                row("orchestrator", "done"),
                 row("feat-a", "working"),
                 row("feat-b", "verified"),
             ],
@@ -6104,7 +6104,7 @@ mod tests {
         let stuck = idle_input_box("/opsx:apply my-change");
         let surface = fake_surface(&fake, 2, "/repo-feat-a", &[&stuck, &stuck, IDLE_PANE]);
         let agents = [agent_pane("feat-a", "/repo-feat-a")];
-        let status = ScriptedStatus::new(vec![vec![row("supervisor", "done")]]);
+        let status = ScriptedStatus::new(vec![vec![row("orchestrator", "done")]]);
 
         drive_with_fake_backend(&fake, &agents, &status);
 
@@ -6154,7 +6154,7 @@ mod tests {
         });
         let backend = TmuxBackend::with_runner(&runner);
         let agents = [agent_pane("feat-a", "/repo-feat-a")];
-        let status = ScriptedStatus::new(vec![vec![row("supervisor", "done")]]);
+        let status = ScriptedStatus::new(vec![vec![row("orchestrator", "done")]]);
 
         drive_with_fake_backend(&backend, &agents, &status);
 
@@ -6342,7 +6342,7 @@ mod tests {
         ]);
         let dispatcher = RecordingDispatcher::default();
         // Complete on the first poll so exactly one sweep runs.
-        let status = ScriptedStatus::new(vec![vec![row("supervisor", "done")]]);
+        let status = ScriptedStatus::new(vec![vec![row("orchestrator", "done")]]);
         let clock = FakeClock::new();
         let mut alerts = RecordingAlerts::default();
         let mut learnings = RecordingLearnings::default();
@@ -6607,7 +6607,7 @@ mod tests {
         // Complete on the second poll so we can observe one full sweep.
         let status = ScriptedStatus::new(vec![
             vec![row("feat-a", "working"), row("feat-b", "working")],
-            vec![row("supervisor", "done")],
+            vec![row("orchestrator", "done")],
         ]);
         let clock = FakeClock::new();
         let mut alerts = RecordingAlerts::default();
@@ -6961,9 +6961,9 @@ mod tests {
                 tips(&[("feat/a", "a1")]),
                 HashMap::from([
                     ("feat-a".to_string(), WorkerPhase::Working),
-                    ("supervisor".to_string(), WorkerPhase::Working),
+                    ("orchestrator".to_string(), WorkerPhase::Working),
                 ]),
-                vec![row("supervisor", "done")],
+                vec![row("orchestrator", "done")],
                 false,
             ),
         ];
@@ -7262,7 +7262,7 @@ mod tests {
         let capturer = FakeCapturer::new(&[(2, &live_safe_capture("cargo test"))]);
         let dispatcher = RecordingDispatcher::default();
         // First poll: empty roster (no broker record). Second: supervisor done.
-        let status = ScriptedStatus::new(vec![vec![], vec![row("supervisor", "done")]]);
+        let status = ScriptedStatus::new(vec![vec![], vec![row("orchestrator", "done")]]);
         let clock = FakeClock::new();
         let mut alerts = RecordingAlerts::default();
         let mut learnings = RecordingLearnings::default();
@@ -7322,7 +7322,7 @@ mod tests {
             "Do you want to proceed?\n(esc to cancel)\nran it\nline b\nline c\nline d\n$ ";
         let capturer = FakeCapturer::new(&[(2, scrollback)]);
         let dispatcher = RecordingDispatcher::default();
-        let status = ScriptedStatus::new(vec![vec![row("supervisor", "done")]]);
+        let status = ScriptedStatus::new(vec![vec![row("orchestrator", "done")]]);
         let clock = FakeClock::new();
         let mut alerts = RecordingAlerts::default();
         let mut learnings = RecordingLearnings::default();
@@ -7366,7 +7366,7 @@ mod tests {
         let gate_tags = CorrectionConfig::default().gate_tags;
 
         let gate = FeedbackPayload {
-            from: SUPERVISOR_AGENT_ID.to_string(),
+            from: ROOT_AGENT_ID.to_string(),
             errors: vec!["[regression] 2 suites fail on main".to_string()],
         };
         assert_eq!(
@@ -7375,7 +7375,7 @@ mod tests {
         );
 
         let conflict = FeedbackPayload {
-            from: SUPERVISOR_AGENT_ID.to_string(),
+            from: ROOT_AGENT_ID.to_string(),
             errors: vec!["[conflict-detector] feat-b also claims src/foo.rs".to_string()],
         };
         assert_eq!(
@@ -7395,7 +7395,7 @@ mod tests {
         );
 
         let untagged = FeedbackPayload {
-            from: SUPERVISOR_AGENT_ID.to_string(),
+            from: ROOT_AGENT_ID.to_string(),
             errors: vec!["please rebase onto main".to_string()],
         };
         assert_eq!(gate_failure(&untagged, &gate_tags), None);
@@ -7410,7 +7410,7 @@ mod tests {
         let gate_tags = vec!["lint".to_string(), "perf-budget".to_string()];
 
         let custom_gate = FeedbackPayload {
-            from: SUPERVISOR_AGENT_ID.to_string(),
+            from: ROOT_AGENT_ID.to_string(),
             errors: vec!["[perf-budget] request latency regressed".to_string()],
         };
         assert_eq!(
@@ -7420,7 +7420,7 @@ mod tests {
         );
 
         let stale_default_tag = FeedbackPayload {
-            from: SUPERVISOR_AGENT_ID.to_string(),
+            from: ROOT_AGENT_ID.to_string(),
             errors: vec!["[testing] 2 suites fail on main".to_string()],
         };
         assert_eq!(
@@ -7430,7 +7430,7 @@ mod tests {
         );
 
         let conflict = FeedbackPayload {
-            from: SUPERVISOR_AGENT_ID.to_string(),
+            from: ROOT_AGENT_ID.to_string(),
             errors: vec!["[conflict-detector] feat-b also claims src/foo.rs".to_string()],
         };
         assert_eq!(
@@ -7495,7 +7495,7 @@ mod tests {
         let dispatcher = RecordingDispatcher::default();
         let status = ScriptedStatus::new(vec![
             vec![row("feat-a", "working")],
-            vec![row("supervisor", "done")],
+            vec![row("orchestrator", "done")],
         ]);
         let messages = ScriptedMessages::new(vec![vec![gate_feedback(
             "feat-a",
@@ -7924,7 +7924,7 @@ mod tests {
 
     /// Spec scenario "Disabled loopback preserves today's behavior": with
     /// `auto_loopback` off (the default, and every config with no
-    /// `[supervisor.correction]` table) the same gate failure sends nothing.
+    /// `[drive.correction]` table) the same gate failure sends nothing.
     #[test]
     fn disabled_loopback_sends_no_reengagement_keystrokes() {
         let agents = correction_agents();
@@ -7933,7 +7933,7 @@ mod tests {
         let dispatcher = RecordingDispatcher::default();
         let status = ScriptedStatus::new(vec![
             vec![row("feat-a", "working")],
-            vec![row("supervisor", "done")],
+            vec![row("orchestrator", "done")],
         ]);
         let messages = ScriptedMessages::new(vec![vec![gate_feedback(
             "feat-a",
@@ -7994,7 +7994,7 @@ mod tests {
         let status = ScriptedStatus::new(vec![
             vec![row("feat-a", "working")],
             vec![row("feat-a", "working")],
-            vec![row("supervisor", "done")],
+            vec![row("orchestrator", "done")],
         ]);
         let messages = ScriptedMessages::new(vec![vec![gate_feedback(
             "feat-a",
@@ -9311,7 +9311,7 @@ mod tests {
             broker_port: Some(9119),
             broker_bind: Some("127.0.0.1".to_string()),
             broker_log_path: None,
-            mode: crate::session::SessionMode::Supervisor,
+            mode: crate::session::SessionMode::Coordinated,
             dashboard_pane: Some(1),
             layout: None,
             broker_authority: None,
@@ -9391,7 +9391,7 @@ mod tests {
     #[test]
     fn a_coding_branch_slugged_supervisor_is_an_ordinary_coding_surface() {
         let agents = vec![AgentPane {
-            agent_id: SUPERVISOR_AGENT_ID.to_string(),
+            agent_id: ROOT_AGENT_ID.to_string(),
             worktree_path: PathBuf::from("/repo-supervisor"),
             branch: "feat/supervisor".to_string(),
             cli: String::new(),
@@ -9413,10 +9413,7 @@ mod tests {
         );
         assert_eq!(
             trace.escalated,
-            vec![(
-                SUPERVISOR_AGENT_ID.to_string(),
-                "cli-unavailable".to_string()
-            )],
+            vec![(ROOT_AGENT_ID.to_string(), "cli-unavailable".to_string())],
             "it is escalated as a coding pane, under its own (colliding) id"
         );
         assert_eq!(trace.swept, vec![1], "the dashboard is not swept");
@@ -9467,7 +9464,7 @@ mod tests {
             ],
             vec![
                 vec![row("feat-a", "working"), row("feat-b", "working")],
-                vec![row("supervisor", "done")],
+                vec![row("orchestrator", "done")],
             ],
             &ScriptedMessages::none(),
             &DriveConfig {
@@ -9615,7 +9612,7 @@ mod tests {
             ],
             vec![
                 vec![row("feat-a", "working")],
-                vec![row("supervisor", "done")],
+                vec![row("orchestrator", "done")],
             ],
             &FakeMergeCheck::default(),
         );
@@ -9666,7 +9663,7 @@ mod tests {
                 (1, IDLE_PANE),
                 (2, &live_safe_capture("rm -rf build")),
             ],
-            vec![vec![row("supervisor", "done")]],
+            vec![vec![row("orchestrator", "done")]],
             &merge_check,
         );
 
@@ -9700,7 +9697,7 @@ mod tests {
         ];
         let statuses = vec![
             vec![row("feat-a", "working"), row("feat-b", "working")],
-            vec![row("supervisor", "done")],
+            vec![row("orchestrator", "done")],
         ];
 
         // Every read fails.
@@ -9755,7 +9752,7 @@ mod tests {
             &[(0, IDLE_PANE), (1, IDLE_PANE)],
             vec![
                 vec![row("feat-a", "working"), row("feat-b", "working")],
-                vec![row("supervisor", "done")],
+                vec![row("orchestrator", "done")],
             ],
             &ScriptedMessages::new(vec![vec![question]]),
             &DriveConfig {
@@ -9788,7 +9785,7 @@ mod tests {
             &agents,
             vec![pane(0, "/repo"), pane(2, "/repo-feat-a")],
             &[(0, IDLE_PANE), (2, IDLE_PANE)],
-            vec![vec![row("supervisor", "done")]],
+            vec![vec![row("orchestrator", "done")]],
             &ScriptedMessages::new(vec![vec![gate_feedback(
                 "feat-a",
                 "testing",
@@ -9839,7 +9836,7 @@ mod tests {
                 &[(0, IDLE_PANE), (1, IDLE_PANE)],
                 vec![
                     vec![row("feat-a", status), row("feat-b", "working")],
-                    vec![row("supervisor", "done")],
+                    vec![row("orchestrator", "done")],
                 ],
                 &ScriptedMessages::new(vec![vec![artifact(status)]]),
                 &DriveConfig {
@@ -9883,7 +9880,7 @@ mod tests {
     fn advanced_main(base: &str) -> BrokerMessage {
         BrokerMessage::AdvancedMain {
             payload: crate::broker::messages::AdvancedMainPayload {
-                from: SUPERVISOR_AGENT_ID.to_string(),
+                from: ROOT_AGENT_ID.to_string(),
                 merged_branch: "feat/other".to_string(),
                 new_main_sha: "abcdef123456".to_string(),
                 base: base.to_string(),
@@ -9922,7 +9919,8 @@ mod tests {
         };
         let capturer = FakeCapturer::new(&[(2, capture)]);
         let dispatcher = RecordingDispatcher::default();
-        let status = ScriptedStatus::new(vec![first_tick_status, vec![row("supervisor", "done")]]);
+        let status =
+            ScriptedStatus::new(vec![first_tick_status, vec![row("orchestrator", "done")]]);
         let messages = ScriptedMessages::new(messages_batches);
         let clock = FakeClock::new();
         let mut alerts = RecordingAlerts::default();
@@ -9993,7 +9991,7 @@ mod tests {
         let msg = BrokerMessage::Feedback {
             agent_id: "feat-a".to_string(),
             payload: crate::broker::messages::FeedbackPayload {
-                from: SUPERVISOR_AGENT_ID.to_string(),
+                from: ROOT_AGENT_ID.to_string(),
                 errors: vec![text],
             },
         };
@@ -10329,7 +10327,7 @@ mod tests {
             broker_port: None,
             broker_bind: None,
             broker_log_path: None,
-            mode: crate::session::SessionMode::Supervisor,
+            mode: crate::session::SessionMode::Coordinated,
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
@@ -10449,7 +10447,7 @@ mod tests {
     fn the_loops_own_escalation_question_is_never_handed_back() {
         let agents = two_agents();
         let own = BrokerMessage::Question {
-            agent_id: SUPERVISOR_AGENT_ID.to_string(),
+            agent_id: ROOT_AGENT_ID.to_string(),
             payload: crate::broker::messages::QuestionPayload {
                 question: "feat-a is stalled on a danger permission prompt".to_string(),
             },
@@ -10460,7 +10458,7 @@ mod tests {
             &[(0, IDLE_PANE), (2, IDLE_PANE)],
             vec![
                 vec![row("feat-a", "working"), row("feat-b", "working")],
-                vec![row("supervisor", "done")],
+                vec![row("orchestrator", "done")],
             ],
             &ScriptedMessages::new(vec![vec![own]]),
             &DriveConfig {
@@ -10596,11 +10594,11 @@ mod tests {
         );
 
         assert!(
-            !injected(&dispatcher, 2, "Supervisor gate"),
+            !injected(&dispatcher, 2, "Verification gate"),
             "a finished (verified) worker receives no nudge; sends were {:?}",
             dispatcher.literal_sends()
         );
-        assert_text_then_separate_enter(&dispatcher, 3, "Supervisor gate 'testing' failed");
+        assert_text_then_separate_enter(&dispatcher, 3, "Verification gate 'testing' failed");
     }
 
     /// Spec: "A committed or blocked worker awaiting correction is still nudged".
@@ -10625,8 +10623,8 @@ mod tests {
             &correcting_config(),
         );
 
-        assert_text_then_separate_enter(&dispatcher, 2, "Supervisor gate 'testing' failed");
-        assert_text_then_separate_enter(&dispatcher, 3, "Supervisor gate 'testing' failed");
+        assert_text_then_separate_enter(&dispatcher, 2, "Verification gate 'testing' failed");
+        assert_text_then_separate_enter(&dispatcher, 3, "Verification gate 'testing' failed");
     }
 
     // --- effect log (drive-loop-functional-core) ---------------------------

@@ -1,18 +1,18 @@
 # Conflict Detection
 
-When supervisor mode is active, the broker runs an in-process conflict
+When coordinated mode is active, the broker runs an in-process conflict
 detector that watches for three failure shapes across parallel agents.
 Detected conflicts surface as `[conflict-detector]`-tagged `agent.feedback`
 delivered to the involved agents, and — for unresolved in-flight shapes —
-as `agent.question` escalations to the supervisor inbox. The detector is
-automatic; you only opt out by setting `[supervisor] enabled = false` (or
-tuning the knobs in `[supervisor.conflict]`).
+as `agent.question` escalations to the orchestrator inbox. The detector is
+automatic; it does not run in bare mode (`--bare` or
+`default_mode = "bare"`), and `[drive.conflict]` tunes it.
 
 ## Contents
 
 - [The Three Failure Shapes](#the-three-failure-shapes)
 - [The `[conflict-detector]` Tag](#the-conflict-detector-tag)
-- [Supervisor Inbox Routing](#supervisor-inbox-routing)
+- [Orchestrator Inbox Routing](#orchestrator-inbox-routing)
 - [Interaction with the Filesystem Watcher](#interaction-with-the-filesystem-watcher)
 - [Configuration Knobs](#configuration-knobs)
 
@@ -52,7 +52,7 @@ intersecting regions. When either side omits regions it falls back to the
 file-level trigger above, preserving v0.5.0 behaviour. Cross-kind comparisons
 (a named region vs a line range) intersect conservatively and append a hint.
 
-**Toggle.** `[supervisor.conflict] warn_on_intent_overlap` (default
+**Toggle.** `[drive.conflict] warn_on_intent_overlap` (default
 `true`). When `false`, the detector still records intents (so in-flight
 classification and ownership detection keep working) but no `agent.feedback`
 fires for forward shape.
@@ -77,8 +77,8 @@ the two agents' declared intent regions for the shared file and acts:
   same insertion anchor, overlapping line ranges, or a conservative
   cross-kind match), *or* either side declared no regions for the file
   (a file-level intent, or no active intent at all). The detector escalates
-  to the supervisor inbox via `agent.question`
-  (see [Supervisor Inbox Routing](#supervisor-inbox-routing)).
+  to the orchestrator inbox via `agent.question`
+  (see [Orchestrator Inbox Routing](#orchestrator-inbox-routing)).
 - **Additive overlap** — *both* agents declared regions for the file and
   the region sets are disjoint (well-separated hunks or differently named
   regions). The detector downgrades to a single informational
@@ -93,7 +93,7 @@ The downgrade requires *both* sides to have declared regions; whenever the
 region data is insufficient to prove the hunks are disjoint, the detector
 escalates, preserving the conservative default.
 
-**Window.** `[supervisor.conflict] window_seconds` (default `120`).
+**Window.** `[drive.conflict] window_seconds` (default `120`).
 
 **Escalations persist across commits.** The *overlap* is as volatile as
 `modified_files`: an agent commits, the watcher publishes an empty set, and
@@ -115,7 +115,7 @@ record it so the detector stops asking:
 .git-paw/skills/orchestrator/scripts/sweep.sh conflict-ack <agent-a> <agent-b> <file> "optional note"
 ```
 
-This publishes a `[conflict-ack]`-tagged `agent.feedback` from `supervisor`
+This publishes a `[conflict-ack]`-tagged `agent.feedback` from `orchestrator`
 to both agents. A note you pass rides along as a second `errors` entry so
 the agents see your reasoning; if you pass none, the helper supplies a
 default one — agents are taught that `errors` are problems to fix, and a
@@ -137,9 +137,9 @@ its peer's, or widening its claim from a named region to the whole file.
 An intent merely *expiring* is not a change — otherwise every settled
 conflict would re-open one TTL later.
 
-**What the supervisor-only rule does and does not do.** The detector
+**What the orchestrator-only rule does and does not do.** The detector
 honours an acknowledgement only when the carrying `agent.feedback` has
-`from = "supervisor"`. That filter stops an agent's ordinary feedback
+`from = "orchestrator"` (the deprecated spelling `supervisor` is rewritten to it at the broker's edge). That filter stops an agent's ordinary feedback
 from being mistaken for an adjudication. It is **not** an authentication
 boundary: the broker does not authenticate senders, `from` is
 self-asserted, and `sweep.sh` is present in every worktree — so an agent
@@ -166,8 +166,8 @@ agent's active intent.
 **Action.** The violator receives `agent.feedback` naming the touched file
 and the agent whose intent claims it; each violator/file pair is warned
 once. When
-`[supervisor.conflict] escalate_on_violation = true` (default), the
-supervisor inbox also receives a follow-up `agent.question` so a human
+`[drive.conflict] escalate_on_violation = true` (default), the
+orchestrator inbox also receives a follow-up `agent.question` so a human
 can decide whether to override the boundary or block the work.
 
 **Exemption.** The shared spec-task-tracking artifact — the tasks file
@@ -189,7 +189,7 @@ Every auto-emitted `agent.feedback` from the detector carries a single
   "type": "agent.feedback",
   "agent_id": "feat-auth",
   "payload": {
-    "from": "supervisor",
+    "from": "orchestrator",
     "errors": [
       "[conflict-detector] forward conflict: agent feat-api also intends to modify: src/auth/middleware.rs"
     ]
@@ -198,11 +198,11 @@ Every auto-emitted `agent.feedback` from the detector carries a single
 ```
 
 The `[conflict-detector]` prefix distinguishes detector output from
-human-typed supervisor feedback. Agents (and dashboards) that filter or
+human-typed orchestrator feedback. Agents (and dashboards) that filter or
 classify feedback can match on the tag without parsing payload semantics.
 
 One further tag travels the other way. An `agent.feedback` from
-`supervisor` whose `errors` entry reads
+`orchestrator` whose `errors` entry reads
 `[conflict-ack] <agent-a> <agent-b> <file>` is read by the detector as an
 acknowledgement of that conflict (see
 [In-flight conflict](#in-flight-conflict)); `sweep.sh conflict-ack` shapes
@@ -210,24 +210,24 @@ it for you. The file path runs to the end of its `errors` entry, so the tag
 line carries nothing after the path — add any prose as a separate entry.
 The detector never emits `[conflict-ack]` itself.
 
-The detector publishes from the `"supervisor"` agent ID (the `from` field
-in the payload) — same source as human-authored supervisor feedback —
-because routing and display logic already specialise on the supervisor
+The detector publishes from the `"orchestrator"` agent ID (the `from` field
+in the payload) — same source as human-authored orchestrator feedback —
+because routing and display logic already specialise on the orchestrator
 identity. The tag, not the source, is the discriminator.
 
-## Supervisor Inbox Routing
+## Orchestrator Inbox Routing
 
 When an in-flight conflict has not resolved within `window_seconds` **and
 is classified a true collision** (see [In-flight conflict](#in-flight-conflict)),
-the detector escalates to the supervisor by publishing an `agent.question`
-addressed to the *supervisor* (not to either of the conflicting agents).
+the detector escalates to the orchestrator by publishing an `agent.question`
+addressed to the *orchestrator* (not to either of the conflicting agents).
 Additive overlaps are downgraded to an `agent.feedback` and never land in
 this inbox. The orchestrator (your own agent session outside the tmux
 session) sees the question in its broker inbox and can:
 
-1. Type a reply, which the supervisor skill forwards to both involved
+1. Type a reply, which the orchestrator skill forwards to both involved
    agents via `sweep.sh tell` (the same dual-write pattern documented in
-   [Agent Coordination § Supervisor Acknowledgement](coordination.md#supervisor-acknowledgement-of-agentquestion)).
+   [Agent Coordination § Orchestrator Acknowledgement](coordination.md#orchestrator-acknowledgement-of-agentquestion)).
 2. Resolve the conflict directly by editing one agent's intent or
    pausing the offending agent until the other side commits.
 
@@ -251,10 +251,10 @@ before `git add` or `git commit`. This is the mechanism that makes
 
 ## Configuration Knobs
 
-All knobs live under `[supervisor.conflict]` in `.git-paw/config.toml`:
+All knobs live under `[drive.conflict]` in `.git-paw/config.toml`:
 
 ```toml
-[supervisor.conflict]
+[drive.conflict]
 window_seconds = 120
 warn_on_intent_overlap = true
 escalate_on_violation = true
@@ -262,12 +262,12 @@ escalate_on_violation = true
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `window_seconds` | `120` | Seconds to wait before escalating an unresolved in-flight conflict to the supervisor inbox via `agent.question`. |
+| `window_seconds` | `120` | Seconds to wait before escalating an unresolved in-flight conflict to the orchestrator inbox via `agent.question`. |
 | `warn_on_intent_overlap` | `true` | Forward-conflict feedback toggle. When `false`, intents are still tracked but no `agent.feedback` is emitted on intent overlap. |
-| `escalate_on_violation` | `true` | Ownership-violation escalation toggle. When `false`, the violator still receives `agent.feedback`, but no follow-up `agent.question` lands in the supervisor inbox. |
+| `escalate_on_violation` | `true` | Ownership-violation escalation toggle. When `false`, the violator still receives `agent.feedback`, but no follow-up `agent.question` lands in the orchestrator inbox. |
 
-The `[supervisor.conflict]` table is fully optional. Setting
-`[supervisor] enabled = false` (or omitting the section) disables the
-detector subsystem entirely — no auto-emitted feedback fires regardless
+The `[drive.conflict]` table is fully optional; omitted, every field takes
+the default above. A bare-mode session (`--bare`, or `default_mode = "bare"`)
+runs no detector at all — no auto-emitted feedback fires regardless
 of the values above. See [Configuration → Conflict detector tuning](../configuration/README.md#conflict-detector-tuning)
 for the canonical field reference.

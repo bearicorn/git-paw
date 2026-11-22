@@ -26,7 +26,8 @@ use super::{WatchTarget, watcher};
 use crate::static_regex::static_regex;
 
 /// Compiled-once regex matching the only `agent_id` shapes the broker accepts:
-/// `"supervisor"`, or a `{prefix}/{name}` / `{prefix}-{name}` slug whose two
+/// the root identity `"orchestrator"` (or, until v1.0.0, its deprecated
+/// spelling `"supervisor"`), or a `{prefix}/{name}` / `{prefix}-{name}` slug whose two
 /// segments each begin with `[a-z0-9]` and consist of `[a-z0-9-]`. See
 /// `supervisor-bugfixes-v0-5-x` §4 + `broker-messages` spec.
 ///
@@ -41,7 +42,9 @@ use crate::static_regex::static_regex;
 /// typo, or an unsubstituted `<agent-id>` label) from being accepted as an id.
 fn agent_id_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| static_regex(r"^(supervisor|[a-z0-9][a-z0-9-]*[/-][a-z0-9][a-z0-9-]*)$"))
+    RE.get_or_init(|| {
+        static_regex(r"^(orchestrator|supervisor|[a-z0-9][a-z0-9-]*[/-][a-z0-9][a-z0-9-]*)$")
+    })
 }
 
 /// Returns whether `value` is an `agent_id` the `/publish` handler accepts.
@@ -71,7 +74,7 @@ fn agent_id_rejection(value: &str) -> Response {
         StatusCode::BAD_REQUEST,
         axum::Json(ErrorBody {
             value: Some(value.to_string()),
-            detail: Some("agent_id must be 'supervisor' or a {prefix}/{name} / {prefix}-{name} slug (lowercase, e.g. feat/add-auth, fix-db-timeout)".to_string()),
+            detail: Some("agent_id must be 'orchestrator' or a {prefix}/{name} / {prefix}-{name} slug (lowercase, e.g. feat/add-auth, fix-db-timeout)".to_string()),
             ..ErrorBody::new("invalid agent_id")
         }),
     )
@@ -367,22 +370,20 @@ pub const AUTHORITY_HEADER: &str = "x-paw-authority";
 
 /// Whether `msg` carries the root session's authority: every
 /// `agent.verified`, `agent.feedback` whose sender is the root identity
-/// `supervisor`, and an `agent.status` or `agent.artifact` that claims the
-/// `verified` status for an agent other than `supervisor` — the roster copies
+/// `orchestrator` (the decode has already rewritten the deprecated spelling),
+/// and an `agent.status` or `agent.artifact` that claims the `verified`
+/// status for an agent other than the root identity — the roster copies
 /// that status straight into the agent's row, so it would mark the branch
 /// verified as surely as `agent.verified` does. Feedback from any other
 /// sender (the branch-guard hook, a person) and every other status are not
 /// verdicts.
 fn is_verdict(msg: &BrokerMessage) -> bool {
     let claims_verified = |agent_id: &str, status: &str| {
-        agent_id != crate::surface::SUPERVISOR_AGENT_ID
-            && status.trim().eq_ignore_ascii_case("verified")
+        agent_id != crate::surface::ROOT_AGENT_ID && status.trim().eq_ignore_ascii_case("verified")
     };
     match msg {
         BrokerMessage::Verified { .. } => true,
-        BrokerMessage::Feedback { payload, .. } => {
-            payload.from == crate::surface::SUPERVISOR_AGENT_ID
-        }
+        BrokerMessage::Feedback { payload, .. } => payload.from == crate::surface::ROOT_AGENT_ID,
         BrokerMessage::Status { agent_id, payload } => claims_verified(agent_id, &payload.status),
         BrokerMessage::Artifact { agent_id, payload } => claims_verified(agent_id, &payload.status),
         _ => false,
@@ -515,6 +516,7 @@ async fn messages(
         )
             .into_response();
     }
+    let agent_id = super::wire::normalize_root_identity(agent_id);
 
     let since = match params.since {
         Some(s) => match s.parse::<u64>() {
@@ -2148,6 +2150,7 @@ mod tests {
             "stuck-stream-timeout",
             "context-bloat",
             "no-progress",
+            "blocked-on-orchestrator",
             "blocked-on-supervisor",
         ] {
             publish_status(&state, "feat-a", "working", Some(phase));

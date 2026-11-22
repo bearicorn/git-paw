@@ -384,13 +384,13 @@ fn read_log(path: &Path) -> String {
     s
 }
 
-/// The session name from a launch's "Supervisor session 'paw-…' launched"
+/// The session name from a launch's "Coordinated session 'paw-…' launched"
 /// stdout line (the unattended path never prints the `tmux attach -t` hint
 /// [`extract_session_name`] parses — it runs the loop instead).
 fn launched_session_name(stdout: &str) -> Option<String> {
     stdout
         .lines()
-        .find(|l| l.contains("Supervisor session 'paw-"))
+        .find(|l| l.contains("Coordinated session 'paw-"))
         .and_then(|l| l.split('\'').nth(1))
         .map(ToString::to_string)
 }

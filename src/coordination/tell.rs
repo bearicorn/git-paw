@@ -114,7 +114,7 @@ pub fn select_delivery_mode(configured: TellMode, detected: Mode) -> DeliveryDec
 #[must_use]
 pub fn fallback_note(target_id: &str, detected: Mode) -> String {
     format!(
-        "note: [supervisor.tell] mode = \"send-keys\" but target `{target_id}` detected mode is \
+        "note: [workers.tell] mode = \"send-keys\" but target `{target_id}` detected mode is \
          `{detected}`; falling back to agent.feedback delivery. Check the agent's mode if you \
          expected direct keystroke injection."
     )

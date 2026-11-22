@@ -102,7 +102,7 @@ pub const CATEGORY_SCOPE_MISTAKE: &str = "scope_mistake";
 /// Primary identifier: `friction`.
 pub const CATEGORY_TOOLING_FRICTION: &str = "tooling_friction";
 /// Category tag for correction-exhaustion learnings: a branch whose supervisor
-/// correction loop spent its whole `[supervisor.correction] max_cycles` budget
+/// correction loop spent its whole `[drive.correction] max_cycles` budget
 /// without the worker converging on a passing gate.
 ///
 /// Emitted by the unattended drive loop (not by the aggregator) through the
@@ -121,7 +121,7 @@ pub const CATEGORY_CORRECTION_EXHAUSTED: &str = "correction_exhausted";
 /// runs inside the broker/supervisor process, so every record is attributed
 /// to the supervisor regardless of which branch it concerns; per-branch
 /// scoping is carried by [`LearningRecord::branch_id`].
-pub const LEARNINGS_AGENT_ID: &str = "supervisor";
+pub const LEARNINGS_AGENT_ID: &str = crate::surface::ROOT_AGENT_ID;
 
 /// FNV-1a 64-bit hash function.
 ///
@@ -372,7 +372,7 @@ impl LearningsAggregator {
     /// Enables or disables broker publication of flushed records. Off by
     /// default (file-only, the v0.5.0 behaviour). The dual-output path is
     /// gated on this so `[broker] enabled = false` or
-    /// `[supervisor.learnings] broker_publish = "force_off"` produce no
+    /// `[drive.learnings] broker_publish = "force_off"` produce no
     /// broker traffic at all.
     pub fn set_broker_publish(&mut self, enabled: bool) {
         self.broker_publish = enabled;
@@ -606,7 +606,7 @@ impl LearningsAggregator {
                 // section — see [`Self::record_qualitative`].
                 self.record_qualitative(payload);
             }
-            // `supervisor.verify-now` is a broker-emitted operational nudge,
+            // `orchestrator.verify-now` is a broker-emitted operational nudge,
             // `agent.advanced-main` is a supervisor-published merge notification,
             // and `agent.answer` is a non-error supervisor reply — all are
             // coordination signals, not agent learnings, and are ignored.
@@ -839,14 +839,14 @@ fn append_to_file(path: &Path, contents: &str) -> std::io::Result<()> {
 
 /// The Markdown H3 header under which `/tell` routing decisions are recorded
 /// (design D4).
-pub const ROUTING_SECTION_HEADER: &str = "### Supervisor routing";
+pub const ROUTING_SECTION_HEADER: &str = "### Orchestrator routing";
 
 /// Maximum prompt length recorded verbatim in a routing entry; longer prompts
 /// are truncated with a trailing `…` (the full prompt rides the broker
 /// message).
 pub const ROUTING_PROMPT_MAX_CHARS: usize = 200;
 
-/// Formats one "Supervisor routing" log line for a `/tell` invocation
+/// Formats one "Orchestrator routing" log line for a `/tell` invocation
 /// (design D4).
 ///
 /// `ts_iso` is the ISO-8601 UTC timestamp, `target` the agent identifier,
@@ -863,15 +863,15 @@ pub fn format_routing_entry(ts_iso: &str, target: &str, mode: &str, prompt: &str
     } else {
         trimmed.to_string()
     };
-    format!("- {ts_iso} — supervisor told `{target}` via {mode}: \"{shown}\"")
+    format!("- {ts_iso} — orchestrator told `{target}` via {mode}: \"{shown}\"")
 }
 
-/// Appends a `/tell` routing decision to the "Supervisor routing" section of
+/// Appends a `/tell` routing decision to the "Orchestrator routing" section of
 /// the learnings file, gated on `enabled` (design D4 / task 7).
 ///
 /// Reuses the same [`append_to_file`] helper the aggregator uses for its
 /// flushes. When `enabled` is `false` this is a strict no-op — no file is
-/// created or written, honouring the `[supervisor] learnings = false`
+/// created or written, honouring the `[drive.learnings] enabled = false`
 /// contract. The section header is written once, the first time a routing
 /// record lands in a file that does not already contain it.
 ///
@@ -1458,7 +1458,7 @@ mod tests {
         BrokerMessage::Feedback {
             agent_id: target.to_string(),
             payload: FeedbackPayload {
-                from: "supervisor".to_string(),
+                from: "orchestrator".to_string(),
                 errors: errors.iter().map(|s| (*s).to_string()).collect(),
             },
         }
@@ -1468,7 +1468,7 @@ mod tests {
         BrokerMessage::Verified {
             agent_id: target.to_string(),
             payload: VerifiedPayload {
-                verified_by: "supervisor".to_string(),
+                verified_by: "orchestrator".to_string(),
                 message: None,
             },
         }
@@ -1476,7 +1476,7 @@ mod tests {
 
     fn question(text: &str) -> BrokerMessage {
         BrokerMessage::Question {
-            agent_id: "supervisor".to_string(),
+            agent_id: "orchestrator".to_string(),
             payload: QuestionPayload {
                 question: text.to_string(),
             },
@@ -1840,7 +1840,7 @@ mod tests {
         a.record_detector_message(&question(
             "[conflict-detector] in-flight conflict between feat-x and feat-y on src/a.rs",
         ));
-        // Question target is "supervisor" which isn't in known_agents,
+        // Question target is "orchestrator" which isn't in known_agents,
         // so the classifier looks at the two real agents both mentioned.
         let events = a.conflict_events();
         assert_eq!(events.len(), 1);
@@ -2064,14 +2064,14 @@ mod tests {
         use crate::broker::messages::LearningPayload;
 
         // A well-formed `agent.learning` envelope now deserialises cleanly.
-        let probe = r#"{"type":"agent.learning","payload":{"id":"abc123def456abcd","agent_id":"supervisor","branch_id":"feat/x","category":"conflict_event","title":"forward conflict","body":{"shape":"forward"},"timestamp":"2026-05-28T12:01:01Z"}}"#;
+        let probe = r#"{"type":"agent.learning","payload":{"id":"abc123def456abcd","agent_id":"orchestrator","branch_id":"feat/x","category":"conflict_event","title":"forward conflict","body":{"shape":"forward"},"timestamp":"2026-05-28T12:01:01Z"}}"#;
         let msg = BrokerMessage::from_json(probe)
             .expect("a well-formed agent.learning envelope must deserialise");
         let BrokerMessage::Learning { payload } = &msg else {
             panic!("expected Learning, got {msg:?}");
         };
         assert_eq!(payload.category, "conflict_event");
-        assert_eq!(payload.agent_id, "supervisor");
+        assert_eq!(payload.agent_id, "orchestrator");
         assert_eq!(payload.branch_id.as_deref(), Some("feat/x"));
         assert_eq!(msg.status_label(), "learning");
 
@@ -2079,7 +2079,7 @@ mod tests {
         let round = BrokerMessage::Learning {
             payload: LearningPayload {
                 id: "abc123def456abcd".to_string(),
-                agent_id: "supervisor".to_string(),
+                agent_id: "orchestrator".to_string(),
                 branch_id: None,
                 category: "permission_pattern".to_string(),
                 title: "manual approval `cargo check` (suggest user allowlist)".to_string(),
@@ -2097,45 +2097,37 @@ mod tests {
 
     /// Spec scenario `Aggregator does not start when learnings flag is
     /// false` and `Aggregator does not start when supervisor is disabled`:
-    /// the wiring decision keys on `supervisor.enabled && supervisor.learnings`.
+    /// the wiring attaches the aggregator only in coordinated mode with
+    /// `[drive.learnings] enabled = true`.
     #[test]
-    fn wiring_predicate_only_enables_when_supervisor_and_learnings_both_true() {
-        use crate::config::{LearningsConfig, SupervisorConfig};
+    fn wiring_predicate_only_enables_when_coordinated_and_learnings_both_true() {
+        use crate::config::PawConfig;
 
-        // The predicate used in `cmd_dashboard` to decide whether to
-        // attach a learnings aggregator. Mirroring it in a test pins down
-        // the lifecycle requirement: any change to the gating logic
-        // breaks this test.
-        fn should_attach(s: Option<&SupervisorConfig>) -> bool {
-            s.is_some_and(|s| s.enabled && s.learnings)
+        // The predicate `broker_host` uses to decide whether to attach a
+        // learnings aggregator.
+        fn should_attach(config: &PawConfig) -> bool {
+            config
+                .coordination_when_coordinated()
+                .is_some_and(|s| s.learnings)
         }
 
-        // Section absent → no aggregator.
-        assert!(!should_attach(None));
-
-        // Supervisor disabled, learnings true → no aggregator.
-        assert!(!should_attach(Some(&SupervisorConfig {
-            enabled: false,
-            learnings: true,
-            learnings_config: LearningsConfig::default(),
-            ..SupervisorConfig::default()
-        })));
-
-        // Supervisor enabled, learnings false → no aggregator.
-        assert!(!should_attach(Some(&SupervisorConfig {
-            enabled: true,
-            learnings: false,
-            learnings_config: LearningsConfig::default(),
-            ..SupervisorConfig::default()
-        })));
-
-        // Both enabled → aggregator attached.
-        assert!(should_attach(Some(&SupervisorConfig {
-            enabled: true,
-            learnings: true,
-            learnings_config: LearningsConfig::default(),
-            ..SupervisorConfig::default()
-        })));
+        for (toml, expected) in [
+            ("", false),
+            (
+                "default_mode = \"bare\"\n[drive.learnings]\nenabled = true\n",
+                false,
+            ),
+            ("default_mode = \"coordinated\"\n", false),
+            (
+                "default_mode = \"coordinated\"\n[drive.learnings]\nenabled = true\n",
+                true,
+            ),
+            ("[supervisor]\nenabled = true\nlearnings = true\n", true),
+            ("[supervisor]\nenabled = false\nlearnings = true\n", false),
+        ] {
+            let config: PawConfig = toml.parse().expect("config parses");
+            assert_eq!(should_attach(&config), expected, "{toml}");
+        }
     }
 
     // Maps to scenario `Default flush interval is 60 seconds` from
@@ -2869,7 +2861,7 @@ mod tests {
         assert_eq!(run(), run());
     }
 
-    // --- Supervisor routing records (supervisor-tell change, design D4) ---
+    // --- Orchestrator routing records (supervisor-tell change, design D4) ---
 
     #[test]
     fn format_routing_entry_shape() {
@@ -2881,7 +2873,7 @@ mod tests {
         );
         assert_eq!(
             line,
-            "- 2026-05-28T14:35:09Z — supervisor told `feat/x` via feedback: \"rebase onto main before continuing\""
+            "- 2026-05-28T14:35:09Z — orchestrator told `feat/x` via feedback: \"rebase onto main before continuing\""
         );
     }
 

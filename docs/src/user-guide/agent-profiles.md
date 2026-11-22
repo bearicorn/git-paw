@@ -69,8 +69,8 @@ A worker launched with a profile:
   CLI's own `args` — ahead of the CLI's operator-isolation arguments, its
   sandbox arguments, the approval flags and the session arguments — so it
   keeps every protection a plain worker on that CLI has;
-- runs at the profile's `approval` when set, else at `[supervisor]
-  agent_approval`; the level applies to that worker only, and the
+- runs at the profile's `approval` when set, else at `[workers]
+  approval`; the level applies to that worker only, and the
   native-sandbox refusal and the unsandboxed full-auto warning are evaluated
   at it;
 - gets the profile's role skill (when set and not `coordination`) written

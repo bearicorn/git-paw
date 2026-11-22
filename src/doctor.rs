@@ -51,8 +51,8 @@ pub const GROUP_SPEC_SYSTEM: &str = "Spec system";
 pub const GROUP_BUNDLED_SCRIPTS: &str = "Bundled scripts";
 /// Broker group heading.
 pub const GROUP_BROKER: &str = "Broker";
-/// Supervisor group heading.
-pub const GROUP_SUPERVISOR: &str = "Supervisor";
+/// Coordination group heading.
+pub const GROUP_COORDINATION: &str = "Coordination";
 /// Session-state reconciliation group heading.
 pub const GROUP_SESSION: &str = "Session";
 /// Repository-hygiene group heading.
@@ -543,7 +543,7 @@ impl Default for BrokerProbe {
 /// One configured supervisor gate command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateCommandProbe {
-    /// The `[supervisor]` field the command came from, e.g. `test_command`.
+    /// The `[orchestrator.gates]` key the command came from, e.g. `test_command`.
     pub label: &'static str,
     /// The configured command string, verbatim.
     pub command: String,
@@ -556,7 +556,7 @@ pub struct GateCommandProbe {
 /// Supervisor facts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SupervisorProbe {
-    /// Whether `[supervisor] enabled = true`.
+    /// Whether coordinated mode is the configured default.
     pub enabled: bool,
     /// The gate commands the operator configured, in config-field order. The
     /// verbs come from the resolved stack preset, never from a hard-coded
@@ -1727,10 +1727,10 @@ fn sweep_helper_path() -> String {
     crate::skills::helper_invocation_path("sweep.sh").unwrap_or_default()
 }
 
-/// Supervisor checks: every configured gate command resolves on `PATH`, and
+/// Coordination checks: every configured gate command resolves on `PATH`, and
 /// `sweep.sh` is installed.
 ///
-/// The verbs probed come from the operator's `[supervisor]` gate-command
+/// The verbs probed come from the operator's `[orchestrator.gates]`
 /// configuration — the resolved stack preset — so the check stays
 /// project-agnostic and never assumes git-paw's own toolchain (design D7).
 #[must_use]
@@ -1738,11 +1738,11 @@ pub fn check_supervisor(probe: &SupervisorProbe) -> Vec<CheckResult> {
     if !probe.enabled {
         return vec![
             CheckResult::ok(
-                GROUP_SUPERVISOR,
-                "supervisor",
-                "disabled — agents run without a supervising pane",
+                GROUP_COORDINATION,
+                "coordinated mode",
+                "not the default — sessions start bare unless `--coordinated` is passed",
             )
-            .with_id("supervisor.enabled"),
+            .with_id("coordination.mode"),
         ];
     }
 
@@ -1751,19 +1751,19 @@ pub fn check_supervisor(probe: &SupervisorProbe) -> Vec<CheckResult> {
     if probe.gates.is_empty() {
         checks.push(
             CheckResult::ok(
-                GROUP_SUPERVISOR,
+                GROUP_COORDINATION,
                 "gate commands",
                 "none configured — the five-gate verification runs its manual steps only",
             )
-            .with_id("supervisor.gate-commands"),
+            .with_id("coordination.gate-commands"),
         );
     } else {
         for gate in &probe.gates {
-            let gate_id = format!("supervisor.gate-{}", id_slug(gate.label));
+            let gate_id = format!("coordination.gate-{}", id_slug(gate.label));
             if gate.on_path {
                 checks.push(
                     CheckResult::ok(
-                        GROUP_SUPERVISOR,
+                        GROUP_COORDINATION,
                         gate.label,
                         format!("`{}` — `{}` is on PATH", gate.command, gate.binary),
                     )
@@ -1772,11 +1772,11 @@ pub fn check_supervisor(probe: &SupervisorProbe) -> Vec<CheckResult> {
             } else {
                 checks.push(
                     CheckResult::fail(
-                        GROUP_SUPERVISOR,
+                        GROUP_COORDINATION,
                         gate.label,
                         format!("`{}` — `{}` is not on PATH", gate.command, gate.binary),
                         format!(
-                            "install `{}`, or point `[supervisor] {}` at a command this \
+                            "install `{}`, or point `[orchestrator.gates] {}` at a command this \
                          machine has",
                             gate.binary, gate.label
                         ),
@@ -1789,33 +1789,33 @@ pub fn check_supervisor(probe: &SupervisorProbe) -> Vec<CheckResult> {
 
     checks.push(if probe.sweep_installed {
         CheckResult::ok(
-            GROUP_SUPERVISOR,
+            GROUP_COORDINATION,
             "sweep.sh",
             format!("{} is installed", sweep_helper_path()),
         )
-        .with_id("supervisor.sweep")
+        .with_id("coordination.sweep-sh")
     } else {
         CheckResult::fail(
-            GROUP_SUPERVISOR,
+            GROUP_COORDINATION,
             "sweep.sh",
             format!(
-                "{} is missing — the supervisor helper cannot run",
+                "{} is missing — the orchestrator helper cannot run",
                 sweep_helper_path()
             ),
             "run `git paw init` to install it",
         )
-        .with_id("supervisor.sweep")
+        .with_id("coordination.sweep-sh")
     });
 
     if probe.unenforceable_cost_cap {
         checks.push(CheckResult::warn(
-            GROUP_SUPERVISOR,
+            GROUP_COORDINATION,
             "budget_max_cost",
             "budget_max_cost is set, but not every configured worker CLI reports cost — the cap \
              can never be reached",
             "cap the run with `budget_max_tokens` instead, or remove `budget_max_cost`",
         )
-.with_id("supervisor.budget-max-cost"));
+.with_id("coordination.budget-max-cost"));
     }
 
     checks
@@ -2334,9 +2334,9 @@ pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
             "broker.enabled",
         ));
         checks.push(CheckResult::not_evaluated(
-            GROUP_SUPERVISOR,
-            "supervisor",
-            "supervisor.enabled",
+            GROUP_COORDINATION,
+            "coordinated mode",
+            "coordination.mode",
         ));
     }
     checks.extend(check_session(&probes.session));
@@ -3190,9 +3190,10 @@ fn configured_worker_clis(config: &PawConfig) -> impl Iterator<Item = &str> {
 /// Resolves the supervisor's configured gate commands to the binaries they
 /// invoke and looks each one up on `PATH`.
 fn probe_supervisor(config: &PawConfig, repo_root: &Path) -> SupervisorProbe {
-    let Some(supervisor) = config.supervisor.as_ref() else {
+    if config.supervisor.is_none() && config.default_mode.is_none() {
         return SupervisorProbe::default();
-    };
+    }
+    let supervisor = config.supervisor.clone().unwrap_or_default();
     let gates = supervisor.gate_commands();
     let configured = [
         ("test_command", gates.test_command),
@@ -3205,7 +3206,7 @@ fn probe_supervisor(config: &PawConfig, repo_root: &Path) -> SupervisorProbe {
         ("security_audit_command", gates.security_audit_command),
     ];
     SupervisorProbe {
-        enabled: supervisor.enabled,
+        enabled: config.coordinated_by_default(),
         gates: configured
             .into_iter()
             .filter_map(|(label, command)| {

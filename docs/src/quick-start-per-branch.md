@@ -16,8 +16,8 @@ cd ~/projects/my-app
 git paw
 ```
 
-(If neither your repo nor your global config has a `[supervisor]` section,
-git-paw first asks `Start in supervisor mode? [y/N]` — answer `n`.)
+(If neither your repo nor your global config sets `default_mode`, git-paw
+first asks `Start in coordinated mode? [y/N]` — answer `n`.)
 
 ## Step 2: Select branches
 

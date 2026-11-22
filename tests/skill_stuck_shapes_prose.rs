@@ -40,7 +40,7 @@ fn supervisor_detecting_section_names_all_five_shapes() {
         "stuck-stream-timeout",
         "context-bloat",
         "no-progress",
-        "blocked-on-supervisor",
+        "blocked-on-orchestrator",
     ] {
         assert!(
             s.contains(shape),

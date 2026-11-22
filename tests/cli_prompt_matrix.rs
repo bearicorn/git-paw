@@ -56,10 +56,10 @@ fn init_non_tty_bypasses_prompts_and_writes_commented_template() {
         cfg.specs.is_none(),
         "non-TTY init must leave [specs] commented (no active section chosen):\n{content}"
     );
-    let supervisor_enabled = cfg.supervisor.is_some_and(|s| s.enabled);
-    assert!(
-        !supervisor_enabled,
-        "non-TTY init must not enable supervisor (Confirm bypassed):\n{content}"
+    assert_eq!(
+        cfg.default_mode,
+        Some(git_paw::config::DefaultMode::Bare),
+        "non-TTY init must record bare mode (Confirm bypassed):\n{content}"
     );
 }
 
@@ -129,12 +129,10 @@ fn init_non_tty_migrates_supervisor_as_opt_out() {
     let cfg: git_paw::config::PawConfig = content
         .parse()
         .unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
-    let supervisor = cfg.supervisor.unwrap_or_else(|| {
-        panic!("non-TTY migrate must append a [supervisor] opt-out section:\n{content}")
-    });
-    assert!(
-        !supervisor.enabled,
-        "non-TTY migrate must bypass the Confirm and record enabled = false:\n{content}"
+    assert_eq!(
+        cfg.default_mode,
+        Some(git_paw::config::DefaultMode::Bare),
+        "non-TTY migrate must bypass the Confirm and record default_mode = \"bare\":\n{content}"
     );
 }
 
@@ -238,7 +236,7 @@ fn start_supervisor_flag_enters_supervisor_mode() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("supervisor session plan"),
+        stdout.contains("coordinated session plan"),
         "--supervisor must enter supervisor mode (flag short-circuits the confirm); got:\n{stdout}"
     );
 }

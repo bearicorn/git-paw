@@ -13,7 +13,7 @@ use std::fmt;
 ///
 /// Bumped only for an incompatible layout change (a renamed, moved, or
 /// re-interpreted key). Adding an optional key with a default keeps it.
-pub const CURRENT_CONFIG_VERSION: u32 = 1;
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
 
 /// A human-readable note a migration step reports, printed to stderr on load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,8 +35,337 @@ pub struct MigrationStep {
     pub apply: fn(&mut toml::Value) -> Vec<MigrationNote>,
 }
 
-/// The production migration chain. Empty at version 1.
-pub const STEPS: &[MigrationStep] = &[];
+/// The production migration chain.
+pub const STEPS: &[MigrationStep] = &[MigrationStep {
+    from: 1,
+    apply: migrate_v1_to_v2,
+}];
+
+/// A key or table location in a config document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyPath {
+    /// The table the location lies in (empty for the top level).
+    pub table: &'static [&'static str],
+    /// The key in that table, or `None` when the location is the table itself.
+    pub key: Option<&'static str>,
+}
+
+impl KeyPath {
+    const fn key(table: &'static [&'static str], key: &'static str) -> Self {
+        Self {
+            table,
+            key: Some(key),
+        }
+    }
+
+    const fn table(table: &'static [&'static str]) -> Self {
+        Self { table, key: None }
+    }
+
+    /// The dotted path, e.g. `supervisor.test_command`.
+    #[must_use]
+    pub fn dotted(&self) -> String {
+        let mut parts: Vec<&str> = self.table.to_vec();
+        parts.extend(self.key);
+        parts.join(".")
+    }
+
+    fn get<'a>(&self, doc: &'a toml::Value) -> Option<&'a toml::Value> {
+        let mut at = doc;
+        for segment in self.table.iter().copied().chain(self.key) {
+            at = at.as_table()?.get(segment)?;
+        }
+        Some(at)
+    }
+
+    fn take(&self, doc: &mut toml::Value) -> Option<toml::Value> {
+        let mut at = doc;
+        for segment in self.table {
+            at = at.as_table_mut()?.get_mut(*segment)?;
+        }
+        match self.key {
+            Some(key) => at.as_table_mut()?.remove(key),
+            None => Some(std::mem::replace(
+                at,
+                toml::Value::Table(toml::Table::new()),
+            )),
+        }
+    }
+
+    fn put(&self, doc: &mut toml::Value, value: toml::Value) {
+        let mut at = doc;
+        for segment in self.table {
+            let Some(table) = at.as_table_mut() else {
+                return;
+            };
+            at = table
+                .entry(*segment)
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        }
+        let Some(table) = at.as_table_mut() else {
+            return;
+        };
+        match self.key {
+            Some(key) => {
+                table.insert(key.to_string(), value);
+            }
+            None => {
+                if let toml::Value::Table(moved) = value {
+                    table.extend(moved);
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for KeyPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.table.is_empty(), self.key) {
+            (true, Some(key)) => f.write_str(key),
+            (_, Some(key)) => write!(f, "[{}] {key}", self.table.join(".")),
+            (_, None) => write!(f, "[{}]", self.table.join(".")),
+        }
+    }
+}
+
+/// Where a version-1 location goes in version 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyTarget {
+    /// Moved to this version-2 location.
+    Moved(KeyPath),
+    /// Dropped: deprecated in 0.17.0 with no effect, so version 2 has no
+    /// spelling for it.
+    Dropped,
+}
+
+/// One row of the version-1 → version-2 mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyMove {
+    /// The version-1 location.
+    pub from: KeyPath,
+    /// Where it goes.
+    pub to: KeyTarget,
+}
+
+impl KeyMove {
+    /// The warning family of a moved key: the version-2 table it lands in
+    /// (`[orchestrator.gates]` apart from the rest of `[orchestrator]`), or
+    /// `default_mode`. `None` for a dropped table, which belongs to no family.
+    #[must_use]
+    pub fn family(&self) -> Option<&'static str> {
+        let KeyTarget::Moved(to) = self.to else {
+            return None;
+        };
+        Some(match to.table {
+            [] => "default_mode",
+            ["orchestrator", "gates", ..] => "[orchestrator.gates]",
+            ["orchestrator", ..] => "[orchestrator]",
+            ["workers", ..] => "[workers]",
+            _ => "[drive]",
+        })
+    }
+}
+
+const SUP: &[&str] = &["supervisor"];
+const ORCH: &[&str] = &["orchestrator"];
+const GATES: &[&str] = &["orchestrator", "gates"];
+const WORKERS: &[&str] = &["workers"];
+const DRIVE: &[&str] = &["drive"];
+const DRIVE_LEARNINGS: &[&str] = &["drive", "learnings"];
+
+const fn same_key(key: &'static str, to: &'static [&'static str]) -> KeyMove {
+    KeyMove {
+        from: KeyPath::key(SUP, key),
+        to: KeyTarget::Moved(KeyPath::key(to, key)),
+    }
+}
+
+const fn sub_table(from: &'static [&'static str], to: &'static [&'static str]) -> KeyMove {
+    KeyMove {
+        from: KeyPath::table(from),
+        to: KeyTarget::Moved(KeyPath::table(to)),
+    }
+}
+
+/// The version-1 `[supervisor]` location of the start-mode switch.
+pub const SUPERVISOR_ENABLED: KeyPath = KeyPath::key(SUP, "enabled");
+
+/// Every version-1 location and where version 2 puts it. The single source
+/// of the migration step, the registry's configuration entries, `config
+/// check`'s findings and the configuration reference's migration table.
+pub const V1_TO_V2: &[KeyMove] = &[
+    KeyMove {
+        from: SUPERVISOR_ENABLED,
+        to: KeyTarget::Moved(KeyPath::key(&[], "default_mode")),
+    },
+    same_key("cli", ORCH),
+    same_key("approval", ORCH),
+    same_key("verify_on_commit_nudge", ORCH),
+    same_key("auto_revert", ORCH),
+    sub_table(
+        &["supervisor", "escalation"],
+        &["orchestrator", "escalation"],
+    ),
+    same_key("test_command", GATES),
+    same_key("lint_command", GATES),
+    same_key("build_command", GATES),
+    same_key("doc_build_command", GATES),
+    same_key("doc_tool_command", GATES),
+    same_key("spec_validate_command", GATES),
+    same_key("fmt_check_command", GATES),
+    same_key("security_audit_command", GATES),
+    KeyMove {
+        from: KeyPath::key(SUP, "agent_approval"),
+        to: KeyTarget::Moved(KeyPath::key(WORKERS, "approval")),
+    },
+    same_key("strict_branch_guard", WORKERS),
+    sub_table(&["supervisor", "tell"], &["workers", "tell"]),
+    KeyMove {
+        from: KeyPath::table(&["supervisor", "auto_approve"]),
+        to: KeyTarget::Dropped,
+    },
+    KeyMove {
+        from: KeyPath::table(&["supervisor", "common_dev_allowlist"]),
+        to: KeyTarget::Dropped,
+    },
+    sub_table(&["supervisor", "correction"], &["drive", "correction"]),
+    sub_table(&["supervisor", "conflict"], &["drive", "conflict"]),
+    KeyMove {
+        from: KeyPath::key(SUP, "learnings"),
+        to: KeyTarget::Moved(KeyPath::key(DRIVE_LEARNINGS, "enabled")),
+    },
+    KeyMove {
+        from: KeyPath::key(
+            &["supervisor", "learnings_config"],
+            "flush_interval_seconds",
+        ),
+        to: KeyTarget::Moved(KeyPath::key(DRIVE_LEARNINGS, "flush_interval_seconds")),
+    },
+    KeyMove {
+        from: KeyPath::key(&["supervisor", "learnings_config"], "broker_publish"),
+        to: KeyTarget::Moved(KeyPath::key(DRIVE_LEARNINGS, "broker_publish")),
+    },
+    same_key("manual_approvals_log", DRIVE),
+    same_key("branch_refresh", DRIVE),
+    same_key("no_progress_window_seconds", DRIVE),
+    same_key("context_bloat_threshold_k", DRIVE),
+    same_key("budget_max_tokens", DRIVE),
+    same_key("budget_max_cost", DRIVE),
+    same_key("budget_on_exhausted", DRIVE),
+    KeyMove {
+        from: KeyPath::key(SUP, "blocked_on_supervisor_window_seconds"),
+        to: KeyTarget::Moved(KeyPath::key(
+            DRIVE,
+            "blocked_on_orchestrator_window_seconds",
+        )),
+    },
+];
+
+/// The mapping rows whose version-1 location the document sets.
+#[must_use]
+pub fn v1_paths_in(doc: &toml::Value) -> Vec<&'static KeyMove> {
+    V1_TO_V2
+        .iter()
+        .filter(|m| m.from.get(doc).is_some())
+        .collect()
+}
+
+/// Why a document cannot be read as version 1 or version 2.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutError {
+    /// A version-1 location and the version-2 location it moves to are both
+    /// set.
+    Conflict {
+        /// The version-1 location.
+        old: KeyPath,
+        /// Its version-2 location.
+        new: KeyPath,
+    },
+    /// A document declaring version 2 carries a `[supervisor]` table.
+    SupervisorInVersion2,
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict { old, new } => write!(
+                f,
+                "{old} and {new} are both set; {old} is the version-1 spelling of {new} — \
+                 keep only {new}"
+            ),
+            Self::SupervisorInVersion2 => f.write_str(
+                "[supervisor] is not part of config version 2; move its keys to their \
+                 version-2 tables (see \"Migrating from [supervisor]\" in the configuration \
+                 reference, or run `git paw config check`)",
+            ),
+        }
+    }
+}
+
+/// Every layout problem in a document of declared version `version`.
+#[must_use]
+pub fn layout_errors(doc: &toml::Value, version: u32) -> Vec<LayoutError> {
+    if version >= 2 {
+        return if doc.get("supervisor").is_some() {
+            vec![LayoutError::SupervisorInVersion2]
+        } else {
+            Vec::new()
+        };
+    }
+    v1_paths_in(doc)
+        .into_iter()
+        .filter_map(|m| match m.to {
+            KeyTarget::Moved(new) if new.get(doc).is_some() => {
+                Some(LayoutError::Conflict { old: m.from, new })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The version-1 → version-2 step: moves every mapped `[supervisor]`
+/// location to its version-2 location, drops the deprecated auto-approval
+/// tables, and removes `[supervisor]`. Pure.
+///
+/// `enabled = true` / `false` becomes `default_mode = "coordinated"` /
+/// `"bare"`; a `[supervisor]` table without `enabled` becomes
+/// `default_mode = "bare"` (a present section meant "do not prompt"). A
+/// `[supervisor]` table always yields an `[orchestrator]` table, so the
+/// coordination tables keep `[supervisor]`'s merge precedence.
+///
+/// Returns no notes: version-1 keys warn per family through
+/// [`crate::deprecation`], at load time.
+pub fn migrate_v1_to_v2(doc: &mut toml::Value) -> Vec<MigrationNote> {
+    if doc.get("supervisor").is_none() {
+        return Vec::new();
+    }
+    let had_default_mode = doc.get("default_mode").is_some();
+    for m in V1_TO_V2 {
+        let Some(value) = m.from.take(doc) else {
+            continue;
+        };
+        let KeyTarget::Moved(to) = m.to else {
+            continue;
+        };
+        let value = if m.from == SUPERVISOR_ENABLED {
+            let coordinated = value.as_bool().unwrap_or(false);
+            toml::Value::String(if coordinated { "coordinated" } else { "bare" }.into())
+        } else {
+            value
+        };
+        to.put(doc, value);
+    }
+    if let Some(table) = doc.as_table_mut() {
+        table.remove("supervisor");
+        if !had_default_mode && !table.contains_key("default_mode") {
+            table.insert("default_mode".into(), toml::Value::String("bare".into()));
+        }
+        table
+            .entry("orchestrator")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    }
+    Vec::new()
+}
 
 /// Why a document's declared `version` cannot be loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,8 +500,8 @@ mod tests {
             apply: rename_port,
         }];
         for (input, from, step_list) in [
-            // Production chain at version 1: nothing to run.
-            ("[broker]\nport = 9200\n", 1, STEPS),
+            // Production chain at the current version: nothing to run.
+            ("version = 2\n[broker]\nport = 9200\n", 2, STEPS),
             // A document already at the version the test chain produces.
             ("version = 2\n[broker]\nport = 9200\n", 2, &steps[..]),
         ] {
@@ -187,7 +516,8 @@ mod tests {
         for (src, expected) in [
             ("", Ok(1)),
             ("version = 1", Ok(1)),
-            ("version = 2", Err(VersionError::Unsupported(2))),
+            ("version = 2", Ok(2)),
+            ("version = 3", Err(VersionError::Unsupported(3))),
             ("version = 0", Err(VersionError::Invalid("0".into()))),
             ("version = -3", Err(VersionError::Invalid("-3".into()))),
             (

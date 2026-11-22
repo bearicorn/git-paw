@@ -297,7 +297,7 @@ fn report_covers_every_documented_group() {
         GROUP_SPEC_SYSTEM,
         GROUP_BUNDLED_SCRIPTS,
         GROUP_BROKER,
-        GROUP_SUPERVISOR,
+        GROUP_COORDINATION,
         GROUP_HYGIENE,
     ] {
         assert!(
@@ -577,6 +577,12 @@ fn config_warnings_name_each_field_and_point_at_config_check_when_several() {
         (
             "bogus = 1\n[supervisor.auto_approve]\nenabled = true\n",
             vec!["bogus", "supervisor.auto_approve"],
+            true,
+        ),
+        // Scenario "Doctor flags a version-1 file".
+        (
+            "[supervisor]\nenabled = true\n",
+            vec!["[supervisor] enabled", "default_mode"],
             true,
         ),
     ] {
@@ -1409,11 +1415,57 @@ fn missing_gate_binary_fails_with_a_remedy() {
     });
     let check = named(&checks, "test_command");
     assert_eq!(check.status, CheckStatus::Fail);
+    assert_eq!(check.group, GROUP_COORDINATION);
     let remedy = check.remedy.as_deref().unwrap_or_default();
     assert!(
         remedy.contains("nope"),
         "the remedy should name the missing binary; got: {remedy}"
     );
+    assert!(
+        remedy.contains("[orchestrator.gates] test_command"),
+        "the remedy names the gate's version-2 key; got: {remedy}"
+    );
+}
+
+/// Scenario "Supervisor disabled": bare by default, in either spelling, is
+/// an informational pass.
+#[test]
+fn a_bare_default_is_an_informational_pass_in_either_spelling() {
+    let repo = tempfile::TempDir::new().unwrap();
+    for raw in [
+        "default_mode = \"bare\"\n",
+        "[supervisor]\nenabled = false\n",
+    ] {
+        let config: PawConfig = raw.parse().unwrap();
+        let checks = check_supervisor(&probe_supervisor(&config, repo.path()));
+        let check = named(&checks, "coordinated mode");
+        assert_eq!(check.status, CheckStatus::Ok, "{raw}");
+        assert_eq!(check.group, GROUP_COORDINATION, "{raw}");
+    }
+}
+
+/// Scenario "Check ids carry the new group name".
+#[test]
+fn coordination_check_ids_never_say_supervisor() {
+    let checks = check_supervisor(&SupervisorProbe {
+        enabled: true,
+        gates: vec![GateCommandProbe {
+            label: "lint_command",
+            command: "nope".into(),
+            binary: "nope".into(),
+            on_path: false,
+        }],
+        sweep_installed: false,
+        unenforceable_cost_cap: true,
+    });
+    for check in &checks {
+        let id = &check.id;
+        assert!(id.starts_with("coordination."), "{id}");
+        assert!(
+            !check.group.to_lowercase().contains("supervisor"),
+            "{check:?}"
+        );
+    }
 }
 
 /// Scenario "Doctor warns about a cost cap no worker CLI can satisfy", from
@@ -1423,7 +1475,7 @@ fn the_probe_flags_a_cost_cap_over_a_claude_fleet() {
     let repo = tempfile::tempdir().unwrap();
     let probe = |src: &str| {
         let config: crate::config::PawConfig =
-            crate::config::wire::test_support::from_toml(src).unwrap();
+            crate::config::wire::test_support::parse_config(src).unwrap();
         probe_supervisor(&config, repo.path()).unenforceable_cost_cap
     };
     assert!(probe(
@@ -1438,7 +1490,7 @@ fn the_probe_flags_a_cost_cap_over_a_claude_fleet() {
 #[test]
 fn no_worker_cli_configured_raises_no_cost_cap_warning() {
     let repo = tempfile::tempdir().unwrap();
-    let config: crate::config::PawConfig = crate::config::wire::test_support::from_toml(
+    let config: crate::config::PawConfig = crate::config::wire::test_support::parse_config(
         "[supervisor]\nenabled = true\nbudget_max_cost = 25.0\n",
     )
     .unwrap();
@@ -1476,7 +1528,7 @@ fn a_cost_cap_no_worker_cli_reports_is_a_warning_not_a_failure() {
 #[test]
 fn disabled_supervisor_is_an_informational_pass() {
     let checks = check_supervisor(&SupervisorProbe::default());
-    assert_eq!(named(&checks, "supervisor").status, CheckStatus::Ok);
+    assert_eq!(named(&checks, "coordinated mode").status, CheckStatus::Ok);
 }
 
 #[test]
@@ -2127,7 +2179,7 @@ fn a_config_load_error_skips_each_config_derived_group_once() {
         (GROUP_SPEC_SYSTEM, "spec system"),
         (GROUP_BUNDLED_SCRIPTS, "rendered skills"),
         (GROUP_BROKER, "broker"),
-        (GROUP_SUPERVISOR, "supervisor"),
+        (GROUP_COORDINATION, "coordinated mode"),
     ] {
         let skipped: Vec<_> = checks
             .iter()
@@ -2143,7 +2195,7 @@ fn a_config_load_error_skips_each_config_derived_group_once() {
         let remedy = skipped[0].remedy.as_deref().unwrap_or_default();
         assert!(remedy.contains("Config"), "{remedy}");
     }
-    for group in [GROUP_SPEC_SYSTEM, GROUP_BROKER, GROUP_SUPERVISOR] {
+    for group in [GROUP_SPEC_SYSTEM, GROUP_BROKER, GROUP_COORDINATION] {
         assert_eq!(
             checks.iter().filter(|c| c.group == group).count(),
             1,

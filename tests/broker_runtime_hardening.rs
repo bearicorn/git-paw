@@ -225,8 +225,8 @@ async fn role_gating_guard_output_survives_the_http_publish_path() {
         vec![
             ("feat-archiver".to_string(), repo.path().to_path_buf()),
             (
-                "supervisor".to_string(),
-                PathBuf::from("/nonexistent-supervisor"),
+                "orchestrator".to_string(),
+                PathBuf::from("/nonexistent-orchestrator"),
             ),
         ],
     );
@@ -244,8 +244,8 @@ async fn role_gating_guard_output_survives_the_http_publish_path() {
         "unexpected warning text: {violator_feedback}"
     );
 
-    let revert_request = role_feedback_text(&state, "supervisor")
-        .expect("block mode must still route a revert request to the supervisor");
+    let revert_request = role_feedback_text(&state, "orchestrator")
+        .expect("block mode must still route a revert request to the orchestrator");
     assert!(
         revert_request.contains("git revert"),
         "unexpected revert text: {revert_request}"

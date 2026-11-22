@@ -64,14 +64,15 @@ fn missing_from(haystack: &str, needles: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Scenario: Configuration reference documents supervisor.conflict.
+/// Scenario: Configuration reference documents `[drive.conflict]` (version 2
+/// of `[supervisor.conflict]`).
 #[test]
-fn reference_documents_supervisor_conflict() {
+fn reference_documents_drive_conflict() {
     let sec = section(&reference(), "### Conflict detector tuning");
     let missing = missing_from(
         &sec,
         &[
-            "[supervisor.conflict]",
+            "[drive.conflict]",
             "window_seconds",
             "warn_on_intent_overlap",
             "escalate_on_violation",
@@ -79,12 +80,12 @@ fn reference_documents_supervisor_conflict() {
     );
     assert!(
         missing.is_empty(),
-        "the [supervisor.conflict] subsection must list every field; missing: {missing:?}"
+        "the [drive.conflict] subsection must list every field; missing: {missing:?}"
     );
 }
 
 /// Scenario: Configuration reference marks the auto-approval tables
-/// deprecated.
+/// deprecated (and, since version 2, dropped by the migration).
 ///
 /// The highest-value assertion in this file: the two tables still parse, so
 /// nothing in the code will tell a user they have stopped working. The
@@ -115,6 +116,10 @@ fn reference_marks_the_auto_approval_tables_deprecated() {
         lower.contains("no effect"),
         "the subsection must state that the tables have no effect"
     );
+    assert!(
+        lower.contains("drops"),
+        "the subsection must state that the version-2 migration drops both tables"
+    );
 
     // The replacement must be named, or a reader who removes the tables is
     // left with no way to stop a routine command prompting.
@@ -123,24 +128,76 @@ fn reference_marks_the_auto_approval_tables_deprecated() {
         "the subsection must point at the agent CLI's own allow rules as the replacement"
     );
     assert!(
-        lower.contains("full-auto") && lower.contains("sandbox"),
+        lower.contains("[workers] approval = \"full-auto\"") && lower.contains("sandbox"),
         "the subsection must offer `full-auto` inside the sandbox as the prompt-free alternative"
     );
 }
 
-/// Scenario: Configuration reference documents
-/// `supervisor.learnings_config`.
+/// Scenario: Configuration reference documents `[drive.learnings]` (version 2
+/// of `[supervisor] learnings` and `[supervisor.learnings_config]`).
 #[test]
-fn reference_documents_supervisor_learnings_config() {
+fn reference_documents_drive_learnings() {
     let sec = section(&reference(), "### Learnings mode tuning");
     let missing = missing_from(
         &sec,
-        &["[supervisor.learnings_config]", "flush_interval_seconds"],
+        &[
+            "[drive.learnings]",
+            "enabled",
+            "flush_interval_seconds",
+            "broker_publish",
+        ],
     );
     assert!(
         missing.is_empty(),
-        "the [supervisor.learnings_config] subsection must name its fields; missing: {missing:?}"
+        "the [drive.learnings] subsection must name its fields; missing: {missing:?}"
     );
+}
+
+/// Scenario: The configuration reference documents the version-2 tables and
+/// the one-unit merge rule.
+#[test]
+fn reference_documents_the_version_2_tables_and_merge_rule() {
+    let doc = reference();
+    let coordinated = section(&doc, "## Coordinated mode");
+    let missing = missing_from(
+        &coordinated,
+        &[
+            "[orchestrator]",
+            "[orchestrator.gates]",
+            "[orchestrator.escalation]",
+            "[workers]",
+            "[workers.tell]",
+            "[drive]",
+            "[drive.correction]",
+            "[drive.conflict]",
+            "[drive.learnings]",
+            "one unit",
+        ],
+    );
+    assert!(missing.is_empty(), "## Coordinated mode misses {missing:?}");
+
+    let mode = section(&doc, "### `default_mode`");
+    let missing = missing_from(
+        &mode,
+        &["\"coordinated\"", "\"bare\"", "--coordinated", "--bare"],
+    );
+    assert!(missing.is_empty(), "### `default_mode` misses {missing:?}");
+
+    let version = section(&doc, "### `version`");
+    assert!(version.contains("version = 2"), "{version}");
+
+    let merging = section(&doc, "## Merging Rules");
+    let missing = missing_from(
+        &merging,
+        &[
+            "default_mode",
+            "orchestrator",
+            "workers",
+            "drive",
+            "one unit",
+        ],
+    );
+    assert!(missing.is_empty(), "## Merging Rules misses {missing:?}");
 }
 
 /// Scenario: Configuration reference documents governance — all five fields.

@@ -297,7 +297,7 @@ fn attended_merge_may_confirm_with_the_human() {
 fn merge_orchestration_reads_through_helpers() {
     let s = section("### Merge orchestration");
     assert!(s.contains("sweep.sh inbox") || s.contains("sweep.sh events"));
-    assert!(s.contains("broker.sh --agent supervisor question"));
+    assert!(s.contains("broker.sh --agent orchestrator question"));
 }
 
 // supervisor-skill-discipline / Scenario: Skill states the
@@ -335,16 +335,16 @@ fn drive_loop_directive_relays_before_the_sweep() {
 // (the supervisor row carries no pane index)
 #[test]
 fn agents_inventory_supervisor_row_has_no_pane_index() {
-    let s = section("### Routing through the supervisor");
-    assert!(s.contains("your `supervisor` row carries **no pane index**"));
+    let s = section("### Routing through the orchestrator");
+    assert!(s.contains("your `orchestrator` row carries **no pane index**"));
     let skill = template();
     let row = skill
         .lines()
-        .find(|l| l.starts_with("supervisor  "))
-        .expect("example table carries a supervisor row");
+        .find(|l| l.starts_with("orchestrator  "))
+        .expect("example table carries an orchestrator row");
     assert!(
         row.trim_end().ends_with('—'),
-        "the supervisor row's pane column must be empty: {row}"
+        "the orchestrator row's pane column must be empty: {row}"
     );
 }
 
@@ -352,7 +352,7 @@ fn agents_inventory_supervisor_row_has_no_pane_index() {
 // `/agents` and `/tell` are typed in the orchestrator's own session.
 #[test]
 fn directives_are_typed_in_the_orchestrators_session() {
-    let s = section("### Routing through the supervisor");
+    let s = section("### Routing through the orchestrator");
     assert!(s.contains("user types them at the start of a line in your session"));
     assert!(s.contains("acknowledge** in your session"));
 }
@@ -363,7 +363,7 @@ fn user_input_section_is_addressed_to_the_session() {
     let s = section("### When the user types in your session");
     assert!(s.contains("sweep.sh status") && s.contains("sweep.sh capture"));
     assert!(s.contains("sweep.sh feedback-gate"));
-    assert!(s.contains("broker.sh --agent supervisor question"));
+    assert!(s.contains("broker.sh --agent orchestrator question"));
 }
 
 // skill-agent / *Supervisor skill — permission decisions belong to the agent
@@ -936,11 +936,18 @@ const PRE_MOVE_GATES: &str = include_str!("fixtures/orchestrator_gates_pre_move.
 
 /// Pre-move sentences deliberately reworded by the move, each with the text
 /// that replaced it. In a separate reference, "below" no longer points at the
-/// Spec Audit Procedure, so doc-audit names its reference path instead.
-const REWORDED: [(&str, &str); 1] = [(
-    "(see \"Spec Audit Procedure\" below —",
-    "(see \"Spec Audit Procedure\" in `.git-paw/skills/orchestrator/references/gates/spec-audit.md` —",
-)];
+/// Spec Audit Procedure, so doc-audit names its reference path instead; and the
+/// gate-command key moved to its version-2 config path.
+const REWORDED: [(&str, &str); 2] = [
+    (
+        "(see \"Spec Audit Procedure\" below —",
+        "(see \"Spec Audit Procedure\" in `.git-paw/skills/orchestrator/references/gates/spec-audit.md` —",
+    ),
+    (
+        "(`[supervisor].doc_tool_command`)",
+        "(`[orchestrator.gates] doc_tool_command`)",
+    ),
+];
 
 // skill-agent / Scenario: Gate content is moved, not duplicated — and no
 // sentence of it is lost: the union of SKILL.md and its references carries

@@ -3,7 +3,7 @@
 #
 # Generalized helper installed by `git paw init` into
 # `<repo>/.git-paw/scripts/broker.sh` (the analogue of `sweep.sh`, but for
-# the *agent* side rather than the supervisor). The coding agent invokes
+# the *agent* side rather than the orchestrator). The coding agent invokes
 # this script via its stable relative path; it discovers everything it
 # needs at runtime and shapes the JSON internally, so callers pass only
 # simple positional arguments:

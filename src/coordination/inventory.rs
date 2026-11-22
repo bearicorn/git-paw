@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use crate::agent_cli::AgentProfiles;
 use crate::config::CliPromptProfile;
 use crate::error::PawError;
-use crate::surface::SUPERVISOR_AGENT_ID;
+use crate::surface::ROOT_AGENT_ID;
 use crate::terminal::TerminalBackend;
 use crate::terminal::tmux::TmuxBackend;
 
@@ -104,7 +104,7 @@ impl AgentInventory {
         let mut ids: Vec<String> = self
             .entries
             .iter()
-            .filter(|e| e.branch_id != SUPERVISOR_AGENT_ID)
+            .filter(|e| e.branch_id != ROOT_AGENT_ID)
             .map(|e| e.branch_id.clone())
             .collect();
         ids.sort();
@@ -130,7 +130,7 @@ impl AgentInventory {
 /// supervisor from being addressable by name.
 fn normalize_id(id: &str) -> String {
     let trimmed = id.trim();
-    if trimmed == SUPERVISOR_AGENT_ID {
+    if crate::surface::is_root_identity(trimmed) {
         return trimmed.to_string();
     }
     crate::broker::messages::slugify_branch(trimmed)
@@ -191,7 +191,7 @@ pub fn parse_pane_paths(output: &str) -> Vec<(usize, String)> {
 pub fn match_pane(agent_id: &str, pane_paths: &[(usize, String)]) -> Option<usize> {
     // Wire identity: this is the broker roster row named `supervisor`, not a
     // surface whose role is being decided. No surface carries it.
-    if agent_id == SUPERVISOR_AGENT_ID {
+    if agent_id == ROOT_AGENT_ID {
         return None;
     }
     let candidates = [
@@ -507,7 +507,7 @@ mod tests {
         "agents": [
             {"agent_id": "feat-auth", "cli": "claude", "status": "working", "last_seen_seconds": 3, "summary": ""},
             {"agent_id": "feat-api", "cli": "", "status": "blocked", "last_seen_seconds": 90, "summary": ""},
-            {"agent_id": "supervisor", "cli": "claude", "status": "working", "last_seen_seconds": 1, "summary": ""}
+            {"agent_id": "orchestrator", "cli": "claude", "status": "working", "last_seen_seconds": 1, "summary": ""}
         ]
     }"#;
 
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn supervisor_row_gets_no_pane_and_unknown_mode() {
         let inv = fixture_inventory();
-        let sup = inv.find("supervisor").unwrap();
+        let sup = inv.find("orchestrator").unwrap();
         assert_eq!(sup.pane_index, None);
         assert_eq!(sup.mode, Mode::Unknown);
     }
@@ -638,8 +638,8 @@ mod tests {
     fn find_does_not_slugify_the_reserved_supervisor_id() {
         let inv = fixture_inventory();
         assert_eq!(
-            inv.find("supervisor").map(|e| e.branch_id.as_str()),
-            Some("supervisor")
+            inv.find("orchestrator").map(|e| e.branch_id.as_str()),
+            Some("orchestrator")
         );
     }
 
@@ -650,7 +650,7 @@ mod tests {
         let panes = parse_pane_paths(
             "0 /home/user/myproj\n1 /home/user/myproj-feat-a\n2 /home/user/myproj-feat-supervisor\n",
         );
-        assert_eq!(match_pane(SUPERVISOR_AGENT_ID, &panes), None);
+        assert_eq!(match_pane(ROOT_AGENT_ID, &panes), None);
         assert_eq!(match_pane("feat-supervisor", &panes), Some(2));
     }
 
@@ -869,7 +869,7 @@ mod tests {
         assert_eq!(inv.entries.len(), 3);
         assert_eq!(inv.find("feat-auth").unwrap().pane_index, None);
         assert_eq!(inv.find("feat-auth").unwrap().mode, Mode::Unknown);
-        assert_eq!(inv.find("supervisor").unwrap().pane_index, None);
+        assert_eq!(inv.find("orchestrator").unwrap().pane_index, None);
     }
 
     #[test]
@@ -921,6 +921,6 @@ mod tests {
             .expect("inventory builds");
         assert_eq!(inv.find("feat-auth").unwrap().pane_index, Some(2));
         assert_eq!(inv.find("feat-api").unwrap().pane_index, Some(1));
-        assert_eq!(inv.find("supervisor").unwrap().pane_index, None);
+        assert_eq!(inv.find("orchestrator").unwrap().pane_index, None);
     }
 }

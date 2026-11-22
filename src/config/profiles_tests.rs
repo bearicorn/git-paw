@@ -307,7 +307,7 @@ fn the_template_shows_profile_examples() {
 fn the_examples_are_inert_and_agnostic() {
     let template = super::super::generate_default_config();
     let cfg: PawConfig =
-        crate::config::wire::test_support::from_toml(&template).expect("template loads");
+        crate::config::wire::test_support::parse_config(&template).expect("template loads");
     assert!(cfg.profiles.is_empty());
     assert!(cfg.default_profile.is_none());
     let mut stanzas: Vec<&str> = template

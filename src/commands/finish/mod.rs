@@ -468,7 +468,7 @@ fn announce(
     };
     let msg = BrokerMessage::AdvancedMain {
         payload: AdvancedMainPayload {
-            from: crate::surface::SUPERVISOR_AGENT_ID.to_string(),
+            from: crate::surface::ROOT_AGENT_ID.to_string(),
             merged_branch: branch.to_string(),
             new_main_sha: outcome.target_tip.chars().take(12).collect(),
             base: target.to_string(),

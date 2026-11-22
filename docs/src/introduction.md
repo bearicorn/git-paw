@@ -45,9 +45,9 @@ git-paw will:
 - **AGENTS.md injection** — each worktree gets its assignment and coordination rules in a gitignored sidecar. See [AGENTS.md](user-guide/agents-md.md).
 - **Broker and dashboard** — agents publish status, intents and artifacts; the dashboard shows them in pane 0. See [Coordination](user-guide/coordination.md) and [Dashboard](user-guide/dashboard.md).
 - **Conflict detection** — overlapping intents, edits and ownership violations are flagged before they become merge conflicts. See [Conflict detection](user-guide/conflict-detection.md).
-- **Orchestrator mode** — your own agent drives the session from outside it through the exported skill, `sweep.sh` (including verified sends with `sweep.sh tell`) or the MCP server. See [Supervisor](user-guide/supervisor.md).
+- **Coordinated mode** — `git paw start --coordinated`: your own agent orchestrates the session from outside it through the exported skill, `sweep.sh` (including verified sends with `sweep.sh tell`) or the MCP server. See [Coordinated mode](user-guide/supervisor.md).
 - **Unattended runs** — `start --unattended` drives a wave to completion and escalates every permission prompt; it approves none. See [Unattended mode](user-guide/supervisor.md#unattended-mode---unattended).
-- **Usage budget** — `git paw status --json` reports per-worker usage, and `[supervisor] budget_max_tokens` / `budget_max_cost` stop dispatching at a cap. See [Usage and the budget guardrail](user-guide/supervisor.md#usage-and-the-budget-guardrail).
+- **Usage budget** — `git paw status --json` reports per-worker usage, and `[drive] budget_max_tokens` / `budget_max_cost` stop dispatching at a cap. See [Usage and the budget guardrail](user-guide/supervisor.md#usage-and-the-budget-guardrail).
 - **Learnings** — opt-in friction signals written to `.git-paw/session-learnings.md`, local only. See [Learnings](user-guide/learnings.md).
 - **Governance pointers** — point the orchestrator at your ADRs, test strategy and definition of done. See [Governance](user-guide/governance.md).
 - **MCP server** — `git paw mcp` serves repository and session state to any MCP client. See [MCP server](user-guide/mcp.md).

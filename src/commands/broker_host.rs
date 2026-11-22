@@ -148,11 +148,7 @@ pub fn cmd_broker_host(session_name: &str, log_path: &Path) -> Result<(), PawErr
     // The conflict detector subsystem runs only when supervisor mode is
     // enabled — its outputs flow through the supervisor inbox and are tagged
     // for the supervisor agent's attention.
-    let conflict_cfg = config
-        .supervisor
-        .as_ref()
-        .filter(|s| s.enabled)
-        .map(|s| s.conflict.clone());
+    let conflict_cfg = config.coordination_when_coordinated().map(|s| s.conflict);
 
     // Learnings flush cadence (seconds), passed to start_broker_with so the
     // flush thread spawns with the user-configured cadence.
@@ -204,7 +200,7 @@ pub fn cmd_broker_host(session_name: &str, log_path: &Path) -> Result<(), PawErr
     let mut broker_state = broker::BrokerState::new(Some(log_path.to_path_buf()))
         .with_repo_root(&repo_root)
         .with_verify_on_commit_nudge(verify_on_commit_nudge)
-        .with_seeded_cli("supervisor", &supervisor_cli)
+        .with_seeded_cli(crate::surface::ROOT_AGENT_ID, &supervisor_cli)
         .with_authority(authority);
 
     // The opsx role-gating context, scoped to the OpenSpec engine. The roster
@@ -217,10 +213,7 @@ pub fn cmd_broker_host(session_name: &str, log_path: &Path) -> Result<(), PawErr
             .iter()
             .map(|t| (t.agent_id.clone(), t.worktree_path.clone()))
             .collect();
-        roster.push((
-            crate::opsx::SUPERVISOR_AGENT_ID.to_string(),
-            repo_root.clone(),
-        ));
+        roster.push((crate::opsx::ROOT_AGENT_ID.to_string(), repo_root.clone()));
         broker_state = broker_state.with_role_gating(crate::opsx::RoleGatingContext {
             mode: config.role_gating_mode(),
             engine_is_openspec,
@@ -231,13 +224,12 @@ pub fn cmd_broker_host(session_name: &str, log_path: &Path) -> Result<(), PawErr
     // The learnings aggregator, when supervisor mode + learnings are both
     // enabled.
     if let Some(sup) = config
-        .supervisor
-        .as_ref()
-        .filter(|s| s.enabled && s.learnings)
+        .coordination_when_coordinated()
+        .filter(|s| s.learnings)
     {
         let aggregator = build_learnings_aggregator(
             repo_root.join(".git-paw").join("session-learnings.md"),
-            sup,
+            &sup,
             saved_session.as_ref(),
             broker_config.enabled,
         );

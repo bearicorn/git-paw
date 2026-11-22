@@ -11,7 +11,7 @@ the values of this session, and is rewritten each time the session starts.
 - **Broker URL:** `{{GIT_PAW_BROKER_URL}}` — for reference only; reach the
   broker through the helpers or git-paw's MCP tools, which discover it.
 - **Helpers:** `{{SWEEP_HELPER}}` (reads, verdicts, answers, approvals
-  on the human's instruction) and `{{BROKER_HELPER}} --agent supervisor`
+  on the human's instruction) and `{{BROKER_HELPER}} --agent orchestrator`
   (questions and main-side intents), both run at the repository root.
 - **Roster:** `.git-paw/sessions/{{SESSION_NAME}}.json` — each agent's
   `branch_id`, `worktree_path` and `cli`; read it when you need an agent's pane.

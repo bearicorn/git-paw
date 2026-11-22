@@ -43,8 +43,8 @@ Add the local `CLAUDE.md` and any symlinks to `.gitignore` so they stay per-deve
 ## Boot-Prompt-Full-Body Model
 
 Earlier versions of git-paw embedded a condensed spec excerpt inside the
-supervisor-mode boot prompt itself ("Branch + CLI + Spec content + Owned
-files"). The supervisor-mode boot prompt is intentionally short:
+coordinated-mode boot prompt itself ("Branch + CLI + Spec content + Owned
+files"). The coordinated-mode boot prompt is intentionally short:
 it points the agent at the sidecar `.git-paw/AGENTS.local.md` and at the change
 directory `openspec/changes/<id>/`, and tells the agent to read those files
 before acting. (Because the supported CLIs auto-load only the worktree-root
@@ -59,9 +59,9 @@ The benefits of this split:
 - The boot prompt becomes small enough to remain in the agent's working
   context for the entire session, even after long conversations.
 - Manual operators can pre-stage the boot block at the pane input line via
-  paste, the same way the supervisor stages it programmatically.
+  paste, the same way a coordinated launch stages it programmatically.
 - The same generator (`src/agents.rs::setup_worktree_agents_md`) writes the
-  same content in both supervisor mode and broker-only mode, so the agent's
+  same content in both coordinated mode and broker-only mode, so the agent's
   experience does not depend on which mode launched it.
 
 ## How It Works
@@ -178,8 +178,8 @@ Each worktree's `.git-paw/AGENTS.local.md` sidecar includes:
     vendor-neutral `generic` text — see
     [Per-CLI fragments](./skill-templates.md#per-cli-fragments).
 
-The supervisor-mode boot prompt does not duplicate any of this content — it
+The coordinated-mode boot prompt does not duplicate any of this content — it
 points at the sidecar. If a change is updated on disk during a session (e.g.
-the supervisor edits `tasks.md` to mark a task complete), the worktree's
+the orchestrator edits `tasks.md` to mark a task complete), the worktree's
 sidecar is regenerated on the next `git paw start` invocation rather than
 live-patched mid-session.

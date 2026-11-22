@@ -1,20 +1,20 @@
 # Quick Start: Orchestrator Mode
 
-This walkthrough shows how to launch git-paw in **supervisor mode** and drive it from **your own agent session**, the orchestrator. Several coding agents work in parallel; the orchestrator verifies them, runs tests between merges, and publishes a final summary.
+This walkthrough shows how to launch git-paw in **coordinated mode** and drive it from **your own agent session**, the orchestrator. Several coding agents work in parallel; the orchestrator verifies them, runs tests between merges, and publishes a final summary.
 
 ## What Orchestrator Mode Does
 
-Supervisor mode with a spec flag (`git paw start --supervisor --from-all-specs`) launches every pending spec as its own coding agent in a tmux pane, with the dashboard above them. (Bare `git paw start --supervisor`, with no spec flag, opens the interactive branch picker instead.)
+Coordinated mode with a spec flag (`git paw start --coordinated --from-all-specs`) launches every pending spec as its own coding agent in a tmux pane, with the dashboard above them. (`git paw start --coordinated` with no spec flag opens the interactive branch picker instead.)
 
 **The orchestrator runs outside the tmux session.** No orchestrator runs inside the session. The orchestrator is your own agent session (any agent CLI you like), run at the repository root and outside tmux. It loads the exported orchestrator skill and the per-session context, then drives the run through the bundled helpers (`.git-paw/skills/orchestrator/scripts/sweep.sh`, `broker.sh`) or git-paw's MCP server. It runs the configured `test_command` between merges, walks branches in topological order based on declared dependencies, and publishes a final summary status when the run is complete.
 
-It does **not** approve permission prompts. Whether a command runs without asking is your agent CLI's decision, and anything it prompts for is escalated to you. For a run that proceeds without stopping, pre-approve the commands in that CLI's own allow rules, or use `agent_approval = "full-auto"` inside a [sandbox](user-guide/sandbox.md).
+It does **not** approve permission prompts. Whether a command runs without asking is your agent CLI's decision, and anything it prompts for is escalated to you. For a run that proceeds without stopping, pre-approve the commands in that CLI's own allow rules, or use `[workers] approval = "full-auto"` inside a [sandbox](user-guide/sandbox.md).
 
 ## Prerequisites
 
 - The standard git-paw [prerequisites](quick-start-same-cli.md#prerequisites): git-paw installed, tmux, an AI CLI on `PATH`, and a git repo.
-- `[broker] enabled = true` in your config. Supervisor mode requires the coordination broker.
-- A `[supervisor]` section is recommended but optional. If it is missing, `--supervisor` runs on built-in defaults, and a plain `git paw start` asks `Start in supervisor mode?`. No orchestrator CLI is needed to launch: the coding agents' CLI resolves from `--cli`, then `default_cli`, then `[supervisor].cli`, and the launch fails only when none of them is set.
+- `[broker] enabled = true` in your config. Coordinated mode requires the coordination broker.
+- `default_mode` and the `[orchestrator]` / `[workers]` / `[drive]` tables are recommended but optional. Without them, `--coordinated` runs on built-in defaults, and a plain `git paw start` asks `Start in coordinated mode?`. No orchestrator CLI is needed to launch: the coding agents' CLI resolves from `--cli`, then `default_cli`, then `[orchestrator] cli`, and the launch fails only when none of them is set.
 - A specs directory configured via `[specs]` (default: `specs/`) containing at least one pending spec.
 
 ## Smallest Runnable Example
@@ -25,7 +25,7 @@ It does **not** approve permission prompts. Whether a command runs without askin
 git paw init
 ```
 
-`git paw init` writes `.git-paw/config.toml` (asking whether to enable supervisor mode by default and, if you do, for the test command) and installs every bundled skill package under `.git-paw/skills/<package>/`, each with its rendered `SKILL.md` and its helpers under `scripts/` (copies also land in the deprecated `.git-paw/scripts/`). Two of those skills are for you, and it adds one pointer section:
+`git paw init` writes `.git-paw/config.toml` (asking `Use coordinated mode by default?` and, if you do, for the test command) and installs every bundled skill package under `.git-paw/skills/<package>/`, each with its rendered `SKILL.md` and its helpers under `scripts/` (copies also land in the deprecated `.git-paw/scripts/`). Two of those skills are for you, and it adds one pointer section:
 
 - `.git-paw/skills/orchestrator/SKILL.md` is the orchestrator skill, rendered with your gate commands. It is the procedure your agent follows.
 - `.git-paw/skills/cli-setup/SKILL.md` holds the consent rules for `git paw setup-cli`.
@@ -46,11 +46,14 @@ cat > specs/add-greeting/tasks.md <<'MD'
 MD
 ```
 
-### 3. Configure broker + supervisor
+### 3. Configure broker + coordinated mode
 
 `.git-paw/config.toml`:
 
 ```toml
+version = 2
+default_mode = "coordinated"
+
 [broker]
 enabled = true
 port = 9119
@@ -59,23 +62,26 @@ port = 9119
 dir = "specs"
 type = "openspec"
 
-[supervisor]
-enabled = true
+[orchestrator]
 cli = "claude"
+
+[orchestrator.gates]
 test_command = "cargo test"
-agent_approval = "auto"
+
+[workers]
+approval = "auto"
 ```
 
 ### 4. Launch
 
 ```bash
-git paw start --supervisor --from-all-specs
+git paw start --coordinated --from-all-specs
 ```
 
 git-paw creates a worktree for each spec and opens a tmux session. The dashboard is in pane 0 (a full-width top row). There is one coding agent per spec in the panes below it, from pane 1 onwards. The launch then prints the attach command and the two orchestrator paths:
 
 ```text
-Supervisor session 'paw-myproject' launched with 1 coding agent(s).
+Coordinated session 'paw-myproject' launched with 1 coding agent(s).
 Orchestrator context: .git-paw/AGENTS.local.md (point your orchestrating agent session at it)
 Orchestrator skill:   .git-paw/skills/orchestrator/SKILL.md
 Attach with:  tmux attach -t paw-myproject
@@ -85,7 +91,7 @@ Attach with:  tmux attach -t paw-myproject
 
 ### 5. Load the skill in your own agent
 
-Open your own agent session at the repository root, outside tmux. Have it load `.git-paw/skills/orchestrator/SKILL.md` and read `.git-paw/AGENTS.local.md`. An agent that reads the root `AGENTS.md` finds both through the pointer section. Over MCP, `get_skill` with the name `orchestrator` serves the same skill (`supervisor` is accepted as an alias).
+Open your own agent session at the repository root, outside tmux. Have it load `.git-paw/skills/orchestrator/SKILL.md` and read `.git-paw/AGENTS.local.md`. An agent that reads the root `AGENTS.md` finds both through the pointer section. Over MCP, `get_skill` with the name `orchestrator` serves the same skill (the deprecated name `supervisor` still resolves, with a warning).
 
 From there the orchestrator:
 
@@ -153,47 +159,47 @@ falling back to its CLI's own subagents or running the gate inline. Delegates
 never publish: the orchestrator still publishes every verdict. See
 [Agent Profiles](user-guide/agent-profiles.md).
 
-## Skipping Supervisor for One Session
+## Skipping Coordinated Mode for One Session
 
-If your project sets `[supervisor] enabled = true` (the recommended setup for active development), every `git paw start` launches in supervisor mode. To skip it for a single session, pass `--no-supervisor`. This suits a quick debug-only run or a one-off branch flip, and you don't need to edit the config:
-
-```bash
-# Project config says [supervisor] enabled = true, but we want a plain session
-git paw start --no-supervisor --cli claude --branches feat/quick-fix
-```
-
-`--no-supervisor` is the highest-precedence step in the [supervisor mode resolution chain](configuration/README.md#supervisor). It wins over both `[supervisor] enabled = true` in config and any prompt. It is mutually exclusive with `--supervisor`; passing both fails at parse time.
-
-The flag only affects the current session. Your config is untouched, so the next `git paw start` returns to supervisor mode as configured.
-
-A spec-mode launch without supervisor mode prints a warning when the selected specs have uncommitted changes. Pass `--force` to bypass it:
+If your project sets `default_mode = "coordinated"` (the recommended setup for active development), every `git paw start` launches in coordinated mode. To skip it for a single session, pass `--bare`. This suits a quick debug-only run or a one-off branch flip, and you don't need to edit the config:
 
 ```bash
-git paw start --no-supervisor --from-all-specs --force
+# Project config says default_mode = "coordinated", but we want a plain session
+git paw start --bare --cli claude --branches feat/quick-fix
 ```
 
-The check does not run under supervisor mode, so `start --force` has no effect under supervisor mode.
+`--bare` is the highest-precedence step in the [start-mode resolution chain](cli-reference.md#start-mode-resolution-chain). It wins over `--unattended`, `default_mode` in config and any prompt. It is mutually exclusive with `--coordinated` and `--unattended`; passing both fails at parse time. (`--supervisor` and `--no-supervisor` still parse as hidden, deprecated aliases of `--coordinated` and `--bare` until v1.0.0, with a warning on stderr.)
+
+The flag only affects the current session. Your config is untouched, so the next `git paw start` returns to coordinated mode as configured.
+
+A spec-mode launch in bare mode prints a warning when the selected specs have uncommitted changes. Pass `--force` to bypass it:
+
+```bash
+git paw start --bare --from-all-specs --force
+```
+
+The check does not run in coordinated mode, so `start --force` has no effect in coordinated mode.
 
 ## Key Config Knobs
 
-The full reference lives in [Configuration → Supervisor](configuration/README.md#supervisor). The fields you will reach for most often:
+The full reference lives in [Configuration → Coordinated mode](configuration/README.md#coordinated-mode). The fields you will reach for most often:
 
 | Field | What it controls |
 |-------|------------------|
-| `[supervisor].enabled` | Default to supervisor mode without passing `--supervisor`. |
-| `[supervisor].cli` | The orchestrator's CLI, named in its context (falls back to `default_cli`); also the coding agents' last CLI fallback. No pane runs it. |
-| `[supervisor].test_command` | Command run after each agent reports `done` and again after every merge. Rendered into the exported skill. |
-| `[supervisor].agent_approval` | `"manual"`, `"auto"`, or `"full-auto"`. Translates into CLI permission flags for the coding agents. |
-| `[supervisor].approval` | The orchestrator's **own** level, reserved for git-paw-initiated orchestrator invocations. Still parsed; it changes no pane command. |
-| `[supervisor].manual_approvals_log` | Records every prompt an `--unattended` run escalates, for `git paw approvals` to aggregate (default on). |
+| `default_mode` | `"coordinated"` starts in coordinated mode without passing `--coordinated`; `"bare"` without passing `--bare`. |
+| `[orchestrator] cli` | The orchestrator's CLI, named in its context (falls back to `default_cli`); also the coding agents' last CLI fallback. No pane runs it. |
+| `[orchestrator.gates] test_command` | Command run after each agent reports `done` and again after every merge. Rendered into the exported skill. |
+| `[workers] approval` | `"manual"`, `"auto"`, or `"full-auto"`. Translates into CLI permission flags for the coding agents. |
+| `[orchestrator] approval` | The orchestrator's **own** level, reserved for git-paw-initiated orchestrator invocations. Still parsed; it changes no pane command. |
+| `[drive] manual_approvals_log` | Records every prompt an `--unattended` run escalates, for `git paw approvals` to aggregate (default on). |
 
-> `[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]` are **deprecated and have no effect**. They still parse so old configs load, but each file declaring them warns once. Pre-approve routine commands in your agent CLI's own allow rules instead. See [Deprecated auto-approval tables](configuration/README.md#deprecated-auto-approval-tables).
+> `[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]` are **deprecated and have no effect**. A version-1 file that still declares them loads (they are dropped by the in-memory migration) and warns once per file. Pre-approve routine commands in your agent CLI's own allow rules instead. See [Deprecated auto-approval tables](configuration/README.md#deprecated-auto-approval-tables).
 
 See [Configuration → Broker](configuration/README.md#broker) for `[broker]` settings and [Configuration → Dashboard](configuration/README.md#dashboard) if you want the live broker-message panel turned on.
 
 ## Broker Wire Format
 
-Every coordination message the orchestrator and its agents exchange goes through the broker as a JSON envelope. The canonical example below comes from `src/broker/messages.rs`. The broker accepts an `agent_id` of `supervisor` or a lowercase two-part slug: letters, digits and `-`, with the parts joined by `-` or `/`. git-paw itself publishes the slug form, so branch `feat/auth` becomes `feat-auth`.
+Every coordination message the orchestrator and its agents exchange goes through the broker as a JSON envelope. The canonical example below comes from `src/broker/messages.rs`. The broker accepts an `agent_id` of `orchestrator` (the deprecated spelling `supervisor` is still accepted and rewritten to `orchestrator` until v1.0.0) or a lowercase two-part slug: letters, digits and `-`, with the parts joined by `-` or `/`. git-paw itself publishes the slug form, so branch `feat/auth` becomes `feat-auth`.
 
 ```json
 {"type": "agent.status", "agent_id": "feat-auth", "payload": {"status": "working", "modified_files": ["src/auth.rs"], "message": "wiring JWT verifier"}}
@@ -202,10 +208,10 @@ Every coordination message the orchestrator and its agents exchange goes through
 Nobody hand-writes these envelopes:
 
 - The coding agents publish theirs through `.git-paw/skills/coordination/scripts/broker.sh` (`status`, with `--activity` for a what-I-am-doing phrase; `artifact`; `blocked`; `question`; `intent`, with `--region` to claim parts of a file) or the MCP publish tools, and read their inbox with `broker.sh poll`. Each helper call runs bare (no exit-status probe, no pipe), so one path-scoped permission rule matches it.
-- The orchestrator publishes through `.git-paw/skills/orchestrator/scripts/sweep.sh` (`status-publish`, `verified`, `feedback-gate`, `conflict-ack`, `learn`, `answer`, `advanced-main`) or `broker.sh --agent supervisor` (`question`, `intent`).
+- The orchestrator publishes through `.git-paw/skills/orchestrator/scripts/sweep.sh` (`status-publish`, `verified`, `feedback-gate`, `conflict-ack`, `learn`, `answer`, `advanced-main`) or `broker.sh --agent orchestrator` (`question`, `intent`).
 - The filesystem watcher and the post-commit hook publish `agent.status` and `agent.artifact` automatically.
 
-The rest of the message set is `agent.blocked`, `agent.intent`, `agent.question`, `agent.answer`, `agent.feedback`, `agent.verified`, `agent.advanced-main` and `agent.learning`, plus the broker-emitted `supervisor.verify-now`. See [Agent Coordination](user-guide/coordination.md) for the full reference with payload-field semantics.
+The rest of the message set is `agent.blocked`, `agent.intent`, `agent.question`, `agent.answer`, `agent.feedback`, `agent.verified`, `agent.advanced-main` and `agent.learning`, plus the broker-emitted `orchestrator.verify-now`. See [Agent Coordination](user-guide/coordination.md) for the full reference with payload-field semantics.
 
 ## Where to Look When Things Go Wrong
 
@@ -213,7 +219,7 @@ When a run misbehaves, these places have everything you need:
 
 1. **Dashboard pane (pane 0).** With `[broker] enabled = true` the dashboard runs in pane 0 of the session and updates every second. Use it to spot which agent is `blocked`, which is `working`, and how long it has been since each agent's last status update. See the [Dashboard chapter](user-guide/dashboard.md) for status-symbol meanings and controls.
 2. **Your orchestrator session.** The orchestrator runs in your own agent session outside tmux and reports there as it walks agents through the merge plan. Its broker messages also appear in the dashboard's broker log.
-3. **The orchestrator's final status.** When its merge loop completes, the orchestrator publishes a final `agent.status` (agent `supervisor`). It lists which branches merged cleanly, which were skipped and why, and any regressions it hit. It shows up in the dashboard's broker log panel.
+3. **The orchestrator's final status.** When its merge loop completes, the orchestrator publishes a final `agent.status` (agent `orchestrator`). It lists which branches merged cleanly, which were skipped and why, and any regressions it hit. It shows up in the dashboard's broker log panel.
 4. **`<session_name>.broker.log`.** This plain-text audit trail has one line per message the broker handled (`[<seq>] <unix-seconds> [<agent_id>] <message summary>`).
    - It lives in git-paw's sessions directory, not in `.git-paw/`. On Linux that is `~/.local/share/git-paw/sessions/<session_name>.broker.log` (or under `$XDG_DATA_HOME`). On macOS it is `~/Library/Application Support/git-paw/sessions/<session_name>.broker.log`.
    - The name carries the session, so two repositories each keep their own log.
@@ -227,10 +233,10 @@ If your project has existing governance docs (ADRs, DoD, security checklist, tes
 
 ## What's Next
 
-- [User Guide → Supervisor](user-guide/supervisor.md#driving-the-session-from-your-own-agent): driving the session from your own agent, in depth.
+- [User Guide → Coordinated mode](user-guide/supervisor.md#driving-the-session-from-your-own-agent): driving the session from your own agent, in depth.
 - [User Guide → Remote control](user-guide/remote-control.md): driving the session from a phone.
 - [User Guide → MCP Server](user-guide/mcp.md): the read and write tools the orchestrator can use.
 - [User Guide → Agent Coordination](user-guide/coordination.md): broker message types and how agents talk to each other.
 - [User Guide → Dashboard](user-guide/dashboard.md): the dashboard pane's status table (pane 0 in every mode with a broker), controls, and configuration.
 - [User Guide → Governance](user-guide/governance.md): pointing the orchestrator at your project's existing governance docs.
-- [Configuration → Supervisor](configuration/README.md#supervisor): every supervisor field with defaults.
+- [Configuration → Coordinated mode](configuration/README.md#coordinated-mode): every `default_mode`, `[orchestrator]`, `[workers]` and `[drive]` field with defaults.

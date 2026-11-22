@@ -10,6 +10,6 @@
 pub mod role_guard;
 
 pub use role_guard::{
-    AgentAttribution, Classification, CommitDiff, RoleGatingContext, SUPERVISOR_AGENT_ID,
+    AgentAttribution, Classification, CommitDiff, ROOT_AGENT_ID, RoleGatingContext,
     classify_commit, resolve_agent_id,
 };

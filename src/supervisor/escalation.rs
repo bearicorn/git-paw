@@ -336,11 +336,11 @@ pub fn resolve_handoff<S: std::hash::BuildHasher>(
         warning: None,
     };
     if !supervisor.escalation.enabled {
-        return unavailable("disabled by [supervisor.escalation] enabled = false".to_string());
+        return unavailable("disabled by [orchestrator.escalation] enabled = false".to_string());
     }
     let Some(cli) = supervisor.cli.as_deref().or(default_cli) else {
         return unavailable(
-            "no orchestrator CLI is configured (set [supervisor] cli or default_cli)".to_string(),
+            "no orchestrator CLI is configured (set [orchestrator] cli or default_cli)".to_string(),
         );
     };
     let profile = CliProfile::resolve(cli, clis);
@@ -901,7 +901,7 @@ pub fn outcome_status_message(
     outcome: &InvocationOutcome,
 ) -> crate::broker::messages::BrokerMessage {
     crate::broker::messages::BrokerMessage::Status {
-        agent_id: crate::surface::SUPERVISOR_AGENT_ID.to_string(),
+        agent_id: crate::surface::ROOT_AGENT_ID.to_string(),
         payload: crate::broker::messages::StatusPayload {
             status: "working".to_string(),
             modified_files: Vec::new(),
@@ -1119,7 +1119,7 @@ mod tests {
     // --- resolution -------------------------------------------------------
 
     fn config(toml_src: &str) -> PawConfig {
-        crate::config::wire::test_support::from_toml(toml_src).unwrap()
+        crate::config::wire::test_support::parse_config(toml_src).unwrap()
     }
 
     fn resolve(cfg: &PawConfig) -> HandoffResolution {
@@ -1731,7 +1731,7 @@ mod tests {
         else {
             panic!("an agent.status");
         };
-        assert_eq!(agent_id, "supervisor");
+        assert_eq!(agent_id, "orchestrator");
         assert_eq!(payload.status, "working", "never claims verified");
         let detail = payload.detail.unwrap();
         assert_eq!(detail["escalation_key"], "K");
@@ -1783,7 +1783,7 @@ mod tests {
     #[test]
     fn summary_explains_an_unavailable_hand_off() {
         let text = HandoffReport::Unavailable(
-            "no orchestrator CLI is configured (set [supervisor] cli or default_cli)".to_string(),
+            "no orchestrator CLI is configured (set [orchestrator] cli or default_cli)".to_string(),
         )
         .render();
         assert!(

@@ -685,7 +685,7 @@ fn http_publish_and_poll_answer_targets_only_the_answered_agent() {
         "feat-auth should have exactly the answer"
     );
     assert_eq!(messages[0]["type"], "agent.answer");
-    assert_eq!(messages[0]["payload"]["from"], "supervisor");
+    assert_eq!(messages[0]["payload"]["from"], "orchestrator");
     assert_eq!(
         messages[0]["payload"]["answer"],
         "Use the existing helper; do not add a dependency"
@@ -827,7 +827,7 @@ fn broker_log_flush_on_shutdown() {
 #[serial]
 fn drive_loop_escalations_create_no_supervisor_row() {
     use git_paw::broker::messages::{BrokerMessage, QuestionPayload};
-    use git_paw::supervisor::drive::{Escalation, SUPERVISOR_AGENT_ID};
+    use git_paw::supervisor::drive::{Escalation, ROOT_AGENT_ID};
 
     let (handle, url) = spawn_test_broker_with(|| git_paw::broker::BrokerState::new(None));
 
@@ -838,7 +838,7 @@ fn drive_loop_escalations_create_no_supervisor_row() {
         command: "cargo build".to_string(),
     };
     let msg = BrokerMessage::Question {
-        agent_id: SUPERVISOR_AGENT_ID.to_string(),
+        agent_id: ROOT_AGENT_ID.to_string(),
         payload: QuestionPayload {
             question: escalation.question(),
         },
@@ -850,9 +850,159 @@ fn drive_loop_escalations_create_no_supervisor_row() {
     let parsed: serde_json::Value = serde_json::from_str(&body).expect("status json");
     let agents = parsed["agents"].as_array().expect("agents array");
     assert!(
-        agents.iter().all(|a| a["agent_id"] != SUPERVISOR_AGENT_ID),
+        agents.iter().all(|a| a["agent_id"] != ROOT_AGENT_ID),
         "an escalation must not create a supervisor roster row: {body}"
     );
 
+    drop(handle);
+}
+
+// ---------------------------------------------------------------------------
+// The root identity is `orchestrator`; `supervisor` is a deprecated alias
+// rewritten at the wire edge (broker-protocol, "The root session's broker
+// identity is orchestrator").
+// ---------------------------------------------------------------------------
+
+fn publish_json(url: &str, body: &str, authority: Option<&str>) -> (u16, String) {
+    let mut headers = vec![("Content-Type", "application/json")];
+    if let Some(credential) = authority {
+        headers.push(("X-Paw-Authority", credential));
+    }
+    http_req(url, "POST", "/publish", &headers, body)
+}
+
+fn inbox(url: &str, agent: &str) -> Vec<serde_json::Value> {
+    let (status, body) = http_req(url, "GET", &format!("/messages/{agent}?since=0"), &[], "");
+    assert_eq!(status, 200, "GET /messages/{agent}: {body}");
+    let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
+    json["messages"].as_array().cloned().unwrap_or_default()
+}
+
+/// Scenario "The old spelling is stored as the new one".
+#[test]
+#[serial]
+fn the_old_root_spelling_is_stored_as_the_new_one() {
+    let (handle, url) = spawn_test_broker_with(|| git_paw::broker::BrokerState::new(None));
+    let (status, _) = publish_json(
+        &url,
+        r#"{"type":"agent.status","agent_id":"supervisor","payload":{"status":"working","modified_files":[]}}"#,
+        None,
+    );
+    assert_eq!(status, 202);
+
+    let (_, body) = http_req(&url, "GET", "/status", &[], "");
+    let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
+    let ids: Vec<&str> = json["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .filter_map(|a| a["agent_id"].as_str())
+        .collect();
+    assert!(ids.contains(&"orchestrator"), "{ids:?}");
+    assert!(!ids.contains(&"supervisor"), "{ids:?}");
+    drop(handle);
+}
+
+/// Scenario "Both inbox paths serve the root inbox".
+#[test]
+#[serial]
+fn both_inbox_paths_serve_the_root_inbox() {
+    let (handle, url) = spawn_test_broker_with(|| git_paw::broker::BrokerState::new(None));
+    let (status, _) = publish_json(
+        &url,
+        r#"{"type":"agent.question","agent_id":"feat-a","payload":{"question":"merge first?"}}"#,
+        None,
+    );
+    assert_eq!(status, 202);
+
+    for path in ["orchestrator", "supervisor"] {
+        let messages = inbox(&url, path);
+        assert!(
+            messages.iter().any(|m| m["type"] == "agent.question"),
+            "/messages/{path}: {messages:?}"
+        );
+    }
+    drop(handle);
+}
+
+/// Scenario "Sender fields are normalized".
+#[test]
+#[serial]
+fn sender_fields_are_normalized_and_routed() {
+    let (handle, url) = spawn_test_broker_with(|| git_paw::broker::BrokerState::new(None));
+    publish_json(
+        &url,
+        r#"{"type":"agent.status","agent_id":"orchestrator","payload":{"status":"working","modified_files":[]}}"#,
+        None,
+    );
+    let (status, _) = publish_json(
+        &url,
+        r#"{"type":"agent.blocked","agent_id":"feat-a","payload":{"needs":"a decision","from":"supervisor"}}"#,
+        None,
+    );
+    assert_eq!(status, 202);
+
+    let messages = inbox(&url, "orchestrator");
+    let blocked = messages
+        .iter()
+        .find(|m| m["type"] == "agent.blocked")
+        .unwrap_or_else(|| panic!("blocked routed to the orchestrator inbox: {messages:?}"));
+    assert_eq!(blocked["payload"]["from"], "orchestrator", "{blocked}");
+
+    let (_, log) = http_req(&url, "GET", "/log", &[], "");
+    assert!(
+        !log.contains("\"supervisor\""),
+        "the log never carries the old spelling: {log}"
+    );
+    drop(handle);
+}
+
+/// Scenario "The verify nudge uses the new type and the old one decodes"
+/// (the HTTP half; the decode half is a unit test of the wire mapper).
+#[test]
+#[serial]
+fn the_verify_nudge_uses_the_new_type() {
+    let (handle, url) = spawn_test_broker_with(|| {
+        git_paw::broker::BrokerState::new(None).with_verify_on_commit_nudge(true)
+    });
+    let (status, _) = publish_json(
+        &url,
+        r#"{"type":"agent.artifact","agent_id":"feat-a","payload":{"status":"committed","exports":[],"modified_files":["src/a.rs"]}}"#,
+        None,
+    );
+    assert_eq!(status, 202);
+
+    let messages = inbox(&url, "orchestrator");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["type"] == "orchestrator.verify-now" && m["branch_id"] == "feat-a"),
+        "{messages:?}"
+    );
+    drop(handle);
+}
+
+/// Scenario "The old spelling cannot bypass verdict authority".
+#[test]
+#[serial]
+fn the_old_spelling_cannot_bypass_verdict_authority() {
+    let (handle, url) = spawn_test_broker_with(|| {
+        git_paw::broker::BrokerState::new(None).with_authority(Some("test-authority".to_string()))
+    });
+    let mut refusals = Vec::new();
+    for from in ["supervisor", "orchestrator"] {
+        let body = format!(
+            r#"{{"type":"agent.feedback","agent_id":"feat-a","payload":{{"from":"{from}","errors":["x"]}}}}"#
+        );
+        refusals.push(publish_json(&url, &body, None));
+    }
+    assert_ne!(
+        refusals[0].0, 202,
+        "the old spelling is refused: {refusals:?}"
+    );
+    assert_eq!(
+        refusals[0], refusals[1],
+        "both spellings meet the same refusal"
+    );
     drop(handle);
 }

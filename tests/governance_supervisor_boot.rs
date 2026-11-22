@@ -103,14 +103,14 @@ fn supervisor_boot_prompt_with_dod_inserts_section_after_skill() {
     );
 
     let skill_heading_pos = prompt
-        .find("\n## Supervisor Skills")
-        .expect("Supervisor Skills heading must exist in rendered supervisor skill");
+        .find("\n## Orchestrator Skills")
+        .expect("Orchestrator Skills heading must exist in rendered orchestrator skill");
     let governance_pos = prompt
         .find("\n## Governance documents\n")
         .expect("Governance documents heading must exist when a path is configured");
     assert!(
         governance_pos > skill_heading_pos,
-        "## Governance documents must come AFTER ## Supervisor Skills, got skill@{skill_heading_pos} governance@{governance_pos}"
+        "## Governance documents must come AFTER ## Orchestrator Skills, got skill@{skill_heading_pos} governance@{governance_pos}"
     );
 }
 

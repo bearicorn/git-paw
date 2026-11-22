@@ -167,7 +167,7 @@ impl ServerHandler for GitPawMcpServer {
              unavailable. The write surface is bounded: an identity-scoped publish category \
              covering the four agent boot events (publish_status, publish_artifact, \
              publish_blocked, publish_question) — each publishes as the calling session only (an \
-             agent's worktree as its branch, the main working tree as the supervisor). The \
+             agent's worktree as its branch, the main working tree as the orchestrator). The \
              session lifecycle tools (start_session, pause_session, stop_session, purge_session) \
              and the verdict tools (publish_verified, publish_feedback) exist for a root session \
              only — a server started in the repository's main working tree; a server in an \

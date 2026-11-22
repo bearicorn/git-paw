@@ -22,7 +22,7 @@ use git_paw::broker::publish::build_status_message;
 use git_paw::cli::{Cli, Command};
 use git_paw::commands::launch::LaunchOutcome;
 use git_paw::commands::spec_mode::SpecMode;
-use git_paw::commands::supervisor::{SupervisorPrompt, resolve_supervisor_mode};
+use git_paw::commands::supervisor::{SupervisorPrompt, resolve_start_mode};
 use git_paw::commands::{self, CommandContext, Output};
 use git_paw::config::{self, PawConfig};
 use git_paw::error::PawError;
@@ -35,6 +35,12 @@ use git_paw::tmux;
 
 fn main() {
     let args = Cli::parse();
+    // clap does not report which spelling of a flag matched, so deprecated
+    // spellings are found in the raw arguments.
+    let raw: Vec<String> = std::env::args().collect();
+    for dep in git_paw::deprecation::scan_args(&raw) {
+        git_paw::deprecation::warn(dep, None);
+    }
 
     let command = args.command.unwrap_or(Command::Start {
         cli: None,
@@ -45,8 +51,8 @@ fn main() {
         specs_format: None,
         dry_run: false,
         preset: None,
-        supervisor: false,
-        no_supervisor: false,
+        coordinated: false,
+        bare: false,
         force: false,
         no_rebase: false,
         unattended: false,
@@ -72,25 +78,22 @@ fn run(command: Command) -> Result<(), PawError> {
             specs_format,
             dry_run,
             preset,
-            supervisor,
-            no_supervisor,
+            coordinated,
+            bare,
             force,
             no_rebase,
             unattended,
         } => {
-            // Resolve supervisor-mode-enabled state BEFORE dispatching so the
-            // user's --supervisor flag (or [supervisor] config) is honoured
-            // when combined with --from-all-specs (or its hidden alias).
-            // `--no-supervisor` (added in no-supervisor-flag) wins over both
-            // the flag and any [supervisor] config setting.
+            // Resolve the start mode BEFORE dispatching so --coordinated (or
+            // default_mode) is honoured when combined with --from-all-specs.
+            // `--bare` wins over both the flag and any config setting.
             //
-            // `--unattended` engages supervisor mode (per the cli-parsing
-            // delta): it is treated as an implicit `--supervisor` so the
-            // dispatch routes to the supervisor launch path, where step 15
-            // branches on the flag to drive the in-process loop. clap already
-            // rejects `--unattended --no-supervisor`.
+            // `--unattended` engages coordinated mode: it is treated as an
+            // implicit `--coordinated` so the dispatch routes to the
+            // coordinated launch path, where the flag drives the in-process
+            // loop. clap already rejects `--unattended --bare`.
             let supervisor_enabled =
-                resolve_supervisor_mode_from_cwd(no_supervisor, supervisor || unattended, dry_run)?;
+                resolve_start_mode_from_cwd(bare, coordinated || unattended, dry_run)?;
             let spec_mode = SpecMode::from_flags(from_all_specs, specs.as_deref());
             let specs_format = specs_format.map(git_paw::specs::SpecBackendKind::from);
             let prompter = &interactive::TerminalPrompter;
@@ -142,7 +145,7 @@ fn run(command: Command) -> Result<(), PawError> {
                         branches: branches_flag,
                         dry_run,
                         preset,
-                        no_supervisor,
+                        no_supervisor: bare,
                         no_rebase,
                         prompter,
                     },
@@ -439,18 +442,18 @@ fn repo_context() -> Result<CommandContext, PawError> {
 }
 
 /// Loads the repo config from the current working directory and resolves
-/// whether supervisor mode should be entered for this session, asking the
-/// "Start in supervisor mode?" question on the terminal when the chain falls
-/// through to it.
-fn resolve_supervisor_mode_from_cwd(
-    no_supervisor_flag: bool,
-    supervisor_flag: bool,
+/// whether the session starts in coordinated mode, asking the "Start in
+/// coordinated mode?" question on the terminal when the chain falls through
+/// to it.
+fn resolve_start_mode_from_cwd(
+    bare_flag: bool,
+    coordinated_flag: bool,
     dry_run: bool,
 ) -> Result<bool, PawError> {
-    if no_supervisor_flag {
+    if bare_flag {
         return Ok(false);
     }
-    if supervisor_flag {
+    if coordinated_flag {
         return Ok(true);
     }
     // Config lookup may fail outside a git repo; if we can't find a repo or
@@ -463,16 +466,16 @@ fn resolve_supervisor_mode_from_cwd(
         return Ok(false);
     };
     let config = config::load_config(&repo_root, None).unwrap_or_default();
-    resolve_supervisor_mode(
-        no_supervisor_flag,
-        supervisor_flag,
+    resolve_start_mode(
+        bare_flag,
+        coordinated_flag,
         dry_run,
         &config,
         &mut TerminalSupervisorPrompt,
     )
 }
 
-/// The terminal adapter for the "Start in supervisor mode?" question: a
+/// The terminal adapter for the "Start in coordinated mode?" question: a
 /// non-interactive stdin answers no without asking.
 struct TerminalSupervisorPrompt;
 
@@ -482,10 +485,10 @@ impl SupervisorPrompt for TerminalSupervisorPrompt {
             return Ok(false);
         }
         Confirm::new()
-            .with_prompt("Start in supervisor mode?")
+            .with_prompt("Start in coordinated mode?")
             .default(false)
             .interact()
-            .map_err(|e| PawError::SessionError(format!("supervisor prompt failed: {e}")))
+            .map_err(|e| PawError::SessionError(format!("start-mode prompt failed: {e}")))
     }
 }
 
@@ -939,7 +942,7 @@ fn dashboard_broker_url(session: &Session) -> Option<String> {
 mod tests {
     use super::*;
     use git_paw::commands::supervisor::{
-        GIT_PAW_ISSUES_URL, SupervisorPrompt, learnings_disclosure_notice, resolve_supervisor_mode,
+        GIT_PAW_ISSUES_URL, SupervisorPrompt, learnings_disclosure_notice, resolve_start_mode,
     };
     use git_paw::config::{PawConfig, SupervisorConfig};
 
@@ -1041,7 +1044,7 @@ mod tests {
         };
         let (supervisor_flag, unattended) = (false, true);
         // `run()` passes `supervisor || unattended` as the supervisor flag.
-        let supervisor_enabled = resolve_supervisor_mode(
+        let supervisor_enabled = resolve_start_mode(
             false,
             supervisor_flag || unattended,
             false,
@@ -1077,17 +1080,137 @@ mod tests {
         }
     }
 
+    /// A version-1 `[supervisor] enabled = <enabled>` config, read through
+    /// migration.
     fn cfg_with_supervisor(enabled: bool) -> PawConfig {
-        PawConfig {
-            supervisor: Some(SupervisorConfig {
-                enabled,
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
+        format!("[supervisor]\nenabled = {enabled}\n")
+            .parse()
+            .expect("version-1 config parses")
     }
 
-    // --- resolve_supervisor_mode ---
+    // --- resolve_start_mode ---
+
+    /// The nine `supervisor-config` *Start-mode resolution chain* scenarios:
+    /// `(scenario, config, bare, coordinated, dry_run, prompt answer,
+    /// expected coordinated, expected prompted)`. The version-1 scenarios use
+    /// a `[supervisor]` table (read through migration) and the deprecated
+    /// flag spellings, which parse to the same booleans.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one row per scenario
+    fn resolve_start_mode_follows_the_chain() {
+        type Row = (
+            &'static str,
+            &'static str,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        );
+        let rows: &[Row] = &[
+            (
+                "The coordinated flag wins over config",
+                "default_mode = \"bare\"\n",
+                false,
+                true,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                "CLI flag enables supervisor regardless of config",
+                "[supervisor]\nenabled = false\n",
+                false,
+                true,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                "Config selects coordinated mode without a flag",
+                "default_mode = \"coordinated\"\n",
+                false,
+                false,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                "Config enables supervisor without flag",
+                "[supervisor]\nenabled = true\n",
+                false,
+                false,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                "The bare flag overrides config",
+                "default_mode = \"coordinated\"\n",
+                true,
+                false,
+                false,
+                true,
+                false,
+                false,
+            ),
+            (
+                "Explicit bare does not prompt",
+                "default_mode = \"bare\"\n",
+                false,
+                false,
+                false,
+                true,
+                false,
+                false,
+            ),
+            (
+                "Config explicitly disables supervisor without prompt",
+                "[supervisor]\nenabled = false\n",
+                false,
+                false,
+                false,
+                true,
+                false,
+                false,
+            ),
+            (
+                "No supervisor section prompts the user",
+                "",
+                false,
+                false,
+                false,
+                true,
+                true,
+                true,
+            ),
+            (
+                "Dry run skips the prompt",
+                "",
+                false,
+                false,
+                true,
+                true,
+                false,
+                false,
+            ),
+        ];
+        for &(scenario, toml, bare, coordinated, dry_run, answer, expected, prompted) in rows {
+            let cfg: PawConfig = toml.parse().expect("config parses");
+            let mut prompt = StubPrompt {
+                answer,
+                called: false,
+            };
+            let got = resolve_start_mode(bare, coordinated, dry_run, &cfg, &mut prompt).unwrap();
+            assert_eq!(got, expected, "{scenario}");
+            assert_eq!(prompt.called, prompted, "{scenario}: prompted");
+        }
+    }
 
     #[test]
     fn resolve_flag_wins_over_disabled_config() {
@@ -1096,7 +1219,7 @@ mod tests {
             answer: false,
             called: false,
         };
-        let result = resolve_supervisor_mode(false, true, false, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(false, true, false, &cfg, &mut prompt).unwrap();
         assert!(result);
         assert!(!prompt.called);
     }
@@ -1108,7 +1231,7 @@ mod tests {
             answer: false,
             called: false,
         };
-        let result = resolve_supervisor_mode(false, false, false, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(false, false, false, &cfg, &mut prompt).unwrap();
         assert!(result);
         assert!(!prompt.called);
     }
@@ -1120,7 +1243,7 @@ mod tests {
             answer: true,
             called: false,
         };
-        let result = resolve_supervisor_mode(false, false, false, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(false, false, false, &cfg, &mut prompt).unwrap();
         assert!(!result);
         assert!(!prompt.called);
     }
@@ -1132,7 +1255,7 @@ mod tests {
             answer: true,
             called: false,
         };
-        let result = resolve_supervisor_mode(false, false, true, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(false, false, true, &cfg, &mut prompt).unwrap();
         assert!(!result);
         assert!(!prompt.called);
     }
@@ -1144,7 +1267,7 @@ mod tests {
             answer: true,
             called: false,
         };
-        let result = resolve_supervisor_mode(false, false, false, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(false, false, false, &cfg, &mut prompt).unwrap();
         assert!(result);
         assert!(prompt.called);
     }
@@ -1156,11 +1279,11 @@ mod tests {
             answer: false,
             called: false,
         };
-        let result = resolve_supervisor_mode(false, true, true, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(false, true, true, &cfg, &mut prompt).unwrap();
         assert!(result);
     }
 
-    // --- resolve_supervisor_mode: --no-supervisor short-circuit (Step 0) ---
+    // --- resolve_start_mode: --no-supervisor short-circuit (Step 0) ---
 
     #[test]
     fn resolve_no_supervisor_overrides_config_enabled() {
@@ -1170,7 +1293,7 @@ mod tests {
             called: false,
         };
         // no_supervisor_flag = true, supervisor_flag = false (mutex enforced by clap)
-        let result = resolve_supervisor_mode(true, false, false, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(true, false, false, &cfg, &mut prompt).unwrap();
         assert!(
             !result,
             "--no-supervisor must override config enabled = true"
@@ -1185,7 +1308,7 @@ mod tests {
             answer: true,
             called: false,
         };
-        let result = resolve_supervisor_mode(true, false, false, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(true, false, false, &cfg, &mut prompt).unwrap();
         assert!(!result);
         assert!(!prompt.called);
     }
@@ -1199,7 +1322,7 @@ mod tests {
             answer: true,
             called: false,
         };
-        let result = resolve_supervisor_mode(true, false, false, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(true, false, false, &cfg, &mut prompt).unwrap();
         assert!(!result);
         assert!(
             !prompt.called,
@@ -1214,7 +1337,7 @@ mod tests {
             answer: true,
             called: false,
         };
-        let result = resolve_supervisor_mode(true, false, true, &cfg, &mut prompt).unwrap();
+        let result = resolve_start_mode(true, false, true, &cfg, &mut prompt).unwrap();
         assert!(!result);
         assert!(!prompt.called);
     }
@@ -1232,7 +1355,6 @@ mod tests {
     fn disclosure_notice_prints_when_learnings_enabled() {
         // GIVEN [supervisor] enabled = true AND learnings = true.
         let cfg = SupervisorConfig {
-            enabled: true,
             learnings: true,
             ..SupervisorConfig::default()
         };
@@ -1262,7 +1384,6 @@ mod tests {
     fn no_disclosure_notice_when_learnings_disabled() {
         // GIVEN [supervisor] enabled = true but learnings = false.
         let cfg = SupervisorConfig {
-            enabled: true,
             learnings: false,
             ..SupervisorConfig::default()
         };
@@ -1286,13 +1407,11 @@ mod tests {
         // Defence in depth: learnings = true but supervisor disabled mirrors
         // the aggregator attach predicate (enabled && learnings) — no file is
         // produced, so no notice.
-        let cfg = SupervisorConfig {
-            enabled: false,
-            learnings: true,
-            ..SupervisorConfig::default()
-        };
+        let cfg: PawConfig = "[supervisor]\nenabled = false\nlearnings = true\n"
+            .parse()
+            .expect("config parses");
         assert!(
-            learnings_disclosure_notice(Some(&cfg)).is_none(),
+            learnings_disclosure_notice(cfg.coordination_when_coordinated().as_ref()).is_none(),
             "no notice when supervisor mode itself is disabled"
         );
     }

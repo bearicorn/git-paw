@@ -1,4 +1,4 @@
 ## Governance documents
 
-The supervisor consults these documents during spec audit.
+The orchestrator consults these documents during spec audit.
 

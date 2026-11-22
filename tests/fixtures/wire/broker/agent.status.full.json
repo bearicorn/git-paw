@@ -1,1 +1,1 @@
-{"type":"agent.status","agent_id":"supervisor","payload":{"status":"working","modified_files":["src/main.rs","README.md"],"message":"auditing feat/x","cli":"claude","phase":"audit","detail":{"branch":"feat/x","audit_step":"tests"},"activity":"running cargo test"}}
+{"type":"agent.status","agent_id":"orchestrator","payload":{"status":"working","modified_files":["src/main.rs","README.md"],"message":"auditing feat/x","cli":"claude","phase":"audit","detail":{"branch":"feat/x","audit_step":"tests"},"activity":"running cargo test"}}

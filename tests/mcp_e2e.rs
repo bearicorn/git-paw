@@ -1215,3 +1215,164 @@ fn a_delegates_mcp_server_has_no_root_tools() {
     );
     client.shutdown_and_assert_clean_exit(Duration::from_secs(10));
 }
+
+// ---------------------------------------------------------------------------
+// mcp-server: "Session status reports the session mode in coordinated terms"
+// and skill-agent: "The supervisor skill name is a deprecated alias".
+// ---------------------------------------------------------------------------
+
+/// The snapshot of a session file with `mode` (absent when `None`).
+fn snapshot_for_mode(mode: Option<&str>) -> git_paw::mcp::query::session::SessionSnapshot {
+    let repo = tempfile::tempdir().unwrap();
+    git_init_with_commit(repo.path());
+    let canonical = repo.path().canonicalize().unwrap();
+    let sessions = tempfile::tempdir().unwrap();
+    let mut file = serde_json::json!({
+        "session_name": "paw-mode",
+        "repo_path": canonical.to_string_lossy(),
+        "project_name": "mode",
+        "created_at": "2026-05-01T00:00:00Z",
+        "status": "active",
+        "worktrees": [],
+    });
+    if let Some(mode) = mode {
+        file["mode"] = serde_json::json!(mode);
+    }
+    std::fs::write(sessions.path().join("paw-mode.json"), file.to_string()).unwrap();
+    let ctx = RepoContext {
+        root: canonical,
+        git_paw_dir: None,
+        broker_url: None,
+        server_name: "git-paw".to_string(),
+        is_main_worktree: false,
+        allow_repo_writes: false,
+        authority: None,
+    };
+    query::session::session_status_in(&ctx, sessions.path()).expect("the session resolves")
+}
+
+#[test]
+fn session_status_reports_session_mode_beside_the_deprecated_mode() {
+    for (file_mode, session_mode, mode) in [
+        (Some("supervisor"), "coordinated", "supervisor"),
+        (Some("coordinated"), "coordinated", "supervisor"),
+        (Some("bare"), "bare", "bare"),
+        (None, "bare", "bare"),
+    ] {
+        let snapshot = snapshot_for_mode(file_mode);
+        assert_eq!(snapshot.session_mode, session_mode, "{file_mode:?}");
+        assert_eq!(snapshot.mode, mode, "{file_mode:?}");
+    }
+}
+
+#[test]
+fn the_session_schema_marks_mode_deprecated() {
+    let schema = serde_json::to_value(rmcp::schemars::schema_for!(
+        git_paw::mcp::query::session::SessionSnapshot
+    ))
+    .unwrap();
+    let properties = &schema["properties"];
+    assert!(properties.get("session_mode").is_some(), "{schema}");
+    assert_eq!(properties["mode"]["deprecated"], true, "{schema}");
+    assert!(
+        properties["session_mode"].get("deprecated").is_none(),
+        "{schema}"
+    );
+}
+
+/// Runs one `get_skill` call over stdio and returns (stdout lines, stderr).
+fn get_skill_over_stdio(repo: &Path, home: &Path, name: &str) -> (Vec<Value>, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_git-paw"))
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env_remove("XDG_DATA_HOME")
+        .args(["mcp", "--repo", repo.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn git paw mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "git-paw-e2e", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "get_skill", "arguments": {"name": name}}}),
+    ] {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    // Give the call time to answer before EOF ends the session.
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(stdin);
+    let out = child.wait_with_output().expect("server exits");
+    let lines = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| {
+            serde_json::from_str(l).unwrap_or_else(|e| panic!("non-JSON stdout line {l:?}: {e}"))
+        })
+        .collect();
+    (lines, String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn skill_content(lines: &[Value]) -> String {
+    lines
+        .iter()
+        .find(|m| m["id"] == 2)
+        .and_then(|m| m.pointer("/result/structuredContent/skill/content"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("no get_skill result in {lines:?}"))
+        .to_string()
+}
+
+#[test]
+fn the_old_skill_name_warns_on_stderr_and_still_works() {
+    let repo = tempfile::tempdir().unwrap();
+    git_init_with_commit(repo.path());
+    let home = tempfile::tempdir().unwrap();
+
+    let (old_lines, old_stderr) = get_skill_over_stdio(repo.path(), home.path(), "supervisor");
+    let (new_lines, new_stderr) = get_skill_over_stdio(repo.path(), home.path(), "orchestrator");
+
+    assert_eq!(skill_content(&old_lines), skill_content(&new_lines));
+    let warnings: Vec<&str> = old_stderr
+        .lines()
+        .filter(|l| l.contains("is deprecated"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{old_stderr}");
+    assert!(
+        warnings[0].contains("supervisor") && warnings[0].contains("orchestrator"),
+        "{}",
+        warnings[0]
+    );
+    assert!(!new_stderr.contains("is deprecated"), "{new_stderr}");
+}
+
+#[test]
+fn a_legacy_override_directory_warns() {
+    let repo = tempfile::tempdir().unwrap();
+    git_init_with_commit(repo.path());
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = if cfg!(target_os = "macos") {
+        home.path().join("Library/Application Support")
+    } else {
+        home.path().join(".config")
+    };
+    let legacy = config_dir.join("git-paw/agent-skills/supervisor");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(
+        legacy.join("SKILL.md"),
+        "---\nname: orchestrator\ndescription: legacy override\n---\nLEGACY OVERRIDE BODY\n",
+    )
+    .unwrap();
+
+    let (lines, stderr) = get_skill_over_stdio(repo.path(), home.path(), "orchestrator");
+    assert!(skill_content(&lines).contains("LEGACY OVERRIDE BODY"));
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("is deprecated"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{stderr}");
+    assert!(warnings[0].contains("supervisor/") && warnings[0].contains("orchestrator/"));
+}

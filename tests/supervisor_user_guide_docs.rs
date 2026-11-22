@@ -1,4 +1,5 @@
-//! Docs-parity guard for the `supervisor-launch` capability.
+//! Docs-parity guard for the `supervisor-launch` capability (the coordinated
+//! mode chapter, still at `docs/src/user-guide/supervisor.md`).
 //!
 //! Requirement *`docs/src/user-guide/supervisor.md` SHALL consolidate the
 //! supervisor surfaces*: the chapter is the single place a user reads to
@@ -245,5 +246,35 @@ fn guide_documents_driving_from_your_own_agent() {
     assert!(
         missing.is_empty(),
         "the section must name the skill, the session context, the pointer, the verdict path and the unattended pairing; missing: {missing:?}"
+    );
+}
+
+/// Scenario: the chapter is titled "Coordinated mode" and documents the
+/// start-mode flags, `default_mode` and the resolution chain's prompt.
+#[test]
+fn guide_is_titled_coordinated_mode_and_documents_the_start_mode() {
+    let doc = guide();
+    assert_eq!(
+        doc.lines().next().map(str::trim),
+        Some("# Coordinated mode"),
+        "the chapter's title must be \"Coordinated mode\""
+    );
+    let sec = section(&doc, "## Starting in coordinated mode");
+    let missing = missing_from(
+        &sec,
+        &[
+            "--coordinated",
+            "--bare",
+            "--unattended",
+            "default_mode",
+            "Start in coordinated mode?",
+            "git paw remove orchestrator",
+            "git paw stop",
+            "session_mode",
+        ],
+    );
+    assert!(
+        missing.is_empty(),
+        "the start-mode section is missing: {missing:?}"
     );
 }

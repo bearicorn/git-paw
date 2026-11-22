@@ -1,6 +1,6 @@
 # CLI Prompt-Shape Profiles
 
-git-paw's supervisor and prompt detectors recognise an agent CLI's
+git-paw's drive-loop and prompt detectors recognise an agent CLI's
 terminal surface — its "ready" banner, its permission-prompt wording, its
 mid-response footer — by matching known markers against captured pane text.
 A **prompt-shape profile** is the data that describes what one CLI's
@@ -182,11 +182,11 @@ relying on it, and expect to iterate.
 
 ## `sweep.sh` reads the same profile
 
-The bundled supervisor helper (`sweep.sh`) resolves its stuck-shape and
+The bundled orchestrator helper (`sweep.sh`) resolves its stuck-shape and
 live-prompt regexes via the internal `git paw __prompt-profile` command
 rather than carrying its own copies of the markers — the same profile every
 Rust detector reads. This means an authored profile applies to both the
-in-process supervisor and the shell helper without being declared twice.
+in-process drive loop and the shell helper without being declared twice.
 
 The helper resolves per pane too. Before it inspects a pane, it looks up the
 CLI the session roster records for that pane and resolves each field with
@@ -197,5 +197,5 @@ the guard checks the target pane's own `broad_grant_marker`.
 A pane whose roster entry records no CLI is the one case where the helper and
 the drive loop differ: the helper runs `git paw __prompt-profile --field
 <field>` without `--cli`, which resolves the session's configured CLI
-(`[supervisor].cli`, else `default_cli`), while the drive loop reads that
+(`[orchestrator] cli`, else `default_cli`), while the drive loop reads that
 pane with the `generic` profile.

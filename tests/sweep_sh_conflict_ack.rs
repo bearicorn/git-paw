@@ -259,7 +259,7 @@ fn conflict_ack_publishes_a_tagged_feedback_to_both_agents() {
     for v in &msgs {
         assert_eq!(v["type"], "agent.feedback");
         assert_eq!(
-            v["payload"]["from"], "supervisor",
+            v["payload"]["from"], "orchestrator",
             "only supervisor-sourced feedback acknowledges a conflict"
         );
         let errors = v["payload"]["errors"].as_array().expect("errors array");

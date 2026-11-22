@@ -286,14 +286,14 @@ pub(super) fn decide_prompt(
 pub(super) struct MessagePolicy<'a> {
     /// The session's coding agents, as last read.
     pub(super) coding_ids: &'a [String],
-    /// `[supervisor.correction] gate_tags`: the tags that mark a failing gate.
+    /// `[drive.correction] gate_tags`: the tags that mark a failing gate.
     pub(super) gate_tags: &'a [String],
     /// Whether this tick's `/status` shows the wave complete.
     pub(super) winding_down: bool,
     /// Whether `supervisor-branch-refresh` is enabled.
     pub(super) branch_refresh_enabled: bool,
     /// Whether judgment calls are handed to a headless orchestrator
-    /// invocation (resolvable and `[supervisor.escalation] enabled`).
+    /// invocation (resolvable and `[orchestrator.escalation] enabled`).
     pub(super) handoff_enabled: bool,
 }
 
@@ -398,15 +398,15 @@ pub(super) struct NudgeObservation<'a> {
 
 /// The configuration the nudge decision reads.
 pub(super) struct NudgePolicy<'a> {
-    /// `[supervisor.correction]`.
+    /// `[drive.correction]`.
     pub(super) correction: &'a CorrectionConfig,
-    /// Whether `[supervisor] learnings` is enabled — gates the exhaustion
+    /// Whether `[drive.learnings] enabled` is enabled — gates the exhaustion
     /// learning (no telemetry without consent).
     pub(super) learnings_enabled: bool,
     /// Each agent's launch-recorded CLI, for the worker's settle delay.
     pub(super) profiles: &'a AgentProfiles,
     /// Whether an escalated exhaustion is handed to a headless orchestrator
-    /// invocation (resolvable and `[supervisor.escalation] enabled`).
+    /// invocation (resolvable and `[orchestrator.escalation] enabled`).
     pub(super) handoff_enabled: bool,
 }
 
@@ -415,7 +415,7 @@ pub(super) struct NudgePolicy<'a> {
 /// in agent-id order.
 ///
 /// When `auto_loopback` is off (the default, and every config with no
-/// `[supervisor.correction]` table) nothing happens: no keystroke, no cycle,
+/// `[drive.correction]` table) nothing happens: no keystroke, no cycle,
 /// no exhaustion — the gate feedback is published exactly as it was before the
 /// correction loop existed. Otherwise, per pending branch:
 /// - Budget already spent → the `on_exhausted` policy, once, never a
@@ -1118,7 +1118,7 @@ mod tests {
         BrokerMessage::Feedback {
             agent_id: to.to_string(),
             payload: FeedbackPayload {
-                from: "supervisor".to_string(),
+                from: "orchestrator".to_string(),
                 errors: vec![error.to_string()],
             },
         }
@@ -1127,7 +1127,7 @@ mod tests {
     fn advanced_main(base: &str) -> BrokerMessage {
         BrokerMessage::AdvancedMain {
             payload: AdvancedMainPayload {
-                from: "supervisor".to_string(),
+                from: "orchestrator".to_string(),
                 merged_branch: "feat/feat-a".to_string(),
                 new_main_sha: "0123abc".to_string(),
                 base: base.to_string(),
@@ -1238,7 +1238,7 @@ mod tests {
         let (after, effects) = message(
             &CorrectionState::new(),
             &[
-                question("supervisor", "anyone there?"),
+                question("orchestrator", "anyone there?"),
                 artifact("stranger", "committed"),
                 gate_feedback("stranger", "[test] 3 failed"),
             ],

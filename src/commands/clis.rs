@@ -99,8 +99,11 @@ pub struct AddCliOptions {
 /// Returns an error when the global config cannot be read or written.
 pub fn add_cli(opts: &AddCliOptions, out: &mut dyn Output) -> Result<(), PawError> {
     let name = opts.name.as_str();
-    config::add_custom_cli(name, &opts.command, opts.display_name.as_deref())?;
+    let notice = config::add_custom_cli(name, &opts.command, opts.display_name.as_deref())?;
     out.line(&format!("Added custom CLI '{name}'."));
+    if let Some(notice) = notice {
+        out.line(&notice);
+    }
     Ok(())
 }
 
@@ -133,7 +136,10 @@ pub fn remove_cli(
         }
     }
 
-    config::remove_custom_cli(name)?;
+    let notice = config::remove_custom_cli(name)?;
     out.line(&format!("Removed custom CLI '{name}'."));
+    if let Some(notice) = notice {
+        out.line(&notice);
+    }
     Ok(())
 }

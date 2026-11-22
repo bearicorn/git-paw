@@ -17,7 +17,7 @@ use serial_test::serial;
 
 mod helpers;
 use helpers::pty::{
-    create_detached_session, kill_session, send_keys, tmux_available, unique_session_name,
+    capture, create_detached_session, kill_session, send_keys, tmux_available, unique_session_name,
     wait_for_file, wait_for_file_contains, wait_for_pane,
 };
 
@@ -52,7 +52,7 @@ fn interactive_init_records_chosen_spec_system_in_config() {
     send_keys(&session, &[&cmd, "Enter"]);
 
     // Prompt 1: supervisor Confirm (default No). Accept the default with Enter.
-    wait_for_pane(&session, "Enable supervisor", Duration::from_secs(10));
+    wait_for_pane(&session, "Use coordinated mode", Duration::from_secs(10));
     send_keys(&session, &["Enter"]);
 
     // Prompt 2: spec-system Select (default index 0 = openspec). Move down
@@ -112,12 +112,12 @@ fn interactive_init_records_supervisor_choice_in_config() {
     let cmd = format!("cd '{}' && '{bin}' init", repo.path().display());
     send_keys(&session, &[&cmd, "Enter"]);
 
-    // Prompt 1: supervisor Confirm. dialoguer's Confirm resolves on the `y`
+    // Prompt 1: the start-mode Confirm. dialoguer's Confirm resolves on the `y`
     // key alone (no Enter), so sending Enter here would leak into the Input.
-    wait_for_pane(&session, "Enable supervisor", Duration::from_secs(10));
+    wait_for_pane(&session, "Use coordinated mode", Duration::from_secs(10));
     send_keys(&session, &["y"]);
 
-    // Prompt 2: the test-command Input (only shown when supervisor is on).
+    // Prompt 2: the test-command Input (only shown for coordinated mode).
     wait_for_pane(&session, "Test command", Duration::from_secs(10));
     send_keys(&session, &["just check", "Enter"]);
 
@@ -134,13 +134,15 @@ fn interactive_init_records_supervisor_choice_in_config() {
     let cfg: git_paw::config::PawConfig = content
         .parse()
         .unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
-    let supervisor = cfg.supervisor.unwrap_or_else(|| {
-        panic!("interactive init must record a [supervisor] section:\n{content}")
-    });
-    assert!(
-        supervisor.enabled,
-        "answering 'y' must enable supervisor; got:\n{content}"
+    assert_eq!(
+        cfg.default_mode,
+        Some(git_paw::config::DefaultMode::Coordinated),
+        "answering 'y' must record coordinated mode; got:\n{content}"
     );
+    assert!(!content.contains("[supervisor"), "got:\n{content}");
+    let supervisor = cfg
+        .supervisor
+        .unwrap_or_else(|| panic!("interactive init must record [orchestrator.gates]:\n{content}"));
     assert_eq!(
         supervisor.test_command.as_deref(),
         Some("just check"),
@@ -166,10 +168,9 @@ fn interactive_init_migrates_supervisor_into_existing_config() {
         .expect("git init");
     assert!(status.success(), "git init failed");
 
-    // Seed a pre-existing config WITHOUT a `[supervisor]` section so `init`
-    // takes the migrate path: it prompts to add supervisor (the
-    // migrate-supervisor Confirm) rather than the fresh-config flow, and shows
-    // no spec-system Select.
+    // Seed a pre-existing config with no start mode so `init` takes the
+    // migrate path: it asks for the start mode rather than running the
+    // fresh-config flow, and shows no spec-system Select.
     let paw = repo.path().join(".git-paw");
     std::fs::create_dir_all(&paw).expect("create .git-paw");
     let config_path = paw.join("config.toml");
@@ -183,14 +184,14 @@ fn interactive_init_migrates_supervisor_into_existing_config() {
     let cmd = format!("cd '{}' && '{bin}' init", repo.path().display());
     send_keys(&session, &[&cmd, "Enter"]);
 
-    // The migrate-supervisor Confirm is SHOWN (existing config missing the
-    // section + a TTY). Accept the default (No) with Enter.
-    wait_for_pane(&session, "Enable supervisor", Duration::from_secs(10));
+    // The start-mode Confirm is SHOWN (no start mode recorded + a TTY).
+    // Accept the default (No) with Enter.
+    wait_for_pane(&session, "Use coordinated mode", Duration::from_secs(10));
     send_keys(&session, &["Enter"]);
 
-    // Outcome: migration appended a `[supervisor]` section (opted out) while
-    // preserving the pre-existing `default_cli` line.
-    wait_for_file_contains(&config_path, "[supervisor]", Duration::from_secs(10));
+    // Outcome: migration recorded `default_mode = "bare"` while preserving
+    // the pre-existing `default_cli` line.
+    wait_for_file_contains(&config_path, "default_mode", Duration::from_secs(10));
     let content = std::fs::read_to_string(&config_path).expect("read config");
     kill_session(&session);
 
@@ -201,11 +202,59 @@ fn interactive_init_migrates_supervisor_into_existing_config() {
     let cfg: git_paw::config::PawConfig = content
         .parse()
         .unwrap_or_else(|e| panic!("parse config: {e}\n{content}"));
-    let supervisor = cfg
-        .supervisor
-        .unwrap_or_else(|| panic!("migrate path must append a [supervisor] section:\n{content}"));
+    assert_eq!(
+        cfg.default_mode,
+        Some(git_paw::config::DefaultMode::Bare),
+        "accepting the default (No) must record default_mode = \"bare\", got:\n{content}"
+    );
+}
+
+/// Scenario "Init leaves a version-1 table alone": a config with a
+/// `[supervisor]` table already records the start mode, so an interactive
+/// init asks nothing and leaves the table byte-identical.
+#[test]
+#[serial]
+fn interactive_init_leaves_a_version1_table_alone() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tmux_env = helpers::TmuxTestEnv::new();
+    let _proc_env = tmux_env.apply_to_process();
+
+    let repo = tempfile::TempDir::new().expect("tempdir");
+    let status = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo.path())
+        .status()
+        .expect("git init");
+    assert!(status.success(), "git init failed");
+
+    let paw = repo.path().join(".git-paw");
+    std::fs::create_dir_all(&paw).expect("create .git-paw");
+    let config_path = paw.join("config.toml");
+    let table = "[supervisor]\nenabled = false\n";
+    std::fs::write(&config_path, table).expect("seed config");
+
+    let home = tempfile::TempDir::new().expect("home tempdir");
+    let session = unique_session_name("paw-init-v1");
+    create_detached_session(&session, home.path());
+
+    let bin = env!("CARGO_BIN_EXE_git-paw");
+    let cmd = format!("cd '{}' && '{bin}' init", repo.path().display());
+    send_keys(&session, &[&cmd, "Enter"]);
+
+    wait_for_pane(&session, "Initialized git-paw.", Duration::from_secs(10));
+    let pane = capture(&session);
+    kill_session(&session);
+
     assert!(
-        !supervisor.enabled,
-        "accepting the default (No) must record enabled = false, got:\n{content}"
+        !pane.contains("Use coordinated mode"),
+        "no start-mode prompt for a version-1 table; pane:\n{pane}"
+    );
+    let content = std::fs::read_to_string(&config_path).expect("read config");
+    assert!(
+        content.ends_with(table),
+        "the [supervisor] table must be byte-identical; got:\n{content}"
     );
 }

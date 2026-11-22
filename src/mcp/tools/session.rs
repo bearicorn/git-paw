@@ -28,7 +28,7 @@ use crate::commands::purge::{BranchFate, PurgeOptions, PurgeOutcome};
 use crate::commands::resume_summary::{Resume, ResumeFacts};
 use crate::commands::spec_mode::SpecMode;
 use crate::commands::stop::{StopOptions, StopOutcome};
-use crate::commands::supervisor::{SupervisorOptions, SupervisorPrompt, resolve_supervisor_mode};
+use crate::commands::supervisor::{SupervisorOptions, SupervisorPrompt, resolve_start_mode};
 use crate::commands::{CaptureOutput, CommandContext};
 use crate::error::PawError;
 use crate::interactive::{CliMode, Prompter};
@@ -138,8 +138,8 @@ pub struct StartSessionParams {
     /// Launch every discovered spec (`--from-all-specs`).
     #[serde(default)]
     pub from_all_specs: bool,
-    /// Supervisor mode (`--supervisor` / `--no-supervisor`). Absent: the
-    /// repository's `[supervisor]` config decides, as a non-interactive
+    /// Coordinated mode (`--coordinated`) when true, bare mode (`--bare`) when
+    /// false. Absent: the repository's `default_mode` decides, as a non-interactive
     /// `git paw start` does.
     #[serde(default)]
     pub supervisor: Option<bool>,
@@ -323,7 +323,7 @@ impl Prompter for NoPicker {
     }
 }
 
-/// The "Start in supervisor mode?" question over MCP answers no, as a
+/// The "Start in coordinated mode?" question over MCP answers no, as a
 /// non-interactive terminal does.
 struct AnswerNo;
 
@@ -420,7 +420,7 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
     let spec_mode = spec_mode_for(p)?;
     let ctx = CommandContext::new(root.to_path_buf());
     let config = ctx.config_or_default();
-    let supervisor_enabled = resolve_supervisor_mode(
+    let supervisor_enabled = resolve_start_mode(
         p.supervisor == Some(false),
         p.supervisor == Some(true),
         p.dry_run,

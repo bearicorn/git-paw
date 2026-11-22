@@ -493,7 +493,7 @@ pub struct RenderInputs<'a> {
     pub branch: &'a str,
     /// Whether this is the repository-root install, which renders
     /// `{{BRANCH_ID}}` as the orchestrator's reserved id
-    /// ([`crate::surface::SUPERVISOR_AGENT_ID`]) rather than a branch slug, so
+    /// ([`crate::surface::ROOT_AGENT_ID`]) rather than a branch slug, so
     /// a branch switch never makes the root skills stale.
     pub root: bool,
     /// The broker URL rendered into `{{GIT_PAW_BROKER_URL}}`.
@@ -1025,6 +1025,9 @@ fn roots_for(repo_root: &Path, user_config_dir: Option<PathBuf>) -> SkillRoots {
 ///
 /// As above, plus [`SkillError::UnknownSkill`] when no level has the skill.
 pub fn resolve_from(skill_name: &str, roots: &SkillRoots) -> Result<SkillTemplate, SkillError> {
+    if skill_name == SUPERVISOR_SKILL_ALIAS {
+        crate::deprecation::warn(&crate::deprecation::SUPERVISOR_SKILL_NAME, None);
+    }
     if is_overridable(skill_name) && is_safe_skill_name(skill_name) {
         let levels = [
             (
@@ -1038,11 +1041,25 @@ pub fn resolve_from(skill_name: &str, roots: &SkillRoots) -> Result<SkillTemplat
             if let Some(dir) = dir
                 && let Some(skill) = try_load_override(skill_name, &dir, boundary, source)?
             {
+                if let Some(origin) = legacy_override_origin(&skill) {
+                    crate::deprecation::warn(
+                        &crate::deprecation::SUPERVISOR_SKILL_OVERRIDE,
+                        Some(&origin.display().to_string()),
+                    );
+                }
                 return Ok(skill);
             }
         }
     }
     embedded_template(skill_name)
+}
+
+/// The override file of `skill`, when it was loaded from the deprecated
+/// `supervisor` override directory of the orchestrator skill.
+fn legacy_override_origin(skill: &SkillTemplate) -> Option<&Path> {
+    let origin = skill.origin_path.as_deref()?;
+    let dir = origin.parent()?.file_name()?;
+    (dir == SUPERVISOR_SKILL_ALIAS).then_some(origin)
 }
 
 /// The override `SKILL.md` [`resolve`] would load for `skill_name` in the
@@ -1603,7 +1620,7 @@ pub fn render_for_supervisor(
 ) -> String {
     render_for_agent_id(
         template,
-        crate::surface::SUPERVISOR_AGENT_ID,
+        crate::surface::ROOT_AGENT_ID,
         broker_url,
         project,
         gates,
@@ -1929,7 +1946,7 @@ fn render_standardized_body(
 ) -> String {
     let body = render_for_agent_id(
         template,
-        crate::surface::SUPERVISOR_AGENT_ID,
+        crate::surface::ROOT_AGENT_ID,
         "",
         "",
         gates,
@@ -2203,7 +2220,7 @@ mod tests {
             out,
             "## Governance documents\n\
              \n\
-             The supervisor consults these documents during spec audit.\n\
+             The orchestrator consults these documents during spec audit.\n\
              \n\
              - adr: docs/adr\n\
              - test_strategy: docs/test-strategy.md\n\
@@ -3370,18 +3387,18 @@ mod tests {
         );
     }
 
-    /// The subsection references the broker `supervisor.verify-now` nudge as
+    /// The subsection references the broker `orchestrator.verify-now` nudge as
     /// the explicit trigger event.
     #[test]
     fn supervisor_skill_references_verify_now_nudge() {
         let tmpl = resolve_embedded("supervisor").unwrap();
         assert!(
-            tmpl.content.contains("supervisor.verify-now"),
-            "subsection must reference the broker's supervisor.verify-now nudge"
+            tmpl.content.contains("orchestrator.verify-now"),
+            "subsection must reference the broker's orchestrator.verify-now nudge"
         );
         assert!(
             tmpl.content.contains("verify_on_commit_nudge"),
-            "subsection must reference the [supervisor] verify_on_commit_nudge config gate"
+            "subsection must reference the [orchestrator] verify_on_commit_nudge config gate"
         );
     }
 
@@ -3623,7 +3640,7 @@ mod tests {
         assert!(ctx.contains(".git-paw/skills/orchestrator/SKILL.md"));
         assert!(ctx.contains(".git-paw/sessions/paw-demo.json"));
         // Short: the procedure lives in the skill, not duplicated here.
-        assert!(!ctx.contains("## Supervisor Skills"));
+        assert!(!ctx.contains("## Orchestrator Skills"));
         assert!(!ctx.contains("Drain the loop's escalations first"));
         assert!(!ctx.contains("{{"));
     }
@@ -5057,7 +5074,7 @@ mod tests {
     #[test]
     fn governance_section_has_preamble_line() {
         let out = governance_section_paths(None, None, None, Some(Path::new("docs/dod.md")), None);
-        let preamble = "The supervisor consults these documents during spec audit.";
+        let preamble = "The orchestrator consults these documents during spec audit.";
         assert!(
             out.contains(preamble),
             "section should include the preamble line; got:\n{out}"
@@ -6028,7 +6045,7 @@ mod tests {
 \n\
 An in-process drive loop is sweeping every coding-agent surface this session. It approves nothing and types nothing for you: it records each live permission prompt, judgment call and merge decision on the broker, where you read them, and the rest of the wave keeps moving. No git-paw component approves permission prompts.\n\
 \n\
-The loop is the pump; you are the brain. You drive the session from outside it, so the broker is where the loop's work reaches you: its review items (questions it publishes as `supervisor`), each worker's own questions, and each `committed`/`done` artifact whose merge decision is now live.\n\
+The loop is the pump; you are the brain. You drive the session from outside it, so the broker is where the loop's work reaches you: its review items (questions it publishes as `orchestrator`), each worker's own questions, and each `committed`/`done` artifact whose merge decision is now live.\n\
 \n\
 Your role this session is escalation-driven, in this order each cycle:\n\
 \n\
@@ -6422,7 +6439,7 @@ Your role this session is escalation-driven, in this order each cycle:\n\
             &GateCommands::default(),
             &[],
         );
-        assert_eq!(rendered, "id=supervisor");
+        assert_eq!(rendered, "id=orchestrator");
     }
 
     /// `boot-block` scenario "Both forms carry the same four events": the
@@ -7374,14 +7391,14 @@ Your role this session is escalation-driven, in this order each cycle:\n\
         let tmpl = resolve_embedded("supervisor").unwrap();
         let lowered = tmpl.content.to_lowercase();
         assert!(
-            lowered.contains("supervisor publishes agent.intent")
+            lowered.contains("orchestrator publishes agent.intent")
                 || lowered.contains("publish intent")
                 || lowered.contains("main-side work"),
             "supervisor skill should contain a heading naming supervisor-side intent publishing"
         );
         let start = tmpl
             .content
-            .find("Supervisor publishes agent.intent")
+            .find("Orchestrator publishes agent.intent")
             .expect("supervisor-publishes-intent heading present");
         let window = &tmpl.content[start..];
         assert!(
@@ -7390,9 +7407,9 @@ Your role this session is escalation-driven, in this order each cycle:\n\
         );
         assert!(
             window.contains(
-                ".git-paw/skills/coordination/scripts/broker.sh --agent supervisor intent"
+                ".git-paw/skills/coordination/scripts/broker.sh --agent orchestrator intent"
             ),
-            "section should publish the intent through `broker.sh --agent supervisor intent`"
+            "section should publish the intent through `broker.sh --agent orchestrator intent`"
         );
         assert!(
             window.contains("`files`")
@@ -7716,7 +7733,7 @@ Your role this session is escalation-driven, in this order each cycle:\n\
         let tmpl = resolve_embedded("supervisor").unwrap();
         let start = tmpl
             .content
-            .find("Supervisor publishes agent.intent")
+            .find("Orchestrator publishes agent.intent")
             .expect("supervisor-publishes-intent heading present");
         let next_heading = tmpl.content[start + 1..]
             .find("\n### ")
@@ -8677,8 +8694,8 @@ Your role this session is escalation-driven, in this order each cycle:\n\
         assert!(out.contains("/opsx:verify"), "lists /opsx:verify");
         assert!(out.contains("/opsx:archive"), "lists /opsx:archive");
         assert!(
-            out.contains("supervisor-only"),
-            "names the commands supervisor-only"
+            out.contains("orchestrator-only"),
+            "names the commands orchestrator-only"
         );
         assert!(
             out.contains("role-gating guard"),
@@ -8717,7 +8734,7 @@ Your role this session is escalation-driven, in this order each cycle:\n\
         assert!(out.contains("git revert"), "teaches git revert");
         assert!(
             out.contains("auto_revert"),
-            "references the [supervisor] auto_revert opt-out"
+            "references the [orchestrator] auto_revert opt-out"
         );
     }
 
@@ -9587,7 +9604,8 @@ Your role this session is escalation-driven, in this order each cycle:\n\
         );
         assert!(context.contains("`.git-paw/skills/orchestrator/scripts/sweep.sh`"));
         assert!(
-            context.contains("`.git-paw/skills/coordination/scripts/broker.sh --agent supervisor`")
+            context
+                .contains("`.git-paw/skills/coordination/scripts/broker.sh --agent orchestrator`")
         );
         assert!(!context.contains("_HELPER}}"), "{context}");
     }

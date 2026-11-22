@@ -816,7 +816,7 @@ mod tests {
 
     #[test]
     fn extract_session_name_parses_the_attach_hint() {
-        let stdout = "Supervisor session 'paw-repo' launched with 1 coding agent(s).\n\
+        let stdout = "Coordinated session 'paw-repo' launched with 1 coding agent(s).\n\
                       Attach with:  tmux attach -t paw-repo\n";
         assert_eq!(extract_session_name(stdout).as_deref(), Some("paw-repo"));
         assert!(

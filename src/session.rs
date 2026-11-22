@@ -46,9 +46,12 @@ pub enum SessionMode {
     /// pane 1+. Same as v0.4.
     #[default]
     Bare,
-    /// Supervisor-as-pane mode (v0.5.0+): supervisor at pane 0, dashboard at
-    /// pane 1, agents at pane 2+.
-    Supervisor,
+    /// Coordinated mode: the dashboard and the broker, agents from the first
+    /// agent pane. Read from `"coordinated"` or `"supervisor"`; written as
+    /// `"supervisor"` until v1.0.0, so a release that predates the new
+    /// spelling can still read a session file this one writes.
+    #[serde(rename = "supervisor", alias = "coordinated")]
+    Coordinated,
 }
 
 /// The pane layout a session's window was built with.
@@ -2072,7 +2075,7 @@ mod tests {
     #[test]
     fn agent_pane_offset_supervisor_mode_is_the_layout_constant() {
         let mut session = sample_session();
-        session.mode = SessionMode::Supervisor;
+        session.mode = SessionMode::Coordinated;
         session.dashboard_pane = Some(0);
         assert_eq!(
             session.agent_pane_offset(),
@@ -2086,7 +2089,7 @@ mod tests {
     #[test]
     fn agent_pane_offset_unrecorded_supervisor_session_keeps_the_earlier_offset() {
         let mut session = sample_session();
-        session.mode = SessionMode::Supervisor;
+        session.mode = SessionMode::Coordinated;
         session.dashboard_pane = None;
         session.broker_port = None;
         assert_eq!(session.agent_pane_offset(), 2);

@@ -1,8 +1,9 @@
-## Purpose
+# core-deprecation Specification
 
+## Purpose
 Record every deprecated git-paw surface in one registry, warn once per use on stderr without changing output or exit codes, and keep deprecated items from outliving their scheduled removal.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Deprecated items are recorded in one registry
 

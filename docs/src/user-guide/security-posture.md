@@ -7,7 +7,7 @@ what the tool does and does **not** protect.
 ## What git-paw runs
 
 git-paw launches AI coding agents — arbitrary programs — in tmux panes on your
-machine, each in its own git worktree. Under supervisor/unattended mode (and
+machine, each in its own git worktree. Under coordinated/unattended mode (and
 whenever you point an agent CLI at a skip-permissions or full-auto flag), those
 agents **execute arbitrary code with your user's privileges**: they run your
 build, your tests, shell commands, and anything else the model decides to run,
@@ -84,7 +84,7 @@ keystrokes reach a pane only when a human explicitly runs
 `sweep.sh approve <pane>`, which answers once with option 1 and refuses an
 option 1 that would grant a durable "don't ask again" permission.
 
-**No LLM process runs at the repository root inside a session.** A supervised
+**No LLM process runs at the repository root inside a session.** A coordinated
 session holds only the dashboard and the coding agents, each confined to its own
 worktree; the orchestrator runs in your own agent session, under the permission
 mode you chose for it, and git-paw launches it with no flags. Every git-paw
@@ -122,7 +122,7 @@ safe."
 
 | Control | What it does | What it does **not** do |
 |---|---|---|
-| **The agent CLI's permission system** | The `[supervisor] agent_approval` level maps to each coding agent's own launch flags (`manual`, `auto`, `full-auto`), and the CLI then applies its own allow and deny rules to decide what runs without asking. This is the only thing deciding whether a command needs approval. | It is **the CLI's** guarantee, not git-paw's, and it is only as narrow as the rules you wrote: an allow rule for a command prefix permits everything that prefix permits. A `full-auto` level **skips the prompts entirely**, so no rule is consulted and nothing is escalated. Path-scope your rules; never grant `curl *` / `cd *`. |
+| **The agent CLI's permission system** | The `[workers] approval` level maps to each coding agent's own launch flags (`manual`, `auto`, `full-auto`), and the CLI then applies its own allow and deny rules to decide what runs without asking. This is the only thing deciding whether a command needs approval. | It is **the CLI's** guarantee, not git-paw's, and it is only as narrow as the rules you wrote: an allow rule for a command prefix permits everything that prefix permits. A `full-auto` level **skips the prompts entirely**, so no rule is consulted and nothing is escalated. Path-scope your rules; never grant `curl *` / `cd *`. |
 | **FS-scoped sandbox** (optional, you configure it) | When you wrap an agent CLI in `sandbox-exec`/`bwrap`, the **kernel** confines the agent's *writes* to its worktree — `rm -rf ~`, dotfile corruption, and planted git hooks are blocked at the syscall level. This is the only control here that is kernel-enforced. | It protects the machine **around** the work area, not the work area (the worktree, including uncommitted work, stays destroyable by design). The default profile does **not** restrict *reads*, so it protects write-integrity and **not the confidentiality** of host secrets unless you add read-hardening. It does not cover network, resource-exhaustion, or exposed-socket vectors unless you add rules. See [Sandbox](./sandbox.md). |
 | **Broker Host/Origin guard** | Refuses browser-shaped requests (a non-loopback or `null` `Origin`) and, on a loopback bind, requests whose `Host` is not loopback — closing the DNS-rebinding path into the unauthenticated coordination bus. See [Browser exposure](#browser-exposure--the-brokers-host-and-origin-guard). | It is **not authentication**: any local process can still reach the broker, read the whole log, and publish any message. A non-loopback `[broker] bind` disables the `Host` half entirely. |
 | **Remote control** ([documented workflow](./remote-control.md)) | Lets you drive a session from elsewhere by remote-controlling your own driving agent session through its CLI's native remote control. | Exposing a session to remote control extends the blast radius to whoever reaches that channel; secure the channel yourself. |
@@ -143,7 +143,7 @@ still stops on every command its CLI asks about, and under
 `git paw start --unattended` each of those prompts waits on a human. There are
 two ways to run an `--unattended` wave without its prompts waiting on a human:
 the agent CLI's own allow rules, and **sandboxed `full-auto`** — workers at
-`agent_approval = "full-auto"` on a CLI you have declared sandboxed.
+`[workers] approval = "full-auto"` on a CLI you have declared sandboxed.
 
 Declare how a CLI's workers are confined with `[clis.<name>].sandbox`:
 
@@ -162,7 +162,7 @@ pane: it is appended verbatim to the launch command the pane's shell runs, so
 anyone who can edit the config can run anything through it.
 
 **Declaring a sandbox does not change any approval level.** It never raises a
-worker to `full-auto`; you set `agent_approval = "full-auto"` yourself. See
+worker to `full-auto`; you set `[workers] approval = "full-auto"` yourself. See
 [Sandboxed full-auto workers](./sandbox.md#sandboxed-full-auto-workers) for the
 configuration.
 
@@ -333,7 +333,7 @@ as much as the orchestrator's. A durable allow rule naming one of those
 subcommands, or a whole-script `Bash(.git-paw/scripts/sweep.sh *)` or
 `Bash(.git-paw/skills/orchestrator/scripts/sweep.sh *)` wildcard
 that covers them all, hands every agent session exactly what was withheld: it
-can press the approval keystroke in another pane, or publish a supervisor
+can press the approval keystroke in another pane, or publish an orchestrator
 verdict, **without a prompt**. An agent can then approve its own permission
 prompts and sign off its own work.
 
@@ -434,7 +434,7 @@ it. The same goes for `/status` and `/messages/*`. **Only a loopback bind stops
 a rebinding page from reading the coordination log.**
 
 Every command that brings the broker up prints a warning on stderr naming the
-bind address: `git paw start` (including `--from-specs`), the supervisor
+bind address: `git paw start` (including `--from-specs`), the coordinated
 launch, a recovery of a stopped session, and a resume from pause. The broker
 process prints it too, but into the dashboard pane, which switches to the
 alternate screen moments later. Do not expose the broker this way on a network
@@ -470,7 +470,8 @@ loopback `Host`.
 
 Two broker messages carry the root session's authority: `agent.verified`, which
 authorises a branch to merge, and `agent.feedback` whose `from` is the root
-identity `supervisor`, which the drive loop's correction loop treats as a gate
+identity `orchestrator` (the deprecated spelling `supervisor` is rewritten to
+it at the broker's edge, so it is gated the same way), which the drive loop's correction loop treats as a gate
 verdict. The broker accepts these **only** with the per-session authority
 credential that only the root session holds, sent in the `X-Paw-Authority`
 request header. Without it — or with a wrong value — `POST /publish` answers
@@ -525,7 +526,7 @@ read-confinement tiers.
 
 **What stays ungated.** Every non-verdict message is accepted without the
 credential, as before — including **`agent.status`, even one that claims the
-`supervisor` identity**, which can wind down the drive loop's wave early.
+`orchestrator` identity**, which can wind down the drive loop's wave early.
 Feedback from any other sender (the post-commit branch-guard hook, a person) is
 not a verdict and stays ungated, and so does one agent publishing a non-verdict
 message as another. Messages the broker's own subsystems publish in-process
@@ -537,11 +538,11 @@ Under `--unattended`, the drive loop can
 [hand a judgment call](./supervisor.md#headless-hand-off-of-judgment-calls) —
 an ambiguous question, a merge decision, a correction-exhausted branch — to
 the orchestrator CLI, run once and non-interactively **at the repository
-root**. Its permission level is `[supervisor] approval` (falling back to
-`agent_approval`), and nobody is present to answer its own prompts.
+root**. Its permission level is `[orchestrator] approval` (falling back to
+`[workers] approval`), and nobody is present to answer its own prompts.
 
 - **`full-auto` here is an unattended agent with root-level write access** for
-  up to `[supervisor.escalation] timeout_seconds` (default 30 minutes). It is
+  up to `[orchestrator.escalation] timeout_seconds` (default 30 minutes). It is
   the power the old orchestrator pane had, without its interactive surface:
   bounded by the timeout (which kills the whole process group), serialized to
   one invocation at a time, and logged to
@@ -587,7 +588,7 @@ root**. Its permission level is `[supervisor] approval` (falling back to
   killed on timeout or teardown, but when the one-shot exits on its own, any
   process it left running in the background keeps running.
 
-Set `[supervisor.escalation] enabled = false` to keep every judgment call on
+Set `[orchestrator.escalation] enabled = false` to keep every judgment call on
 the broker for a human.
 
 ## MCP repository writes

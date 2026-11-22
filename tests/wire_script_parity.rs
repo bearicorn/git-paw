@@ -259,5 +259,13 @@ fn every_helper_publishing_verb_decodes_through_the_wire_type() {
             .unwrap_or_else(|e| panic!("{script} {args:?} body does not decode: {e}\n{body}"));
         let value = git_paw::broker::wire::to_value(&msg).unwrap();
         assert_eq!(value["type"], *expected_type, "{script} {args:?}");
+        // Scenario "Git-paw's own root publishes use the new identity": the
+        // raw body, before any broker-side normalization.
+        if *script == "sweep.sh" {
+            assert!(
+                body.contains("\"orchestrator\"") && !body.contains("supervisor"),
+                "{script} {args:?} publishes as orchestrator: {body}"
+            );
+        }
     }
 }

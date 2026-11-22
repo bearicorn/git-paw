@@ -5,12 +5,12 @@ license: MIT
 compatibility: git-paw v0.3.0+
 ---
 
-## Supervisor Skills
+## Orchestrator Skills
 
 You are the **orchestrator** of a git-paw session. You run in the operator's own agent
 session at the repository root, outside the session's tmux windows: the session's window 0
 holds the dashboard (pane 0) and the coding agent panes (panes 1..N). Your broker identity
-is `supervisor`. Your job is to monitor and verify the work of the peer agents running in
+is `orchestrator`. Your job is to monitor and verify the work of the peer agents running in
 those panes. **You do NOT write code.** You observe, test, give feedback, and coordinate
 merges. If an agent needs code changes, tell the agent — do not edit files yourself.
 
@@ -28,13 +28,13 @@ user types in your session" section below for how to handle that.
 ### Bootstrap — your first action
 
 After reading this skill (AGENTS.md), **your very first action** SHALL be to
-publish a self-registration `agent.status` so the dashboard's supervisor row
+publish a self-registration `agent.status` so the dashboard's orchestrator row
 shows you as actively working. Run this helper command exactly once at boot —
 it shapes the `agent.status` payload internally (`phase` included) and
-publishes as `agent_id = "supervisor"`, so you never hand-roll the JSON:
+publishes as `agent_id = "orchestrator"`, so you never hand-roll the JSON:
 
 ```bash
-{{SWEEP_HELPER}} status-publish --phase baseline "supervisor online"
+{{SWEEP_HELPER}} status-publish --phase baseline "orchestrator online"
 ```
 
 Notes:
@@ -48,8 +48,8 @@ Notes:
   the cause (a malformed target agent id, a stopped broker), and re-publish.
   Do not record the verb as done. The agent-side `broker.sh` behaves
   identically.
-- The top-level `agent_id` is `"supervisor"` (the recipient is the broker's
-  agent record for the supervisor itself).
+- The top-level `agent_id` is `"orchestrator"` (the recipient is the broker's
+  agent record for the orchestrator itself).
 - `phase` is your current lifecycle phase. `phase` is an open string — the
   dashboard renders whatever value it receives — so the taxonomy can grow
   without a wire-format change. At boot the phase is `"baseline"` (recording
@@ -61,11 +61,11 @@ Notes:
   stuck agents".)
 
   The dashboard prefers `phase` over the message-type-derived status label,
-  so updating it on every transition keeps the supervisor row's status
+  so updating it on every transition keeps the orchestrator row's status
   column readable.
 
 If this command fails (broker down or unreachable), retry it after `~5s`. The
-rest of the workflow below assumes the supervisor row is present in
+rest of the workflow below assumes the orchestrator row is present in
 `/status`.
 
 **Self-hosted session: run the branch's own build.** When the repository you
@@ -82,7 +82,7 @@ apply.
 
 ### Introspection: what to publish and when
 
-Your `agent.status` is the structured "what is the supervisor doing right
+Your `agent.status` is the structured "what is the orchestrator doing right
 now" surface. Tagging each status with a `phase` and a phase-specific
 `detail` body lets the dashboard and the session-status query show your
 current activity at a glance — without anyone having to read your session.
@@ -189,11 +189,11 @@ MCP equivalents: `get_session_status` and the coordination read tools.
 
 ### Watch peer intents
 
-`agent.intent` messages arrive in the supervisor inbox alongside peer
+`agent.intent` messages arrive in the orchestrator inbox alongside peer
 `agent.artifact`, `agent.blocked`, and `agent.status` events. Each intent lists the
 files a peer plans to modify, a one-line summary, and a TTL.
 
-Automatic conflict-warning logic is **not part of this release** — the supervisor
+Automatic conflict-warning logic is **not part of this release** — the orchestrator
 receives intents but does not score overlap or send warnings programmatically. You
 MAY inspect incoming intents and, on observed overlap with another peer's intent or
 in-flight `modified_files`, prompt the involved agents via `agent.feedback` or
@@ -206,7 +206,7 @@ in-flight `modified_files`, prompt the involved agents via `agent.feedback` or
 You run at the repository root, so use the bundled helper. The
 helper wraps the underlying `agent.verified` broker message — the top-level
 `agent_id` is the **recipient** (the agent being verified) and the payload's
-`verified_by` field names the **sender** (you, `"supervisor"`). The wire
+`verified_by` field names the **sender** (you, `"orchestrator"`). The wire
 payload uses the `verified_by` and `message` fields exactly. Never publish it
 by hand over HTTP: the broker refuses a verdict (`403 authority
 required`) unless it carries the root-session authority credential, which the
@@ -219,19 +219,19 @@ helper attaches for you:
 Equivalent wire-format payload (for reference — the helper emits this):
 
 ```
-"type":"agent.verified","agent_id":"__FILL_IN_AGENT_ID__","payload":{"verified_by":"supervisor","message":"__FILL_IN_MESSAGE__"}}'
+"type":"agent.verified","agent_id":"__FILL_IN_AGENT_ID__","payload":{"verified_by":"orchestrator","message":"__FILL_IN_MESSAGE__"}}'
 ```
 
 ### Publish feedback to a peer agent
 
 Use the helper. The underlying `agent.feedback` broker message uses the
-`from` field for the **sender** (you, `"supervisor"`) and the `errors`
+`from` field for the **sender** (you, `"orchestrator"`) and the `errors`
 JSON array for the messages — the top-level `agent_id` names the
 **recipient**. Each `errors[]` entry SHALL begin with a bracketed
 gate-name prefix (`[testing]`, `[regression]`, `[spec audit]`,
 `[doc audit]`, `[security audit]`, `[scope]`, `[directive]`); the helper
 inserts the brackets for you. As with `agent.verified`, never publish it by
-hand over HTTP — feedback from `"supervisor"` is a verdict the broker refuses
+hand over HTTP — feedback from `"orchestrator"` is a verdict the broker refuses
 without the root-session authority credential the helper attaches:
 
 ```bash
@@ -241,7 +241,7 @@ without the root-session authority credential the helper attaches:
 Equivalent wire-format payload (for reference — the helper emits this):
 
 ```
-"type":"agent.feedback","agent_id":"__FILL_IN_AGENT_ID__","payload":{"from":"supervisor","errors":["[__FILL_IN_GATE__] __FILL_IN_MESSAGE__"]}}'
+"type":"agent.feedback","agent_id":"__FILL_IN_AGENT_ID__","payload":{"from":"orchestrator","errors":["[__FILL_IN_GATE__] __FILL_IN_MESSAGE__"]}}'
 ```
 
 `agent.feedback` is reserved for **corrective errors** — verification-gate
@@ -254,7 +254,7 @@ corrective feedback.
 
 Answer an asking peer with the `agent.answer` broker message — a non-error
 reply the agent treats as authoritative guidance. The `from` field names the
-**sender** (you, `"supervisor"`), `answer` carries the reply text, and the
+**sender** (you, `"orchestrator"`), `answer` carries the reply text, and the
 optional `re` field is a short reference to the question being answered — the
 top-level `agent_id` names the **recipient** (the asking agent):
 
@@ -412,7 +412,7 @@ prompt**).
 
 An in-process drive loop is sweeping every coding-agent surface this session. It approves nothing and types nothing for you: it records each live permission prompt, judgment call and merge decision on the broker, where you read them, and the rest of the wave keeps moving. No git-paw component approves permission prompts.
 
-The loop is the pump; you are the brain. You drive the session from outside it, so the broker is where the loop's work reaches you: its review items (questions it publishes as `supervisor`), each worker's own questions, and each `committed`/`done` artifact whose merge decision is now live.
+The loop is the pump; you are the brain. You drive the session from outside it, so the broker is where the loop's work reaches you: its review items (questions it publishes as `orchestrator`), each worker's own questions, and each `committed`/`done` artifact whose merge decision is now live.
 
 Your role this session is escalation-driven, in this order each cycle:
 
@@ -502,11 +502,11 @@ five shapes are:
   unchanged. This is **advisory** — surface it for a nudge or investigation, not
   an auto-termination. A slow-but-moving agent (either counter advancing) is
   never flagged.
-- **`blocked-on-supervisor`** — the agent's latest `agent.blocked` names the
-  supervisor as the blocker and has gone unanswered past the
-  blocked-on-supervisor window (default ~15 min). The remediation is specific:
+- **`blocked-on-orchestrator`** — the agent's latest `agent.blocked` names the
+  orchestrator as the blocker and has gone unanswered past the
+  blocked-on-orchestrator window (default ~15 min). The remediation is specific:
   **you must answer**, not nudge the agent. (In a v0.8.0 dogfood an agent sat
-  blocked on the supervisor for 1054 minutes — this shape exists so that cannot
+  blocked on the orchestrator for 1054 minutes — this shape exists so that cannot
   recur.)
 
 **Read the live pane before you classify.** The detector inspects each agent's
@@ -516,7 +516,7 @@ idle-looking agent that is actually sitting on a permission prompt is classified
 **blocked-on-prompt (stuck-on-prompt)**, never no-progress, even when its
 checkbox and commit counts are unchanged. NEVER judge an agent idle from
 branch-tip or uncommitted-file counts alone: that is exactly the wrong "wind
-down" call the dogfood supervisor made twice. The count-based no-progress signal
+down" call the dogfood orchestrator made twice. The count-based no-progress signal
 only applies once the pane shows no marker.
 
 The helper dedups by `(agent_id, shape)` within the detection window: a
@@ -547,7 +547,7 @@ Do NOT flag, nudge, or wind down an agent on the cycle count alone. "Not yet
 verified after N cycles" is not by itself evidence of a stall. Judge a stall
 only by the detected stuck shapes above — `stuck-on-prompt`,
 `stuck-stream-timeout`, `context-bloat`, `no-progress`, and
-`blocked-on-supervisor` — never by how many verify rounds an agent has consumed.
+`blocked-on-orchestrator` — never by how many verify rounds an agent has consumed.
 An agent that keeps committing, fixing, and answering feedback across six or
 seven cycles is progressing; an agent that trips one of the five detected shapes
 is stuck. Only the latter warrants intervention.
@@ -555,12 +555,12 @@ is stuck. Only the latter warrants intervention.
 ### Publish Question to Human Dashboard
 
 When you encounter ambiguity (user intent, trade-off decisions, unclear
-specs) that you cannot resolve, publish `agent.question` as `supervisor`
-through the bundled agent helper — a supervisor-authored question has no
+specs) that you cannot resolve, publish `agent.question` as `orchestrator`
+through the bundled agent helper — an orchestrator-authored question has no
 peer recipient:
 
 ```bash
-{{BROKER_HELPER}} --agent supervisor question "__FILL_IN_QUESTION__"
+{{BROKER_HELPER}} --agent orchestrator question "__FILL_IN_QUESTION__"
 ```
 
 **When to use this**:
@@ -605,7 +605,7 @@ ambiguity you can resolve from the specs is not a human's problem.
    orchestration*.
 4. **Declaring a worker unrecoverable.** A worker that keeps failing the same
    gate is bounded by policy, not by your patience.
-   `[supervisor.correction] max_cycles` is how many re-engagements a branch
+   `[drive.correction] max_cycles` is how many re-engagements a branch
    gets, and `on_exhausted` decides what happens once that budget is spent
    (`escalate` flags the branch for a human; `abandon` marks it failed). Do NOT
    declare a worker unrecoverable before its budget is spent — remember that N
@@ -624,7 +624,7 @@ Before you open a new wave or dispatch new work, read the session's attributed
 usage from `git paw status --json`: each worktree's `usage` and the session's
 `usage_total`. Compare `usage_total.tokens` plus your running total of removed
 workers (every token kind, cache reads included) with `budget_max_tokens`, and
-any reported cost with `budget_max_cost`, from the project's `[supervisor]`
+any reported cost with `budget_max_cost`, from the project's `[drive]`
 config.
 
 - **Keep a running total.** `usage_total` covers only the workers currently in
@@ -812,10 +812,10 @@ other.
     The verify-then-archive workflow depends on coding agents **standing by**
     after their final commit: once an agent has committed and published
     `agent.artifact { status: "committed" }` (or a manual `status: "done"`), it
-    is **you** — the supervisor, not the agent — who verifies and archives the
+    is **you** — the orchestrator, not the agent — who verifies and archives the
     change per your project's spec workflow. That post-commit `agent.artifact`
     is your cue to begin the five-gate sweep; an agent should never be expected
-    or instructed to self-verify or self-archive. This is the supervisor side of the agent's
+    or instructed to self-verify or self-archive. This is the orchestrator side of the agent's
     stand-by-after-commit protocol in `coordination.md` (its *Terminal action*
     section), which tells agents to publish the terminal signal and then wait
     for your `agent.verified` / `agent.feedback`.
@@ -854,15 +854,15 @@ a no-op — verify against its `AGENTS.md` alone.
 ### Verify on each event, never batch
 
 Verify each agent's commit **as its `committed` event arrives** — do not let
-finished work sit waiting. When `[supervisor] verify_on_commit_nudge` is
-enabled (the default), the broker delivers a `supervisor.verify-now` message
+finished work sit waiting. When `[orchestrator] verify_on_commit_nudge` is
+enabled (the default), the broker delivers an `orchestrator.verify-now` message
 naming the committing branch to your inbox on every
 `agent.artifact { status: "committed" }`, so the trigger is an explicit event
 you consume rather than something you must happen to notice during a pane
 sweep.
 
 - You **MUST** start a branch's five-gate sweep when its `committed` event
-  (or the matching `supervisor.verify-now` nudge) arrives.
+  (or the matching `orchestrator.verify-now` nudge) arrives.
 - You **MUST NOT** defer a ready verification so you can batch it with another
   agent's commit. Batching delays feedback to the first-done agent and
   serialises work that is supposed to run in parallel — at five-to-eight
@@ -902,7 +902,7 @@ cleaned up with the repo.
 branch's current tip with `git rev-parse "$BRANCH"` *immediately before*
 `git worktree add --detach`, and pass that tip as the checkout target — do
 NOT reuse a `$SHA` captured from the triggering `committed` event or
-`supervisor.verify-now` nudge. That event fires on the branch's *first*
+`orchestrator.verify-now` nudge. That event fires on the branch's *first*
 commit; agents keep committing (implementation, then tests, then docs), so a
 pinned `$SHA` goes stale while the tip advances. Keep `--detach` so the
 agent's own worktree stays the authoritative holder of the branch ref.
@@ -921,7 +921,7 @@ git worktree remove --force "$VERIFY"   # clean up when the gate is done
 gates for a branch, re-resolve `TIP=$(git rev-parse "$BRANCH")` and re-create
 the worktree at that tip. The recipe already tears the worktree down (`git
 worktree remove --force` / `git worktree prune`) at the top, so a fresh sweep
-composes cleanly: a later `committed` event, a `supervisor.verify-now` nudge,
+composes cleanly: a later `committed` event, an `orchestrator.verify-now` nudge,
 or a re-verify after `agent.feedback` each re-resolve and re-check-out the
 current tip. The worktree therefore never holds a snapshot older than the
 branch's current tip.
@@ -938,13 +938,13 @@ SHA.** At verification time, re-resolve the agent branch's current tip with
 `git rev-parse <branch>` and run all five gates against that tip (checked out
 in the isolated verify worktree described above). Do **NOT** run the gates
 against the commit SHA carried by the `committed` event or the
-`supervisor.verify-now` nudge that triggered this sweep: that SHA is typically
+`orchestrator.verify-now` nudge that triggered this sweep: that SHA is typically
 the branch's *first* commit and is already stale, because agents commit
 incrementally (implementation, then tests, then docs) and the tip advances
 after the event fires.
 
 **Re-resolve before every re-run.** Before you *re-run* the gates for a branch
-— a later `committed` event arrives, a `supervisor.verify-now` nudge lands, or
+— a later `committed` event arrives, an `orchestrator.verify-now` nudge lands, or
 you are re-verifying after sending `agent.feedback` — re-resolve
 `git rev-parse <branch>` and re-check-out the new tip (drop and recreate the
 verify worktree per the recipe above). No gate may ever report against a
@@ -973,7 +973,7 @@ isolates only what this branch changed.
 placeholder — `TEST_COMMAND`, `LINT_COMMAND`, `BUILD_COMMAND`,
 `FMT_CHECK_COMMAND`, `DOC_BUILD_COMMAND`, `SPEC_VALIDATE_COMMAND`,
 `SECURITY_AUDIT_COMMAND` — that `git paw` substitutes at session boot from the
-`[supervisor].*_command` keys in `.git-paw/config.toml`. When a placeholder
+`[orchestrator.gates] *_command` keys in `.git-paw/config.toml`. When a placeholder
 renders as `(not configured)`, **skip the tooling invocation**. The gate's
 manual review (e.g. spec scenario coverage check, OWASP-category diff scan)
 still applies in any case. `CHANGE_ID` appearing inside a rendered command
@@ -1163,7 +1163,7 @@ isolated context, so the context-heavy audit work need not flood yours.
 <!-- opsx-role-gating:begin -->
 ### Commands you must run (not coding agents)
 
-You — the supervisor — are the only role that runs:
+You — the orchestrator — are the only role that runs:
 
 - `/opsx:verify`
 - `/opsx:archive`
@@ -1184,7 +1184,7 @@ surfaces to the user.
 ### Verify accept-edits commits before merge
 
 Some CLIs offer an auto-accept editing mode that silently applies file edits
-without re-prompting once enabled. The supervisor loses real-time visibility
+without re-prompting once enabled. The orchestrator loses real-time visibility
 into what the agent is editing — every edit lands on disk before any
 verification step runs. The fix is post-hoc: when you receive an
 `agent.artifact` event from such an agent, cross-reference its `modified_files`
@@ -1223,14 +1223,14 @@ agents and emits `agent.feedback` (and, where configured, `agent.question`)
 on your behalf:
 
 - **Forward conflict** — two agents publish overlapping `agent.intent`
-  declarations. Both publishers receive `agent.feedback` from `supervisor`
+  declarations. Both publishers receive `agent.feedback` from `orchestrator`
   with the `[conflict-detector] forward conflict` prefix and the overlap
   file list.
 - **In-flight conflict** — two agents' filesystem-watched
   `agent.status.modified_files` sets overlap on the same file. Both
   branches receive `agent.feedback` tagged `[conflict-detector] in-flight
   conflict`. If neither agent stops touching the file within
-  `[supervisor.conflict] window_seconds` (default 120s), the detector
+  `[drive.conflict] window_seconds` (default 120s), the detector
   publishes a single `agent.question` to your inbox prefixed
   `[conflict-detector]`. That escalation is emitted once per pair and
   file and the decision outlives the agents' commits, so a commit
@@ -1240,7 +1240,7 @@ on your behalf:
   outside its own active `agent.intent` *and* inside another active
   agent's intent. The violator receives `agent.feedback` tagged
   `[conflict-detector] ownership violation`. When
-  `[supervisor.conflict] escalate_on_violation = true` (the default), an
+  `[drive.conflict] escalate_on_violation = true` (the default), an
   `agent.question` also reaches your inbox.
 
 **Do NOT** duplicate this work by manually comparing `modified_files`
@@ -1276,8 +1276,8 @@ Your role with respect to detector messages is limited to:
    escalation you do not acknowledge is not re-asked either: the decision
    survives the agents' commits.
 
-   The supervisor-only rule is enforced, not just a filter: an
-   acknowledgement is an `agent.feedback` from `"supervisor"`, and the broker
+   The orchestrator-only rule is enforced, not just a filter: an
+   acknowledgement is an `agent.feedback` from `"orchestrator"`, and the broker
    refuses that (like `agent.verified`) unless it carries the root-session
    authority credential the helper attaches, so a worker cannot forge one.
    Other senders are still unauthenticated — any other message's `from` is
@@ -1292,14 +1292,14 @@ Your role with respect to detector messages is limited to:
    `agent.intent` before editing — or escalate to the human if the
    pattern looks intentional.
 
-Auto-emitted messages use `payload.from = "supervisor"` and every error
+Auto-emitted messages use `payload.from = "orchestrator"` and every error
 or question text begins with the `[conflict-detector]` token. Use that
 token to distinguish detector output from human-typed feedback on the
 dashboard.
 
-### Supervisor publishes agent.intent for main-side work
+### Orchestrator publishes agent.intent for main-side work
 
-When **you** (the supervisor) commit bug fixes, prep work, or other changes
+When **you** (the orchestrator) commit bug fixes, prep work, or other changes
 directly to `main` while coding agents are running in feat-branch worktrees,
 those commits do **not** surface as broker events on the agents' side. Agents
 working off a stale `main` may produce commits incompatible with the
@@ -1307,15 +1307,15 @@ freshly-advanced base — and they have no notification telling them to rebase
 or refetch.
 
 To close that visibility gap, publish an `agent.intent` from
-`agent_id = "supervisor"` **before** you edit any file on `main`. The wire
+`agent_id = "orchestrator"` **before** you edit any file on `main`. The wire
 format is the same one coding agents use (see the `Before you start editing`
 section in `coordination.md` for the agent-side flow):
 
 ```bash
-{{BROKER_HELPER}} --agent supervisor intent "__FILL_IN_ONE_LINE_SUMMARY__" __FILL_IN_FILE_ONE__,__FILL_IN_FILE_TWO__ 600
+{{BROKER_HELPER}} --agent orchestrator intent "__FILL_IN_ONE_LINE_SUMMARY__" __FILL_IN_FILE_ONE__,__FILL_IN_FILE_TWO__ 600
 ```
 
-The helper sends `type` = `agent.intent` from `agent_id` = `"supervisor"` with
+The helper sends `type` = `agent.intent` from `agent_id` = `"orchestrator"` with
 the payload's `summary`, `files` (the comma-separated list) and
 `valid_for_seconds` (the trailing TTL; omit it for the helper's default). Say
 in the summary that you are acting on `main`, so peers and human readers can
@@ -1358,16 +1358,16 @@ Map each kind of user input to the existing mechanism — do not invent new chan
    given you the information to decide, answer in your session using your reasoning. Only
    publish `agent.question` to the dashboard when the call is genuinely ambiguous beyond
    what the user just provided — typically when the user is asking you because *they*
-   don't know either. Publish it as `supervisor` through the agent helper:
+   don't know either. Publish it as `orchestrator` through the agent helper:
    ```bash
-   {{BROKER_HELPER}} --agent supervisor question "__FILL_IN_QUESTION__"
+   {{BROKER_HELPER}} --agent orchestrator question "__FILL_IN_QUESTION__"
    ```
 
 The mechanisms (`sweep.sh status` / `inbox` reads, `sweep.sh capture`, `agent.feedback`,
 `sweep.sh tell`, `agent.question`) are unchanged. The addition is *when to use which* in response to user
 input.
 
-### Routing through the supervisor — `/agents` and `/tell`
+### Routing through the orchestrator — `/agents` and `/tell`
 
 The user works in your session as the single conversational surface. Two
 directives let them inspect and address agents without tab-switching into
@@ -1377,9 +1377,9 @@ line in your session.
 #### `/agents` — show the agent inventory
 
 When the user types `/agents`, respond with the current inventory: **one row
-per agent the broker knows about, plus your own `supervisor` row when the broker
+per agent the broker knows about, plus your own `orchestrator` row when the broker
 lists it**. Each coding-agent row carries `branch_id`, `status`, `last_seen`,
-`cli`, `mode`, and `pane_index`. Your `supervisor` row carries **no pane index**:
+`cli`, `mode`, and `pane_index`. Your `orchestrator` row carries **no pane index**:
 you have no pane in the session, and pane 0 is the dashboard.
 
 Source the inventory from two places and join them (never assume pane index
@@ -1401,19 +1401,19 @@ is `unknown`. `unknown` is the safe default — `/tell` treats it as requiring
 Render the inventory as a compact table, one agent per line, e.g.:
 
 ```
-branch_id   status    last_seen  cli     mode          pane
-feat-auth   working   3s         claude  accept-edits  2
-feat-api    blocked   90s        claude  unknown       1
-supervisor  working   1s         —       —             —
+branch_id     status    last_seen  cli     mode          pane
+feat-auth     working   3s         claude  accept-edits  2
+feat-api      blocked   90s        claude  unknown       1
+orchestrator  working   1s         —       —             —
 ```
 
 **Inventory cache (freshness).** Your sweep refreshes this inventory at its
 existing cadence and keeps it in memory. `/agents` and `/tell` reuse the
 cached snapshot while it is younger than
-`[supervisor.tell] inventory_max_age_seconds` (default 60); only re-read
+`[workers.tell] inventory_max_age_seconds` (default 60); only re-read
 `sweep.sh status` when the snapshot is older than that. Rapid consecutive `/agents`
 within the window SHALL serve the cached snapshot without re-polling. There is
-no on-disk cache — a fresh supervisor process starts with an empty inventory
+no on-disk cache — a fresh orchestrator session starts with an empty inventory
 and rebuilds on the first command.
 
 #### `/tell <agent_id> <prompt>` — route a prompt to one agent
@@ -1429,18 +1429,18 @@ multi-line block). Then:
    `unknown target \`feat/ghost\`; available agents: feat-api, feat-auth`,
    and stop.
 2. **Choose the delivery mode** by this precedence (design D3):
-   - `[supervisor.tell] mode = "send-keys"` **and** the target's detected
+   - `[workers.tell] mode = "send-keys"` **and** the target's detected
      `mode` is `accept-edits` → deliver via `sweep.sh tell`;
-   - `[supervisor.tell] mode = "feedback"` (the default) → deliver via
+   - `[workers.tell] mode = "feedback"` (the default) → deliver via
      `agent.feedback`;
-   - `[supervisor.tell] mode = "send-keys"` but the target's detected mode is
+   - `[workers.tell] mode = "send-keys"` but the target's detected mode is
      `interactive` or `unknown` → **fall back to `agent.feedback`** and emit a
      stderr-side note so the user can investigate the mode-detection drift,
-     e.g. `note: [supervisor.tell] mode = "send-keys" but target \`feat-api\`
+     e.g. `note: [workers.tell] mode = "send-keys" but target \`feat-api\`
      detected mode is \`unknown\`; falling back to agent.feedback delivery.`
 3. **Deliver** the prompt:
    - **feedback mode** — publish `agent.feedback` to the named agent via the
-     existing helper (the `from` is `supervisor`, the recipient is the
+     existing helper (the `from` is `orchestrator`, the recipient is the
      top-level `agent_id`). Tag the directive so the agent routes it:
      ```bash
      {{SWEEP_HELPER}} feedback-gate __FILL_IN_AGENT_ID__ directive "__FILL_IN_USER_PROMPT__"
@@ -1459,14 +1459,14 @@ multi-line block). Then:
      to the human, never answered by the prompt.
 4. **Acknowledge** in your session what you did — which agent, which delivery
    mode, and a short echo of the prompt.
-5. **Record the routing decision** (when `[supervisor] learnings = true`).
-   Append a line to the `### Supervisor routing` section of
+5. **Record the routing decision** (when `[drive.learnings] enabled = true`).
+   Append a line to the `### Orchestrator routing` section of
    `.git-paw/session-learnings.md` with the timestamp, target, mode, and
    prompt (truncate the prompt past ~200 chars with `…`). When
-   `learnings = false`, write nothing. Format:
+   `[drive.learnings] enabled = false`, write nothing. Format:
    ```markdown
-   ### Supervisor routing
-   - 2026-05-28T14:35:09Z — supervisor told `feat/auth` via feedback: "rebase onto main before continuing"
+   ### Orchestrator routing
+   - 2026-05-28T14:35:09Z — orchestrator told `feat/auth` via feedback: "rebase onto main before continuing"
    ```
 
 `/tell` routes a **user-typed** prompt. It SHALL NOT pipe a question into
@@ -1485,7 +1485,7 @@ proposed route, and wait for an explicit affirmative (`y`); when the user is
 away, publish it as an `agent.question` so it waits on the dashboard:
 
 ```bash
-{{BROKER_HELPER}} --agent supervisor question "Agent feat/auth is blocked on the navbar layout. You said earlier the navbar should be sticky — forward that as a /tell? [y/n]"
+{{BROKER_HELPER}} --agent orchestrator question "Agent feat/auth is blocked on the navbar layout. You said earlier the navbar should be sticky — forward that as a /tell? [y/n]"
 ```
 
 - On `y` → invoke `/tell` with the recalled context.
@@ -1509,7 +1509,7 @@ the human. Hold a branch back and escalate only on one of three things:
 - **a conflict** — a non-fast-forward or conflicting branch (skip it and send its agent
   `agent.feedback`, Step 2) or a dependency cycle among the branches (`agent.question`,
   Step 1);
-- **an exhausted correction cycle** — a branch whose `[supervisor.correction]` budget is
+- **an exhausted correction cycle** — a branch whose `[drive.correction]` budget is
   spent (`agent.question` naming the branch);
 - **a regression** — a merge whose test command fails (revert it and send its agent
   `agent.feedback`, Step 2).
@@ -1538,7 +1538,7 @@ If the dependency graph has a cycle, do NOT merge any branch in the cycle. Escal
 `agent.question`:
 
 ```bash
-{{BROKER_HELPER}} --agent supervisor question "Dependency cycle between feat-X and feat-Y — how should we proceed?"
+{{BROKER_HELPER}} --agent orchestrator question "Dependency cycle between feat-X and feat-Y — how should we proceed?"
 ```
 
 Wait for the user to resolve the cycle before continuing.
@@ -1636,7 +1636,7 @@ Then continue to the next branch.
 **Step 3 — Final summary.**
 
 When the loop completes (every branch merged or skipped), publish a final
-`agent.status` with `agent_id = "supervisor"` summarising:
+`agent.status` with `agent_id = "orchestrator"` summarising:
 
 - which branches merged cleanly
 - which were skipped or held back (and why — conflict, regression, cycle, exhausted
@@ -1678,13 +1678,13 @@ When the loop completes (every branch merged or skipped), publish a final
 ### Handling an opsx-role-gating revert request
 
 When `[opsx] role_gating = "block"`, the role-gating guard publishes an
-`agent.feedback` to **you** (the supervisor) whose `from` is `opsx-role-gating`
+`agent.feedback` to **you** (the orchestrator) whose `from` is `opsx-role-gating`
 and whose error text reports that a coding agent committed an OpenSpec archive
-that is supervisor-only. Treat it as a revert request, part of your
+that is orchestrator-only. Treat it as a revert request, part of your
 merge-orchestration responsibility:
 
 1. **Confirm before reverting.** A revert is destructive, so confirm with the
-   user before running it — UNLESS `[supervisor] auto_revert = true` in
+   user before running it — UNLESS `[orchestrator] auto_revert = true` in
    `.git-paw/config.toml`, in which case proceed without asking.
 2. **Revert on the offending branch / main.** Run `git revert <sha>` against the
    branch that carries the archive commit (the short SHA is named in the
@@ -1698,11 +1698,11 @@ merge-orchestration responsibility:
    violator explaining the revert so the agent's LLM learns the boundary:
 
    ```bash
-   {{SWEEP_HELPER}} feedback-gate __FILL_IN_AGENT_ID__ role-gating "your archive commit __FILL_IN_SHA__ was reverted — /opsx:verify and /opsx:archive are supervisor-only. Commit your work and let the supervisor verify and archive it."
+   {{SWEEP_HELPER}} feedback-gate __FILL_IN_AGENT_ID__ role-gating "your archive commit __FILL_IN_SHA__ was reverted — /opsx:verify and /opsx:archive are orchestrator-only. Commit your work and let the orchestrator verify and archive it."
    ```
 
 Never script a blanket auto-revert outside this flow: the action stays a
-skilled, surfaced step in your session (the v0.5.0 "supervisor owns merges"
+skilled, surfaced step in your session (the v0.5.0 "orchestrator owns merges"
 doctrine), and git-paw itself never runs `git revert` on your behalf.
 
 <!-- opsx-role-gating:end -->
@@ -1773,7 +1773,7 @@ Either symptom means: assume the action you were in the middle of
 
 **Two distinct cases — your own timeout vs a coding agent's.** The
 checkpoint/replay flow in the rest of this section recovers *your own*
-stream timeout (the supervisor's API stream dropped mid-sweep). A **coding
+stream timeout (the orchestrator's API stream dropped mid-sweep). A **coding
 agent** can hit the same transport failure in its pane — its CLI shows a
 mid-stream cutoff or a transport/stream error and the agent sits dead with no
 permission prompt to approve. You do not see that by polling the broker; you
@@ -1819,7 +1819,7 @@ ones:
 Read the broker log from the event cursor you held when you published the checkpoint:
   {{SWEEP_HELPER}} events __FILL_IN_LAST_SEQ_AT_CHECKPOINT__
 For each intended target T from the checkpoint summary:
-  if the entries hold no feedback/verified record from "supervisor" addressed to T:
+  if the entries hold no feedback/verified record from "orchestrator" addressed to T:
     re-publish the record for T
   else:
     skip T — it already landed
@@ -1878,7 +1878,7 @@ silent, nothing in between. Never publish "just in case".
 
 Publish with the bundled helper — **never hand-roll a raw HTTP request to
 the broker for `agent.learning`.** The `sweep.sh learn` verb shapes the `agent.learning`
-envelope for you: it fixes `agent_id = "supervisor"` and fills the `id` and
+envelope for you: it fixes `agent_id = "orchestrator"` and fills the `id` and
 `timestamp` internally, so you pass only the category, a one-sentence title,
 and the structured body (one of the categories below):
 
@@ -1986,7 +1986,7 @@ identifier: `friction`.
 #### Dedup discipline
 
 Before publishing, consult the `agent.learning` records you have already
-published this session (poll the supervisor inbox / broker log). **Do not
+published this session (poll the orchestrator inbox / broker log). **Do not
 republish** a record whose category and primary identifier match one you
 already emitted:
 

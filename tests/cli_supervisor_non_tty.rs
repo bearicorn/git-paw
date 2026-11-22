@@ -7,7 +7,7 @@
 //! Behavioural shape: with `Stdio::null()` for stdin (the default for
 //! `assert_cmd::Command::output()`), `cmd_supervisor` launches the tmux
 //! session detached and returns immediately with the
-//! `Supervisor session 'paw-...' launched` + `Attach with: tmux attach -t`
+//! `Coordinated session 'paw-...' launched` + `Attach with: tmux attach -t`
 //! hint pair. No interactive supervisor-CLI attach is attempted.
 
 use std::fs;
@@ -118,7 +118,7 @@ fn non_tty_supervisor_skips_cli_launch() {
     // attach. Together they constitute the "needs interactive terminal"
     // signal the user sees.
     assert!(
-        stdout.contains("Supervisor session 'paw-"),
+        stdout.contains("Coordinated session 'paw-"),
         "stdout should announce the supervisor session name; got:\n{stdout}"
     );
     assert!(

@@ -52,7 +52,7 @@ Replace `<describe what you need>` and `<agent-id or resource>` with specific de
 {{BROKER_HELPER}} --agent {{BRANCH_ID}} question "<your specific question>"
 ```
 
-**DO NOT CONTINUE UNTIL YOU RECEIVE AN ANSWER!** The supervisor or human will respond via the dashboard prompts section. Check for new messages before proceeding (`{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll`).
+**DO NOT CONTINUE UNTIL YOU RECEIVE AN ANSWER!** The orchestrator or human will respond via the dashboard prompts section. Check for new messages before proceeding (`{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll`).
 
 ### PASTE HANDLING
 

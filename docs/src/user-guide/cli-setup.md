@@ -93,12 +93,12 @@ What is withheld, and why:
   `Bash(.git-paw/skills/orchestrator/scripts/sweep.sh *)`, covers `tell` too
   and lets it run silently wherever those `ask` rules are missing;
   `git paw doctor` reports such a rule as grant residue.
-- **`sweep.sh verified` and `feedback-gate`** publish supervisor verdicts, and
+- **`sweep.sh verified` and `feedback-gate`** publish orchestrator verdicts, and
   **`conflict-ack`** writes feedback into other agents' inboxes. The target
-  file reaches worker sessions as well as the supervisor's, so granting these
+  file reaches worker sessions as well as the orchestrator's, so granting these
   would let a worker forge its own verification or tell a peer a conflict was
   cleared.
-- **`sweep.sh answer` and `advanced-main`** publish with supervisor authority:
+- **`sweep.sh answer` and `advanced-main`** publish with orchestrator authority:
   an answer is authoritative guidance to another agent, and a main-advance
   event makes the drive loop rebase worker branches. Granting either would let
   a worker forge one without a prompt.

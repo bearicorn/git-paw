@@ -66,27 +66,27 @@ It describes the code as it is today. For the structure the code is moving towar
 
 | Module | File | Purpose |
 |--------|------|---------|
-| **Entry point** | `src/main.rs`, `src/lib.rs` | `main.rs` is the entry layer only: it parses arguments, resolves the inputs (current directory, config, and the interactive prompts — the "Start in supervisor mode?" question, the purge confirmation, the `setup-cli` confirmation, and the branch/spec pickers handed to the commands as an injected `interactive::Prompter`), dispatches into `git_paw::commands`, renders the outcome, and performs the terminal steps a command's `LaunchOutcome` asks for: attach (or print the detached hint), reattach-or-refuse an already-running session, or take the drive-loop binding and run the unattended loop. The only other functions it holds are allowed by name: `cmd_prompt_profile` (hidden `__prompt-profile`), `cmd_setup_cli` / `confirm_setup` (plan print, terminal check, confirmation) and `cmd_dashboard` (the thin `__dashboard` client). `lib.rs` is the library target the binary, the MCP server and the integration tests share — internal, not a stable API. |
+| **Entry point** | `src/main.rs`, `src/lib.rs` | `main.rs` is the entry layer only: it parses arguments, resolves the inputs (current directory, config, and the interactive prompts — the "Start in coordinated mode?" question, the purge confirmation, the `setup-cli` confirmation, and the branch/spec pickers handed to the commands as an injected `interactive::Prompter`), dispatches into `git_paw::commands`, renders the outcome, and performs the terminal steps a command's `LaunchOutcome` asks for: attach (or print the detached hint), reattach-or-refuse an already-running session, or take the drive-loop binding and run the unattended loop. The only other functions it holds are allowed by name: `cmd_prompt_profile` (hidden `__prompt-profile`), `cmd_setup_cli` / `confirm_setup` (plan print, terminal check, confirmation) and `cmd_dashboard` (the thin `__dashboard` client). `lib.rs` is the library target the binary, the MCP server and the integration tests share — internal, not a stable API. |
 | **Commands** | `src/commands/` | The command use cases, in the **library** as `git_paw::commands` (internal API, not covered by semver). Each family takes a `CommandContext` (the repository root and its config — handed in loaded, or loaded on first use so error ordering is unchanged), an options struct and an injected `Output` sink, and returns a typed outcome; it never reads the current directory or stdin, prompts, prints, attaches, or runs the drive loop. `output.rs` (the `Output` port — `line` / `warn` — and `CaptureOutput`, which collects lines for in-process callers; the terminal adapter that writes stdout/stderr lives in the entry layer, `main.rs`), `start.rs` (fresh launch, restart-from-pause, spec-driven launch), `supervisor.rs` (`supervisor`, plus the drive-loop binding and run wiring the entry layer drives), `recover.rs`, `add.rs`, `remove.rs`, `pause.rs`, `stop.rs`, `status.rs`, `attach.rs`, `approvals.rs`, `replay.rs`, `clis.rs` (`list-clis` / `add-cli` / `remove-cli`), `setup_cli.rs` (`setup-cli`: `prepare` resolves the CLI identity and plans an apply or an undo, writing nothing; only `apply_setup` / `apply_undo` write, and `main.rs` calls them after printing the plan and getting the confirmation or `--yes`), `purge.rs` (`purge`, stale-receipt purge and invalidation, and the shared per-worktree teardown `detach_worktree` with its branch-retirement rules), `launch.rs` (`attach_agent` / `AttachContext`, prompt composition, `LaunchOutcome`, the per-repo discovery file), `entry_points.rs` (submitting a spec format's workflow entry point once a pane is idle), `send.rs` (the hidden `__send` behind `sweep.sh tell`: verified delivery of a message to one coding agent), `spec_mode.rs` (`SpecMode` and `apply_spec_mode`), plus shared `helpers.rs` (including `start_broker_host`, which spawns the host's service surface and waits for `/status`). Two modules are entry-layer or host code and exempt by name: `completions.rs` (writes the generated completion script to stdout) and `broker_host.rs` (the hidden `__broker` host: builds the broker state, starts the broker, and blocks until SIGHUP / orphaned / terminal hang-up). |
 | **Machine-readable output** | `src/output.rs` | The `--json` documents of the `cli-machine-output` contract: one typed `Serialize` struct per command (`StatusOutput`, `DoctorOutput`, `ApprovalsOutput`, `AddOutput`, `RemoveOutput`, `ClisOutput`), `SCHEMA_VERSION`, `print_json` (writes one document through the command's `Output` sink) and `ProgressToStderr` (the adapter a command runs under in JSON mode, so its progress lines go to stderr). It defines *what* a command reports as JSON; `src/commands/output.rs` is the `Output` port that decides *where* any line goes. |
-| **CLI** | `src/cli.rs` | Argument parsing with clap v4 derive macros. Defines all subcommands, flags (`--from-all-specs`, `--specs`, `--specs-format`, `--supervisor`, `--no-supervisor`, `--force`, ...), and help text. |
+| **CLI** | `src/cli.rs` | Argument parsing with clap v4 derive macros. Defines all subcommands, flags (`--from-all-specs`, `--specs`, `--specs-format`, `--coordinated`, `--bare`, `--force`, ...; the deprecated `--supervisor` / `--no-supervisor` aliases are hidden), and help text. |
 | **Agent CLIs** | `src/agent_cli/` | What each agent CLI is and how to drive it. `CliFamily` (closed set: `claude`, `codex`, `agy`, `qwen`, `cursor-agent`, `generic`), the `CliProvider` trait with one in-tree provider per family (its defaults are the generic Null Object), the detection `ROSTER`, and `CliProfile` — the record each agent CLI resolves into: id, launch command and `args`, family, approval flags, session-id / resume / headless templates, MCP capability, prompt profile, plus the one launch-command builder and the ambiguous-shim check. Warnings (the unsandboxed full-auto launch, an uncompilable recorded profile) are returned to the caller, never printed here. `usage.rs` is the usage facet: `CliProvider::usage` / `reports_cost` per family, read through a `UsageCache`. Code outside this module never compares a CLI name; `tests/source_audit.rs` enforces it. |
 | **Detection** | `src/detect.rs` | Scans `PATH` for the known AI CLI binaries of the `agent_cli` roster (`KNOWN_CLIS`). Resolves custom CLIs from config. Merges and deduplicates. |
 | **Git** | `src/git.rs` | Validates git repos, lists branches (local + remote, deduplicated), creates/removes worktrees, derives safe directory names. |
 | **Terminal** | `src/terminal/` | The terminal port. `mod.rs` defines `TerminalBackend` — every orchestration-path terminal operation (open/close a session from a `SessionPlan`, spawn/kill/label a surface, list surfaces with their owning worktree, send text and named keys as separate operations, read a screen tail and a surface's foreground process, relaunch a surface's CLI or answer its first-run dialog, stream output to a log, grid layout, attach/detach, and run / stop / query a detached **service** outside the agent grid — the broker host) in git-paw's terms, keyed by an opaque `SurfaceId`. `tmux.rs` is the tmux adapter (`TmuxBackend`) over the `src/tmux/` builders and the `CommandRunner` seam; it alone converts a layout position to a tmux target, implements a service as a detached named window (`new-window -d -n <name>`), and `fixtures/` pins its argv to the pre-port behaviour. `fake.rs` (`FakeBackend`) records operations and answers scripted screens, owners and processes for logic tests. |
-| **Tmux** | `src/tmux/` | Tmux orchestration. `command.rs` holds the `TmuxSessionBuilder` plus the supervisor-session, add-agent, and remove-retile command builders (pure argv assembly, pane titles, the agent grid every session uses); `layout.rs` the equal-width agent-row rebalance; `readiness.rs` the launch-readiness gate; `session.rs` runtime operations on live sessions (liveness probes, session-name resolution, attach/detach, pane and session teardown, pane-to-worktree reconciliation). |
+| **Tmux** | `src/tmux/` | Tmux orchestration. `command.rs` holds the `TmuxSessionBuilder` plus the coordinated-session, add-agent, and remove-retile command builders (pure argv assembly, pane titles, the agent grid every session uses); `layout.rs` the equal-width agent-row rebalance; `readiness.rs` the launch-readiness gate; `session.rs` runtime operations on live sessions (liveness probes, session-name resolution, attach/detach, pane and session teardown, pane-to-worktree reconciliation). |
 | **Session** | `src/session.rs`, `src/session/` | Persists session state to JSON files under `~/.local/share/git-paw/sessions/`. Atomic writes, crash recovery. Also writes the per-repo discovery file (see below). `session.rs` holds the `Session` / `WorktreeEntry` model (no serde); `session/wire.rs` is the file format — `SessionFile` / `WorktreeEntryFile`, mapped to and from the model, with a leading `schema_version`. A file declaring a newer version than the binary supports is never read as absent and never overwritten. `session/store.rs` runs every write under the per-session lock. |
-| **Surface** | `src/surface.rs` | The session's pane-layout record and the role each surface plays. `SessionLayout` — derived from a saved session or from a launch plan, never persisted — owns every reserved-index fact: which index holds the dashboard, where coding agents start, and what each launch records. No surface runs the supervisor: the orchestrator drives the session from outside it. `SurfaceRole` (`Dashboard` / `Coding(agent id)` / `Unknown`) is produced by the single resolver `SessionLayout::resolve`, which matches a surface's owning worktree path through the core owner rule `resolve_agent` (exact canonical path) before consulting the dashboard's reserved index; a pre-relocation session's old supervisor pane resolves as `Unknown`. Decision code matches on the role instead of comparing a pane index to a literal or an agent id to `"supervisor"`; the supervisor's broker wire identity is defined here once. The supervisor-window grid geometry (`SupervisorLayout`, `supervisor_layout`, `layout_for`, `SUPERVISOR_PANE_OFFSET`) lives here too so `src/tmux/` depends on core rather than on `src/supervisor/`. |
-| **Config** | `src/config/` | Parses TOML from global (`~/.config/git-paw/config.toml`) and per-repo (`.git-paw/config.toml`). Merges with repo-wins semantics. `mod.rs` holds `PawConfig` (the in-memory model, no serde) and loading; `wire.rs` is the file format — serde types mirroring each section, mapped to and from the model; `migrate.rs` holds `CURRENT_CONFIG_VERSION` and the in-memory migration chain run on the parsed document before the typed deserialize; one file per section: `broker.rs`, `cli.rs` (custom CLIs and presets), `dashboard.rs`, `layout.rs`, `prompt_profile.rs` (per-CLI prompt-shape profiles), `specs.rs`, `supervisor.rs`. |
+| **Surface** | `src/surface.rs` | The session's pane-layout record and the role each surface plays. `SessionLayout` — derived from a saved session or from a launch plan, never persisted — owns every reserved-index fact: which index holds the dashboard, where coding agents start, and what each launch records. No surface runs the orchestrator: it drives the session from outside it. `SurfaceRole` (`Dashboard` / `Coding(agent id)` / `Unknown`) is produced by the single resolver `SessionLayout::resolve`, which matches a surface's owning worktree path through the core owner rule `resolve_agent` (exact canonical path) before consulting the dashboard's reserved index; a pre-relocation session's old orchestrator pane resolves as `Unknown`. Decision code matches on the role instead of comparing a pane index to a literal or an agent id to the root identity; the orchestrator's broker wire identity (`orchestrator`, with the deprecated spelling `supervisor` recognised by `is_root_identity`) is defined here once. The coordinated-window grid geometry (`SupervisorLayout`, `supervisor_layout`, `layout_for`, `SUPERVISOR_PANE_OFFSET`) lives here too so `src/tmux/` depends on core rather than on `src/supervisor/`. |
+| **Config** | `src/config/` | Parses TOML from global (`~/.config/git-paw/config.toml`) and per-repo (`.git-paw/config.toml`). Merges with repo-wins semantics. `mod.rs` holds `PawConfig` (the in-memory model, no serde) and loading; `wire.rs` is the file format — serde types mirroring each section, mapped to and from the model; `migrate.rs` holds `CURRENT_CONFIG_VERSION` and the in-memory migration chain run on the parsed document before the typed deserialize; one file per section: `broker.rs`, `cli.rs` (custom CLIs and presets), `dashboard.rs`, `layout.rs`, `prompt_profile.rs` (per-CLI prompt-shape profiles), `specs.rs`, `supervisor.rs` (the version-2 `default_mode`, `[orchestrator]`, `[workers]` and `[drive]` tables). |
 | **Interactive** | `src/interactive/` | Terminal prompts, split by altitude behind the `Prompter` trait seam: `resolver.rs` (terminal-free selection logic, `PickerState`, spec grouping), `prompter.rs` (the dialoguer `TerminalPrompter`), `picker.rs` (the ratatui/crossterm fuzzy multi-select and its terminal lifecycle). The branch and spec multi-selects are fuzzy-filter pickers (type to filter, space to toggle); the mode and CLI single-selects use dialoguer. Skips prompts when flags are provided. |
 | **Error** | `src/error.rs` | `PawError` enum with thiserror. Actionable error messages and distinct exit codes. |
 | **Dirs** | `src/dirs.rs` | In-tree platform XDG path helper. Replaces the upstream `dirs` crate (removed in v0.5.0 for license reasons); see `AGENTS.md § Dependencies`. |
 | **Agents** | `src/agents.rs` | Generates the gitignored `.git-paw/AGENTS.local.md` sidecar (the combined view) per worktree; manages the `<!-- git-paw:start … end -->` marker region; leaves the tracked `AGENTS.md` committable. |
-| **Skills** | `src/skills.rs` | Resolves agent skills following the [agentskills.io specification](https://agentskills.io) through one entry point, `skills::resolve(name, repo_root)` — the main working tree's `.agents/skills/<name>/SKILL.md` first, then a user override `<config_dir>/git-paw/agent-skills/<name>/SKILL.md`, then the default embedded in the binary (`cli-setup` is never overridden; `resolve_from` over explicit `SkillRoots` is the pure core, reserved for `skills.rs` and tests) — and renders their placeholders. Injects coordination + supervisor instructions into the worktree sidecar. Owns the compiled bundled-package registry (`skills::bundled_packages()`): each bundled skill is an agentskills.io package under `assets/agent-skills/<name>/` (`SKILL.md` plus its `scripts/`, `references/`, `assets/`; the shared `_paw_common.sh` lives once in `assets/agent-skills/_shared/scripts/`), and embedded resolution, `git paw init`'s helpers, worktree provisioning (`skills::packages_for_worktree`, a pure selection), the `.git-paw/skills/` export, doctor and the `setup-cli` grant table all derive from it. |
+| **Skills** | `src/skills.rs` | Resolves agent skills following the [agentskills.io specification](https://agentskills.io) through one entry point, `skills::resolve(name, repo_root)` — the main working tree's `.agents/skills/<name>/SKILL.md` first, then a user override `<config_dir>/git-paw/agent-skills/<name>/SKILL.md`, then the default embedded in the binary (`cli-setup` is never overridden; `resolve_from` over explicit `SkillRoots` is the pure core, reserved for `skills.rs` and tests) — and renders their placeholders. Injects coordination + orchestrator instructions into the worktree sidecar. Owns the compiled bundled-package registry (`skills::bundled_packages()`): each bundled skill is an agentskills.io package under `assets/agent-skills/<name>/` (`SKILL.md` plus its `scripts/`, `references/`, `assets/`; the shared `_paw_common.sh` lives once in `assets/agent-skills/_shared/scripts/`), and embedded resolution, `git paw init`'s helpers, worktree provisioning (`skills::packages_for_worktree`, a pure selection), the `.git-paw/skills/` export, doctor and the `setup-cli` grant table all derive from it. |
 | **Init** | `src/init.rs` | `git paw init` bootstrap. Creates `.git-paw/` (with `logs/`, `tmp/`), installs every bundled skill package under `.git-paw/skills/<package>/` (rendered `SKILL.md`, executable `scripts/`) with the helpers' deprecated compatibility copies under `.git-paw/scripts/`, writes the default config, and adds gitignore entries. Every file is replaced atomically (temporary file + rename) and only when its content differs; `git paw start` runs the same root install. Prompts for the spec system and records `[specs]` (no filesystem auto-detection). |
 | **Replay** | `src/replay.rs` | `git paw replay`. Reads pane logs from `.git-paw/logs/` and either strips ANSI or pipes through `less -R`. |
 | **Per-CLI setup** | `src/cli_setup/` | `git paw setup-cli`, the only thing in git-paw that writes an agent CLI's own settings. `facts.rs` is the compiled per-CLI fact table and the fixed grant table; `plan.rs` and `undo.rs` are the pure planners over file snapshots; `render.rs` prints the plan; `record.rs` is the setup record's shape; `shell.rs` is the imperative shell (git queries through `CommandRunner`, snapshot collection, atomic writes); `doctor.rs` holds the two read-only `doctor` checks. |
-| **Doctor** | `src/doctor.rs` | `git paw doctor`. Preflight diagnostics: a probe layer gathers environment/CLI/config/spec/script/broker/supervisor/session/hygiene facts, and pure check functions map them to grouped ✓/⚠/✗ results with remedies. The Session group runs `session::reconcile` over observations gathered through the terminal backend, git, the broker probe and the filesystem; `--fix` applies its `repair_plan` through the session store, then re-checks. Read-only without `--fix`. Renders human or `--json`; exits non-zero only when a check fails (warnings exit 0). `--live` folds in the `selftest` verdict. |
+| **Doctor** | `src/doctor.rs` | `git paw doctor`. Preflight diagnostics: a probe layer gathers environment/CLI/config/spec/script/broker/coordination/session/hygiene facts, and pure check functions map them to grouped ✓/⚠/✗ results with remedies. The Session group runs `session::reconcile` over observations gathered through the terminal backend, git, the broker probe and the filesystem; `--fix` applies its `repair_plan` through the session store, then re-checks. Read-only without `--fix`. Renders human or `--json`; exits non-zero only when a check fails (warnings exit 0). `--live` folds in the `selftest` verdict. |
 | **Selftest** | `src/selftest.rs` | `git paw selftest`. Isolated end-to-end lifecycle smoke check (start → add → remove → stop) against a throwaway repo and a dummy CLI (`cat`) — private tmux socket, ephemeral broker port, isolated `HOME`, no LLM backend. The shipped form of the dogfood isolation recipe. |
 | **Logging** | `src/logging.rs` | Per-pane log capture via `tmux pipe-pane`. Files at `.git-paw/logs/<session>/<branch>.log`. |
 | **Worktree provisioning** | `src/worktree_provision.rs` | Per-worktree runtime isolation driven by `[worktree]` config: copies declared env files into a new worktree, allocates its port block (`base + slot * stride`) into a managed `.env.local` block, and runs the consumer's `on_create` / `on_remove` hooks. |
@@ -97,12 +97,12 @@ It describes the code as it is today. For the structure the code is moving towar
 | **Static regex** | `src/static_regex.rs` | The single audited compiler for regex patterns fixed at build time. `static_regex(pattern: &'static str)` carries the only `#[allow(clippy::expect_used)]` in non-test code; every pattern routed through it is compiled by a unit test, so an invalid static pattern fails `cargo test` instead of panicking at run time. Patterns that arrive at run time are compiled by their caller with the error propagated. |
 | **Dashboard** | `src/dashboard.rs`, `src/dashboard/` | The `git paw __dashboard` TUI (status table + Broker log panel), a thin HTTP client of the broker. Detail below. |
 | **Broker** | `src/broker/` | HTTP coordination server (axum) with watcher + conflict detector + learnings subsystems. Detail below. |
-| **Supervisor** | `src/supervisor/` | Supervisor-mode subsystems (unattended drive loop and its one-loop-per-session binding, permission-prompt detection, the live-prompt gate and per-pane claim, keystroke dispatch, manual-decision log, branch refresh). Detail below. |
+| **Supervisor** | `src/supervisor/` | Coordinated-mode subsystems (unattended drive loop and its one-loop-per-session binding, permission-prompt detection, the live-prompt gate and per-pane claim, keystroke dispatch, manual-decision log, branch refresh). Detail below. |
 | **Specs** | `src/specs/` | Spec scanning. Four backends (`openspec`, `markdown`, `speckit`, `superpowers`); `mod.rs` holds the dispatch entry point and `resolve.rs` resolves `--specs` names. |
 | **Task prompts** | `src/task_prompts.rs` | The task-prompt template shape, its rendering, the no-spec fallback, and `templates_for`, which reads each format's templates from its `SpecBackend`. Each format declares a prose template and, optionally, a **workflow entry point** template — the single command line a launch submits as its own composer message once the agent's pane goes idle. The launch's `build_task_prompt` and the doctor's spec-workflow probe both read the same templates, so no workflow command is written in Rust and the two cannot drift. |
-| **opsx** | `src/opsx/` | OpenSpec role-gating guard (`role_guard.rs`): run by the broker on every committed `agent.artifact`, it flags archive activity by a non-supervisor agent per `[opsx] role_gating`. Inert unless the spec engine is OpenSpec. |
-| **MCP** | `src/mcp/` | `git paw mcp`. Model Context Protocol server over stdio. Read-only tools expose coordination, governance, docs, specs, session, learnings, skills, git, and source-browsing state to MCP-aware clients; the bounded write surface is four session-scoped publish tools (a worktree publishes as its own agent, the main working tree as `supervisor`) plus, for a root session only, the session lifecycle tools and the two verdict tools, and the spec-authoring write tools for a root session of a repository that set `[mcp] allow_repo_writes`. Runs standalone (no session/broker/supervisor required; broker-backed reads degrade to empty results). Detail below. |
-| **Coordination** | `src/coordination/` | User→agent coordination helpers (inventory + target validation) backing the `/agents` and `/tell` supervisor commands. Distinct from `src/broker/` peer-to-peer (agent↔agent) coordination. Detail below. |
+| **opsx** | `src/opsx/` | OpenSpec role-gating guard (`role_guard.rs`): run by the broker on every committed `agent.artifact`, it flags archive activity by a coding agent (any agent other than the orchestrator) per `[opsx] role_gating`. Inert unless the spec engine is OpenSpec. |
+| **MCP** | `src/mcp/` | `git paw mcp`. Model Context Protocol server over stdio. Read-only tools expose coordination, governance, docs, specs, session, learnings, skills, git, and source-browsing state to MCP-aware clients; the bounded write surface is four session-scoped publish tools (a worktree publishes as its own agent, the main working tree as `orchestrator`) plus, for a root session only, the session lifecycle tools and the two verdict tools, and the spec-authoring write tools for a root session of a repository that set `[mcp] allow_repo_writes`. Runs standalone (no session/broker/orchestrator required; broker-backed reads degrade to empty results). Detail below. |
+| **Coordination** | `src/coordination/` | User→agent coordination helpers (inventory + target validation) backing the `/agents` and `/tell` orchestrator commands. Distinct from `src/broker/` peer-to-peer (agent↔agent) coordination. Detail below. |
 
 ### `src/broker/` modules
 
@@ -114,7 +114,7 @@ It describes the code as it is today. For the structure the code is moving towar
 | `src/broker/wire.rs` | The broker's wire formats. `WireMessage` and the payload wire structs define every message's JSON (the source of truth for the wire format used in user-facing examples), mapped to and from `BrokerMessage` by two exhaustive matches. The HTTP bodies — `StatusResponse` / `AgentStatus`, `LogResponse` / `LogEntry`, `PollResponse`, `ErrorBody` — are defined here once: the server encodes them, every client decodes them, and `/status`, `/log` and `/messages` carry the protocol `schema_version`. |
 | `src/broker/client.rs` | `BrokerClient`: the one HTTP client every process other than the broker host uses — bounded-timeout `GET /status`, `GET /log?since=&wait=`, `POST /publish`, `POST /watch` (with an optional spec id), and the repository-scoped stale-broker probe. The dashboard, the launcher, `add`, `status`, the drive loop and the MCP server all go through it. |
 | `src/broker/publish.rs` | Client-side helpers for callers outside the broker process (thin wrappers over `BrokerClient`): build `BrokerMessage` values and publish them over HTTP, register a live `/watch` target, fetch `/log` (by cursor, optionally long-polling), and fetch the wave-progress object from `/status`. Shared by `commands::supervisor::supervisor`, `git paw status`, and the MCP query and publish tools. |
-| `src/broker/delivery.rs` | Delivery layer: assigns each message its sequence number, updates the sender's record, appends it to the message log, and routes it into inboxes (broadcast, supervisor inbox, targeted delivery). Also cursor-based polling, the dashboard snapshot, and the broker-log flush loop. |
+| `src/broker/delivery.rs` | Delivery layer: assigns each message its sequence number, updates the sender's record, appends it to the message log, and routes it into inboxes (broadcast, the orchestrator inbox `/messages/orchestrator`, targeted delivery). Also cursor-based polling, the dashboard snapshot, and the broker-log flush loop. |
 | `src/broker/watcher.rs` | Git-status polling watcher: one task per worktree runs `git status --porcelain` every 2 s and publishes `agent.status` (with `modified_files`) when the reported path set changes; reads `git rev-parse HEAD` on the same tick and marks wave progress when the branch tip moves (the first observation is a baseline); prunes a worktree that has vanished. |
 | `src/broker/conflict.rs` | Forward / in-flight / ownership conflict detection. Auto-emits `[conflict-detector]`-tagged `agent.feedback` and escalates via `agent.question`. |
 | `src/broker/learnings.rs` | Opt-in learnings subsystem. Aggregates the deterministic signals (stuck durations, recovery cycles, conflict events, permission patterns) plus published qualitative `agent.learning` records, and flushes them to `.git-paw/session-learnings.md`. |
@@ -123,8 +123,8 @@ It describes the code as it is today. For the structure the code is moving towar
 pane — the live status table and the optional message-log panel — by polling
 the broker over HTTP (`GET /status`, `GET /log?since=<seq>`). It holds no
 broker state. The dashboard pane sits at pane index 0 whenever the
-session has one — in supervisor mode (see the layout diagram below) and in
-non-supervisor broker mode alike.
+session has one — in coordinated mode (see the layout diagram below) and in
+bare broker mode alike.
 
 The dashboard is structured as **Model-View-Update**:
 
@@ -144,13 +144,13 @@ format_agent_rows, …}` resolving from the parent module.
 
 | File | Purpose |
 |------|---------|
-| `src/supervisor/mod.rs` | Module root declaring the submodules below. The supervisor launch itself (`commands::supervisor::supervisor`) lives in `src/commands/supervisor.rs`. |
+| `src/supervisor/mod.rs` | Module root declaring the submodules below. The coordinated launch itself (`commands::supervisor::supervisor`) lives in `src/commands/supervisor.rs`. |
 | `src/supervisor/approval_gate.rs` | The shared live-prompt gate (`live_prompt_in_tail`) and the escalation dedup key. |
-| `src/supervisor/branch_refresh.rs` | Pure precondition check for the opt-in post-merge branch refresh (`[supervisor] branch_refresh`): a branch is rebased only when every gate passes. The drive loop resolves the inputs. |
+| `src/supervisor/branch_refresh.rs` | Pure precondition check for the opt-in post-merge branch refresh (`[drive] branch_refresh`): a branch is rebased only when every gate passes. The drive loop resolves the inputs. |
 | `src/supervisor/claim.rs` | Exclusive per-pane keystroke claim. Every sender — the drive loop's nudge and buffered-input recovery, the bundled `sweep.sh approve` in its own process, and `sweep.sh tell` through the hidden `git paw __send` — atomically creates `<repo>/.git-paw/tmp/approve-pane-<N>.claim` before sending a keystroke, so two can never both type into one pane. Non-blocking (a held pane is skipped, not waited on), released by RAII, and stealable once untouched past a 10s TTL so a hard-killed sender cannot wedge a pane. |
 | `src/supervisor/drive.rs` | The `--unattended` drive loop, run in-process by the binary's entry layer once `commands::supervisor::supervisor` returns (or reports an existing session) and the drive-loop binding is taken: ~15 s sweeps of every coding-agent pane, non-blocking escalation of every live permission prompt as a broker review item (nothing is typed for it), buffered-input recovery, the optional correction loop and branch refresh, completion detection, and the exit summary. It sends no approval keystroke. |
 | `src/supervisor/drive/decide.rs` | The drive loop's functional core. The loop runs observe → decide → apply: the shell in `drive.rs` observes (surfaces and their owners through the terminal port, screen captures, `/status`, new broker messages by cursor, merge states from git, the clock) and passes those facts to the pure decisions here — `decide_prompt`, `decide_message`, `decide_nudge` with `decide_reengaged` and `decide_recovery_step`, and `summarize`. Each returns the next state and an ordered list of `DriveEffect`s (record a manual decision, publish an escalation, record a learning, submit buffered input, re-engage a worker, refresh branches, record an exhausted branch, note a judgment call; there is no approval effect). The shell applies each effect in order through the existing ports and appends it, with its `EffectOutcome`, to an in-memory effect log: `drive_loop_logged` returns `DriveRun { summary, effect_log }` and `drive_loop` returns only the summary. No decision reads a port, the clock, git or the broker. |
-| `src/supervisor/drive/budget.rs` | The budget guardrail: `BudgetGuard` compares attributed usage (workers plus the headless orchestrator invocations the loop started) against `[supervisor] budget_max_tokens` / `budget_max_cost`, read through the `UsageReader` port, with a `UsageLedger` that never subtracts spend already seen. |
+| `src/supervisor/drive/budget.rs` | The budget guardrail: `BudgetGuard` compares attributed usage (workers plus the headless orchestrator invocations the loop started) against `[drive] budget_max_tokens` / `budget_max_cost`, read through the `UsageReader` port, with a `UsageLedger` that never subtracts spend already seen. |
 | `src/supervisor/keys.rs` | The `KeyDispatcher` seam (`&self`), implemented by every terminal backend (`src/terminal/`) and used directly — no adapter — by the drive loop's nudge and input-recovery paths and by `__send`. |
 | `src/supervisor/loop_binding.rs` | The drive-loop binding: a refreshed lease file (`.git-paw/tmp/drive-loop.binding`) that keeps at most one drive loop on a session instance, so a re-attach never runs a second loop beside a live one. |
 | `src/supervisor/manual_approvals.rs` | Records each prompt the drive loop escalates for a human decision to `.git-paw/sessions/<session>.manual-approvals.jsonl`, aggregates the log, and suggests which of the agent CLI's own allowlists could absorb the pattern for `git paw approvals`. Each line is written through `manual_approvals/wire.rs` with a `schema_version`; lines from a newer schema are skipped with one notice. |
@@ -212,24 +212,24 @@ nothing about MCP, `tools` knows about MCP and `query`, and `server` only wires
 | `src/mcp/repo_write.rs` | The repository-write gate (`repo_write_access`, a pure decision over root session × `allow_repo_writes`) and write confinement: lexical checks on `change`/`path`, canonical checks that the spec directory lies inside the repository (not the root, `.git` or `.git-paw`), per-component symlink checks against the change directory, temp file + rename. |
 | `src/mcp/logging.rs` | Minimal in-tree logger (no tracing dependency) — diagnostics to stderr at a `RUST_LOG`-controlled level (default `warn`) and, with `--log-file`, tee'd to a file; stdout stays reserved for the JSON-RPC stream. |
 | `src/mcp/query/*` | Data-layer reads (no MCP types): `conflicts.rs`, `docs.rs`, `events.rs`, `git.rs`, `governance.rs`, `intents.rs`, `learnings.rs`, `session.rs`, `source.rs`, `specs.rs`, plus `mod.rs`. Built from broker HTTP state, files on disk, and git output. `events.rs` is the cursor read behind `wait_for_events`: it long-polls `/log` and returns the new entries, the new cursor, the broker epoch, and the wave. |
-| `src/mcp/tools/*` | MCP tool surfaces (one file per category): `coordination.rs`, `docs.rs`, `git.rs`, `governance.rs`, `project.rs`, `publish.rs`, `session.rs`, `source.rs`, `spec_authoring.rs`, plus `mod.rs`. Each read tool maps a `query` reader onto an MCP tool definition. `publish.rs` holds the publish tools: `publish_status`, `publish_artifact`, `publish_blocked`, and `publish_question`, built with the `src/broker/publish.rs` helpers, with the publishing id derived from the session (a worktree's branch, or `supervisor` in the main working tree; no tool accepts one), plus the root-only `publish_verified` / `publish_feedback`, which attach the session credential read from the receipt at call time. `session.rs` adds the root-only lifecycle tools (`start_session`, `pause_session`, `stop_session`, `purge_session`), each an in-process call into `git_paw::commands` with a capturing output sink — never prompting, never attaching, never running the drive loop. `spec_authoring.rs` adds the gated `create_spec` / `write_spec_artifact` and the read-only `validate_spec`, thin adapters over the pure scaffold and structural check in `src/specs/openspec.rs`. |
+| `src/mcp/tools/*` | MCP tool surfaces (one file per category): `coordination.rs`, `docs.rs`, `git.rs`, `governance.rs`, `project.rs`, `publish.rs`, `session.rs`, `source.rs`, `spec_authoring.rs`, plus `mod.rs`. Each read tool maps a `query` reader onto an MCP tool definition. `publish.rs` holds the publish tools: `publish_status`, `publish_artifact`, `publish_blocked`, and `publish_question`, built with the `src/broker/publish.rs` helpers, with the publishing id derived from the session (a worktree's branch, or `orchestrator` in the main working tree; no tool accepts one), plus the root-only `publish_verified` / `publish_feedback`, which attach the session credential read from the receipt at call time. `session.rs` adds the root-only lifecycle tools (`start_session`, `pause_session`, `stop_session`, `purge_session`), each an in-process call into `git_paw::commands` with a capturing output sink — never prompting, never attaching, never running the drive loop. `spec_authoring.rs` adds the gated `create_spec` / `write_spec_artifact` and the read-only `validate_spec`, thin adapters over the pure scaffold and structural check in `src/specs/openspec.rs`. |
 
 ### `src/coordination/` modules
 
 | File | Purpose |
 |------|---------|
 | `src/coordination/mod.rs` | Public surface for the user→agent coordination helpers. |
-| `src/coordination/inventory.rs` | Agent inventory + target-validation helpers (unknown-target rejection) shared by the supervisor routing commands. |
-| `src/coordination/tell.rs` | Pure logic behind the `/tell` supervisor command — argument parsing and delivery-mode selection. The send itself (`sweep.sh tell` or a broker publish) is driven by the supervisor skill. |
+| `src/coordination/inventory.rs` | Agent inventory + target-validation helpers (unknown-target rejection) shared by the orchestrator routing commands. |
+| `src/coordination/tell.rs` | Pure logic behind the `/tell` orchestrator command — argument parsing and delivery-mode selection. The send itself (`sweep.sh tell` or a broker publish) is driven by the orchestrator skill. |
 
 ## Start Flow
 
-The `start` command is the primary flow. `main.rs` resolves supervisor mode and
-dispatches it to one of three use cases in `git_paw::commands`: `supervisor::supervisor` when supervisor mode
-resolves on (`--supervisor` or `--unattended`, else `[supervisor] enabled`, else
-an interactive prompt when no `[supervisor]` section exists; `--no-supervisor`
+The `start` command is the primary flow. `main.rs` resolves the start mode and
+dispatches it to one of three use cases in `git_paw::commands`: `supervisor::supervisor` when coordinated mode
+resolves on (`--coordinated` or `--unattended`, else `default_mode`, else bare
+on `--dry-run`, else the prompt "Start in coordinated mode?"; `--bare`
 always wins), `start::start_with_specs` for a spec-driven launch
-(`--from-all-specs` / `--specs`) without a supervisor, and `start::start`
+(`--from-all-specs` / `--specs`) in bare mode, and `start::start`
 otherwise. All three run the same existing-session check first, and all three
 return a `LaunchOutcome` instead of touching the terminal — `main.rs` attaches,
 reattaches or refuses, or runs the unattended drive loop from it. Here's what
@@ -261,7 +261,7 @@ git paw start
      ▼ (fresh start)
 ┌─ Load config ────────────────────────────────────────────┐
 │  config::load_config() → merged PawConfig                │
-│  ([supervisor] enabled → hand off to supervisor())       │
+│  (default_mode = "coordinated" → supervisor())           │
 └──────────────────────────────────────────────────────────┘
      │
      ▼
@@ -299,7 +299,7 @@ git paw start
      │
      ▼
 ┌─ Pane layout by mode ────────────────────────────────────┐
-│  supervisor   → Pane 0 = `git paw __dashboard`           │
+│  coordinated  → Pane 0 = `git paw __dashboard`           │
 │                 Pane 1..N = per-agent CLIs               │
 │                 (supervisor() builds it with             │
 │                  tmux::build_supervisor_session; the     │
@@ -346,13 +346,13 @@ git paw start
 Alongside the global receipt under `~/.local/share/git-paw/sessions/`, `git paw
 start` writes a **per-repo** discovery file at
 `<repo>/.git-paw/sessions/<session>.json`. This is the surface the bundled
-`sweep.sh` supervisor helper reads to find the active session and its agent
+`sweep.sh` orchestrator helper reads to find the active session and its agent
 roster from inside the repo (without reaching into the XDG state dir). `git paw
 add` / `remove` rewrite it with the updated roster; `purge` removes it.
 
 **Every path that creates or rebuilds the session's panes (re)writes it**, not
 just the first launch — the bare launch, the spec-driven launch with or
-without supervisor mode, the supervisor launch, **recovery of a stopped
+without coordinated mode, the coordinated launch, **recovery of a stopped
 session**, and **restart of a paused session**. The last two matter because
 they change the layout: recovery rebuilds every pane from the saved receipt,
 and a resume splits a fresh dashboard pane into the live session at whatever
@@ -381,7 +381,7 @@ unknown keys):
 
 `branch_id` is the broker agent id (slugified branch); `pane_index` is the
 agent's tmux pane within the session window. When the file is absent (e.g. a
-supervisor attached to a pre-existing `paw-*` session), `sweep.sh` falls back to
+orchestrator attached to a pre-existing `paw-*` session), `sweep.sh` falls back to
 resolving the session name from `$TMUX` / `tmux display-message -p '#S'`, so the
 file never needs to be hand-authored.
 
@@ -410,11 +410,11 @@ Broker host process (git paw __broker, window `broker`):
 │   │   └── `git status --porcelain` + `git rev-parse HEAD` every 2s; publishes
 │   │       agent.status on change; marks wave progress on a moved branch tip;
 │   │       prunes a vanished worktree
-│   └── Conflict detector (src/broker/conflict.rs), supervisor mode only
+│   └── Conflict detector (src/broker/conflict.rs), coordinated mode only
 │       └── Forward / in-flight / ownership shapes
 ├── Log flush thread (std::thread, 5s interval)
 │   └── Appends new messages to <session_name>.broker.log
-├── Learnings flush thread (std::thread; opt-in via [supervisor] learnings = true)
+├── Learnings flush thread (std::thread; opt-in via [drive.learnings] enabled = true)
 │   └── Flushes the aggregator (src/broker/learnings.rs), fed on every publish,
 │       to .git-paw/session-learnings.md (default every 60s, plus once at shutdown)
 └── Main thread
@@ -425,7 +425,7 @@ Dashboard pane process (git paw __dashboard, pane 0):
     └── each tick: GET /status + GET /log?since=<cursor> through BrokerClient
 ```
 
-**Verdict authority.** `POST /publish` refuses a verdict — any `agent.verified`, and any `agent.feedback` whose `from` is `supervisor` — unless the request's `X-Paw-Authority` header matches the session's authority credential (constant-time compare; `403 {"error":"authority required"}`, no state change). The launcher mints the credential, persists it in the user-data `Session` (`0600`) with the receipt, and hands it to the host through a one-shot `0600` file in the sessions directory (never argv or env); the host reads it from there, else from the saved `Session`, and back-fills one only for a session saved before the credential existed. `BrokerState` holds it as an `Option` — `None` accepts no verdict. In-process publishers (conflict detector, role guard) are not gated; root-side HTTP publishers (the drive loop, `sweep.sh` verdict verbs via `git paw __authority`) attach the header. See [Security Posture](user-guide/security-posture.md#broker-verdict-authority).
+**Verdict authority.** `POST /publish` refuses a verdict — any `agent.verified`, and any `agent.feedback` whose `from` is the root identity `orchestrator` (or its deprecated spelling `supervisor`) — unless the request's `X-Paw-Authority` header matches the session's authority credential (constant-time compare; `403 {"error":"authority required"}`, no state change). The launcher mints the credential, persists it in the user-data `Session` (`0600`) with the receipt, and hands it to the host through a one-shot `0600` file in the sessions directory (never argv or env); the host reads it from there, else from the saved `Session`, and back-fills one only for a session saved before the credential existed. `BrokerState` holds it as an `Option` — `None` accepts no verdict. In-process publishers (conflict detector, role guard) are not gated; root-side HTTP publishers (the drive loop, `sweep.sh` verdict verbs via `git paw __authority`) attach the header. See [Security Posture](user-guide/security-posture.md#broker-verdict-authority).
 
 The host renders nothing and needs no `$TMUX`. It exits — dropping `BrokerHandle`, so the final broker-log flush and the learnings flush run — on `SIGHUP` (tmux kills its window on `pause` and every window on `stop`), on reparent-to-init (`getppid() == 1`, Unix only), or when a terminal it was given hangs up. It ignores `SIGINT`, sends no keystrokes to any surface, and a bind or probe failure exits non-zero with a diagnostic naming the port rather than retrying.
 
@@ -456,9 +456,9 @@ per message
 
 When the broker is enabled, git-paw sets `GIT_PAW_BROKER_URL=http://<bind>:<port>` (default `http://127.0.0.1:9119`) in the tmux environment for the session when it builds it. Each agent pane inherits this variable and can use it to communicate with the broker.
 
-## Supervisor Mode Layout
+## Coordinated Mode Layout
 
-When `--supervisor` is active (or `[supervisor] enabled = true`), the tmux
+When `--coordinated` is active (or `default_mode = "coordinated"`), the tmux
 session is laid out as the dashboard in a full-width top row plus a row-major
 agent grid below. No pane runs an orchestrator CLI.
 
@@ -489,7 +489,7 @@ above.
 ### One layout for every session
 
 There is a single pane layout. Bare `start`, spec-driven `start` and
-supervisor-mode `start` — and the recovery of any of them — all build the grid
+coordinated-mode `start` — and the recovery of any of them — all build the grid
 above through one routine, so the geometry never depends on how the session
 was launched. With the broker disabled there is no dashboard: the agent rows
 start at pane 0 and share the full window height instead of the 50% the
@@ -551,7 +551,7 @@ live window width and issues `tmux resize-pane -x <cols>` so each pane in the
 row gets an equal column share (the last pane absorbs the rounding remainder),
 leaving the row equal-width within a one-column tolerance. The rebalance runs
 on every path that changes the grid — `git paw start` (bare, spec-driven and
-supervised, and the recovery of each), `git paw add`, and `git paw remove` —
+coordinated, and the recovery of each), `git paw add`, and `git paw remove` —
 so an incrementally-built grid matches a start-time grid of
 the same agent count. It never touches the full-width dashboard row nor the
 per-row vertical heights. No agent row exceeds five panes
@@ -579,13 +579,13 @@ recognises a first-run trust/bypass acceptance dialog and fails the launch
 loudly rather than risk a blind `Enter` accepting it. The gate guards every
 pane that receives an injected prompt: bare `git paw start` (with the broker
 enabled), a spec-driven launch (`--specs` / `--from-all-specs`, with or
-without `--supervisor`), and `git paw add`. Session recovery and a
+without `--coordinated`), and `git paw add`. Session recovery and a
 broker-less bare launch spawn panes without ever calling the gate — harmless,
 since neither path injects anything into them.
 
-## Non-Supervisor Layout
+## Bare Mode Layout
 
-When supervisor mode is OFF and the broker is on, the dashboard occupies
+When coordinated mode is off (bare mode) and the broker is on, the dashboard occupies
 pane 0 and the agent CLIs occupy panes 1 onwards in a single row-major
 grid (no top row):
 
@@ -700,7 +700,7 @@ Session state is persisted as JSON under `~/.local/share/git-paw/sessions/`
 `broker_log_path`, and `dashboard_pane` are present only when the broker is
 enabled; `git paw status` uses the bind and port to probe the broker, and
 `git paw purge` uses `broker_log_path` to clean up that session's broker log. `mode` (`bare`
-or `supervisor`) records the pane layout so recovery rebuilds the same shape.
+or `supervisor`, the coordinated spelling git-paw keeps writing until v1.0.0 so older releases can read the file; `coordinated` is read as the same) records the pane layout so recovery rebuilds the same shape.
 `branch_created` records whether git-paw created the branch (rather than
 reusing an existing one). A worktree entry can also carry `base_branch` (the
 branch a git-paw-created branch started from, so teardown can tell an
@@ -802,14 +802,14 @@ TmuxSessionBuilder::new("my-app")
 ```
 
 The built `TmuxSession` can be inspected (`command_strings()`) or executed
-(`execute()`). Supervisor-mode sessions are assembled the same way by
+(`execute()`). Coordinated-mode sessions are assembled the same way by
 `tmux::build_supervisor_session`; `git paw add` splices a pane in with
 `build_add_agent_commands` and `git paw remove` retiles with
 `build_remove_retile_commands` — all in `src/tmux/command.rs`.
 
 ### CLI-launch robustness
 
-Supervisor-mode sessions and panes hot-added by `git paw add` are created with
+Coordinated-mode sessions and panes hot-added by `git paw add` are created with
 shell auto-update prompts suppressed
 (`new-session`/session env set `DISABLE_AUTO_UPDATE=true` and
 `DISABLE_UPDATE_PROMPT=true`) so an interactive framework prompt (e.g.
@@ -817,7 +817,7 @@ oh-my-zsh's `Would you like to update? [Y/n]`) cannot fire as the pane's
 shell reads its rc and swallow the first keystroke of the CLI-launch command.
 As a second layer, those builders send a `C-u` line-clear immediately before
 each CLI-launch command, so any stray pending input cannot corrupt it. Every
-headless `new-session` canvas is sized (480×140) to tile a supervisor session
+headless `new-session` canvas is sized (480×140) to tile a coordinated session
 with several agents when no client is attached; a real terminal resizes the
 session on attach.
 

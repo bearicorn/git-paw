@@ -10,9 +10,9 @@ Before creating anything, `git paw start` looks up whether the current
 repository already has a live session (matched by repository path, not by
 project/session name) and reattaches to it instead of launching a fresh
 one. This applies uniformly whether the session is a bare launch or a
-supervisor-mode one (`[supervisor] enabled = true` in config, or
-`--supervisor`) — a supervisor-enabled repo's bare `git paw start` still
-goes through the same guard before it ever reaches the supervisor
+coordinated-mode one (`default_mode = "coordinated"` in config, or
+`--coordinated`) — a coordinated-by-default repo's plain `git paw start` still
+goes through the same guard before it ever reaches the orchestrator
 auto-start flow.
 
 - **Interactively**, it attaches your terminal to the existing session —
@@ -34,12 +34,12 @@ Every `git paw start` rebases each existing agent branch onto the
 repository's default branch (whatever `origin/HEAD` tracks — typically
 `main`) **before** opening or reopening that branch's worktree. This
 keeps agents starting from current `main`, which matters when the
-supervisor (you) advances `main` while agents are still working on their
+orchestrator (you) advances `main` while agents are still working on their
 branches.
 
 Why this is the default:
 
-- A supervisor session typically lands commits on `main` while one or
+- A coordinated session typically lands commits on `main` while one or
   more agents are running on `feat/*` branches. Without rebasing on
   start, every subsequent agent commit chains from the stale baseline,
   forcing a per-branch rebase at merge time.
@@ -57,7 +57,7 @@ Rebases that **don't** happen:
 - `git paw add --no-rebase` attaches an existing branch at its current
   HEAD, with the same meaning as `start --no-rebase`.
 - No launch path ever rebases over uncommitted work. `git paw start`
-  (plain, `--supervisor` and spec-driven), `git paw add` and the MCP
+  (plain, `--coordinated` and spec-driven), `git paw add` and the MCP
   `start_session` tool first check the worktree that holds the branch.
   If it has uncommitted changes (anything besides git-paw's own
   `.git-paw/` files), or git cannot report its status, the rebase is
@@ -110,7 +110,7 @@ opened at their current SHA with no rebase attempt:
 ```bash
 git paw start --no-rebase
 git paw start --no-rebase --cli claude --branches feat/auth,feat/api
-git paw start --no-rebase --supervisor   # combines with other flags
+git paw start --no-rebase --coordinated   # combines with other flags
 ```
 
 Use cases:
@@ -186,7 +186,7 @@ and after `git paw start` will show the SHA change (or lack thereof).
 ## The broker host
 
 When the broker is enabled, every launch path — `git paw start`, the
-spec-driven launch, the supervised launch, cold recovery and resume from
+spec-driven launch, the coordinated launch, cold recovery and resume from
 pause — runs the broker in its own process, `git paw __broker`, in a
 detached tmux window named `broker`. The window sits outside the pane grid,
 so pane numbering is unchanged; switch to it to see the host's output.
@@ -308,7 +308,7 @@ no summary, and a fresh launch prints none either.
 Before v0.6.0 the branch set was frozen at `git paw start` time: changing
 it meant `stop`/`purge` + re-`start`, which destroyed every agent's
 in-flight conversation. `git paw add` and `git paw remove` edit a running
-supervisor session's branch set in place — the other agents keep working
+coordinated session's branch set in place — the other agents keep working
 undisturbed.
 
 ### `git paw add` — hot-attach an agent
@@ -349,7 +349,7 @@ What it does:
    the initial prompt are byte-identical.
 5. Re-tiles the agent grid to the layout a `start` of that many agents
    would have produced. Existing panes keep their indices, so any
-   in-flight `send-keys` targeting (supervisor sweeps) still lands on the
+   in-flight `send-keys` targeting (orchestrator sweeps) still lands on the
    right pane; the new pane gets the next index. The re-tile preserves
    **every** other agent's pane — no existing agent loses its pane — and
    each agent row is rebalanced to equal width, so the added grid matches a
@@ -364,9 +364,9 @@ The new agent's boot block is injected only once its CLI reaches an
 interactive ready state (the launch-readiness gate), not after a blind
 fixed sleep — the same protection `git paw start` applies.
 
-The supervisor is **not** signalled directly. The new agent
+The orchestrator is **not** signalled directly. The new agent
 auto-registers with the broker (filesystem watcher + its own boot-block
-heartbeat) and the supervisor discovers it on its next sweep — no
+heartbeat) and the orchestrator discovers it on its next sweep — no
 restart, at most one sweep-interval of latency.
 
 **Paused sessions:** if the session is paused when you `add`, the new
@@ -413,7 +413,7 @@ What it does:
    is closed and never a different agent's pane, even if a stale orphan pane
    has shifted the grid. The re-tile preserves every other agent's pane and
    rebalances each row to equal width. The branch→pane mapping for the
-   survivors is re-derived from `pane_current_path` on the supervisor's next
+   survivors is re-derived from `pane_current_path` on the orchestrator's next
    sweep, so a mid-grid removal is safe.
 4. Removes the worktree (reusing `git paw purge`'s per-worktree teardown)
    unless `--keep-worktree`, then drops the branch from the session.
@@ -437,9 +437,11 @@ What it does:
    `--force` relaxes the uncommitted-work check only; it never deletes a
    branch with unmerged commits.
 
-`git paw remove supervisor` is refused — to end the whole session use
-`git paw stop` (or `git paw purge`). The supervisor notices a removed
-agent passively: its heartbeat stops, and the supervisor drops it from
+`git paw remove orchestrator` (and its deprecated spelling
+`git paw remove supervisor`) is refused before anything is touched — the
+orchestrator is the repository-root session, not a pane; to end the whole
+session use `git paw stop` (or `git paw purge`). The orchestrator notices a removed
+agent passively: its heartbeat stops, and the orchestrator drops it from
 its coordination scope on the next `/status` poll.
 
 ### `git paw finish` — integrate and tear down
@@ -509,7 +511,7 @@ empty-session refusal come without the `git paw add` hint, since an MCP client
 has no terminal to run it in.
 
 > **Scope:** `add` / `remove` operate on **every** live session — bare,
-> spec-driven and supervisor-mode alike. Every session git-paw builds uses
+> spec-driven and coordinated-mode alike. Every session git-paw builds uses
 > the agent grid, which is the layout that can be re-tiled incrementally for
 > a new agent count, so dynamic branch attachment no longer depends on the
 > session's mode. One branch per invocation; bulk add/remove and configurable

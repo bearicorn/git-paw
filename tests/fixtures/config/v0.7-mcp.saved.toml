@@ -1,4 +1,5 @@
 default_cli = "claude"
+default_mode = "coordinated"
 
 [specs]
 type = "openspec"
@@ -18,40 +19,24 @@ bind = "127.0.0.1"
 
 [broker.watcher]
 
-[supervisor]
-enabled = true
-spec_validate_command = "openspec validate {{CHANGE_ID}} --strict"
-agent_approval = "auto"
-learnings = false
+[orchestrator]
 verify_on_commit_nudge = false
+
+[orchestrator.gates]
+spec_validate_command = "openspec validate {{CHANGE_ID}} --strict"
+
+[workers]
+approval = "auto"
 strict_branch_guard = true
 
-[supervisor.conflict]
-window_seconds = 120
-warn_on_intent_overlap = true
-escalate_on_violation = true
-
-[supervisor.learnings_config]
-flush_interval_seconds = 120
-broker_publish = "force_off"
-
-[supervisor.tell]
+[workers.tell]
 mode = "send-keys"
 inventory_max_age_seconds = 30
 
-[supervisor.correction]
-auto_loopback = false
-max_cycles = 5
-on_exhausted = "escalate"
-escalate_after_cycles = 3
-gate_tags = [
-    "testing",
-    "regression",
-    "spec audit",
-    "doc audit",
-    "security audit",
-    "scope",
-]
+[drive.learnings]
+enabled = false
+flush_interval_seconds = 120
+broker_publish = "force_off"
 
 [governance]
 

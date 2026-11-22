@@ -1,16 +1,16 @@
 # Governance
 
-git-paw can read your team's existing governance documents as context for the supervisor agent — ADRs, a test strategy, a security checklist, a Definition of Done, and a project constitution. You point at the docs in `.git-paw/config.toml`; git-paw does not generate or vendor any of them.
+git-paw can read your team's existing governance documents as context for the orchestrator agent — ADRs, a test strategy, a security checklist, a Definition of Done, and a project constitution. You point at the docs in `.git-paw/config.toml`; git-paw does not generate or vendor any of them.
 
 ## Why governance docs
 
-The supervisor is an LLM. It does the right thing more often when it can see the rules the team has already written down: which architectural decisions are settled, what tests are expected, what security review looks like, what "done" actually means. Without that context the supervisor has to infer from the diff alone, and inference drifts.
+The orchestrator is an LLM. It does the right thing more often when it can see the rules the team has already written down: which architectural decisions are settled, what tests are expected, what security review looks like, what "done" actually means. Without that context the orchestrator has to infer from the diff alone, and inference drifts.
 
 git-paw's stance on governance is deliberately thin:
 
 - **You own the documents.** Their structure, format, and rubric are whatever your team already uses (Scrum, XP, OWASP, `adr-tools`, Spec Kit, hand-rolled). git-paw does not template them.
 - **You opt in per doc.** Empty `[governance]` table, all fields `None`, no behaviour change from v0.4. Add only the docs you have.
-- **The supervisor applies judgment.** There is no `[governance.gates]` table and no per-doc enforcement switch. The supervisor reads each configured doc as context during its audit and surfaces relevant findings via `agent.feedback`.
+- **The orchestrator applies judgment.** There is no `[governance.gates]` table and no per-doc enforcement switch. The orchestrator reads each configured doc as context during its audit and surfaces relevant findings via `agent.feedback`.
 
 ## Pointing at your docs
 
@@ -25,13 +25,13 @@ dod = "docs/definition-of-done.md"
 constitution = ".specify/memory/constitution.md"
 ```
 
-All five fields are optional. List only the docs you have. Paths are resolved relative to the repository root; absolute paths are accepted as-is. A missing file does not break config-load — the runtime flags it if the supervisor tries to read it.
+All five fields are optional. List only the docs you have. Paths are resolved relative to the repository root; absolute paths are accepted as-is. A missing file does not break config-load — the runtime flags it if the orchestrator tries to read it.
 
-`[governance]` also accepts two more optional pointers, `readme` and `docs` (your README and documentation root). They feed the [MCP server](mcp.md)'s documentation tools rather than the supervisor's audit.
+`[governance]` also accepts two more optional pointers, `readme` and `docs` (your README and documentation root). They feed the [MCP server](mcp.md)'s documentation tools rather than the orchestrator's audit.
 
 For Spec Kit projects, `governance.constitution` auto-wires to `.specify/memory/constitution.md` when `[specs] type = "speckit"`. You only need to set `constitution` explicitly if you keep it somewhere else, or want to disable the auto-wiring (set it to `""`).
 
-At launch, the configured paths reach the orchestrator as a `## Governance documents` section in its context — the gitignored repo-root sidecar `.git-paw/AGENTS.local.md` that `git paw start --supervisor` writes and names, and that your orchestrating agent session (outside tmux) reads — placed after the supervisor skill content so the orchestrator reads them in the same context as its own instructions. The tracked `AGENTS.md` is never modified, and the context carries no per-agent spec or file-ownership content. A path left unset — or set to the empty string, as with the `constitution = ""` opt-out above — contributes no bullet, and a `[governance]` table with no paths at all adds no section.
+At launch, the configured paths reach the orchestrator as a `## Governance documents` section in its context — the gitignored repo-root sidecar `.git-paw/AGENTS.local.md` that `git paw start --coordinated` writes and names, and that your orchestrating agent session (outside tmux) reads — placed after the orchestrator skill content so the orchestrator reads them in the same context as its own instructions. The tracked `AGENTS.md` is never modified, and the context carries no per-agent spec or file-ownership content. A path left unset — or set to the empty string, as with the `constitution = ""` opt-out above — contributes no bullet, and a `[governance]` table with no paths at all adds no section.
 
 See [Configuration → Governance](../configuration/README.md#governance) for the full field reference and merging rules.
 
@@ -68,7 +68,7 @@ We will use PostgreSQL 16 hosted on our existing managed service.
   replicas.
 ```
 
-A typical ADR directory has one file per decision (`0001-postgres.md`, `0002-event-bus.md`, …). Whether you use Nygard, MADR, or your own headings does not matter — git-paw passes the directory pointer to the supervisor, which reads the files it finds.
+A typical ADR directory has one file per decision (`0001-postgres.md`, `0002-event-bus.md`, …). Whether you use Nygard, MADR, or your own headings does not matter — git-paw passes the directory pointer to the orchestrator, which reads the files it finds.
 
 ### Definition of Done
 
@@ -171,19 +171,19 @@ the tree broken.
 
 Spec Kit users typically keep this file at `.specify/memory/constitution.md`; git-paw auto-detects it when `[specs] type = "speckit"`.
 
-## What the supervisor does
+## What the orchestrator does
 
-When the supervisor verifies an agent's change, it reads the configured governance documents alongside the diff. Findings flow through the existing `agent.feedback` channel — the supervisor does not crash or block on governance, it surfaces what it sees and lets the agent respond.
+When the orchestrator verifies an agent's change, it reads the configured governance documents alongside the diff. Findings flow through the existing `agent.feedback` channel — the orchestrator does not crash or block on governance, it surfaces what it sees and lets the agent respond.
 
-How the supervisor audits against these documents is described in the bundled supervisor skill, and the [MCP server](mcp.md)'s governance tools serve the same documents to MCP clients. This chapter and the `[governance]` config table (the `core-governance-config` capability) are the path-pointer slot only.
+How the orchestrator audits against these documents is described in the bundled orchestrator skill, and the [MCP server](mcp.md)'s governance tools serve the same documents to MCP clients. This chapter and the `[governance]` config table (the `core-governance-config` capability) are the path-pointer slot only.
 
 ## Rollout suggestion
 
 Adopt incrementally — there is no requirement to fill in all five paths at once:
 
 1. Start with the doc you already have. Point `governance.dod` at your existing DoD, or `governance.constitution` at your principles doc.
-2. Run a supervised session. Note which findings feel useful and which feel noisy.
-3. Add the next doc. Each pointer narrows the gap between what the supervisor knows and what the team already agreed on.
-4. If the team does not have one of these docs at all, write the smallest version you can live with rather than copying a template. The supervisor reads what you wrote — not a generic checklist.
+2. Run a coordinated session. Note which findings feel useful and which feel noisy.
+3. Add the next doc. Each pointer narrows the gap between what the orchestrator knows and what the team already agreed on.
+4. If the team does not have one of these docs at all, write the smallest version you can live with rather than copying a template. The orchestrator reads what you wrote — not a generic checklist.
 
 You do not need a full governance framework to benefit from this. A two-paragraph DoD pointed at by `governance.dod` is more valuable than a perfect-but-empty `[governance]` table.

@@ -675,12 +675,12 @@ fn read_to_string(path: &Path) -> String {
     s
 }
 
-/// The session name from a launch's "Supervisor session 'paw-…' launched"
+/// The session name from a launch's "Coordinated session 'paw-…' launched"
 /// stdout line.
 fn session_name_in(stdout: &str) -> Option<String> {
     stdout
         .lines()
-        .find(|l| l.contains("Supervisor session 'paw-"))
+        .find(|l| l.contains("Coordinated session 'paw-"))
         .and_then(|l| l.split('\'').nth(1))
         .map(ToString::to_string)
 }
@@ -1969,7 +1969,7 @@ fn unattended_escalates_live_prompt_then_completes() {
         Duration::from_secs(25),
     );
     // Signal completion via a supervisor terminal verdict, then let the loop exit.
-    publish_terminal(&url, "supervisor", "done");
+    publish_terminal(&url, "orchestrator", "done");
 
     let status = wait_child(&mut child, Duration::from_secs(30));
     let stdout = read_to_string(&stdout_path);
@@ -2037,7 +2037,7 @@ fn unattended_escalates_live_prompt_with_trailing_task_region() {
         &["question:", "feat-alpha is waiting on", "ls -la"],
         Duration::from_secs(25),
     );
-    publish_terminal(&url, "supervisor", "done");
+    publish_terminal(&url, "orchestrator", "done");
 
     let status = wait_child(&mut child, Duration::from_secs(30));
     let stdout = read_to_string(&stdout_path);
@@ -2111,7 +2111,7 @@ fn unattended_escalates_live_prompt_without_blocking_other_agent() {
     // … while beta is free to finish: the wave is not blocked on alpha.
     publish_terminal(&url, "feat-beta", "done");
     let beta_done = wait_for_status(&url, "feat-beta", "done", Duration::from_secs(25));
-    publish_terminal(&url, "supervisor", "done");
+    publish_terminal(&url, "orchestrator", "done");
 
     let status = wait_child(&mut child, Duration::from_secs(30));
     let stdout = read_to_string(&stdout_path);
@@ -2507,7 +2507,7 @@ fn supervisor_phase(url: &str) -> Option<String> {
     json["agents"]
         .as_array()?
         .iter()
-        .find(|a| a["agent_id"] == "supervisor")?
+        .find(|a| a["agent_id"] == "orchestrator")?
         .get("phase")?
         .as_str()
         .map(str::to_string)
@@ -2518,7 +2518,7 @@ fn supervisor_phase(url: &str) -> Option<String> {
 fn handoff_outcome_detail(url: &str) -> Option<serde_json::Value> {
     let page = git_paw::broker::publish::fetch_log_page_over_http(url, 0, None).ok()?;
     page.entries.into_iter().find_map(|e| match e.message {
-        BrokerMessage::Status { agent_id, payload } if agent_id == "supervisor" => {
+        BrokerMessage::Status { agent_id, payload } if agent_id == "orchestrator" => {
             payload.detail.filter(|d| d.get("escalation_key").is_some())
         }
         _ => None,
@@ -2629,7 +2629,7 @@ fn unattended_hands_an_ambiguous_question_to_a_headless_one_shot() {
     // The sweep went on: the wave still completes.
     publish_terminal(&url, "feat-beta", "done");
     let beta_done = wait_for_status(&url, "feat-beta", "done", Duration::from_secs(25));
-    publish_terminal(&url, "supervisor", "done");
+    publish_terminal(&url, "orchestrator", "done");
 
     let status = wait_child(&mut child, Duration::from_secs(30));
     let stdout = read_to_string(&stdout_path);

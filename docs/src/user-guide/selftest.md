@@ -37,7 +37,7 @@ same code path you exercise by hand — and drives the lifecycle:
 
 1. **Allocate** an OS-assigned ephemeral broker port.
 2. **Create** a throwaway git repository (one base commit) under `.git-paw/tmp/`.
-3. **Start** an isolated supervisor session with a dummy CLI, confirming it
+3. **Start** an isolated coordinated session with a dummy CLI, confirming it
    landed on the harness's private tmux socket.
 4. **Observe the roster** through the per-repo discovery file — it holds exactly
    the initial agent.

@@ -31,7 +31,7 @@ git-paw publishes your status automatically. You do not need to publish
    start editing.
 
 You MUST NOT push to remote — a `pre-push` hook blocks push attempts. Commit to your
-worktree branch only; the supervisor handles all merging.
+worktree branch only; the orchestrator handles all merging.
 
 ### Working heartbeat
 
@@ -118,7 +118,7 @@ work, so one commit per group maps cleanly to release-notes prose. Per-task
 commits produce dozens of low-information messages; whole-change commits lose
 unbounded work on a crash, conflict mediation, or `/clear` reset. Per-group
 also matches the post-commit hook's `agent.artifact{status:"committed"}` event
-cadence the supervisor uses for verification — each commit triggers exactly
+cadence the orchestrator uses for verification — each commit triggers exactly
 one verification-relevant event.
 
 **Each commit is a releasable unit.** Every commit MUST build and pass its own
@@ -130,14 +130,14 @@ rather than landing a separate `fix typo` / `address feedback` micro-commit. Do
 **NOT** `git commit --amend` a commit that has already been verified, or an
 earlier commit from a previous group: `--amend` applies ONLY to the
 most-recent, not-yet-verified commit. Rewriting a verified or earlier commit
-corrupts the supervisor's verification boundary.
+corrupts the orchestrator's verification boundary.
 
 **Why releasable units, not micro-commits.** git-paw's orchestration model
-treats each committed artifact as a verification boundary (the supervisor runs
-its five-gate sweep on each `committed` event) and the supervisor curates the
+treats each committed artifact as a verification boundary (the orchestrator runs
+its five-gate sweep on each `committed` event) and the orchestrator curates the
 release changelog from these commits. A stream of `fix typo` micro-commits
 breaks both: it produces commits that don't build or pass on their own, and it
-bloats the changelog the supervisor must hand-curate, squashing many small
+bloats the changelog the orchestrator must hand-curate, squashing many small
 commits back into a few at release time. A clean releasable-unit history avoids
 that manual squash cost.
 ### Run dev commands bare — no exit-code-probe wrappers
@@ -196,7 +196,7 @@ run `git` against another worktree's checkout (no `git -C /other/path ...`, no
 `cd /other/worktree`).
 
 Why this matters: linked git worktrees share one `.git/refs` store. If your
-shell wanders into the supervisor's main checkout (or a peer's worktree) and
+shell wanders into the orchestrator's main checkout (or a peer's worktree) and
 you commit there, the commit advances *that* checkout's branch — not yours.
 Your own feature branch stays empty, the integration branch silently absorbs
 your unverified work, and reviewers see a contaminated history. This is a
@@ -207,8 +207,8 @@ would advance does not match the branch your worktree was created for, the
 commit is refused with an error naming both branches. If you hit that error,
 you are committing from the wrong directory — `cd` back to your worktree root
 and retry. (The guard can be disabled repo-wide via
-`[supervisor] strict_branch_guard = false`, but the post-commit detection
-still reports any mismatch to the supervisor.)
+`[workers] strict_branch_guard = false`, but the post-commit detection
+still reports any mismatch to the orchestrator.)
 
 ### Worktree-environment orientation
 
@@ -253,7 +253,7 @@ persist belongs anywhere else on the machine.
   including any per-project memory files stored beneath them;
 - the host repository's CLI-specific control directory (whatever hidden
   folder your own CLI uses for repo-level state) and `.git-paw/` —
-  supervisor territory that configures the whole session, even though an
+  orchestrator territory that configures the whole session, even though an
   embedded worktree may physically sit beneath them.
 
 These locations belong to the OPERATOR, not to you. Writing there mutates
@@ -281,7 +281,7 @@ inbox and WAIT for an `agent.answer` addressed to you before acting:
 ```
 
 If no `agent.answer` has arrived yet, keep waiting — re-publishing the identical
-`agent.question` every poll only floods the supervisor's inbox. The broker drops
+`agent.question` every poll only floods the orchestrator's inbox. The broker drops
 exact duplicates of a still-unanswered question, but the right behaviour is to
 wait for the answer, not to re-ask. Only re-publish if the question's text
 actually changes.
@@ -319,7 +319,7 @@ structured. Then, before you touch any file:
    - **Wait** — the peer's TTL is short and the work is small; let them finish first.
    - **Split** — narrow your file list so it does not overlap, then re-publish your
      `agent.intent` with the reduced scope.
-   - **Escalate** — publish `agent.question` describing the overlap so the supervisor
+   - **Escalate** — publish `agent.question` describing the overlap so the orchestrator
      or human can decide.
 
    If no overlap is reported, proceed to edit immediately — do **not** wait for any
@@ -451,13 +451,13 @@ always: record, then reduce.
 
 #### Proactive context-bloat flagging
 
-You are not the only one watching your context. The supervisor flags context
+You are not the only one watching your context. The orchestrator flags context
 bloat **proactively**: when your pane surfaces a `/clear to save <N>k tokens`
 hint whose `N` meets or exceeds the configured threshold
-(`context_bloat_threshold_k`, default ~250k tokens), the supervisor publishes a
+(`context_bloat_threshold_k`, default ~250k tokens), the orchestrator publishes a
 synthetic `agent.status` with `phase: "context-bloat"` — before you freeze,
 while you are still responsive. That early flag exists so the stall can be
-pre-empted rather than waited out. When you hit that hint (or the supervisor
+pre-empted rather than waited out. When you hit that hint (or the orchestrator
 flags you), **commit or publish an `agent.artifact` first, then clear or
 compact** — the same commit-before-compact discipline above. Recording your
 work before you reduce context is exactly what turns the proactive flag into a
@@ -514,17 +514,17 @@ Your terminal action as a coding agent is one of two things:
 
 That is it. Specifically, you SHALL NOT verify or archive the change yourself.
 **Both verification and archival are off-limits for the coding agent — they
-are the supervisor's job, run per your project's spec workflow.**
+are the orchestrator's job, run per your project's spec workflow.**
 
 Why this rule is explicit:
 
-- **Verification belongs to the supervisor.** The supervisor runs the
+- **Verification belongs to the orchestrator.** The orchestrator runs the
   five-gate verification framework (testing → regression → spec audit → doc
   audit → security audit) against your committed work. Self-verification by
-  the coding agent bypasses gates the supervisor would catch and produces a
-  premature `agent.verified` message the supervisor never reviewed.
+  the coding agent bypasses gates the orchestrator would catch and produces a
+  premature `agent.verified` message the orchestrator never reviewed.
 - **Archive happens on the release branch, not the feature branch.** The
-  supervisor cherry-picks and merges your branch onto the release line, runs
+  orchestrator cherry-picks and merges your branch onto the release line, runs
   the archive there, and updates the spec set in a single coordinated step.
   Archiving from a feature branch would leave the change directory deleted
   on a branch that is not yet merged and produce a confused git history.
@@ -534,10 +534,10 @@ to *wait* — not to push the change further through its lifecycle. Let the
 post-commit hook publish `agent.artifact { status: "committed" }` (or, for
 code-less work, publish a manual `agent.artifact { status: "done" }`), then
 **stand by**. While standing by you SHALL NOT verify or archive the change —
-those steps are supervisor-only, as the rule above states. This stand-by
-protocol is the positive counterpart to that supervisor-only rule —
+those steps are orchestrator-only, as the rule above states. This stand-by
+protocol is the positive counterpart to that orchestrator-only rule —
 *what to do instead* of reaching for verify/archive. What you wait *for* is one
-of three supervisor messages:
+of three orchestrator messages:
 
 - **`agent.verified`** — your work passed verification; pick up the next task.
 - **`agent.feedback`** — your work has issues; fix the listed `errors` in your
@@ -557,17 +557,17 @@ You are a coding agent. You MUST NOT run either of these slash commands:
 - `/opsx:verify`
 - `/opsx:archive`
 
-These are supervisor-only. The supervisor verifies and archives changes after
+These are orchestrator-only. The orchestrator verifies and archives changes after
 your branch merges; if you run them yourself you corrupt the spec lifecycle —
-the change is archived without supervisor verification, its delta merges into
+the change is archived without orchestrator verification, its delta merges into
 the main specs incorrectly, or both.
 
 This is not just convention. git-paw's role-gating guard backs the rule: a
 post-commit watcher detects archive activity committed from a coding-agent
 worktree and publishes an `agent.feedback` naming the commit and the reason it
-fired. In `block` mode (configurable via `[opsx] role_gating`), the supervisor
+fired. In `block` mode (configurable via `[opsx] role_gating`), the orchestrator
 is additionally asked to revert your archive commit. Commit your work, let the
-post-commit hook publish, and wait for the supervisor to verify and archive.
+post-commit hook publish, and wait for the orchestrator to verify and archive.
 
 <!-- opsx-role-gating:end -->
 ### Never bypass git hooks or drive tmux
@@ -602,7 +602,7 @@ your slice, or wait if none remains:
 ```
 
 You MUST NOT cherry-pick a peer's commit into your own branch. Grafting it creates a
-second copy of a commit the supervisor will later merge from the peer's own branch,
+second copy of a commit the orchestrator will later merge from the peer's own branch,
 leaving your branch divergent and unmergeable — your work is discarded when that merge
 is attempted. Once the peer's work lands on the base branch, take it on through the
 `agent.advanced-main` discipline below (*When main advances*), which integrates peer
@@ -610,7 +610,7 @@ work through the base branch instead of duplicating commits.
 
 ### When main advances
 
-The supervisor publishes an `agent.advanced-main` event every time it merges a
+The orchestrator publishes an `agent.advanced-main` event every time it merges a
 branch into the default branch. If your work depends on the base — you branched
 off it, you want to rebase onto newly-landed code, or you need to re-validate
 against the merged result — this event is your signal. Follow this discipline:
@@ -618,7 +618,7 @@ against the merged result — this event is your signal. Follow this discipline:
 1. **Polling source.** The event arrives on your normal
    `{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll` alongside every other
    message — there is no separate subscription. Watch for an
-   `--- agent.advanced-main from supervisor ---` entry; its payload
+   `--- agent.advanced-main from orchestrator ---` entry; its payload
    carries `merged_branch`, `new_main_sha`, `base`, and `merged_at`.
 
 2. **Do NOT auto-rebase.** Receiving the event MUST NOT trigger an automatic
@@ -656,14 +656,14 @@ tree first, rebase second.
 ### Messages you may receive
 
 When polling with `{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll`, in addition to peer `agent.artifact` and
-`agent.blocked` messages, a supervisor may send the following:
+`agent.blocked` messages, the orchestrator may send the following:
 
-- **`agent.verified`** — your work has been verified by the supervisor. No
+- **`agent.verified`** — your work has been verified by the orchestrator. No
   action needed; continue on the next task. The payload contains `verified_by`
-  (typically `"supervisor"`) and an optional `message` with a summary.
+  (typically `"orchestrator"`) and an optional `message` with a summary.
 
 - **`agent.feedback`** — your work has issues that need to be addressed. The
-  payload contains `from` (typically `"supervisor"`) and `errors`, a list of
+  payload contains `from` (typically `"orchestrator"`) and `errors`, a list of
   problems to fix. Read each error, fix the underlying issues in your
   worktree, then re-publish `agent.artifact` when the fixes are done.
 
@@ -678,9 +678,9 @@ When polling with `{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll`, in addition to
   carries genuine corrective entries, fix those as usual — only the
   `[conflict-ack]` entry and its explanation are informational.)
 
-- **`agent.answer`** — an authoritative supervisor reply to an
+- **`agent.answer`** — an authoritative orchestrator reply to an
   `agent.question` you asked. The payload contains `from` (typically
-  `"supervisor"`), `answer` (the reply text), and optionally `re` (a short
+  `"orchestrator"`), `answer` (the reply text), and optionally `re` (a short
   reference to the question being answered). Act on the answer and continue —
   it is guidance to follow, not an error report: unlike `agent.feedback`,
   which carries corrective errors to fix, an answer requires no fixes and no
@@ -710,7 +710,7 @@ Rules for consolidated worktrees:
    `tasks.md`. Partial completion is not "done" — leave the worktree open and
    keep going.
 
-If you get stuck on a task, ask for help rather than push through. The supervisor
+If you get stuck on a task, ask for help rather than push through. The orchestrator
 or a peer can unblock you; a stuck consolidated worktree blocks the whole phase.
 
 If your worktree branch begins with `task/` (e.g. `task/T009-add-login-form`),
@@ -721,13 +721,13 @@ do not apply — `[P]` worktrees scope to one task and follow the standard
 ### References & terminology
 
 The broker protocol uses **two related forms** of your agent identifier. They look
-similar but are not interchangeable, and supervisors (both human and LLM) routinely
+similar but are not interchangeable, and orchestrators (both human and LLM) routinely
 confuse them when composing payloads. Match the form to the context:
 
-- **Branch name** — the original git ref, e.g. `feat/no-supervisor-flag`. Used in
+- **Branch name** — the original git ref, e.g. `feat/no-color-flag`. Used in
   every git operation: `git checkout`, `git worktree`, `git push`, `git rebase`,
   branch comparison, and so on. Slashes are preserved.
-- **`agent_id`** — the dashed slug, e.g. `feat-no-supervisor-flag`. Used in every
+- **`agent_id`** — the dashed slug, e.g. `feat-no-color-flag`. Used in every
   `/publish` payload's top-level `agent_id` field, every `/messages/<id>` URL, and
   every `target` field inside an `agent.feedback` or `agent.question` payload.
 
@@ -743,7 +743,7 @@ can predict the conversion without reading the source:
    `agent-unnamed`.
 5. If the result is a single word with no `-` left in it, prefix it with `agent-`.
 
-So `feat/no-supervisor-flag` → `feat-no-supervisor-flag`, `fix/CVE-2025_1234` →
+So `feat/no-color-flag` → `feat-no-color-flag`, `fix/CVE-2025_1234` →
 `fix-cve-2025-1234`, `hotfix` → `agent-hotfix`, and a hypothetical pathological
 branch with no allowed chars falls back to `agent-unnamed`.
 
@@ -757,7 +757,7 @@ a git ref, so the branch keeps it. Only the broker's `agent_id` grammar forbids
 
 Steps 4 and 5 exist because the broker rejects a bare single word as an
 `agent_id`. They also mean no branch can ever derive the reserved id
-`supervisor` (a branch named `supervisor` becomes `agent-supervisor`).
+`orchestrator` (a branch named `orchestrator` becomes `agent-orchestrator`).
 
 **Rule of thumb:** if the symbol appears in JSON going to or coming from the broker,
 use the `agent_id` (dashed) form. If it appears in a shell command involving git,

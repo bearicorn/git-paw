@@ -4,7 +4,7 @@
 //! from supervisor-as-pane. The supervisor launch must:
 //!
 //! - Exit with status 0 inside a 10-second window.
-//! - Print `Supervisor session 'paw-...'` to stdout.
+//! - Print `Coordinated session 'paw-...'` to stdout.
 //! - Print the `tmux attach -t <session>` hint to stdout.
 //!
 //! Uses the test helper's tmux socket isolation so the live tmux session
@@ -83,7 +83,7 @@ cli = "echo"
         "supervisor launch should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("Supervisor session 'paw-"),
+        stdout.contains("Coordinated session 'paw-"),
         "stdout should announce the supervisor session name; got:\n{stdout}"
     );
     assert!(

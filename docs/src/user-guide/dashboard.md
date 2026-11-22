@@ -4,31 +4,31 @@ When the broker is enabled, one tmux pane runs the dashboard instead of an
 agent CLI, and it is **pane 0 in every mode**: the full-width top row above
 the agent grid, with the coding agents laid out row-major beneath it (no
 orchestrator CLI runs inside the session). That is the same layout in a
-supervisor-mode session, a bare one and a spec-driven one — every session
+coordinated-mode session, a bare one and a spec-driven one — every session
 git-paw builds uses the agent grid. It renders the
 same live status table that refreshes about once a second (and immediately on a key press), giving you an at-a-glance
-view of what each agent is doing. A supervised session builds the dashboard
+view of what each agent is doing. A coordinated session builds the dashboard
 pane even with the broker off.
 
 The dashboard is **observation-only** — it never sends actions back to agents, and no git-paw keystroke sender ever types into it. Beyond `q` to quit, its keystrokes drive the [Broker log panel](#broker-log-panel) (toggle, filter, inspect). Human input (questions, directives, replies to `agent.question` events) happens in the orchestrator's own agent session, outside tmux; the dashboard simply renders broker state. There is no inbox panel.
 
 ## What the Dashboard Pane Shows
 
-The dashboard renders a table with one row per agent. Once the orchestrator has published its own `agent.status` (as `supervisor`), its row is pinned to the top with a horizontal-line divider beneath it; coding-agent rows follow in alphabetical order:
+The dashboard renders a table with one row per agent. Once the orchestrator has published its own `agent.status` (as `orchestrator`), its row is pinned to the top with a horizontal-line divider beneath it; coding-agent rows follow in alphabetical order:
 
 ```
-┌────────────┬────────┬────────────┬─────────────┐
-│ Agent      │ CLI    │ Status     │ Last Update │
-├────────────┼────────┼────────────┼─────────────┤
-│ supervisor │ claude │ 🔵 watching│ 12s ago     │
-│ ────────── │ ────── │ ────────── │ ─────────── │
-│ feat-api   │ claude │ 🟡 blocked │ 1m ago      │
-│ feat-auth  │ claude │ 🔵 working │ 3m ago      │
-│ fix-typo   │ codex  │ 🟢 done    │ 8m ago      │
-└────────────┴────────┴────────────┴─────────────┘
+┌──────────────┬────────┬────────────┬─────────────┐
+│ Agent        │ CLI    │ Status     │ Last Update │
+├──────────────┼────────┼────────────┼─────────────┤
+│ orchestrator │ claude │ 🔵 watching│ 12s ago     │
+│ ──────────── │ ────── │ ────────── │ ─────────── │
+│ feat-api     │ claude │ 🟡 blocked │ 1m ago      │
+│ feat-auth    │ claude │ 🔵 working │ 3m ago      │
+│ fix-typo     │ codex  │ 🟢 done    │ 8m ago      │
+└──────────────┴────────┴────────────┴─────────────┘
 ```
 
-When no orchestrator has published (e.g. broker-only mode — broker on, no `--supervisor` — or a supervised session before your orchestrator session has picked up its context), the divider is not rendered and coding agents fill rows alphabetically from the top.
+When no orchestrator has published (e.g. broker-only mode — broker on, no `--coordinated` — or a coordinated session before your orchestrator session has picked up its context), the divider is not rendered and coding agents fill rows alphabetically from the top.
 
 ### Status Symbols
 
@@ -42,23 +42,23 @@ When no orchestrator has published (e.g. broker-only mode — broker on, no `--s
 
 The **Last Update** column shows elapsed time since the agent's last status update (`30s ago`, `3m ago`, `1h 15m ago`).
 
-### Supervisor row, `cli` field, and `phase` field
+### Orchestrator row, `cli` field, and `phase` field
 
-The supervisor row's `Status` column does **not** show the wire-message type label that a coding-agent row shows. Instead the supervisor publishes a `phase` field on its `agent.status` messages (e.g. `baseline`, `watching`, `approving`, `answering`, `merging`, `summary`), and the dashboard prefers that label when rendering its row. This avoids the misleading `status=feedback` label the supervisor would otherwise show when it publishes `agent.feedback` to a coding agent.
+The orchestrator row's `Status` column does **not** show the wire-message type label that a coding-agent row shows. Instead the orchestrator publishes a `phase` field on its `agent.status` messages (e.g. `baseline`, `watching`, `approving`, `answering`, `merging`, `summary`), and the dashboard prefers that label when rendering its row. This avoids the misleading `status=feedback` label the orchestrator would otherwise show when it publishes `agent.feedback` to a coding agent.
 
-The orchestrator has no pane and no worktree, so it is not a watch target and the broker cannot infer its `cli` from the watch-target map. To populate the `CLI` column for the supervisor row, the supervisor self-registration `agent.status` includes a `cli` field (e.g. `"cli":"claude"`). The broker upserts that value into its internal CLI map when it receives the message.
+The orchestrator has no pane and no worktree, so it is not a watch target and the broker cannot infer its `cli` from the watch-target map. To populate the `CLI` column for the orchestrator row, the orchestrator self-registration `agent.status` includes a `cli` field (e.g. `"cli":"claude"`). The broker upserts that value into its internal CLI map when it receives the message.
 
-The `CLI` column is populated for **every** agent row, not just the supervisor. git-paw knows each pane's CLI at launch and pre-fills it authoritatively — coding agents from the watch-target map (the per-repo session JSON), the supervisor from `[supervisor].cli`/`default_cli`. Agents do **not** self-report their CLI (they would only be guessing). A row appears once its pane publishes a status, and its `CLI` column shows the pre-filled value; if a CLI somehow can't be resolved it shows a `?` placeholder rather than a blank cell.
+The `CLI` column is populated for **every** agent row, not just the orchestrator. git-paw knows each pane's CLI at launch and pre-fills it authoritatively — coding agents from the watch-target map (the per-repo session JSON), the orchestrator from `[orchestrator] cli`/`default_cli`. Agents do **not** self-report their CLI (they would only be guessing). A row appears once its pane publishes a status, and its `CLI` column shows the pre-filled value; if a CLI somehow can't be resolved it shows a `?` placeholder rather than a blank cell.
 
 A coding-agent row can also show `stuck-on-prompt` in its `Status` column: the bundled `sweep.sh` helper's stuck detector publishes this `phase` directly on the stalled agent's own `agent.status` when its pane shows a permission-prompt marker and its heartbeat has stopped advancing (see [Agent permissions](supervisor.md#agent-permissions)). This is the one coding-agent phase outside the generic working/done/blocked/committed set in [Status Symbols](#status-symbols) above.
 
 ### The roster holds only real agents
 
-The `/status` agent roster — and therefore the dashboard table — is built **only** from agents that publish `agent.status`. The `from`/`target`/`verified_by` identity fields on `agent.feedback`, `agent.question`, and `agent.verified` messages are routed and stored but never mint a roster row. This means a human- or supervisor-originated feedback can no longer create a phantom `human` agent that never heartbeats. The roster is in-memory, so any pre-existing phantom from an older broker also clears on the next `git paw start`.
+The `/status` agent roster — and therefore the dashboard table — is built **only** from agents that publish `agent.status`. The `from`/`target`/`verified_by` identity fields on `agent.feedback`, `agent.question`, and `agent.verified` messages are routed and stored but never mint a roster row. This means a human- or orchestrator-originated feedback can no longer create a phantom `human` agent that never heartbeats. The roster is in-memory, so any pre-existing phantom from an older broker also clears on the next `git paw start`.
 
-### When the supervisor row appears
+### When the orchestrator row appears
 
-The supervisor row appears **after** the orchestrator — your own agent session, outside tmux — publishes its first `agent.status` as `supervisor`, its first action on picking up `.git-paw/AGENTS.local.md`. The launcher never publishes on its behalf, and the drive loop's escalations (published as `agent.question` from `supervisor`) never create the row either, so a session no orchestrator drives shows no phantom supervisor row.
+The orchestrator row appears **after** the orchestrator — your own agent session, outside tmux — publishes its first `agent.status` as `orchestrator`, its first action on picking up `.git-paw/AGENTS.local.md`. The launcher never publishes on its behalf, and the drive loop's escalations (published as `agent.question` from `orchestrator`) never create the row either, so a session no orchestrator drives shows no phantom orchestrator row. A status published under the deprecated identity `supervisor` lands on the same `orchestrator` row.
 
 ### Stalled-wave indicator
 
@@ -180,7 +180,7 @@ the active chips.
 | `5` | feedback | `agent.feedback` |
 | `6` | question | `agent.question` |
 | `7` | intent | `agent.intent` |
-| `8` | verify-now | `supervisor.verify-now` |
+| `8` | verify-now | `orchestrator.verify-now` |
 | `9` | advanced-main | `agent.advanced-main` |
 | `0` | learning | `agent.learning` |
 

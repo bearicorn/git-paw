@@ -13,7 +13,7 @@ if [ -n "$PAW_CUR" ] && [ "$PAW_CUR" != "$PAW_EXPECTED_BRANCH" ]; then
 echo "error: git-paw branch guard refused this commit" >&2
 echo "  HEAD is on '$PAW_CUR' but this worktree is for '$PAW_EXPECTED_BRANCH'." >&2
 echo "  The commit would advance the wrong branch. Switch back to '$PAW_EXPECTED_BRANCH'" >&2
-echo "  (or set [supervisor] strict_branch_guard = false to override)." >&2
+echo "  (or set [workers] strict_branch_guard = false to override)." >&2
 exit 1
 fi
 fi

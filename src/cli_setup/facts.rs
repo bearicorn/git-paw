@@ -150,12 +150,12 @@ pub const SWEEP_GRANTED: &[&str] = &[
 ///
 /// The allowlist item's target file is the repository's, so it reaches worker
 /// sessions as well as the supervisor's. Any of these would therefore let a
-/// worker act with supervisor authority without a prompt:
+/// worker act with orchestrator authority without a prompt:
 ///
 /// - `approve` presses keys in another pane;
 /// - `tell` types free text into another agent's input, so a granted `tell`
 ///   would be a prompt-injection relay from one agent into a peer;
-/// - `verified` and `feedback-gate` publish supervisor verdicts, so a worker
+/// - `verified` and `feedback-gate` publish orchestrator verdicts, so a worker
 ///   could forge its own verification;
 /// - `conflict-ack` publishes an `agent.feedback` into two *other* agents'
 ///   inboxes, telling peers a conflict was reviewed and ruled acceptable;

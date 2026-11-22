@@ -67,15 +67,15 @@ fn every_era_fixture_loads_to_its_golden_model() {
     }
 }
 
-/// Scenario: Serialized output differs only by the version line. The golden
-/// files hold the pre-versioning output; git-paw now writes the same document
-/// with a leading `version = 1`.
+/// Scenario: Serialized output differs only by the version line. git-paw
+/// writes the version-2 layout with a leading `version = 2`; the golden files
+/// hold the document after that line.
 #[test]
 fn every_era_fixture_saves_to_its_golden_toml_plus_a_leading_version_line() {
     for name in FIXTURES {
         let (_, saved) = load_and_save(name);
-        let Some(rest) = saved.strip_prefix("version = 1\n") else {
-            panic!("{name}: saved config must start with `version = 1`:\n{saved}");
+        let Some(rest) = saved.strip_prefix("version = 2\n") else {
+            panic!("{name}: saved config must start with `version = 2`:\n{saved}");
         };
         check_or_bless(
             &fixture_dir().join(format!("{name}.saved.toml")),

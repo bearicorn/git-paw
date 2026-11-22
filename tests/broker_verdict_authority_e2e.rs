@@ -577,7 +577,7 @@ fn credential_is_confined_to_root_side_surfaces() {
     );
     sb.paw_ok(&["stop"]);
     assert!(wait_until(Duration::from_secs(10), || {
-        fs::read_to_string(&log_path).is_ok_and(|l| l.contains("verified by supervisor"))
+        fs::read_to_string(&log_path).is_ok_and(|l| l.contains("verified by orchestrator"))
     }));
     let broker_log = fs::read_to_string(&log_path).expect("broker log");
     assert!(!broker_log.contains(&credential));

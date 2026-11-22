@@ -54,7 +54,7 @@ pub const BIT_FEEDBACK: u16 = 1 << 4;
 pub const BIT_QUESTION: u16 = 1 << 5;
 /// Filter bit for `agent.intent` messages.
 pub const BIT_INTENT: u16 = 1 << 6;
-/// Filter bit for `supervisor.verify-now` messages.
+/// Filter bit for `orchestrator.verify-now` messages.
 pub const BIT_VERIFY_NOW: u16 = 1 << 7;
 /// Filter bit for `agent.advanced-main` messages.
 pub const BIT_ADVANCED_MAIN: u16 = 1 << 8;

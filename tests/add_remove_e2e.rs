@@ -288,26 +288,33 @@ fn start_session_with(
 
 // --- 8.10 / argument-surface errors (no live session needed) ---
 
+/// Scenario "Removing the orchestrator is refused", under both spellings.
 #[test]
 fn remove_supervisor_is_refused_with_stop_hint() {
-    let tr = setup_test_repo();
-    let home = TempDir::new().expect("home tempdir");
-    let mut c = cmd();
-    let out = c
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["remove", "supervisor"])
-        .timeout(Duration::from_secs(10))
-        .output()
-        .expect("run remove supervisor");
-    assert!(!out.status.success(), "remove supervisor must fail");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("git paw stop"),
-        "should point at `git paw stop`; stderr:\n{stderr}"
-    );
+    for name in ["orchestrator", "supervisor"] {
+        let tr = setup_test_repo();
+        let home = TempDir::new().expect("home tempdir");
+        let mut c = cmd();
+        let out = c
+            .current_dir(tr.path())
+            .env("HOME", home.path())
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .args(["remove", name])
+            .timeout(Duration::from_secs(10))
+            .output()
+            .expect("run remove");
+        assert!(!out.status.success(), "remove {name} must fail");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("git paw stop"),
+            "remove {name} should point at `git paw stop`; stderr:\n{stderr}"
+        );
+        assert!(
+            !tr.path().join(".git-paw").exists(),
+            "remove {name} must touch no state"
+        );
+    }
 }
 
 #[test]

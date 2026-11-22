@@ -45,7 +45,7 @@ use super::start::{
 use super::{CommandContext, Output};
 use crate::config::resolve_submit_delay_ms;
 
-/// The "Start in supervisor mode?" question, as a port: the caller supplies
+/// The "Start in coordinated mode?" question, as a port: the caller supplies
 /// the terminal prompt, so the resolution chain stays free of stdin.
 pub trait SupervisorPrompt {
     /// Asks the question and returns the answer.
@@ -56,36 +56,37 @@ pub trait SupervisorPrompt {
     fn ask(&mut self) -> Result<bool, PawError>;
 }
 
-/// Pure resolution of the supervisor mode chain. See `supervisor-cli` spec.
+/// Pure resolution of the start-mode chain (`supervisor-config`, *Start-mode
+/// resolution chain*): `--bare`, then `--coordinated` / `--unattended`, then
+/// `default_mode`, then bare on a dry run, then the prompt. Returns whether
+/// the session runs in coordinated mode.
 ///
 /// # Errors
 ///
 /// Returns an error only when `prompt` is asked and fails.
-pub fn resolve_supervisor_mode(
-    no_supervisor_flag: bool,
-    supervisor_flag: bool,
+pub fn resolve_start_mode(
+    bare_flag: bool,
+    coordinated_flag: bool,
     dry_run: bool,
     config: &PawConfig,
     prompt: &mut dyn SupervisorPrompt,
 ) -> Result<bool, PawError> {
-    // Step 0: --no-supervisor wins over everything — explicit session-level off.
-    // clap enforces mutual exclusion with --supervisor, so both can't be true.
-    if no_supervisor_flag {
+    // --bare wins over everything; clap keeps it apart from --coordinated.
+    if bare_flag {
         return Ok(false);
     }
-    // Step 1: --supervisor flag always wins (over config and prompt).
-    if supervisor_flag {
+    if coordinated_flag {
         return Ok(true);
     }
-    // Steps 2 & 3: explicit config value.
-    if let Some(cfg) = &config.supervisor {
-        return Ok(cfg.enabled);
+    // An explicit default_mode (a version-1 [supervisor] table migrates to one).
+    if let Some(mode) = config.default_mode {
+        return Ok(mode == crate::config::DefaultMode::Coordinated);
     }
-    // Step 5 (evaluated before step 4): dry-run skips the prompt entirely.
+    // A dry run never prompts.
     if dry_run {
         return Ok(false);
     }
-    // Step 4: no section → prompt.
+    // Unconfigured: ask.
     prompt.ask()
 }
 
@@ -110,7 +111,7 @@ pub fn resolve_supervisor_mode(
 #[cfg_attr(not(test), expect(dead_code))]
 fn publish_supervisor_question(question: &str, broker_url: &str) -> Result<(), PawError> {
     let msg = BrokerMessage::Question {
-        agent_id: "supervisor".to_string(),
+        agent_id: crate::surface::ROOT_AGENT_ID.to_string(),
         payload: crate::broker::messages::QuestionPayload {
             question: question.to_string(),
         },
@@ -433,7 +434,7 @@ pub fn supervisor(
     }
 
     // Fall back to a synthesized default when [supervisor] is absent.
-    // `resolve_supervisor_mode` already prompts the user to opt in to
+    // `resolve_start_mode` already prompts the user to opt in to
     // supervisor mode without forcing them to hand-author a [supervisor]
     // block; the hard-error path that used to live here defeated that.
     let default_supervisor_cfg = SupervisorConfig::default();
@@ -634,7 +635,7 @@ pub fn supervisor(
                 existing.session_name
             ));
         }
-        out.line("Dry run — supervisor session plan:\n");
+        out.line("Dry run — coordinated session plan:\n");
         out.line(&format!("  Session:    {session_name}"));
         if spec_cli_overrides
             .values()
@@ -818,7 +819,7 @@ pub fn supervisor(
     let backend = TmuxBackend::new();
     let plan = SessionPlan {
         name: session_name.clone(),
-        mode: SessionMode::Supervisor,
+        mode: SessionMode::Coordinated,
         dashboard: Some(dashboard_pane),
         surfaces: agent_panes,
         env: env_vars,
@@ -831,7 +832,7 @@ pub fn supervisor(
     // gate/submit targets below — comes from this one layout record.
     // (`layout` above is the grid GEOMETRY for `agent_count` panes; this is
     // the index record for the window those panes land in.)
-    let session_layout = SessionLayout::planned(SessionMode::Supervisor, broker_config.enabled);
+    let session_layout = SessionLayout::planned(SessionMode::Coordinated, broker_config.enabled);
 
     // The per-session broker authority credential, minted before anything
     // is launched; the host gets it through the one-shot hand-off file and
@@ -892,7 +893,7 @@ pub fn supervisor(
         broker_port: None,
         broker_bind: None,
         broker_log_path: None,
-        mode: SessionMode::Supervisor,
+        mode: SessionMode::Coordinated,
         // Every supervised launch builds the dashboard at pane 0, broker or
         // not, and records it, so a recorded `None` keeps meaning "an earlier
         // binary" (design D6).
@@ -981,12 +982,14 @@ pub fn supervisor(
     // file is written, that nothing leaves the machine, and how to optionally
     // share it. Prints exactly when opted in and is silent otherwise so a
     // non-learnings session's output is unchanged.
-    if let Some(notice) = learnings_disclosure_notice(config.supervisor.as_ref()) {
+    if let Some(notice) =
+        learnings_disclosure_notice(config.coordination_when_coordinated().as_ref())
+    {
         out.line(&notice);
     }
 
     out.line(&format!(
-        "Supervisor session '{}' launched with {} coding agent(s).",
+        "Coordinated session '{}' launched with {} coding agent(s).",
         session_name,
         branches.len()
     ));
@@ -1029,7 +1032,7 @@ pub fn supervisor(
 ///
 /// Returns an error naming the session when it is bare.
 pub fn ensure_drivable(existing: &Session) -> Result<(), PawError> {
-    if existing.mode != SessionMode::Supervisor {
+    if existing.mode != SessionMode::Coordinated {
         return Err(PawError::SessionError(format!(
             "session '{}' was launched without supervisor mode, so it cannot be driven \
              unattended: a bare session leaves its prompts for you to submit. Drive it by hand \
@@ -1178,7 +1181,7 @@ fn write_orchestrator_context(
     crate::init::refresh_root_scripts(repo_root, config)?;
     let template = crate::skills::resolve(crate::skills::ORCHESTRATOR_SKILL, repo_root)?;
     let assignment = crate::agents::WorktreeAssignment {
-        branch: "supervisor".to_string(),
+        branch: "orchestrator".to_string(),
         cli: orchestrator_cli.to_string(),
         spec_content: None,
         owned_files: None,
@@ -1390,7 +1393,7 @@ pub const GIT_PAW_ISSUES_URL: &str = "https://github.com/bearicorn/git-paw/issue
 /// repo-sensitive — so the guidance is advisory.
 #[must_use]
 pub fn learnings_disclosure_notice(supervisor: Option<&SupervisorConfig>) -> Option<String> {
-    supervisor.filter(|s| s.enabled && s.learnings)?;
+    supervisor.filter(|s| s.learnings)?;
     Some(format!(
         "Learnings mode is on. Friction signals are written locally to \
          .git-paw/session-learnings.md — no telemetry, nothing is sent anywhere.\n\
@@ -1482,7 +1485,7 @@ mod supervisor_question_tests {
         // POST asynchronously.
         let mut found: Option<BrokerMessage> = None;
         for _ in 0..40 {
-            let (msgs, _) = delivery::poll_messages(&state, "supervisor", 0);
+            let (msgs, _) = delivery::poll_messages(&state, "orchestrator", 0);
             if let Some(msg) = msgs.into_iter().next() {
                 found = Some(msg);
                 break;
@@ -1492,7 +1495,7 @@ mod supervisor_question_tests {
         let msg = found.expect("supervisor inbox should receive the question");
         match msg {
             BrokerMessage::Question { agent_id, payload } => {
-                assert_eq!(agent_id, "supervisor");
+                assert_eq!(agent_id, "orchestrator");
                 assert_eq!(payload.question, "Continue with this approach?");
             }
             other => panic!("expected BrokerMessage::Question, got {other:?}"),
@@ -1524,7 +1527,7 @@ mod supervisor_question_tests {
 
         let mut found: Option<BrokerMessage> = None;
         for _ in 0..40 {
-            let (msgs, _) = delivery::poll_messages(&state, "supervisor", 0);
+            let (msgs, _) = delivery::poll_messages(&state, "orchestrator", 0);
             if let Some(msg) = msgs.into_iter().next() {
                 found = Some(msg);
                 break;
@@ -1534,7 +1537,7 @@ mod supervisor_question_tests {
         let msg = found.expect("supervisor inbox should receive the question");
         match msg {
             BrokerMessage::Question { agent_id, payload } => {
-                assert_eq!(agent_id, "supervisor");
+                assert_eq!(agent_id, "orchestrator");
                 assert!(
                     payload.question.contains("bcrypt"),
                     "stored question must include the literal word 'bcrypt'; got: {:?}",
@@ -1611,7 +1614,7 @@ mod orchestrator_context_tests {
             broker_bind: Some("127.0.0.1".to_string()),
             broker_log_path: None,
             broker_authority: None,
-            mode: SessionMode::Supervisor,
+            mode: SessionMode::Coordinated,
             dashboard_pane: Some(0),
             layout: None,
         };

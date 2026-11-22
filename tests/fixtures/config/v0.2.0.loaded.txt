@@ -5,6 +5,7 @@ PawConfig {
     default_spec_cli: Some(
         "claude",
     ),
+    default_mode: None,
     default_profile: None,
     branch_prefix: Some(
         "spec/",

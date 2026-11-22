@@ -1,7 +1,7 @@
 # git-branch-finish Specification
 
 ## Purpose
-TBD - created by archiving change finish-command. Update Purpose after archive.
+`git paw finish` is the last step of the manual loop: it integrates an agent branch into its target branch (fast-forward only by default, a merge commit only when asked), refuses branches with uncommitted or detached work, and then tears the agent's worktree and pane down safely.
 
 ## Requirements
 

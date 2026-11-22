@@ -21,13 +21,15 @@ use tempfile::TempDir;
 use git_paw::broker::delivery::publish_message;
 use git_paw::broker::messages::{ArtifactPayload, BlockedPayload, BrokerMessage};
 use git_paw::broker::{BrokerState, WatchTarget, start_broker_with};
-use git_paw::config::{BrokerConfig, LearningsConfig, SupervisorConfig};
+use git_paw::config::{BrokerConfig, PawConfig};
 
-/// Mirrors the production-side decision: only attach the aggregator when
-/// supervisor mode is enabled *and* learnings is true. With supervisor
-/// disabled, this returns `false` even if learnings is true.
-fn should_attach(s: &SupervisorConfig) -> bool {
-    s.enabled && s.learnings
+/// Mirrors the production-side decision: only attach the aggregator in
+/// coordinated mode *and* with learnings on. In bare mode this returns
+/// `false` even if learnings is true.
+fn should_attach(config: &PawConfig) -> bool {
+    config
+        .coordination_when_coordinated()
+        .is_some_and(|s| s.learnings)
 }
 
 /// Allocates an OS-assigned ephemeral broker port (`bind 127.0.0.1:0`, read
@@ -61,19 +63,16 @@ fn aggregator_does_not_run_when_supervisor_disabled() {
     // [supervisor] enabled = false, learnings = true — the user opted in
     // to learnings but supervisor mode itself is off, so the production
     // wiring MUST NOT attach the aggregator.
-    let supervisor = SupervisorConfig {
-        enabled: false,
-        learnings: true,
-        learnings_config: LearningsConfig::default(),
-        ..SupervisorConfig::default()
-    };
+    let config: PawConfig = "[supervisor]\nenabled = false\nlearnings = true\n"
+        .parse()
+        .expect("config parses");
     assert!(
-        !should_attach(&supervisor),
+        !should_attach(&config),
         "predicate must be false when supervisor.enabled = false"
     );
 
     let state = BrokerState::new(None);
-    if should_attach(&supervisor) {
+    if should_attach(&config) {
         // Production attach path — never taken in this test.
         unreachable!("test contradicts should_attach predicate");
     }

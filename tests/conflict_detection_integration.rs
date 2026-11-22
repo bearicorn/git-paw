@@ -236,7 +236,7 @@ fn forward_conflict_round_trips_over_http() {
         let msgs = resp["messages"].as_array()?;
         let fb = msgs.iter().find(|m| {
             m["type"] == "agent.feedback"
-                && m["payload"]["from"] == "supervisor"
+                && m["payload"]["from"] == "orchestrator"
                 && m["payload"]["errors"]
                     .as_array()
                     .and_then(|errs| errs.first()?.as_str())
@@ -280,7 +280,7 @@ fn in_flight_conflict_round_trips_and_escalates() {
     register_agent(&url, "feat-yy");
     drain_inbox(&url, "feat-xx");
     drain_inbox(&url, "feat-yy");
-    drain_inbox(&url, "supervisor");
+    drain_inbox(&url, "orchestrator");
 
     publish(
         &url,
@@ -322,14 +322,14 @@ fn in_flight_conflict_round_trips_and_escalates() {
         msgs.iter()
             .find(|m| {
                 m["type"] == "agent.question"
-                    && m["agent_id"] == "supervisor"
+                    && m["agent_id"] == "orchestrator"
                     && m["payload"]["question"]
                         .as_str()
                         .is_some_and(|s| s.contains("[conflict-detector]"))
             })
             .cloned()
     };
-    let q = poll_until(&url, "supervisor", question_pred)
+    let q = poll_until(&url, "orchestrator", question_pred)
         .expect("supervisor inbox should receive an escalation question");
     let text = q["payload"]["question"].as_str().unwrap();
     assert!(text.contains("src/a.rs"));
@@ -357,7 +357,7 @@ fn additive_in_flight_overlap_downgrades_without_escalation() {
     register_agent(&url, "feat-yy");
     drain_inbox(&url, "feat-xx");
     drain_inbox(&url, "feat-yy");
-    drain_inbox(&url, "supervisor");
+    drain_inbox(&url, "orchestrator");
 
     // Both agents declare disjoint ranges on the same file → additive.
     publish(
@@ -408,7 +408,7 @@ fn additive_in_flight_overlap_downgrades_without_escalation() {
     );
 
     // No escalation question reaches the supervisor inbox for this overlap.
-    let supervisor = poll(&url, "supervisor");
+    let supervisor = poll(&url, "orchestrator");
     let question_count = supervisor["messages"].as_array().map_or(0, |msgs| {
         msgs.iter()
             .filter(|m| {
@@ -444,7 +444,7 @@ fn ownership_violation_round_trips_with_optional_escalation() {
     register_agent(&url, "feat-yy");
     drain_inbox(&url, "feat-xx");
     drain_inbox(&url, "feat-yy");
-    drain_inbox(&url, "supervisor");
+    drain_inbox(&url, "orchestrator");
 
     publish(
         &url,
@@ -483,7 +483,7 @@ fn ownership_violation_round_trips_with_optional_escalation() {
     // the supervisor inbox. Give the detector a couple of ticks first so
     // the absence is meaningful.
     std::thread::sleep(Duration::from_millis(1500));
-    let supervisor_inbox = poll(&url, "supervisor");
+    let supervisor_inbox = poll(&url, "orchestrator");
     let questions: Vec<&serde_json::Value> = supervisor_inbox["messages"]
         .as_array()
         .map(|m| m.iter().filter(|m| m["type"] == "agent.question").collect())
@@ -733,7 +733,7 @@ fn in_flight_warning(resp: &serde_json::Value) -> Option<serde_json::Value> {
 
 fn is_detector_question(m: &serde_json::Value) -> bool {
     m["type"] == "agent.question"
-        && m["agent_id"] == "supervisor"
+        && m["agent_id"] == "orchestrator"
         && m["payload"]["question"]
             .as_str()
             .is_some_and(|s| s.contains("[conflict-detector]"))
@@ -750,7 +750,7 @@ fn detector_question(resp: &serde_json::Value) -> Option<serde_json::Value> {
 /// seq 0), so this is a running total for the session, not a delta — which
 /// is exactly what "escalated at most once" needs to be measured against.
 fn detector_question_count(url: &str) -> usize {
-    let resp = poll(url, "supervisor");
+    let resp = poll(url, "orchestrator");
     resp["messages"].as_array().map_or(0, |msgs| {
         msgs.iter().filter(|m| is_detector_question(m)).count()
     })
@@ -773,7 +773,7 @@ fn acknowledged_in_flight_conflict_is_not_escalated_over_http() {
     register_agent(&url, "feat-yy");
     drain_inbox(&url, "feat-xx");
     drain_inbox(&url, "feat-yy");
-    drain_inbox(&url, "supervisor");
+    drain_inbox(&url, "orchestrator");
 
     publish(
         &url,
@@ -798,11 +798,11 @@ fn acknowledged_in_flight_conflict_is_not_escalated_over_http() {
     // payload `sweep.sh conflict-ack` shapes.
     publish(
         &url,
-        r#"{"type":"agent.feedback","agent_id":"feat-xx","payload":{"from":"supervisor","errors":["[conflict-ack] feat-xx feat-yy src/a.rs","reviewed and ruled acceptable"]}}"#,
+        r#"{"type":"agent.feedback","agent_id":"feat-xx","payload":{"from":"orchestrator","errors":["[conflict-ack] feat-xx feat-yy src/a.rs","reviewed and ruled acceptable"]}}"#,
     );
     publish(
         &url,
-        r#"{"type":"agent.feedback","agent_id":"feat-yy","payload":{"from":"supervisor","errors":["[conflict-ack] feat-xx feat-yy src/a.rs","reviewed and ruled acceptable"]}}"#,
+        r#"{"type":"agent.feedback","agent_id":"feat-yy","payload":{"from":"orchestrator","errors":["[conflict-ack] feat-xx feat-yy src/a.rs","reviewed and ruled acceptable"]}}"#,
     );
 
     // Well past the window, with both agents still reporting the file. The
@@ -834,7 +834,7 @@ fn unacknowledged_conflict_survives_a_commit_without_reescalating_over_http() {
     register_agent(&url, "feat-yy");
     drain_inbox(&url, "feat-xx");
     drain_inbox(&url, "feat-yy");
-    drain_inbox(&url, "supervisor");
+    drain_inbox(&url, "orchestrator");
 
     publish(
         &url,
@@ -848,7 +848,7 @@ fn unacknowledged_conflict_survives_a_commit_without_reescalating_over_http() {
     // One escalation after the window.
     std::thread::sleep(Duration::from_secs(2));
     assert!(
-        poll_until(&url, "supervisor", detector_question).is_some(),
+        poll_until(&url, "orchestrator", detector_question).is_some(),
         "the first escalation should reach the supervisor inbox"
     );
     assert_eq!(detector_question_count(&url), 1);

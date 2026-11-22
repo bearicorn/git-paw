@@ -1,4 +1,5 @@
 default_cli = "claude"
+default_mode = "coordinated"
 worktree_placement = "child"
 docs_base_url = "https://example.invalid/docs"
 
@@ -30,27 +31,19 @@ wave_stall_minutes = 45
 [broker.watcher]
 republish_working_ttl_seconds = 30
 
-[supervisor]
-enabled = true
-agent_approval = "auto"
-learnings = false
+[orchestrator.escalation]
+enabled = false
+timeout_seconds = 900
+
+[drive]
 no_progress_window_seconds = 1800
 context_bloat_threshold_k = 200
-blocked_on_supervisor_window_seconds = 600
+blocked_on_orchestrator_window_seconds = 600
 budget_max_tokens = 1000000
 budget_max_cost = 12.5
 budget_on_exhausted = "abandon"
 
-[supervisor.conflict]
-window_seconds = 120
-warn_on_intent_overlap = true
-escalate_on_violation = true
-
-[supervisor.learnings_config]
-flush_interval_seconds = 60
-broker_publish = "auto"
-
-[supervisor.correction]
+[drive.correction]
 auto_loopback = true
 max_cycles = 4
 on_exhausted = "abandon"
@@ -63,10 +56,6 @@ gate_tags = [
     "security audit",
     "scope",
 ]
-
-[supervisor.escalation]
-enabled = false
-timeout_seconds = 900
 
 [governance]
 

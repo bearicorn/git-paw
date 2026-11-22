@@ -105,7 +105,7 @@ fn e2e_warn_mode_produces_feedback_and_learning() {
         roster: vec![
             ("feat-x".to_string(), wt.path().to_path_buf()),
             (
-                "supervisor".to_string(),
+                "orchestrator".to_string(),
                 PathBuf::from("/nonexistent-supervisor"),
             ),
         ],
@@ -125,7 +125,7 @@ fn e2e_warn_mode_produces_feedback_and_learning() {
         "permission_pattern learning recorded"
     );
     assert!(
-        !has_role_feedback(&state, "supervisor"),
+        !has_role_feedback(&state, "orchestrator"),
         "warn mode does not signal a revert"
     );
 
@@ -159,7 +159,7 @@ fn e2e_block_mode_signals_supervisor_revert() {
         roster: vec![
             ("feat-x".to_string(), wt.path().to_path_buf()),
             (
-                "supervisor".to_string(),
+                "orchestrator".to_string(),
                 PathBuf::from("/nonexistent-supervisor"),
             ),
         ],
@@ -176,10 +176,10 @@ fn e2e_block_mode_signals_supervisor_revert() {
     );
     assert!(has_permission_learning(&state), "learning still recorded");
     assert!(
-        has_role_feedback(&state, "supervisor"),
+        has_role_feedback(&state, "orchestrator"),
         "supervisor gets a revert request"
     );
-    let revert = role_feedback_text(&state, "supervisor").expect("supervisor feedback");
+    let revert = role_feedback_text(&state, "orchestrator").expect("supervisor feedback");
     assert!(
         revert.contains("git revert"),
         "revert request teaches git revert: {revert}"
@@ -227,17 +227,17 @@ fn e2e_supervisor_archive_does_not_fire() {
     let state = state_with(RoleGatingContext {
         mode: RoleGatingMode::Block,
         engine_is_openspec: true,
-        roster: vec![("supervisor".to_string(), repo.path().to_path_buf())],
+        roster: vec![("orchestrator".to_string(), repo.path().to_path_buf())],
     });
 
     // The supervisor publishes the committed artifact under its own agent_id.
     delivery::publish_message(
         &state,
-        &artifact("supervisor", &["openspec/changes/feat-x/tasks.md"]),
+        &artifact("orchestrator", &["openspec/changes/feat-x/tasks.md"]),
     );
 
     assert!(
-        !has_role_feedback(&state, "supervisor"),
+        !has_role_feedback(&state, "orchestrator"),
         "supervisor's own archive is not a violation"
     );
     assert!(
@@ -295,7 +295,7 @@ fn e2e_unresolvable_worktree_is_a_violation() {
         mode: RoleGatingMode::Warn,
         engine_is_openspec: true,
         // Roster does NOT contain the committing agent.
-        roster: vec![("supervisor".to_string(), PathBuf::from("/nonexistent"))],
+        roster: vec![("orchestrator".to_string(), PathBuf::from("/nonexistent"))],
     });
 
     delivery::publish_message(
@@ -348,7 +348,7 @@ fn e2e_guard_inert_under_non_openspec_engine() {
         "guard inert under non-OpenSpec engine"
     );
     assert!(
-        !has_role_feedback(&state, "supervisor"),
+        !has_role_feedback(&state, "orchestrator"),
         "no revert request either"
     );
     assert!(

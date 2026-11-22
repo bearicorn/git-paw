@@ -48,8 +48,8 @@ fn gates_run_against_reresolved_tip_not_triggering_sha() {
     );
     // Explicitly NOT the triggering committed-event / verify-now SHA.
     assert!(
-        s.contains("supervisor.verify-now"),
-        "prose must name the supervisor.verify-now nudge as the triggering event"
+        s.contains("orchestrator.verify-now"),
+        "prose must name the orchestrator.verify-now nudge as the triggering event"
     );
     assert!(
         s.contains("first commit") && s.contains("stale"),

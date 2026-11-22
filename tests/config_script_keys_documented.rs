@@ -63,8 +63,12 @@ fn keys_read(script: &str) -> BTreeSet<String> {
     let section_var = Regex::new(r#"(\w+)\s*=\s*data\.get\("(\w+)",\s*\{\}\)"#).unwrap();
     let top_level = Regex::new(r#"data\.get\("(\w+)""#).unwrap();
     let field_get = Regex::new(r#"(\w+)\.get\("(\w+)""#).unwrap();
-    // `discover_supervisor_int <field>` passes the key name to a generic reader.
-    let supervisor_int = Regex::new(r"discover_supervisor_int\s+(\w+)").unwrap();
+    // `read_config_value <dotted.path> [<version-1 dotted.path>]` reads one key
+    // through the shared reader, each argument a literal dotted path.
+    let read_value = Regex::new(r"read_config_value\s+([\w.]+)(?:\s+([\w.]+))?").unwrap();
+    // `discover_drive_int <field> <v1_field> <default>` reads `[drive] <field>`
+    // with the version-1 `[supervisor] <v1_field>` fallback.
+    let drive_int = Regex::new(r"discover_drive_int\s+(\w+)\s+(\w+)").unwrap();
 
     let mut keys = BTreeSet::new();
     for block in toml_reading_blocks(script) {
@@ -83,9 +87,17 @@ fn keys_read(script: &str) -> BTreeSet<String> {
             }
         }
     }
-    for c in supervisor_int.captures_iter(script) {
+    for c in read_value.captures_iter(script) {
+        for dotted in [c.get(1), c.get(2)].into_iter().flatten() {
+            if let Some((table, key)) = dotted.as_str().rsplit_once('.') {
+                keys.insert(format!("[{table}] {key}"));
+            }
+        }
+    }
+    for c in drive_int.captures_iter(script) {
         if &c[1] != "field" {
-            keys.insert(format!("[supervisor] {}", &c[1]));
+            keys.insert(format!("[drive] {}", &c[1]));
+            keys.insert(format!("[supervisor] {}", &c[2]));
         }
     }
     keys
@@ -112,7 +124,11 @@ fn every_script_read_config_key_is_documented() {
         all.extend(keys_read(&text));
     }
     assert!(
-        all.contains("[broker] port") && all.contains("docs_base_url"),
+        all.contains("[broker] port")
+            && all.contains("docs_base_url")
+            && all.contains("[orchestrator.gates] test_command")
+            && all.contains("[drive] blocked_on_orchestrator_window_seconds")
+            && all.contains("[supervisor] blocked_on_supervisor_window_seconds"),
         "the key collector must find the known script reads; found {all:?}"
     );
     let missing: Vec<&String> = all

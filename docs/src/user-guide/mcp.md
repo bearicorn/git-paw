@@ -31,7 +31,7 @@ verdict publish tools, plus — only once the repository opts in with
 tools. `validate_spec` is read-only and every session gets it.
 
 The server is **standalone**: it does not need a tmux session, broker, or
-supervisor for the read-only categories (the publish tools do need a reachable
+orchestrator for the read-only categories (the publish tools do need a reachable
 broker — see below). When a data source is unavailable (no broker, no
 session, no governance config) read tools return well-formed empty/null
 results rather than errors — so the client always gets an unambiguous answer.
@@ -320,7 +320,7 @@ ignores that worktree's own `.agents/skills/`. `cli-setup` is always
 `embedded`. See [Skill Templates → Skill Resolution](skill-templates.md#skill-resolution).
 An unknown skill returns `skill: null` with a `message` — not an
 error. The orchestrator skill is served under the name `orchestrator`
-(`supervisor` is an alias returning the same content) — the same procedure
+(`supervisor` is a deprecated alias returning the same content) — the same procedure
 `git paw init` exports to `.git-paw/skills/orchestrator/SKILL.md`.
 
 `content` is the whole package: the rendered `SKILL.md`, then each of the
@@ -349,9 +349,16 @@ heading of the title file, else of the spec's prompt, else the spec id;
 
 | Tool | Input | Result |
 |------|-------|--------|
-| `get_session_status` | — | `{ session: { name, mode, status, paused, agent_count, broker_url, agents:[…], wave? } \| null }` |
+| `get_session_status` | — | `{ session: { name, session_mode, mode, status, paused, agent_count, broker_url, agents:[…], wave? } \| null }` |
 | `get_session_summary` | — | `{ summary: { name, status, agent_count, agents_by_status } \| null }` |
 | `get_learnings` | — | `{ sections: [{ category, entries:[…] }] }` |
+
+`get_session_status` reports the session's mode as `session_mode`:
+`"coordinated"` for a coordinated session, `"bare"` otherwise. The older `mode`
+field (`"supervisor"` or `"bare"`) is still returned beside it until 1.0.0 but is
+deprecated — read `session_mode`. The tool's result schema marks `mode`
+deprecated; as an output field it is listed in the CLI reference's
+[Deprecations](../cli-reference.md#deprecations) but never warned about.
 
 `get_session_status` includes the broker's `wave` object — the session's
 [wave-staleness](coordination.md#wave-staleness) reading
@@ -428,9 +435,9 @@ registers none of these six tools: a delegate's result is its standard output.
 | `publish_status` | `{ message }` | `{ published: true }` — `agent.status` (`status:"working"`, the message, `modified_files:[]`) |
 | `publish_artifact` | `{ exports?, modified_files? }` | `{ published: true }` — `agent.artifact` (`status:"done"`) — the code-less DONE fallback; a task that produces a commit reports via the post-commit hook instead |
 | `publish_blocked` | `{ needs, from }` | `{ published: true }` — `agent.blocked` with dependency info |
-| `publish_question` | `{ question }` | `{ published: true }` — `agent.question`, routed to the supervisor inbox |
-| `publish_verified` *(root session only)* | `{ agent, message }` | `{ published: true }` — `agent.verified` for `agent`, `verified_by:"supervisor"` |
-| `publish_feedback` *(root session only)* | `{ agent, gate?, errors }` | `{ published: true }` — `agent.feedback` to `agent` from `supervisor`; with `gate`, each error is tagged `[<gate>] ` |
+| `publish_question` | `{ question }` | `{ published: true }` — `agent.question`, routed to the orchestrator's inbox |
+| `publish_verified` *(root session only)* | `{ agent, message }` | `{ published: true }` — `agent.verified` for `agent`, `verified_by:"orchestrator"` |
+| `publish_feedback` *(root session only)* | `{ agent, gate?, errors }` | `{ published: true }` — `agent.feedback` to `agent` from `orchestrator`; with `gate`, each error is tagged `[<gate>] ` |
 
 There is no inbox or poll tool: an agent reads its broker inbox with
 `.git-paw/skills/coordination/scripts/broker.sh poll`, whichever form its boot block uses.
@@ -446,11 +453,11 @@ Three properties are structural, not incidental:
   from the worktree's branch (the same conversion the `broker.sh poll`/`status`
   path uses), so a session can only ever publish as itself. In the repository's
   **main working tree** — the orchestrator's — every publish tool publishes as
-  the root identity `supervisor`, never as an agent named after the default
+  the root identity `orchestrator`, never as an agent named after the default
   branch. The verdict tools take the *target* agent as `agent`, as the helpers
-  do, and set the verifier / sender to `supervisor` themselves.
+  do, and set the verifier / sender to `orchestrator` themselves.
 - **Verdicts belong to the root session only.** `agent.verified` is what
-  authorises a branch to be merged; `agent.feedback` from the supervisor is its
+  authorises a branch to be merged; `agent.feedback` from the orchestrator is its
   corrective channel. The broker accepts either only with the session's
   authority credential, which lives outside the repository. `publish_verified`
   and `publish_feedback` are registered only for a server started in the main
@@ -501,8 +508,10 @@ returns structured JSON with the command's output lines and warnings.
   unattended wave. Nothing is asked interactively — pass `branches` or a spec
   selection, and `cli` unless the repository sets `default_cli`; a choice the
   command would otherwise put to a picker is refused with the parameter to
-  pass. `supervisor` absent means the repository's `[supervisor]` config
-  decides, as a non-interactive `git paw start` does. `dry_run` reports the plan
+  pass. The `supervisor` parameter selects the start mode: `true` is coordinated
+  mode (`--coordinated`), `false` bare mode (`--bare`), and absent means the
+  repository's `default_mode` decides, as a non-interactive `git paw start`
+  does. `dry_run` reports the plan
   and creates nothing. A rebase skipped for a branch whose worktree has
   uncommitted changes is returned in `warnings`, naming the branch and the
   reason, and so is a selection not applied to a session that already has
