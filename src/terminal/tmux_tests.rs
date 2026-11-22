@@ -194,7 +194,7 @@ fn launch_argv_is_unchanged_for_a_bare_session_with_a_second_grid_row() {
 #[test]
 fn launch_argv_is_unchanged_for_a_supervised_session_with_a_second_grid_row() {
     assert_matches_fixture("launch_supervised_six", |b| {
-        b.open_session(&plan(SessionMode::Supervisor, six_agents(), true, true))
+        b.open_session(&plan(SessionMode::Coordinated, six_agents(), true, true))
             .unwrap();
         b.layout(SESSION, &grid(1, 6)).unwrap();
     });
@@ -204,7 +204,7 @@ fn launch_argv_is_unchanged_for_a_supervised_session_with_a_second_grid_row() {
 fn recovery_argv_is_unchanged_for_a_supervised_session() {
     assert_matches_fixture("recover_supervised_two", |b| {
         let agents = vec![agent("a", "claude"), agent("b", "codex")];
-        b.open_session(&plan(SessionMode::Supervisor, agents, true, true))
+        b.open_session(&plan(SessionMode::Coordinated, agents, true, true))
             .unwrap();
         b.layout(SESSION, &grid(1, 2)).unwrap();
     });

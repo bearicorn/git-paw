@@ -1,1 +1,1 @@
-{"type":"agent.advanced-main","from":"supervisor","merged_branch":"feat/x","new_main_sha":"0123456789ab","base":"main","merged_at":"2026-11-17T09:30:00Z"}
+{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/x","new_main_sha":"0123456789ab","base":"main","merged_at":"2026-11-17T09:30:00Z"}

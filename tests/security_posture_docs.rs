@@ -335,7 +335,7 @@ fn posture_documents_sandboxed_full_auto_workers() {
         &[
             "sandbox = \"native\"",
             "sandbox = \"wrapper\"",
-            "agent_approval = \"full-auto\"",
+            "[workers] approval = \"full-auto\"",
             "does not change any approval level",
             "refused rather than disabled",
             "--unattended",
@@ -397,7 +397,7 @@ fn chapters_are_linked_in_summary() {
 // limits — verdicts need the root-session credential, the credential lives
 // outside the repository, an unsandboxed home-reading worker is out of the
 // threat model (the sandbox's job), and `agent.status` — even one claiming
-// `supervisor` — stays ungated.
+// `orchestrator` — stays ungated.
 #[test]
 fn posture_chapter_names_verdict_authority_rule_and_limits() {
     let posture = read("docs/src/user-guide/security-posture.md");
@@ -412,14 +412,14 @@ fn posture_chapter_names_verdict_authority_rule_and_limits() {
         &section,
         &[
             "`agent.verified`",
-            "`agent.feedback` whose `from` is the root identity `supervisor`",
+            "`agent.feedback` whose `from` is the root identity `orchestrator`",
             "per-session authority credential",
             "X-Paw-Authority",
             "outside the repository",
             "unsandboxed",
             "home-directory read access is out of this rule's threat model",
             "sandbox",
-            "`agent.status`, even one that claims the `supervisor` identity",
+            "`agent.status`, even one that claims the `orchestrator` identity",
         ],
     );
     assert!(

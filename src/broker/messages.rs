@@ -467,7 +467,7 @@ pub struct LearningPayload {
 /// whose values are `"agent.status"`, `"agent.artifact"`, `"agent.blocked"`,
 /// `"agent.verified"`, `"agent.feedback"`, `"agent.answer"`,
 /// `"agent.question"`, `"agent.intent"`, `"agent.advanced-main"`,
-/// `"agent.learning"`, and `"supervisor.verify-now"`.
+/// `"agent.learning"`, and `"orchestrator.verify-now"`.
 /// The last is broker-emitted rather than agent-published; see
 /// [`BrokerMessage::VerifyNow`].
 ///
@@ -1068,13 +1068,14 @@ mod tests {
                 "task/t001-create-room_setup-md",
                 "task-t001-create-room-setup-md",
             ),
-            ("feat//x", "feat-x"),              // consecutive dashes collapse
-            ("/feat/x/", "feat-x"),             // leading/trailing dashes trimmed
-            ("feat/日本語", "agent-feat"),      // non-ascii replaced, then prefixed
-            ("hotfix", "agent-hotfix"),         // single word gets the prefix
-            ("supervisor", "agent-supervisor"), // the reserved id is underivable
-            ("", "agent-unnamed"),              // empty -> fallback
-            ("///", "agent-unnamed"),           // all separators -> fallback
+            ("feat//x", "feat-x"),         // consecutive dashes collapse
+            ("/feat/x/", "feat-x"),        // leading/trailing dashes trimmed
+            ("feat/日本語", "agent-feat"), // non-ascii replaced, then prefixed
+            ("hotfix", "agent-hotfix"),    // single word gets the prefix
+            ("orchestrator", "agent-orchestrator"), // the reserved id is underivable
+            ("supervisor", "agent-supervisor"), // so is its deprecated spelling
+            ("", "agent-unnamed"),         // empty -> fallback
+            ("///", "agent-unnamed"),      // all separators -> fallback
         ] {
             assert_eq!(slugify_branch(input), expected, "slugify_branch({input:?})");
         }
@@ -1145,17 +1146,17 @@ mod tests {
                 "blocked",
             ),
             (
-                make_verified("feat-x", "supervisor", None),
+                make_verified("feat-x", "orchestrator", None),
                 "feat-x",
                 "verified",
             ),
             (
-                make_feedback("feat-x", "supervisor", &["e"]),
+                make_feedback("feat-x", "orchestrator", &["e"]),
                 "feat-x",
                 "feedback",
             ),
             (
-                make_answer("feat-x", "supervisor", "yes", None),
+                make_answer("feat-x", "orchestrator", "yes", None),
                 "feat-x",
                 "answer",
             ),
@@ -1173,7 +1174,7 @@ mod tests {
                 // `AdvancedMain` surfaces the payload's `from` as its agent_id.
                 BrokerMessage::AdvancedMain {
                     payload: AdvancedMainPayload {
-                        from: "supervisor".to_string(),
+                        from: "orchestrator".to_string(),
                         merged_branch: "feat/auth".to_string(),
                         new_main_sha: "a1b2c3d4e5f6".to_string(),
                         base: "main".to_string(),
@@ -1183,20 +1184,20 @@ mod tests {
                         summary: None,
                     },
                 },
-                "supervisor",
+                "orchestrator",
                 "advanced-main",
             ),
             (
                 // `Learning` carries its sender in the payload.
                 make_learning(
                     "abc123def456abcd",
-                    "supervisor",
+                    "orchestrator",
                     Some("feat/x"),
                     "stuck_duration",
                     "t",
                     serde_json::json!({}),
                 ),
-                "supervisor",
+                "orchestrator",
                 "learning",
             ),
             (
@@ -1495,7 +1496,7 @@ mod tests {
     fn status_payload_accepts_unknown_phase_value() {
         // An unknown phase string (not in the v0.6.0 taxonomy) is accepted —
         // the broker does not validate the set of phase values.
-        let json = r#"{"type":"agent.status","agent_id":"supervisor","payload":{"status":"working","modified_files":[],"phase":"future_value_not_in_v0_6_0_taxonomy","detail":{"k":"v"}}}"#;
+        let json = r#"{"type":"agent.status","agent_id":"orchestrator","payload":{"status":"working","modified_files":[],"phase":"future_value_not_in_v0_6_0_taxonomy","detail":{"k":"v"}}}"#;
         let msg = BrokerMessage::from_json(json).expect("unknown phase accepted");
         match &msg {
             BrokerMessage::Status { payload, .. } => {
@@ -1638,7 +1639,7 @@ mod tests {
         // `errors` carries a non-empty contract, so it stays REQUIRED: omitting
         // it is a hard missing-field parse error, not a defaulted empty vec.
         let json =
-            r#"{"type":"agent.feedback","agent_id":"feat-x","payload":{"from":"supervisor"}}"#;
+            r#"{"type":"agent.feedback","agent_id":"feat-x","payload":{"from":"orchestrator"}}"#;
         let err = BrokerMessage::from_json(json).unwrap_err();
         assert!(
             matches!(err, MessageError::Deserialize(_)),
@@ -1650,7 +1651,7 @@ mod tests {
         );
 
         // AND an explicit empty array is still rejected by the validator.
-        let explicit = r#"{"type":"agent.feedback","agent_id":"feat-x","payload":{"from":"supervisor","errors":[]}}"#;
+        let explicit = r#"{"type":"agent.feedback","agent_id":"feat-x","payload":{"from":"orchestrator","errors":[]}}"#;
         assert!(matches!(
             BrokerMessage::from_json(explicit).unwrap_err(),
             MessageError::EmptyErrors
@@ -1716,7 +1717,7 @@ mod tests {
 
     #[test]
     fn serde_roundtrip_verified_with_message() {
-        let msg = make_verified("feat-errors", "supervisor", Some("all 12 tests pass"));
+        let msg = make_verified("feat-errors", "orchestrator", Some("all 12 tests pass"));
         let json = wire_json(&msg).unwrap();
         assert!(json.contains("\"type\":\"agent.verified\""));
         assert!(json.contains("all 12 tests pass"));
@@ -1726,7 +1727,7 @@ mod tests {
 
     #[test]
     fn serde_roundtrip_verified_without_message() {
-        let msg = make_verified("feat-errors", "supervisor", None);
+        let msg = make_verified("feat-errors", "orchestrator", None);
         let json = wire_json(&msg).unwrap();
         let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
@@ -1736,7 +1737,7 @@ mod tests {
     fn serde_roundtrip_feedback() {
         let msg = make_feedback(
             "feat-errors",
-            "supervisor",
+            "orchestrator",
             &["test failed", "missing doc comment"],
         );
         let json = wire_json(&msg).unwrap();
@@ -1761,32 +1762,32 @@ mod tests {
 
     #[test]
     fn from_json_empty_feedback_errors_rejected() {
-        let json = r#"{"type":"agent.feedback","agent_id":"feat-errors","payload":{"from":"supervisor","errors":[]}}"#;
+        let json = r#"{"type":"agent.feedback","agent_id":"feat-errors","payload":{"from":"orchestrator","errors":[]}}"#;
         let err = BrokerMessage::from_json(json).unwrap_err();
         assert!(matches!(err, MessageError::EmptyErrors));
     }
 
     #[test]
     fn display_verified_without_message() {
-        let msg = make_verified("feat-errors", "supervisor", None);
-        assert_eq!(msg.to_string(), "[feat-errors] verified by supervisor");
+        let msg = make_verified("feat-errors", "orchestrator", None);
+        assert_eq!(msg.to_string(), "[feat-errors] verified by orchestrator");
     }
 
     #[test]
     fn display_verified_with_message() {
-        let msg = make_verified("feat-errors", "supervisor", Some("all tests pass"));
+        let msg = make_verified("feat-errors", "orchestrator", Some("all tests pass"));
         assert_eq!(
             msg.to_string(),
-            "[feat-errors] verified by supervisor \u{2014} all tests pass"
+            "[feat-errors] verified by orchestrator \u{2014} all tests pass"
         );
     }
 
     #[test]
     fn display_feedback_with_three_errors() {
-        let msg = make_feedback("feat-errors", "supervisor", &["e1", "e2", "e3"]);
+        let msg = make_feedback("feat-errors", "orchestrator", &["e1", "e2", "e3"]);
         assert_eq!(
             msg.to_string(),
-            "[feat-errors] feedback from supervisor: 3 errors"
+            "[feat-errors] feedback from orchestrator: 3 errors"
         );
     }
 
@@ -1804,13 +1805,13 @@ mod tests {
     #[test]
     fn serde_roundtrip_answer_with_re() {
         // Spec scenario: valid answer round-trips through serde.
-        let json = r#"{"type":"agent.answer","agent_id":"feat-x","payload":{"from":"supervisor","answer":"Use the existing helper; do not add a dependency","re":"add crate X?"}}"#;
+        let json = r#"{"type":"agent.answer","agent_id":"feat-x","payload":{"from":"orchestrator","answer":"Use the existing helper; do not add a dependency","re":"add crate X?"}}"#;
         let msg = BrokerMessage::from_json(json).unwrap();
         assert_eq!(
             msg,
             make_answer(
                 "feat-x",
-                "supervisor",
+                "orchestrator",
                 "Use the existing helper; do not add a dependency",
                 Some("add crate X?"),
             )
@@ -1825,7 +1826,7 @@ mod tests {
     #[test]
     fn serde_roundtrip_answer_without_re_omits_field() {
         // Spec scenario: `re` is optional and omitted from serialization.
-        let msg = make_answer("feat-x", "supervisor", "yes, proceed", None);
+        let msg = make_answer("feat-x", "orchestrator", "yes, proceed", None);
         let json = wire_json(&msg).unwrap();
         assert!(json.contains("\"type\":\"agent.answer\""));
         assert!(
@@ -1838,7 +1839,7 @@ mod tests {
 
     #[test]
     fn from_json_answer_without_re_validates() {
-        let json = r#"{"type":"agent.answer","agent_id":"feat-x","payload":{"from":"supervisor","answer":"yes"}}"#;
+        let json = r#"{"type":"agent.answer","agent_id":"feat-x","payload":{"from":"orchestrator","answer":"yes"}}"#;
         let msg = BrokerMessage::from_json(json).unwrap();
         match &msg {
             BrokerMessage::Answer { payload, .. } => assert_eq!(payload.re, None),
@@ -1849,7 +1850,7 @@ mod tests {
     #[test]
     fn from_json_empty_answer_rejected() {
         // Spec scenario: empty answer is rejected with a named error.
-        let json = r#"{"type":"agent.answer","agent_id":"feat-x","payload":{"from":"supervisor","answer":""}}"#;
+        let json = r#"{"type":"agent.answer","agent_id":"feat-x","payload":{"from":"orchestrator","answer":""}}"#;
         let err = BrokerMessage::from_json(json).unwrap_err();
         assert!(matches!(err, MessageError::EmptyAnswerField));
     }
@@ -1865,19 +1866,19 @@ mod tests {
 
     #[test]
     fn display_answer_with_re() {
-        let msg = make_answer("feat-x", "supervisor", "use the helper", Some("crate X?"));
+        let msg = make_answer("feat-x", "orchestrator", "use the helper", Some("crate X?"));
         assert_eq!(
             msg.to_string(),
-            "[feat-x] answer from supervisor (re: crate X?): use the helper"
+            "[feat-x] answer from orchestrator (re: crate X?): use the helper"
         );
     }
 
     #[test]
     fn display_answer_without_re() {
-        let msg = make_answer("feat-x", "supervisor", "use the helper", None);
+        let msg = make_answer("feat-x", "orchestrator", "use the helper", None);
         assert_eq!(
             msg.to_string(),
-            "[feat-x] answer from supervisor: use the helper"
+            "[feat-x] answer from orchestrator: use the helper"
         );
     }
 
@@ -1959,11 +1960,11 @@ mod tests {
 
     #[test]
     fn display_question_matches_spec_format() {
-        let msg = make_question("supervisor", "Should I merge feat-a before feat-b?");
+        let msg = make_question("orchestrator", "Should I merge feat-a before feat-b?");
         let s = msg.to_string();
         assert_eq!(
             s,
-            "[supervisor] question: Should I merge feat-a before feat-b?"
+            "[orchestrator] question: Should I merge feat-a before feat-b?"
         );
         assert!(!s.contains('\n'), "display output must be a single line");
         // ANSI escape sequences start with the ESC character (0x1B).
@@ -2341,7 +2342,7 @@ mod tests {
                 BrokerMessage::Verified {
                     agent_id: "feat-a".to_string(),
                     payload: VerifiedPayload {
-                        verified_by: "supervisor".to_string(),
+                        verified_by: "orchestrator".to_string(),
                         message: None,
                     },
                 },
@@ -2351,7 +2352,7 @@ mod tests {
                 BrokerMessage::Feedback {
                     agent_id: "feat-a".to_string(),
                     payload: FeedbackPayload {
-                        from: "supervisor".to_string(),
+                        from: "orchestrator".to_string(),
                         errors: vec![],
                     },
                 },
@@ -2361,7 +2362,7 @@ mod tests {
                 BrokerMessage::Answer {
                     agent_id: "feat-a".to_string(),
                     payload: AnswerPayload {
-                        from: "supervisor".to_string(),
+                        from: "orchestrator".to_string(),
                         answer: "use rs256".to_string(),
                         re: Some("rs256 or hs256?".to_string()),
                     },
@@ -2391,7 +2392,7 @@ mod tests {
             (
                 BrokerMessage::AdvancedMain {
                     payload: AdvancedMainPayload {
-                        from: "supervisor".to_string(),
+                        from: "orchestrator".to_string(),
                         merged_branch: "feat/auth".to_string(),
                         new_main_sha: "a1b2c3d4e5f6".to_string(),
                         base: "main".to_string(),
@@ -2407,7 +2408,7 @@ mod tests {
                 BrokerMessage::Learning {
                     payload: LearningPayload {
                         id: "deadbeefdeadbeef".to_string(),
-                        agent_id: "supervisor".to_string(),
+                        agent_id: "orchestrator".to_string(),
                         branch_id: Some("feat/x".to_string()),
                         category: "conflict_event".to_string(),
                         title: "forward conflict: feat-x and feat-y".to_string(),
@@ -2421,7 +2422,7 @@ mod tests {
                 BrokerMessage::VerifyNow {
                     branch_id: "feat/foo".to_string(),
                 },
-                "supervisor.verify-now",
+                "orchestrator.verify-now",
             ),
         ];
 
@@ -2451,11 +2452,19 @@ mod tests {
         }
     }
 
-    // === supervisor.verify-now nudge (per-commit-verification-v0-6-x) ===
+    // === orchestrator.verify-now nudge (per-commit-verification-v0-6-x) ===
 
+    /// Scenario "The verify nudge uses the new type and the old one
+    /// decodes": both spellings decode to the same message, which encodes
+    /// with the new type.
     #[test]
     fn verify_now_round_trips_with_branch_id() {
-        let json = r#"{"type":"supervisor.verify-now","branch_id":"feat/foo"}"#;
+        let old = r#"{"type":"supervisor.verify-now","branch_id":"feat/foo"}"#;
+        let json = r#"{"type":"orchestrator.verify-now","branch_id":"feat/foo"}"#;
+        assert_eq!(
+            BrokerMessage::from_json(old).expect("the old type decodes"),
+            BrokerMessage::from_json(json).expect("the new type decodes"),
+        );
         let msg = BrokerMessage::from_json(json).expect("verify-now must parse");
         let BrokerMessage::VerifyNow { branch_id } = &msg else {
             panic!("expected VerifyNow, got {msg:?}");
@@ -2466,7 +2475,7 @@ mod tests {
         let value = wire_value(&msg).expect("serialise VerifyNow");
         assert_eq!(
             value.get("type").and_then(|v| v.as_str()),
-            Some("supervisor.verify-now")
+            Some("orchestrator.verify-now")
         );
         assert_eq!(
             value.get("branch_id").and_then(|v| v.as_str()),
@@ -2489,7 +2498,7 @@ mod tests {
     // === agent.advanced-main variant (advanced-main-event) ===
 
     fn sample_advanced_main_json() -> &'static str {
-        r#"{"type":"agent.advanced-main","from":"supervisor","merged_branch":"feat/auth","new_main_sha":"a1b2c3d4e5f6","base":"main","merged_at":"2026-06-04T13:30:00Z","summary":"landed auth client"}"#
+        r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/auth","new_main_sha":"a1b2c3d4e5f6","base":"main","merged_at":"2026-06-04T13:30:00Z","summary":"landed auth client"}"#
     }
 
     #[test]
@@ -2499,7 +2508,7 @@ mod tests {
         let BrokerMessage::AdvancedMain { payload } = &msg else {
             panic!("expected AdvancedMain, got {msg:?}");
         };
-        assert_eq!(payload.from, "supervisor");
+        assert_eq!(payload.from, "orchestrator");
         assert_eq!(payload.merged_branch, "feat/auth");
         assert_eq!(payload.new_main_sha, "a1b2c3d4e5f6");
         assert_eq!(payload.base, "main");
@@ -2529,7 +2538,7 @@ mod tests {
 
     #[test]
     fn advanced_main_summary_omitted_when_absent() {
-        let json = r#"{"type":"agent.advanced-main","from":"supervisor","merged_branch":"feat/x","new_main_sha":"deadbeefcafe","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#;
+        let json = r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/x","new_main_sha":"deadbeefcafe","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#;
         let msg = BrokerMessage::from_json(json).expect("parses without summary");
         let BrokerMessage::AdvancedMain { payload } = &msg else {
             panic!("expected AdvancedMain");
@@ -2581,19 +2590,19 @@ mod tests {
         for (field, json) in [
             (
                 "merged_branch",
-                r#"{"type":"agent.advanced-main","from":"supervisor","new_main_sha":"abc123abc123","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#,
+                r#"{"type":"agent.advanced-main","from":"orchestrator","new_main_sha":"abc123abc123","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#,
             ),
             (
                 "new_main_sha",
-                r#"{"type":"agent.advanced-main","from":"supervisor","merged_branch":"feat/x","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#,
+                r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/x","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#,
             ),
             (
                 "base",
-                r#"{"type":"agent.advanced-main","from":"supervisor","merged_branch":"feat/x","new_main_sha":"abc123abc123","merged_at":"2026-06-04T13:30:00Z"}"#,
+                r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/x","new_main_sha":"abc123abc123","merged_at":"2026-06-04T13:30:00Z"}"#,
             ),
             (
                 "merged_at",
-                r#"{"type":"agent.advanced-main","from":"supervisor","merged_branch":"feat/x","new_main_sha":"abc123abc123","base":"main"}"#,
+                r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/x","new_main_sha":"abc123abc123","base":"main"}"#,
             ),
         ] {
             let err = BrokerMessage::from_json(json).unwrap_err();
@@ -2616,17 +2625,17 @@ mod tests {
         let cases: [(&str, &str, Check); 4] = [
             (
                 "merged_branch",
-                r#"{"type":"agent.advanced-main","from":"supervisor","merged_branch":"   ","new_main_sha":"abc123abc123","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#,
+                r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"   ","new_main_sha":"abc123abc123","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#,
                 |e| matches!(e, MessageError::EmptyMergedBranch),
             ),
             (
                 "new_main_sha",
-                r#"{"type":"agent.advanced-main","from":"supervisor","merged_branch":"feat/x","new_main_sha":"","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#,
+                r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/x","new_main_sha":"","base":"main","merged_at":"2026-06-04T13:30:00Z"}"#,
                 |e| matches!(e, MessageError::EmptyNewMainSha),
             ),
             (
                 "base",
-                r#"{"type":"agent.advanced-main","from":"supervisor","merged_branch":"feat/x","new_main_sha":"abc123abc123","base":"  ","merged_at":"2026-06-04T13:30:00Z"}"#,
+                r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/x","new_main_sha":"abc123abc123","base":"  ","merged_at":"2026-06-04T13:30:00Z"}"#,
                 |e| matches!(e, MessageError::EmptyBase),
             ),
             (
@@ -2648,7 +2657,7 @@ mod tests {
     fn learning_round_trips_through_serde() {
         let msg = make_learning(
             "abc123def456abcd",
-            "supervisor",
+            "orchestrator",
             Some("feat/x"),
             "stuck_duration",
             "feat-x blocked 11m12s waiting on feat-y",
@@ -2663,7 +2672,7 @@ mod tests {
         assert!(json.contains("\"type\":\"agent.learning\""));
         let back: BrokerMessage = wire_from_str(&json).unwrap();
         assert_eq!(back, msg);
-        assert_eq!(back.agent_id(), "supervisor");
+        assert_eq!(back.agent_id(), "orchestrator");
         assert_eq!(back.status_label(), "learning");
     }
 
@@ -2671,7 +2680,7 @@ mod tests {
     fn learning_omits_branch_id_when_none() {
         let msg = make_learning(
             "abc123def456abcd",
-            "supervisor",
+            "orchestrator",
             None,
             "permission_pattern",
             "`cargo check` auto-approved 23 times",
@@ -2694,7 +2703,7 @@ mod tests {
     fn learning_missing_category_rejected_as_deserialize_error() {
         // `category` is a required serde field — its absence is a 400-class
         // deserialize error that names the missing field.
-        let json = r#"{"type":"agent.learning","payload":{"id":"x","agent_id":"supervisor","title":"t","body":{},"timestamp":"2026-05-28T12:01:01Z"}}"#;
+        let json = r#"{"type":"agent.learning","payload":{"id":"x","agent_id":"orchestrator","title":"t","body":{},"timestamp":"2026-05-28T12:01:01Z"}}"#;
         let err = BrokerMessage::from_json(json).unwrap_err();
         assert!(matches!(err, MessageError::Deserialize(_)), "got {err:?}");
         assert!(err.to_string().contains("category"));
@@ -2702,7 +2711,7 @@ mod tests {
 
     #[test]
     fn learning_missing_body_rejected_as_deserialize_error() {
-        let json = r#"{"type":"agent.learning","payload":{"id":"x","agent_id":"supervisor","category":"stuck_duration","title":"t","timestamp":"2026-05-28T12:01:01Z"}}"#;
+        let json = r#"{"type":"agent.learning","payload":{"id":"x","agent_id":"orchestrator","category":"stuck_duration","title":"t","timestamp":"2026-05-28T12:01:01Z"}}"#;
         let err = BrokerMessage::from_json(json).unwrap_err();
         assert!(matches!(err, MessageError::Deserialize(_)), "got {err:?}");
         assert!(err.to_string().contains("body"));
@@ -2710,7 +2719,7 @@ mod tests {
 
     #[test]
     fn learning_empty_category_rejected() {
-        let msg = make_learning("x", "supervisor", None, "  ", "t", serde_json::json!({}));
+        let msg = make_learning("x", "orchestrator", None, "  ", "t", serde_json::json!({}));
         let json = wire_json(&msg).unwrap();
         let err = BrokerMessage::from_json(&json).unwrap_err();
         assert!(matches!(err, MessageError::EmptyCategory));
@@ -2720,7 +2729,7 @@ mod tests {
     fn learning_empty_title_rejected() {
         let msg = make_learning(
             "x",
-            "supervisor",
+            "orchestrator",
             None,
             "stuck_duration",
             "",
@@ -2736,7 +2745,7 @@ mod tests {
         let msg = BrokerMessage::Learning {
             payload: LearningPayload {
                 id: "x".to_string(),
-                agent_id: "supervisor".to_string(),
+                agent_id: "orchestrator".to_string(),
                 branch_id: None,
                 category: "stuck_duration".to_string(),
                 title: "t".to_string(),
@@ -2770,7 +2779,7 @@ mod tests {
         let s = msg.to_string();
         assert_eq!(
             s,
-            "[supervisor] advanced-main: feat/auth \u{2192} main (a1b2c3d4e5f6)"
+            "[orchestrator] advanced-main: feat/auth \u{2192} main (a1b2c3d4e5f6)"
         );
         assert!(!s.contains('\n'));
         assert!(!s.contains('\u{1b}'));
@@ -2837,7 +2846,7 @@ mod tests {
     #[test]
     fn advanced_main_payload_deterministic_id_matches_free_fn() {
         let payload = AdvancedMainPayload {
-            from: "supervisor".to_string(),
+            from: "orchestrator".to_string(),
             merged_branch: "feat/x".to_string(),
             new_main_sha: "abc123abc123".to_string(),
             base: "main".to_string(),
@@ -2856,7 +2865,7 @@ mod tests {
         // values; the broker must accept them without an enum check.
         let msg = make_learning(
             "x",
-            "supervisor",
+            "orchestrator",
             Some("feat/x"),
             "qualitative_insight",
             "agent kept re-reading the same file",
@@ -2864,7 +2873,7 @@ mod tests {
         );
         let json = wire_json(&msg).unwrap();
         let back = BrokerMessage::from_json(&json).expect("unknown category must be accepted");
-        assert_eq!(back.agent_id(), "supervisor");
+        assert_eq!(back.agent_id(), "orchestrator");
     }
 
     #[test]

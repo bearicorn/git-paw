@@ -31,7 +31,11 @@ pub struct AgentRow {
 pub struct SessionSnapshot {
     /// tmux session name.
     pub name: String,
-    /// Session mode ("bare" or "supervisor").
+    /// Session mode: `"coordinated"` or `"bare"`.
+    pub session_mode: String,
+    /// Deprecated: use `session_mode`. Session mode in the old spelling
+    /// (`"supervisor"` or `"bare"`); removed in v1.0.0.
+    #[schemars(extend("deprecated" = true))]
     pub mode: String,
     /// Session status ("active" / "paused" / "stopped").
     pub status: String,
@@ -108,14 +112,15 @@ pub fn session_status_in(
         })
         .collect::<Vec<_>>();
 
-    let mode = match session.mode {
-        crate::session::SessionMode::Bare => "bare",
-        crate::session::SessionMode::Supervisor => "supervisor",
+    let (session_mode, mode) = match session.mode {
+        crate::session::SessionMode::Bare => ("bare", "bare"),
+        crate::session::SessionMode::Coordinated => ("coordinated", "supervisor"),
     };
 
     let paused = session.status == SessionStatus::Paused;
     Some(SessionSnapshot {
         name: session.session_name.clone(),
+        session_mode: session_mode.to_string(),
         mode: mode.to_string(),
         status: status_label(&session.status).to_string(),
         paused,

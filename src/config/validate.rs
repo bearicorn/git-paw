@@ -113,26 +113,44 @@ pub fn validate_file(kind: ConfigKind, path: &Path, raw: &str) -> Vec<ConfigFind
     };
 
     let mut out = Vec::new();
-    for (key_path, message) in unknown_and_deprecated(&doc) {
-        out.push(match message {
-            WalkFinding::Unknown => finding(
-                Some(&key_path),
-                Severity::Warning,
-                format!("unknown key `{key_path}` is ignored"),
-                "remove the key, correct its spelling, or upgrade git-paw if it belongs \
-                 to a newer version"
-                    .to_string(),
-            ),
-            WalkFinding::Deprecated(d) => finding(
-                Some(&key_path),
-                Severity::Warning,
-                format!(
-                    "[{key_path}] is deprecated since {} and has no effect",
-                    d.since
+    for key_path in unknown_keys(&doc) {
+        out.push(finding(
+            Some(&key_path),
+            Severity::Warning,
+            format!("unknown key `{key_path}` is ignored"),
+            "remove the key, correct its spelling, or upgrade git-paw if it belongs \
+             to a newer version"
+                .to_string(),
+        ));
+    }
+    if from == 1 {
+        out.extend(
+            migrate::v1_paths_in(&doc)
+                .into_iter()
+                .filter_map(|m| version1_finding(path, m)),
+        );
+    }
+
+    let layout = migrate::layout_errors(&doc, from);
+    if !layout.is_empty() {
+        let errors = layout.into_iter().map(|e| {
+            let (key, remedy) = match &e {
+                migrate::LayoutError::Conflict { old, new } => (
+                    old.dotted(),
+                    format!("remove {old} from {}; keep {new}", path.display()),
                 ),
-                format!("remove the [{key_path}] table; {}", d.instead),
-            ),
+                migrate::LayoutError::SupervisorInVersion2 => (
+                    "supervisor".to_string(),
+                    format!(
+                        "move every [supervisor] key to its version-2 table in {}",
+                        path.display()
+                    ),
+                ),
+            };
+            finding(Some(&key), Severity::Error, e.to_string(), remedy)
         });
+        out.splice(0..0, errors);
+        return out;
     }
 
     match typed(raw, doc, from) {
@@ -149,6 +167,36 @@ pub fn validate_file(kind: ConfigKind, path: &Path, raw: &str) -> Vec<ConfigFind
         }
     }
     out
+}
+
+/// The finding for one version-1 location, worded from its registry entry.
+fn version1_finding(path: &Path, m: &migrate::KeyMove) -> Option<ConfigFinding> {
+    let old = m.from.to_string();
+    let dep = crate::deprecation::lookup(&old)?;
+    let (message, remedy) = match dep.replacement {
+        crate::deprecation::Replacement::Use(new) => (
+            format!("{old} is deprecated since {}; it is now {new}", dep.since),
+            format!(
+                "rename {old} to {new} in {} (`git paw config check` lists every \
+                 version-1 key with its version-2 name)",
+                path.display()
+            ),
+        ),
+        crate::deprecation::Replacement::NoEffect => (
+            format!("{old} is deprecated since {} and has no effect", dep.since),
+            format!(
+                "remove the {old} table; git-paw no longer approves permission prompts, \
+                 so use your agent CLI's own allow rules"
+            ),
+        ),
+    };
+    Some(ConfigFinding::new(
+        path,
+        Some(&m.from.dotted()),
+        Severity::Warning,
+        message,
+        remedy,
+    ))
 }
 
 /// Findings about the values of a file that loaded: load-time rejections,
@@ -238,6 +286,14 @@ pub fn config_version(raw: &str) -> Option<u32> {
 /// keep their position.
 fn typed(raw: &str, doc: toml::Value, from: u32) -> Result<PawConfig, TypeError> {
     if from == migrate::CURRENT_CONFIG_VERSION {
+        return toml::from_str::<wire::ConfigFile>(raw)
+            .map(PawConfig::from)
+            .map_err(|e| TypeError {
+                key_path: e.span().and_then(|span| key_at(raw, span.start)),
+                message: format!("invalid value{}: {}", at(raw, &e), e.message().trim()),
+            });
+    }
+    if doc.get("supervisor").is_none() {
         return toml::from_str::<wire::ConfigFile>(raw)
             .map(PawConfig::from)
             .map_err(|e| TypeError {
@@ -439,7 +495,8 @@ const SUPERVISOR: Node = Table(&[
     ("budget_on_exhausted", Leaf),
 ]);
 
-/// Every key `config.toml` accepts, mirroring [`wire::ConfigFile`].
+/// Every key `config.toml` accepts, mirroring [`wire::ConfigFile`], plus the
+/// version-1 `[supervisor]` table read through migration.
 const ROOT: Node = Table(&[
     ("version", Leaf),
     ("default_cli", Leaf),
@@ -477,6 +534,83 @@ const ROOT: Node = Table(&[
         ]),
     ),
     ("supervisor", SUPERVISOR),
+    ("default_mode", Leaf),
+    (
+        "orchestrator",
+        Table(&[
+            ("cli", Leaf),
+            ("approval", Leaf),
+            ("verify_on_commit_nudge", Leaf),
+            ("auto_revert", Leaf),
+            (
+                "gates",
+                Table(&[
+                    ("test_command", Leaf),
+                    ("lint_command", Leaf),
+                    ("build_command", Leaf),
+                    ("doc_build_command", Leaf),
+                    ("doc_tool_command", Leaf),
+                    ("spec_validate_command", Leaf),
+                    ("fmt_check_command", Leaf),
+                    ("security_audit_command", Leaf),
+                ]),
+            ),
+            (
+                "escalation",
+                Table(&[("enabled", Leaf), ("timeout_seconds", Leaf)]),
+            ),
+        ]),
+    ),
+    (
+        "workers",
+        Table(&[
+            ("approval", Leaf),
+            ("strict_branch_guard", Leaf),
+            (
+                "tell",
+                Table(&[("mode", Leaf), ("inventory_max_age_seconds", Leaf)]),
+            ),
+        ]),
+    ),
+    (
+        "drive",
+        Table(&[
+            ("manual_approvals_log", Leaf),
+            ("branch_refresh", Leaf),
+            ("no_progress_window_seconds", Leaf),
+            ("context_bloat_threshold_k", Leaf),
+            ("blocked_on_orchestrator_window_seconds", Leaf),
+            ("budget_max_tokens", Leaf),
+            ("budget_max_cost", Leaf),
+            ("budget_on_exhausted", Leaf),
+            (
+                "correction",
+                Table(&[
+                    ("auto_loopback", Leaf),
+                    ("max_cycles", Leaf),
+                    ("on_exhausted", Leaf),
+                    ("escalate_after_cycles", Leaf),
+                    ("gate_tags", Leaf),
+                ]),
+            ),
+            (
+                "conflict",
+                Table(&[
+                    ("window_seconds", Leaf),
+                    ("warn_on_intent_overlap", Leaf),
+                    ("escalate_on_violation", Leaf),
+                ]),
+            ),
+            (
+                "learnings",
+                Table(&[
+                    ("enabled", Leaf),
+                    ("flush_interval_seconds", Leaf),
+                    ("broker_publish", Leaf),
+                ]),
+            ),
+        ]),
+    ),
     (
         "governance",
         Table(&[
@@ -508,54 +642,14 @@ const ROOT: Node = Table(&[
     ),
 ]);
 
-/// A deprecated key: reported once for the whole key, never for what it holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Deprecation {
-    /// Dotted key path of the deprecated table or key.
-    pub key_path: &'static str,
-    /// The release that deprecated it.
-    pub since: &'static str,
-    /// What to do instead.
-    pub instead: &'static str,
-}
-
-/// Every deprecated key. New deprecations append here.
-pub const DEPRECATIONS: &[Deprecation] = &[
-    Deprecation {
-        key_path: "supervisor.auto_approve",
-        since: "0.17.0",
-        instead: "git-paw no longer approves permission prompts; use your agent CLI's own \
-                  allow rules",
-    },
-    Deprecation {
-        key_path: "supervisor.common_dev_allowlist",
-        since: "0.17.0",
-        instead: "git-paw no longer approves permission prompts; use your agent CLI's own \
-                  allow rules",
-    },
-];
-
-/// What the key walk found at one key path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WalkFinding {
-    Unknown,
-    Deprecated(&'static Deprecation),
-}
-
-/// Walks `doc` against [`ROOT`], in document order.
-fn unknown_and_deprecated(doc: &toml::Value) -> Vec<(String, WalkFinding)> {
+/// The keys of `doc` that no config version accepts, in document order.
+fn unknown_keys(doc: &toml::Value) -> Vec<String> {
     let mut out = Vec::new();
-    walk(&ROOT, doc, "", true, &mut out);
+    walk(&ROOT, doc, "", &mut out);
     out
 }
 
-fn walk(
-    node: &Node,
-    value: &toml::Value,
-    prefix: &str,
-    deprecations: bool,
-    out: &mut Vec<(String, WalkFinding)>,
-) {
+fn walk(node: &Node, value: &toml::Value, prefix: &str, out: &mut Vec<String>) {
     let Some(table) = value.as_table() else {
         return;
     };
@@ -565,19 +659,15 @@ fn walk(
         } else {
             format!("{prefix}.{key}")
         };
-        if deprecations && let Some(d) = DEPRECATIONS.iter().find(|d| d.key_path == path) {
-            out.push((path, WalkFinding::Deprecated(d)));
-            continue;
-        }
         let next = match node {
             Leaf => return,
             Map(each) => Some(*each),
             Table(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, n)| n),
         };
         match next {
-            Some(next) => walk(next, child, &path, deprecations, out),
+            Some(next) => walk(next, child, &path, out),
             None if is_explicitly_empty(child) => {}
-            None => out.push((path, WalkFinding::Unknown)),
+            None => out.push(path),
         }
     }
 }

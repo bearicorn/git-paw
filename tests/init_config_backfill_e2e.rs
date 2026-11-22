@@ -187,10 +187,10 @@ fn init_backfills_placement_and_warns_about_existing_sibling_worktree() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    // The backfill is reported in init's action summary; the schema version
-    // is backfilled alongside the placement.
+    // The backfill is reported in init's action summary. The file keeps its
+    // version-1 [supervisor] table, so no schema version is stamped.
     assert!(
-        stdout.contains("added missing keys: version, worktree_placement"),
+        stdout.contains("added missing keys: worktree_placement"),
         "init should report the backfilled key; stdout:\n{stdout}"
     );
 
@@ -198,8 +198,8 @@ fn init_backfills_placement_and_warns_about_existing_sibling_worktree() {
     // section survives.
     let (after, parsed) = fx.parsed_config();
     assert!(
-        after.lines().any(|l| l == "version = 1"),
-        "init backfills the schema version; got:\n{after}"
+        !after.lines().any(|l| l.starts_with("version")),
+        "init leaves a version-1 file unversioned; got:\n{after}"
     );
     assert_eq!(
         parsed.worktree_placement(),
@@ -207,7 +207,7 @@ fn init_backfills_placement_and_warns_about_existing_sibling_worktree() {
         "init backfills the generated default; got:\n{after}"
     );
     assert!(
-        !parsed.supervisor.expect("supervisor preserved").enabled,
+        parsed.default_mode == Some(git_paw::config::DefaultMode::Bare),
         "the pre-existing [supervisor] section must be preserved"
     );
 

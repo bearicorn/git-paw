@@ -11,7 +11,7 @@ Add a `[broker]` section to your `.git-paw/config.toml`:
 enabled = true
 ```
 
-When you run `git paw start`, pane 0 becomes a dashboard instead of an agent pane and the agents start at pane 1. Supervisor mode keeps the same layout: the orchestrator runs outside the session (see [Supervisor § Session layout](supervisor.md#session-layout-the-orchestrator-runs-outside-the-session)). The broker runs in its own process in a detached `broker` window; the dashboard is a client of it and displays a live status table.
+When you run `git paw start`, pane 0 becomes a dashboard instead of an agent pane and the agents start at pane 1. Coordinated mode keeps the same layout: the orchestrator runs outside the session (see [Coordinated mode § Session layout](supervisor.md#session-layout-the-orchestrator-runs-outside-the-session)). The broker runs in its own process in a detached `broker` window; the dashboard is a client of it and displays a live status table.
 
 ## How Agents Discover the Broker
 
@@ -50,7 +50,7 @@ A **verdict** message is refused on its own terms, after those checks:
 
 | Status | Body | Cause |
 |---|---|---|
-| `403` | `{"error":"authority required"}` | The message is an `agent.verified`, or an `agent.feedback` whose `from` is `supervisor`, and the request's `X-Paw-Authority` header is missing or does not match the session's authority credential. Nothing is delivered or logged. |
+| `403` | `{"error":"authority required"}` | The message is an `agent.verified`, or an `agent.feedback` whose `from` is the root identity `orchestrator` (or its deprecated spelling `supervisor`), and the request's `X-Paw-Authority` header is missing or does not match the session's authority credential. Nothing is delivered or logged. |
 
 Feedback from any other sender — the post-commit `branch-guard` hook, the
 in-process `conflict-detector`, a person — is not a verdict and needs no
@@ -62,10 +62,10 @@ header. Root-side helpers (`sweep.sh verified`, `feedback-gate`,
 
 `git paw init` installs a bundled agent-side helper at
 `.git-paw/skills/coordination/scripts/broker.sh` — the `coordination` skill
-package's helper, and the agent-facing analogue of the supervisor's
+package's helper, and the agent-facing analogue of the orchestrator's
 `sweep.sh`. `.git-paw/skills/` is gitignored, so a fresh agent-worktree
 checkout does not contain it. Every launch path — bare, spec-driven and
-supervisor `git paw start`, and `git paw add` — therefore **auto-provisions the
+coordinated `git paw start`, and `git paw add` — therefore **auto-provisions the
 selected packages into each agent worktree** before the agent boots:
 `coordination` (whenever the broker is enabled) and `docs-fetch` (whenever
 `docs_base_url` is configured), each under the worktree's
@@ -96,7 +96,7 @@ the orchestrator's, and deriving an id from its branch would mint a phantom
 agent named after the default branch (`main` → `agent-main`) rather than
 identifying anybody. Run there without `--agent`, the helper exits non-zero with
 a diagnostic naming the remedy and publishes nothing. Pass the identity you mean
-— `broker.sh --agent supervisor question "which order?"` — and it publishes as
+— `broker.sh --agent orchestrator question "which order?"` — and it publishes as
 before. Nothing changes for an agent in its own worktree, where derivation works
 exactly as it always has.
 
@@ -131,7 +131,7 @@ non-2xx status, or no response at all because the broker is not running — the
 helper prints the broker's error to stderr and **exits non-zero**; it never
 reports the publish as done. Treat a non-zero exit as "this event did not
 reach the broker" and fix the cause (a malformed agent id, a stopped broker)
-rather than moving on. The same holds for the supervisor-side `sweep.sh`
+rather than moving on. The same holds for the orchestrator-side `sweep.sh`
 publish verbs.
 
 **The helpers are refreshed on every attach.** `git paw start` and
@@ -148,7 +148,7 @@ developing git-paw itself) rather than a deployed copy.
 agent-internal mechanism. A user-facing subcommand would surface in `--help`
 and produce confusing errors when run by a human (no broker, no session). A
 script under `.git-paw/skills/coordination/scripts/` is unambiguously agent-internal, mirrors the
-supervisor's `sweep.sh`, and gives you a single stable path that one
+orchestrator's `sweep.sh`, and gives you a single stable path that one
 permission rule in your agent CLI can name — see
 [Boot calls and permission prompts](#boot-calls-and-permission-prompts).
 
@@ -227,8 +227,8 @@ Whether an agent's first boot action stalls on a permission prompt is decided
 by **the agent CLI's own permission system** — nothing in git-paw decides it,
 and git-paw grants nothing on your behalf. Two things are in play:
 
-- the agent CLI's **resolved permission mode**, set via `agent_approval`
-  (see [Configuration → Supervisor](../configuration/README.md#supervisor)).
+- the agent CLI's **resolved permission mode**, set via `[workers] approval`
+  (see [Configuration → Coordinated mode](../configuration/README.md#coordinated-mode)).
   Under a mode that still prompts for shell commands, the boot publish *will*
   prompt;
 - **your own allow rules in that CLI.** The boot block always invokes the
@@ -267,8 +267,8 @@ table, the protection rules that come with it, and the residual risks.
 
 ### Boot Block Injection Modes
 
-- **Supervisor Mode**: Boot block is prepended to each agent's task prompt, then submitted (injected, then a separate `Enter` after a settle delay)
-- **Spec-driven, non-supervisor mode** (`--specs` / `--from-all-specs` without `--supervisor`): the boot block (when the broker is enabled) is prepended to the task prompt the same way, and submitted the same way — the task comes from the spec, not a human, so the combined prompt cannot be left for someone to complete and submit by hand
+- **Coordinated Mode**: Boot block is prepended to each agent's task prompt, then submitted (injected, then a separate `Enter` after a settle delay)
+- **Spec-driven, bare mode** (`--specs` / `--from-all-specs` without `--coordinated`): the boot block (when the broker is enabled) is prepended to the task prompt the same way, and submitted the same way — the task comes from the spec, not a human, so the combined prompt cannot be left for someone to complete and submit by hand
 - **Bare, human-driven mode** (`git paw start` with no spec selection): Boot block is pre-filled into each agent pane's input line and left unsubmitted (user pastes their task after the boot instructions, then submits both together)
 
 Both submitting modes end the injected prompt with the [worktree
@@ -282,7 +282,7 @@ point](spec-driven-launch.md#the-workflow-entry-point).
 Every prompt git-paw injects into a coding agent pane at launch ends with a
 bundled **worktree rule** naming that agent's absolute worktree root. It is
 appended by every injecting path — the bare pre-fill (which is still left
-unsubmitted, with no `Enter`), spec-driven and supervised `start`, `git paw
+unsubmitted, with no `Enter`), spec-driven and coordinated `start`, `git paw
 add`, and a prompt held for an agent added while the session was paused — so
 no path can forget it. The rule is placed last, for recency: it is the
 constraint the agent should still be holding when it starts editing.
@@ -322,7 +322,7 @@ explanation. No agent's boot block describes another vendor's CLI.
 - **Reliable Monitoring**: Agents self-report immediately on boot
 - **Consistent Behavior**: All agents follow the same coordination pattern
 - **One rule covers every boot call**: the boot block invokes the bundled `broker.sh` helper at one stable path, so a single permission rule in your agent CLI can allow it — rather than a broad `curl` grant. Whether it prompts at all is that CLI's decision; if it does, the prompt is escalated to you, never auto-answered
-- **Supervisor Visibility**: Questions and blockers surface to the dashboard promptly
+- **Orchestrator Visibility**: Questions and blockers surface to the dashboard promptly
 - **Audit Trail**: All boot operations are logged in the broker log
 
 ## Worktree Environment
@@ -378,7 +378,7 @@ which is escalated to a human and never answered automatically (see
 [Agent permissions](supervisor.md#agent-permissions)). For mechanical
 enforcement, add deny rules in the agent CLI's own settings or use the
 [sandbox](sandbox.md). The
-supervisor treats an observed out-of-worktree write attempt as a boundary
+orchestrator treats an observed out-of-worktree write attempt as a boundary
 violation with scoped feedback and repeat-escalation (see
 [Out-of-worktree write violations](supervisor.md#out-of-worktree-write-violations)).
 The guidance closes the remaining gap: persistence paths that never raise a
@@ -405,15 +405,16 @@ use this envelope: `agent.status`,
 `agent.advanced-main` carries its fields flat alongside `type` (see
 [Advanced Main](#advanced-main)); `agent.learning`, published by the
 [learnings aggregator](learnings.md#programmatic-consumption-agentlearning-v060),
-carries its `agent_id` inside `payload`; and `supervisor.verify-now` is
+carries its `agent_id` inside `payload`; and `orchestrator.verify-now` is
 emitted by the broker itself — carrying only the committing `branch_id` — to
-the supervisor inbox whenever an `agent.artifact { status: "committed" }`
-arrives and `[supervisor] verify_on_commit_nudge` is on (the default).
+the orchestrator inbox whenever an `agent.artifact { status: "committed" }`
+arrives and `[orchestrator] verify_on_commit_nudge` is on (the default).
 
 Those are the eleven `type` values: `agent.status`, `agent.artifact`,
 `agent.blocked`, `agent.verified`, `agent.feedback`, `agent.answer`,
 `agent.question`, `agent.intent`, `agent.advanced-main`, `agent.learning`
-and `supervisor.verify-now`. A message carries no version field; the protocol
+and `orchestrator.verify-now` (the broker still accepts the pre-0.21.0
+spelling `supervisor.verify-now` on input until v1.0.0). A message carries no version field; the protocol
 version is reported by the broker's HTTP responses (see
 [Protocol schema version](#protocol-schema-version)). `src/broker/wire.rs` is
 the source of truth for the JSON form of every message and payload.
@@ -481,7 +482,7 @@ for the region-level granularity added in v0.6.0.
 
 ### Question
 
-An agent escalates an uncertainty to the supervisor inbox. The asking agent
+An agent escalates an uncertainty to the orchestrator inbox. The asking agent
 blocks at its prompt until a typed reply arrives.
 
 ```bash
@@ -492,13 +493,13 @@ curl -s -X POST "$GIT_PAW_BROKER_URL/publish" \
 
 ### Feedback
 
-A supervisor (or the broker's auto-emitted `[conflict-detector]` voice) sends
+An orchestrator (or the broker's auto-emitted `[conflict-detector]` voice) sends
 a list of error messages to a target agent. The target agent_id field on the
 envelope is the *receiver*; `from` inside the payload is the *sender*.
 
-Feedback from `supervisor` is a verdict: the broker refuses it without the
+Feedback from `orchestrator` is a verdict: the broker refuses it without the
 session's authority credential (`403 {"error":"authority required"}`), so the
-supervisor publishes it through the helper, which attaches the credential:
+orchestrator publishes it through the helper, which attaches the credential:
 
 ```bash
 .git-paw/skills/orchestrator/scripts/sweep.sh feedback-gate feat-auth testing "test for HS256 path is failing"
@@ -507,12 +508,12 @@ supervisor publishes it through the helper, which attaches the credential:
 The wire body it sends:
 
 ```json
-{"type":"agent.feedback","agent_id":"feat-auth","payload":{"from":"supervisor","errors":["[testing] test for HS256 path is failing"]}}
+{"type":"agent.feedback","agent_id":"feat-auth","payload":{"from":"orchestrator","errors":["[testing] test for HS256 path is failing"]}}
 ```
 
 ### Answer
 
-A supervisor replies to an asking agent's `agent.question` with a non-error
+An orchestrator replies to an asking agent's `agent.question` with a non-error
 answer. Like feedback, the envelope `agent_id` is the *receiver* (the agent
 being answered) and `from` inside the payload is the *sender*; the message
 routes to the target agent's inbox only. `answer` carries the reply text and
@@ -524,12 +525,12 @@ re-publish. Reserve `agent.feedback` for corrective errors.
 ```bash
 curl -s -X POST "$GIT_PAW_BROKER_URL/publish" \
   -H "Content-Type: application/json" \
-  -d '{"type":"agent.answer","agent_id":"feat-auth","payload":{"from":"supervisor","answer":"Use RS256; the key rotation tooling assumes it","re":"RS256 or HS256?"}}'
+  -d '{"type":"agent.answer","agent_id":"feat-auth","payload":{"from":"orchestrator","answer":"Use RS256; the key rotation tooling assumes it","re":"RS256 or HS256?"}}'
 ```
 
 ### Verified
 
-A supervisor confirms that an agent's work has passed every verification gate.
+An orchestrator confirms that an agent's work has passed every verification gate.
 The `agent_id` is the agent whose work was verified; `verified_by` names the
 verifier. Every `agent.verified` is a verdict, refused without the session's
 authority credential, so it is published through the root-side helper:
@@ -541,12 +542,12 @@ authority credential, so it is published through the root-side helper:
 The wire body it sends:
 
 ```json
-{"type":"agent.verified","agent_id":"feat-auth","payload":{"verified_by":"supervisor","message":"all five gates pass"}}
+{"type":"agent.verified","agent_id":"feat-auth","payload":{"verified_by":"orchestrator","message":"all five gates pass"}}
 ```
 
 ### Advanced Main
 
-The supervisor publishes this after every successful merge to the default
+The orchestrator publishes this after every successful merge to the default
 branch so dependent agents learn the base moved. The payload fields are flat
 (alongside `type`, not nested under `payload`): `from`, `merged_branch`,
 `new_main_sha`, `base` (the resolved default-branch name), `merged_at`, and an
@@ -555,7 +556,7 @@ optional `summary`.
 ```bash
 curl -s -X POST "$GIT_PAW_BROKER_URL/publish" \
   -H "Content-Type: application/json" \
-  -d '{"type":"agent.advanced-main","from":"supervisor","merged_branch":"feat/auth","new_main_sha":"a1b2c3d4e5f6","base":"main","merged_at":"2026-06-04T13:30:00Z","summary":"landed AuthClient"}'
+  -d '{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/auth","new_main_sha":"a1b2c3d4e5f6","base":"main","merged_at":"2026-06-04T13:30:00Z","summary":"landed AuthClient"}'
 ```
 
 The broker rejects a publish missing any required field (`merged_branch`,
@@ -571,7 +572,7 @@ When a peer's `agent.artifact` lists work an agent depends on, the bundled
 instruction to graft the peer's commit: publish `agent.blocked` naming the
 peer and what it needs, then continue on unblocked work (or wait if none
 remains). Agents must **not** cherry-pick a peer's commit into their own
-branch — the supervisor later merges that commit from the peer's own branch,
+branch — the orchestrator later merges that commit from the peer's own branch,
 so the grafted copy leaves the dependent branch divergent and unmergeable.
 Peer work arrives through the base branch instead, via the
 `agent.advanced-main` discipline below.
@@ -594,12 +595,12 @@ commit or deliberately stash your work first so a rebase conflict can never wipe
 uncommitted edits. (The bundled `coordination` skill teaches this discipline to
 coding agents directly.)
 
-Separately, when the operator sets `[supervisor] branch_refresh = true`, the
-supervisor's unattended drive loop may itself rebase an idle, clean worker
+Separately, when the operator sets `[drive] branch_refresh = true`, the
+orchestrator's unattended drive loop may itself rebase an idle, clean worker
 branch onto the default branch after a merge. The worker is then told its HEAD
 moved by an `agent.feedback` tagged `[branch-refresh]` — never by
 `agent.advanced-main`. See
-[Supervisor → Branch refresh](supervisor.md#branch-refresh-opt-in).
+[Coordinated mode → Branch refresh](supervisor.md#branch-refresh-opt-in).
 
 ## Polling for Messages
 
@@ -625,7 +626,7 @@ Coding agents make the same read through the bundled helper, never a raw `curl` 
 
 `/messages/<agent_id>` is one agent's inbox. `GET /log` is the whole session's
 message log, and it is the read surface for anything that watches the session
-as a whole — a supervisor, an external orchestrator, a monitoring script.
+as a whole — the orchestrator, another external client, a monitoring script.
 
 ```bash
 curl -s "$GIT_PAW_BROKER_URL/log?since=0"
@@ -689,7 +690,7 @@ timing.
 
 ### The bundled helper verb
 
-The supervisor-side helper wraps both reads in one call:
+The orchestrator-side helper wraps both reads in one call:
 
 ```bash
 .git-paw/skills/orchestrator/scripts/sweep.sh events <since> [wait]
@@ -770,10 +771,10 @@ for days with every pane alive and every agent reporting `working`. So
 - `agent.question`, including the unattended drive loop's escalation of a live
   permission prompt and its re-escalation of the same prompt;
 - `agent.learning`, `agent.blocked`, `agent.intent`, `agent.answer`, and the
-  broker's own `supervisor.verify-now` nudge;
+  broker's own `orchestrator.verify-now` nudge;
 - an `agent.status` carrying one of the stuck-detection helper's synthetic
   alert phases — `stuck-on-prompt`, `stuck-stream-timeout`,
-  `context-bloat`, `no-progress` or `blocked-on-supervisor`. Each is a
+  `context-bloat`, `no-progress` or `blocked-on-orchestrator`. Each is a
   report *about* a wave that is not moving, so counting it would let the
   detection of a stall reset the stall clock; `no-progress` says as much in
   its own name. A status moving an agent back *out* of one of those phases
@@ -822,30 +823,30 @@ The default port is `9119`. The broker binds to `127.0.0.1` (localhost only) by 
 
 ## Automatic Conflict Detection (v0.5.0)
 
-When supervisor mode is active, the broker runs an in-process conflict
+When coordinated mode is active, the broker runs an in-process conflict
 detector that auto-emits `agent.feedback` (tagged `[conflict-detector]` in the
 `errors` array) and, for unresolved in-flight conflicts, escalates to the
-supervisor inbox via `agent.question`. Three failure shapes are detected:
+orchestrator inbox via `agent.question`. Three failure shapes are detected:
 
 - **Forward conflicts** — two agents publish `agent.intent` with overlapping
   `files`. Both receive `agent.feedback` listing the other agent and the
-  overlapping paths. Toggle with `[supervisor.conflict] warn_on_intent_overlap`.
+  overlapping paths. Toggle with `[drive.conflict] warn_on_intent_overlap`.
 - **In-flight conflicts** — two agents' `agent.status` `modified_files` sets
   overlap on the same file. Both receive `agent.feedback`. The broker waits
-  `[supervisor.conflict] window_seconds` (default 120) for one side to stop
+  `[drive.conflict] window_seconds` (default 120) for one side to stop
   touching the file; if both keep modifying it, the detector escalates a true
-  collision to the supervisor inbox via `agent.question` (an overlap whose
+  collision to the orchestrator inbox via `agent.question` (an overlap whose
   declared regions are disjoint is downgraded to an informational
   `agent.feedback` instead).
 - **Ownership violations** — an agent's `modified_files` includes a file
   outside its own active `agent.intent` and inside another agent's active
   intent. The violator receives `agent.feedback`; if
-  `[supervisor.conflict] escalate_on_violation = true` the supervisor inbox
+  `[drive.conflict] escalate_on_violation = true` the orchestrator inbox
   also receives a follow-up `agent.question`. The shared spec `tasks.md` every
   agent ticks its own line in is exempt.
 
 See the [Conflict Detection chapter](conflict-detection.md) for the full
-walkthrough — failure shapes, the `[conflict-detector]` tag, supervisor inbox
+walkthrough — failure shapes, the `[conflict-detector]` tag, orchestrator inbox
 routing, and the configuration knobs.
 
 ## Audit Trail
@@ -959,7 +960,7 @@ projects.
 
 Per-group cadence protects against agent crashes, conflict mediation, and
 `/clear` resets losing unbounded work, and it maps cleanly to the post-commit
-hook's `agent.artifact { status: "committed" }` event sequence the supervisor
+hook's `agent.artifact { status: "committed" }` event sequence the orchestrator
 consumes during verification.
 
 ## Terminal Action — Commit Then Publish, Never Archive
@@ -974,13 +975,13 @@ The bundled coordination skill defines the coding agent's terminal action as:
 
 The skill is explicit that the coding agent SHALL NOT invoke
 `/opsx:verify <change-id>` or `/opsx:archive <change-id>` — **both are
-off-limits for the coding agent and are the supervisor's job**:
+off-limits for the coding agent and are the orchestrator's job**:
 
-- Verification runs the supervisor's five-gate framework (testing → regression
+- Verification runs the orchestrator's five-gate framework (testing → regression
   → spec audit → doc audit → security audit) against the committed branch.
   Self-verification by the coding agent bypasses gates and produces a
-  premature `agent.verified` the supervisor never reviewed.
-- Archiving happens on the release branch during the supervisor's cherry-pick
+  premature `agent.verified` the orchestrator never reviewed.
+- Archiving happens on the release branch during the orchestrator's cherry-pick
   + merge flow, not on the agent's feature branch. Archiving from a feature
   branch leaves the change directory deleted on an unmerged branch and
   produces confused history.
@@ -988,12 +989,12 @@ off-limits for the coding agent and are the supervisor's job**:
 The skill frames this positively as a **stand-by-after-commit** protocol: once
 the final commit lands, the agent publishes the terminal signal and then *waits*
 — it does not reach for verify/archive. While standing by it waits for one of
-three supervisor messages: `agent.verified` (work passed — pick up the next
+three orchestrator messages: `agent.verified` (work passed — pick up the next
 task), `agent.feedback` (fix the listed errors and re-publish `agent.artifact`),
 or a further `agent.intent` (new scope to pick up). This is the actionable
 counterpart to the role-gating forbidden-commands rule — *what to do instead* of
-self-verifying. On the supervisor side, that post-commit `agent.artifact` is the
-cue for the supervisor (not the agent) to run `/opsx:verify` and `/opsx:archive`.
+self-verifying. On the orchestrator side, that post-commit `agent.artifact` is the
+cue for the orchestrator (not the agent) to run `/opsx:verify` and `/opsx:archive`.
 
 This is a paw-specific rule for the bundled coordination skill. Single-agent
 workflows that self-verify can override the rule via the standard skill
@@ -1019,7 +1020,7 @@ trims leading and trailing `-`, falls back to the literal `agent-unnamed` if the
 result is empty, and prefixes a single-word result with `agent-`
 (`hotfix` → `agent-hotfix`). Every output therefore matches the `agent_id`
 pattern `/publish` enforces, and no branch can derive the reserved id
-`supervisor`.
+`orchestrator` (or its deprecated spelling `supervisor`).
 
 **A branch name may keep `_`; its `agent_id` never does.** Branch names git-paw
 derives from spec text keep underscores — a Spec Kit task naming `ROOM_SETUP.md`
@@ -1050,15 +1051,15 @@ rules:
 Blind `git stash pop` is a data-loss pattern in a multi-worktree session and is
 not recommended.
 
-## Supervisor Acknowledgement of `agent.question`
+## Orchestrator Acknowledgement of `agent.question`
 
 When an agent publishes `agent.question`, it blocks at its prompt waiting for a
 typed reply. A blocked agent does not poll its inbox for `agent.answer`
-responses, so a supervisor that only publishes `agent.answer` to the broker
+responses, so an orchestrator that only publishes `agent.answer` to the broker
 will see its answer recorded on the dashboard while the asking agent stays
 blocked indefinitely.
 
-The supervisor skill therefore instructs supervisors (both human and LLM) to
+The orchestrator skill therefore instructs orchestrators (both human and LLM) to
 **both** publish `agent.answer` (the non-error reply shape — `agent.feedback`
 stays reserved for corrective errors) **and** type the answer text into the
 asking agent's input with `sweep.sh tell`, which verifies it was submitted
@@ -1106,7 +1107,7 @@ Before touching any file, the agent:
    files, the agent picks among **wait** (peer's TTL is short, work is
    small), **split** (narrow the file list to avoid overlap, re-publish
    `agent.intent` with the reduced scope), or **escalate** (publish
-   `agent.question` describing the overlap so the supervisor or human can
+   `agent.question` describing the overlap so the orchestrator or human can
    decide). If no overlap is reported, the agent proceeds to edit
    immediately — there is no explicit go-ahead to wait for.
 
@@ -1232,7 +1233,7 @@ guidance has four parts:
   is never lossy.
 - **Proactive context-bloat flagging.** When an agent's pane shows a
   `/clear to save <N>k tokens` hint with `N` at or above
-  `[supervisor] context_bloat_threshold_k` (default 250), the supervisor flags
+  `[drive] context_bloat_threshold_k` (default 250), the orchestrator flags
   it with a synthetic `agent.status` carrying `phase: "context-bloat"`; the
   agent commits (or publishes an `agent.artifact`) first, then clears or
   compacts.

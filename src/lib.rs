@@ -40,6 +40,7 @@ pub mod config;
 pub mod coordination;
 pub mod dashboard;
 pub mod delegate;
+pub mod deprecation;
 pub mod detect;
 pub mod dirs;
 pub mod doctor;

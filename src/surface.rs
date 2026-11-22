@@ -27,7 +27,7 @@
 //! ([`SessionLayout::resolve`]) produces for a surface. Decision code matches
 //! on the role; it does not compare a pane index to a literal, and it does not
 //! re-derive a role by comparing an agent id against the broker wire identity
-//! [`SUPERVISOR_AGENT_ID`].
+//! [`ROOT_AGENT_ID`].
 //!
 //! The grid geometry for the supervised window ([`SupervisorLayout`],
 //! [`supervisor_layout`], [`layout_for`]) lives here too, so the tmux adapter
@@ -42,7 +42,8 @@ use crate::session::{PaneLayout, Session, SessionMode};
 // Wire identity
 // ---------------------------------------------------------------------------
 
-/// The broker wire identity of the orchestrator (`supervisor`).
+/// The broker wire identity of the repository-root session (the
+/// orchestrator, `orchestrator`).
 ///
 /// No surface carries it: the orchestrator runs outside the session. It
 /// survives as a *sender* and a *roster row* — the drive loop publishes its
@@ -51,7 +52,18 @@ use crate::session::{PaneLayout, Session, SessionMode};
 /// This is the single source of the string; a comparison against it
 /// identifies a message sender, a roster row or a pane label, never the role
 /// of a surface (that is [`SessionLayout::resolve`]).
-pub const SUPERVISOR_AGENT_ID: &str = "supervisor";
+pub const ROOT_AGENT_ID: &str = "orchestrator";
+
+/// The deprecated spelling of [`ROOT_AGENT_ID`], accepted on input until
+/// v1.0.0 and rewritten to it at the broker's wire edge.
+pub const DEPRECATED_ROOT_AGENT_ID: &str = "supervisor";
+
+/// Whether `agent_id` names the repository-root session, under either
+/// spelling.
+#[must_use]
+pub fn is_root_identity(agent_id: &str) -> bool {
+    agent_id == ROOT_AGENT_ID || agent_id == DEPRECATED_ROOT_AGENT_ID
+}
 
 // ---------------------------------------------------------------------------
 // Grid geometry
@@ -245,7 +257,7 @@ impl SessionLayout {
     #[must_use]
     pub fn planned(mode: SessionMode, has_broker: bool) -> Self {
         let dashboard_pane = match mode {
-            SessionMode::Supervisor => Some(DASHBOARD_INDEX),
+            SessionMode::Coordinated => Some(DASHBOARD_INDEX),
             SessionMode::Bare => has_broker.then_some(DASHBOARD_INDEX),
         };
         Self {
@@ -292,7 +304,7 @@ impl SessionLayout {
     /// re-split target takes [`Self::dashboard_index_or_default`].
     fn dashboard_index(&self) -> Option<usize> {
         self.dashboard_pane.or(match self.mode {
-            SessionMode::Supervisor => Some(LEGACY_SUPERVISED_DASHBOARD_INDEX),
+            SessionMode::Coordinated => Some(LEGACY_SUPERVISED_DASHBOARD_INDEX),
             SessionMode::Bare => self.has_broker.then_some(DASHBOARD_INDEX),
         })
     }
@@ -321,7 +333,7 @@ impl SessionLayout {
         match self.dashboard_pane {
             Some(dashboard) => dashboard + 1,
             None => match self.mode {
-                SessionMode::Supervisor => LEGACY_SUPERVISED_FIRST_AGENT,
+                SessionMode::Coordinated => LEGACY_SUPERVISED_FIRST_AGENT,
                 SessionMode::Bare => usize::from(self.has_broker),
             },
         }
@@ -418,7 +430,7 @@ mod tests {
     }
 
     fn supervised() -> SessionLayout {
-        SessionLayout::planned(SessionMode::Supervisor, true)
+        SessionLayout::planned(SessionMode::Coordinated, true)
     }
 
     fn bare_with_broker() -> SessionLayout {
@@ -433,7 +445,7 @@ mod tests {
     /// 0, dashboard at 1 (recorded), agents from 2.
     fn legacy_supervised(recorded: Option<usize>) -> SessionLayout {
         SessionLayout {
-            mode: SessionMode::Supervisor,
+            mode: SessionMode::Coordinated,
             has_broker: recorded.is_some(),
             dashboard_pane: recorded,
             pane_layout: None,
@@ -681,7 +693,7 @@ mod tests {
             ("supervised", supervised(), Some(0), 1, Some(0_u32)),
             (
                 "supervised without broker",
-                SessionLayout::planned(SessionMode::Supervisor, false),
+                SessionLayout::planned(SessionMode::Coordinated, false),
                 Some(0),
                 1,
                 Some(0_u32),
@@ -711,17 +723,17 @@ mod tests {
     fn recorded_dashboard_pane_drives_the_dashboard_index_and_its_fallback() {
         for (mode, has_broker, recorded, dashboard, fallback, first) in [
             (
-                SessionMode::Supervisor,
+                SessionMode::Coordinated,
                 true,
                 Some(0_usize),
                 Some(0),
                 0_u32,
                 1,
             ),
-            (SessionMode::Supervisor, true, Some(1), Some(1), 1, 2),
-            (SessionMode::Supervisor, false, Some(0), Some(0), 0, 1),
-            (SessionMode::Supervisor, true, None, Some(1), 0, 2),
-            (SessionMode::Supervisor, false, None, Some(1), 0, 2),
+            (SessionMode::Coordinated, true, Some(1), Some(1), 1, 2),
+            (SessionMode::Coordinated, false, Some(0), Some(0), 0, 1),
+            (SessionMode::Coordinated, true, None, Some(1), 0, 2),
+            (SessionMode::Coordinated, false, None, Some(1), 0, 2),
             (SessionMode::Bare, true, Some(0), Some(0), 0, 1),
             (SessionMode::Bare, true, None, Some(0), 0, 1),
             (SessionMode::Bare, false, None, None, 0, 0),
@@ -759,8 +771,8 @@ mod tests {
         for (mode, has_broker, expected) in [
             (SessionMode::Bare, true, Some(0_u32)),
             (SessionMode::Bare, false, None),
-            (SessionMode::Supervisor, true, Some(0_u32)),
-            (SessionMode::Supervisor, false, Some(0_u32)),
+            (SessionMode::Coordinated, true, Some(0_u32)),
+            (SessionMode::Coordinated, false, Some(0_u32)),
         ] {
             assert_eq!(
                 SessionLayout::planned(mode, has_broker).recorded_dashboard_pane(),
@@ -792,18 +804,18 @@ mod tests {
         };
 
         let supervised_session = Session {
-            mode: SessionMode::Supervisor,
+            mode: SessionMode::Coordinated,
             broker_port: Some(9119),
             dashboard_pane: Some(0),
             ..base.clone()
         };
         assert_eq!(
             SessionLayout::of(&supervised_session),
-            SessionLayout::planned(SessionMode::Supervisor, true)
+            SessionLayout::planned(SessionMode::Coordinated, true)
         );
 
         let legacy_session = Session {
-            mode: SessionMode::Supervisor,
+            mode: SessionMode::Coordinated,
             broker_port: Some(9119),
             dashboard_pane: Some(1),
             layout: None,
@@ -863,7 +875,7 @@ mod tests {
                 "a bare session saved by an earlier binary is the tiled layout",
             ),
             (
-                SessionMode::Supervisor,
+                SessionMode::Coordinated,
                 None,
                 false,
                 "a supervised session saved by an earlier binary was already the grid",
@@ -875,7 +887,7 @@ mod tests {
                 "a bare session this binary built records the grid",
             ),
             (
-                SessionMode::Supervisor,
+                SessionMode::Coordinated,
                 Some(PaneLayout::Grid),
                 false,
                 "a supervised session this binary built records the grid",
@@ -898,7 +910,7 @@ mod tests {
     /// stays unambiguous ("an earlier binary").
     #[test]
     fn every_planned_launch_records_the_grid() {
-        for mode in [SessionMode::Bare, SessionMode::Supervisor] {
+        for mode in [SessionMode::Bare, SessionMode::Coordinated] {
             for has_broker in [true, false] {
                 let planned = SessionLayout::planned(mode, has_broker);
                 assert_eq!(
@@ -921,8 +933,8 @@ mod tests {
         for (mode, has_broker, expected) in [
             (SessionMode::Bare, true, true),
             (SessionMode::Bare, false, false),
-            (SessionMode::Supervisor, true, true),
-            (SessionMode::Supervisor, false, true),
+            (SessionMode::Coordinated, true, true),
+            (SessionMode::Coordinated, false, true),
         ] {
             assert_eq!(
                 SessionLayout::planned(mode, has_broker).has_top_row(),

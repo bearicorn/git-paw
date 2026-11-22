@@ -215,12 +215,12 @@ pub fn run_init() -> Result<(), PawError> {
 
     let mut managed_changed = false;
 
-    // 4. Generate or migrate config. For a fresh config, prompt for supervisor
-    //    preferences and for the spec system to record in `[specs]`. For an
-    //    existing config without a [supervisor] section, append one (prompting
-    //    if stdin is interactive), and backfill any top-level default key the
-    //    file is missing. Init never mutates existing sections or keys — it
-    //    only appends absent ones.
+    // 4. Generate or migrate config. For a fresh config, prompt for the
+    //    default start mode and for the spec system to record in `[specs]`.
+    //    For an existing config with neither `default_mode` nor a version-1
+    //    [supervisor] table, ask for the start mode too, and backfill any
+    //    top-level default key the file is missing. Init never mutates
+    //    existing sections or keys — it only appends absent ones.
     let mut placement_before = None;
     let (created_config, migration) = if config_path.exists() {
         // A config that does not load is never replaced by the defaults:
@@ -243,16 +243,12 @@ pub fn run_init() -> Result<(), PawError> {
         let migration = migrate_existing_config(&config_path)?;
         (false, migration)
     } else {
-        let supervisor_section = prompt_supervisor_section()?;
+        let mode = prompt_default_mode()?;
         // The config is the source of truth for the spec system, so ASK the
         // user to choose it at init (no filesystem auto-detection). A
         // non-interactive init writes a commented template to fill in later.
         let specs_section = Some(prompt_specs_section()?);
-        write_config_if_missing(
-            &config_path,
-            Some(&supervisor_section),
-            specs_section.as_deref(),
-        )?;
+        write_config_if_missing(&config_path, Some(&mode), specs_section.as_deref())?;
         (true, ConfigMigration::default())
     };
     if created_config {
@@ -374,7 +370,7 @@ pub fn render_root_packages(
     let broker_url = config.broker.url();
     let project = git::project_name(repo_root);
     let inputs = crate::skills::RenderInputs {
-        branch: crate::surface::SUPERVISOR_AGENT_ID,
+        branch: crate::surface::ROOT_AGENT_ID,
         root: true,
         broker_url: &broker_url,
         project: &project,
@@ -755,7 +751,18 @@ fn migrate_existing_config(path: &Path) -> Result<ConfigMigration, PawError> {
     // Top-level default keys absent from the file as the user left it,
     // computed before the seeding below so an empty config still reports the
     // keys it gains.
-    let missing_keys = missing_top_level_keys(&existing, &template);
+    let mut missing_keys = missing_top_level_keys(&existing, &template);
+
+    // A version-1 [supervisor] table is read through migration, never
+    // rewritten; stamping `version = 2` onto it would make the file invalid.
+    let version1_table = has_version1_table(&existing);
+    if version1_table {
+        missing_keys.retain(|(key, _)| key != "version");
+        println!(
+            "  Left .git-paw/config.toml unversioned: it uses the version-1 [supervisor] \
+             table; run `git paw config check` to see each key's version-2 name"
+        );
+    }
 
     // An empty config has no user content to preserve, so init seeds the
     // generated template verbatim: every default section (commented out) plus
@@ -787,28 +794,27 @@ fn migrate_existing_config(path: &Path) -> Result<ConfigMigration, PawError> {
         }
     }
 
-    // [supervisor] — the only section currently managed by migration. We
-    // detect presence with a simple line-based scan rather than parsing TOML
-    // so we don't lose comments or reorder fields on round-trip.
-    let mut appended = String::new();
-    if !has_section(&new_content, "supervisor") {
-        let section = prompt_supervisor_section()?;
-        appended.push_str(&section);
+    // The start mode: asked only when the file records none, either as
+    // `default_mode` or as a version-1 [supervisor] table. Presence is a
+    // line-based scan rather than a TOML parse so comments and field order
+    // survive.
+    let mut keys_added: Vec<String> = missing_keys.into_iter().map(|(key, _)| key).collect();
+    let mut sections_added = seeded_template;
+    let has_mode = top_level_key_lines(&new_content)
+        .iter()
+        .any(|(key, _)| *key == "default_mode");
+    if !version1_table && !has_mode {
+        let mode = prompt_default_mode()?;
+        sections_added |= apply_mode_choice(&mut new_content, &mode)?;
+        keys_added.push("default_mode".to_string());
     }
 
     let migration = ConfigMigration {
-        sections_added: seeded_template || !appended.is_empty(),
-        keys_added: missing_keys.into_iter().map(|(key, _)| key).collect(),
+        sections_added,
+        keys_added,
     };
     if !migration.changed() {
         return Ok(migration);
-    }
-
-    if !appended.is_empty() {
-        if !new_content.ends_with('\n') {
-            new_content.push('\n');
-        }
-        new_content.push_str(&appended);
     }
 
     fs::write(path, new_content)
@@ -979,10 +985,19 @@ fn has_section(content: &str, section: &str) -> bool {
     })
 }
 
+/// Returns `true` if `content` has an active version-1 `[supervisor]` or
+/// `[supervisor.<sub>]` table header.
+fn has_version1_table(content: &str) -> bool {
+    content.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed == "[supervisor]" || trimmed.starts_with("[supervisor.")
+    })
+}
+
 /// Writes the default config if the file doesn't already exist. Returns `true` if written.
 ///
-/// If `supervisor_section` is `Some`, it is appended to the generated config so
-/// the user's init-time choice is persisted.
+/// If `mode` is `Some`, the user's init-time start-mode choice is written
+/// into the generated config (see [`apply_mode_choice`]).
 ///
 /// If `specs_section` is `Some`, it is appended to the generated config — the
 /// user's init-time spec-system choice, or a commented `[specs]` template when
@@ -990,15 +1005,15 @@ fn has_section(content: &str, section: &str) -> bool {
 /// system; git-paw never auto-detects it from the filesystem.
 fn write_config_if_missing(
     path: &Path,
-    supervisor_section: Option<&str>,
+    mode: Option<&ModeChoice>,
     specs_section: Option<&str>,
 ) -> Result<bool, PawError> {
     if path.exists() {
         return Ok(false);
     }
     let mut content = config::generate_default_config();
-    if let Some(section) = supervisor_section {
-        content.push_str(section);
+    if let Some(mode) = mode {
+        apply_mode_choice(&mut content, mode)?;
     }
     if let Some(section) = specs_section {
         content.push_str(section);
@@ -1052,26 +1067,35 @@ fn specs_section_for(idx: usize) -> String {
     format!("\n[specs]\ntype = \"{spec_type}\"\ndir = \"{dir}\"\n")
 }
 
-/// Prompts the user for their supervisor preferences and returns a TOML
-/// `[supervisor]` section to append to the generated config.
+/// The init-time default start-mode choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModeChoice {
+    /// Whether coordinated mode is the default.
+    coordinated: bool,
+    /// The gate test command; empty for none.
+    test_command: String,
+}
+
+/// Asks "Use coordinated mode by default?" and, on yes, for the test command.
 ///
-/// If the user declines, an explicit `enabled = false` section is returned so
-/// that future `git paw start` calls do not re-prompt.
-fn prompt_supervisor_section() -> Result<String, PawError> {
-    // In non-interactive contexts (CI, tests, piped stdin) fall back to an
-    // explicit opt-out so init remains scriptable.
+/// A non-interactive init (CI, tests, piped stdin) answers bare, so `git
+/// paw start` never prompts later and init stays scriptable.
+fn prompt_default_mode() -> Result<ModeChoice, PawError> {
+    let bare = ModeChoice {
+        coordinated: false,
+        test_command: String::new(),
+    };
     if !std::io::stdin().is_terminal() {
-        return supervisor_section(false, "");
+        return Ok(bare);
     }
 
-    let enabled = Confirm::new()
-        .with_prompt("Enable supervisor mode by default?")
+    let coordinated = Confirm::new()
+        .with_prompt("Use coordinated mode by default?")
         .default(false)
         .interact()
         .map_err(|e| PawError::InitError(format!("prompt failed: {e}")))?;
-
-    if !enabled {
-        return supervisor_section(false, "");
+    if !coordinated {
+        return Ok(bare);
     }
 
     let test_command: String = Input::new()
@@ -1080,25 +1104,56 @@ fn prompt_supervisor_section() -> Result<String, PawError> {
         .interact_text()
         .map_err(|e| PawError::InitError(format!("prompt failed: {e}")))?;
 
-    supervisor_section(true, &test_command)
+    Ok(ModeChoice {
+        coordinated: true,
+        test_command,
+    })
 }
 
-/// Builds the `[supervisor]` section for the chosen preferences. Factored out
-/// of [`prompt_supervisor_section`] so the enabled/test-command formatting
-/// (trimming and TOML-escaping the command) is unit-testable without a TTY.
-/// An empty (or whitespace-only) `test_command` omits the `test_command` key.
-fn supervisor_section(enabled: bool, test_command: &str) -> Result<String, PawError> {
-    if !enabled {
-        return Ok("\n[supervisor]\nenabled = false\n".to_string());
+/// The `default_mode` line and, for a coordinated choice with a test
+/// command, the `[orchestrator.gates]` section. The command is trimmed and
+/// TOML-escaped; an empty or whitespace-only command adds no section.
+fn mode_choice_toml(choice: &ModeChoice) -> Result<(String, Option<String>), PawError> {
+    let mode = if choice.coordinated {
+        "coordinated"
+    } else {
+        "bare"
+    };
+    let line = format!("default_mode = \"{mode}\"");
+    let trimmed = choice.test_command.trim();
+    if !choice.coordinated || trimmed.is_empty() {
+        return Ok((line, None));
     }
-    let mut section = String::from("\n[supervisor]\nenabled = true\n");
-    let trimmed = test_command.trim();
-    if !trimmed.is_empty() {
-        let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
-        writeln!(section, "test_command = \"{escaped}\"")
-            .map_err(|e| PawError::InitError(format!("format supervisor section: {e}")))?;
+    let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut section = String::from("\n[orchestrator.gates]\n");
+    writeln!(section, "test_command = \"{escaped}\"")
+        .map_err(|e| PawError::InitError(format!("format gates section: {e}")))?;
+    Ok((line, Some(section)))
+}
+
+/// Writes `choice` into `content`: `default_mode` at the end of the root
+/// table region, and `[orchestrator.gates]` appended unless the file already
+/// has that table. Returns whether a section was appended.
+fn apply_mode_choice(content: &mut String, choice: &ModeChoice) -> Result<bool, PawError> {
+    let (line, section) = mode_choice_toml(choice)?;
+    let insert_at = top_level_insert_offset(content);
+    if insert_at == content.len() {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(&line);
+        content.push('\n');
+    } else {
+        content.insert_str(insert_at, &format!("{line}\n\n"));
     }
-    Ok(section)
+    let Some(section) = section.filter(|_| !has_section(content, "orchestrator.gates")) else {
+        return Ok(false);
+    };
+    if !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str(&section);
+    Ok(true)
 }
 
 /// Ensures `.gitignore` contains all managed entries. Returns `true` if modified.
@@ -1190,19 +1245,38 @@ mod tests {
         assert_eq!(fs::read_to_string(&config_path).unwrap(), "existing");
     }
 
+    fn coordinated(test_command: &str) -> ModeChoice {
+        ModeChoice {
+            coordinated: true,
+            test_command: test_command.to_string(),
+        }
+    }
+
+    fn bare() -> ModeChoice {
+        ModeChoice {
+            coordinated: false,
+            test_command: String::new(),
+        }
+    }
+
+    /// Scenario "Init with coordinated mode enabled".
     #[test]
-    fn appends_supervisor_section_when_provided() {
+    fn writes_coordinated_mode_and_gates_when_chosen() {
         let dir = TempDir::new().unwrap();
         let config_path = dir.path().join("config.toml");
-        let section = "\n[supervisor]\nenabled = true\ntest_command = \"just check\"\n";
-        assert!(write_config_if_missing(&config_path, Some(section), None).unwrap());
+        assert!(
+            write_config_if_missing(&config_path, Some(&coordinated("just check")), None).unwrap()
+        );
 
         let content = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig =
-            crate::config::wire::test_support::from_toml(&content).unwrap();
-        let supervisor = parsed.supervisor.unwrap();
-        assert!(supervisor.enabled);
-        assert_eq!(supervisor.test_command.as_deref(), Some("just check"));
+        assert!(!content.contains("[supervisor"), "{content}");
+        let parsed: crate::config::PawConfig = content.parse().unwrap();
+        assert_eq!(
+            parsed.default_mode,
+            Some(crate::config::DefaultMode::Coordinated)
+        );
+        let group = parsed.supervisor.unwrap();
+        assert_eq!(group.test_command.as_deref(), Some("just check"));
     }
 
     #[test]
@@ -1255,42 +1329,34 @@ mod tests {
     }
 
     #[test]
-    fn supervisor_section_disabled_when_not_enabled() {
-        // Both the non-interactive fallback and a "No" answer route here.
-        assert_eq!(
-            supervisor_section(false, "").unwrap(),
-            "\n[supervisor]\nenabled = false\n"
-        );
-        // A test command is irrelevant when supervisor is disabled.
-        assert_eq!(
-            supervisor_section(false, "just check").unwrap(),
-            "\n[supervisor]\nenabled = false\n"
-        );
+    fn mode_choice_toml_writes_only_default_mode_without_a_test_command() {
+        for (choice, expected) in [
+            (bare(), "default_mode = \"bare\""),
+            (
+                ModeChoice {
+                    coordinated: false,
+                    test_command: "just check".into(),
+                },
+                "default_mode = \"bare\"",
+            ),
+            (coordinated(""), "default_mode = \"coordinated\""),
+            (coordinated("   "), "default_mode = \"coordinated\""),
+        ] {
+            assert_eq!(
+                mode_choice_toml(&choice).unwrap(),
+                (expected.to_string(), None),
+                "{choice:?}"
+            );
+        }
     }
 
     #[test]
-    fn supervisor_section_enabled_without_test_command() {
-        assert_eq!(
-            supervisor_section(true, "").unwrap(),
-            "\n[supervisor]\nenabled = true\n"
-        );
-        // Whitespace-only is treated as empty (no test_command line).
-        assert_eq!(
-            supervisor_section(true, "   ").unwrap(),
-            "\n[supervisor]\nenabled = true\n"
-        );
-    }
-
-    #[test]
-    fn supervisor_section_records_and_escapes_test_command() {
-        // Trimmed, and round-trips through TOML with quotes/backslashes intact.
-        let section = supervisor_section(true, "  just \"check\"\\x  ").unwrap();
+    fn mode_choice_toml_records_and_escapes_test_command() {
+        let (line, section) = mode_choice_toml(&coordinated("  just \"check\"\\x  ")).unwrap();
         let parsed: crate::config::PawConfig =
-            crate::config::wire::test_support::from_toml(&section).unwrap();
-        let supervisor = parsed.supervisor.unwrap();
-        assert!(supervisor.enabled);
+            format!("{line}\n{}", section.unwrap()).parse().unwrap();
         assert_eq!(
-            supervisor.test_command.as_deref(),
+            parsed.supervisor.unwrap().test_command.as_deref(),
             Some("just \"check\"\\x")
         );
     }
@@ -1304,24 +1370,23 @@ mod tests {
 
         let content = fs::read_to_string(&config_path).unwrap();
         let parsed: crate::config::PawConfig =
-            crate::config::wire::test_support::from_toml(&content).unwrap();
+            crate::config::wire::test_support::parse_config(&content).unwrap();
         let specs = parsed.specs.expect("specs section parsed");
         assert_eq!(specs.spec_type.as_deref(), Some("speckit"));
         assert_eq!(specs.dir.as_deref(), Some(".specify/specs"));
     }
 
+    /// Scenario "Init with coordinated mode declined".
     #[test]
-    fn appends_disabled_supervisor_section() {
+    fn writes_bare_mode_when_declined() {
         let dir = TempDir::new().unwrap();
         let config_path = dir.path().join("config.toml");
-        let section = "\n[supervisor]\nenabled = false\n";
-        assert!(write_config_if_missing(&config_path, Some(section), None).unwrap());
+        assert!(write_config_if_missing(&config_path, Some(&bare()), None).unwrap());
 
         let content = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig =
-            crate::config::wire::test_support::from_toml(&content).unwrap();
-        let supervisor = parsed.supervisor.unwrap();
-        assert!(!supervisor.enabled);
+        let parsed: crate::config::PawConfig = content.parse().unwrap();
+        assert_eq!(parsed.default_mode, Some(crate::config::DefaultMode::Bare));
+        assert!(parsed.supervisor.is_none());
     }
 
     // --- ensure_gitignore_entry ---
@@ -1491,48 +1556,46 @@ cli = "echo"
 
         // The TOML must still parse to a config with the expected fields.
         let parsed: crate::config::PawConfig =
-            crate::config::wire::test_support::from_toml(&after).unwrap();
+            crate::config::wire::test_support::parse_config(&after).unwrap();
         let supervisor = parsed.supervisor.expect("supervisor present");
-        assert!(supervisor.enabled);
+        assert_eq!(
+            parsed.default_mode,
+            Some(crate::config::DefaultMode::Coordinated)
+        );
         assert_eq!(supervisor.cli.as_deref(), Some("echo"));
         assert_eq!(parsed.broker.port, 12345);
     }
 
-    /// When `[supervisor]` is missing, migrate appends a section. Stdin in
-    /// tests is non-interactive, so the appended section is the explicit
-    /// opt-out (`enabled = false`). The pre-existing `[broker]` section and
-    /// its custom port must remain untouched.
+    /// Scenario "init stamps a layout-neutral file": with no start mode
+    /// recorded, migrate stamps `version = 2` and writes the non-interactive
+    /// answer `default_mode = "bare"` into the root table. The pre-existing
+    /// `[broker]` section and its custom port must remain untouched.
     #[test]
-    fn migrate_appends_supervisor_section_when_missing_and_keeps_broker_port() {
+    fn migrate_records_bare_mode_when_missing_and_keeps_broker_port() {
         let dir = TempDir::new().unwrap();
         let config_path = dir.path().join("config.toml");
         let initial = "[broker]\nenabled = true\nport = 9119\n";
         fs::write(&config_path, initial).unwrap();
 
         let migration = migrate_existing_config(&config_path).unwrap();
+        assert!(migration.changed());
         assert!(
-            migration.sections_added,
-            "migrate must report that the file was modified when appending"
+            migration.keys_added.contains(&"default_mode".to_string())
+                && migration.keys_added.contains(&"version".to_string()),
+            "{:?}",
+            migration.keys_added
         );
 
         let after = fs::read_to_string(&config_path).unwrap();
-        // Original section preserved.
-        assert!(
-            after.contains("port = 9119"),
-            "broker port must survive migration; got:\n{after}"
-        );
-        // Section appended.
-        assert!(
-            after.contains("[supervisor]"),
-            "supervisor section must be appended; got:\n{after}"
-        );
+        assert!(after.contains("port = 9119"), "got:\n{after}");
+        assert!(!after.contains("[supervisor"), "got:\n{after}");
 
         let parsed: crate::config::PawConfig =
-            crate::config::wire::test_support::from_toml(&after).unwrap();
-        let supervisor = parsed.supervisor.expect("supervisor present");
-        assert!(
-            !supervisor.enabled,
-            "non-interactive migrate should opt out by default"
+            crate::config::wire::test_support::parse_config(&after).unwrap();
+        assert_eq!(parsed.default_mode, Some(crate::config::DefaultMode::Bare));
+        assert_eq!(
+            after.lines().find(|l| l.starts_with("version")),
+            Some("version = 2")
         );
         assert_eq!(parsed.broker.port, 9119);
     }
@@ -1588,11 +1651,14 @@ test_command = "just check"
         );
 
         // Crucially, the file must parse without a duplicate-key error.
-        let parsed: crate::config::PawConfig = crate::config::wire::test_support::from_toml(&after).expect(
+        let parsed: crate::config::PawConfig = crate::config::wire::test_support::parse_config(&after).expect(
             "config with uncommented [supervisor] must parse cleanly after migrate (no duplicate key)",
         );
         let supervisor = parsed.supervisor.expect("supervisor present");
-        assert!(supervisor.enabled);
+        assert_eq!(
+            parsed.default_mode,
+            Some(crate::config::DefaultMode::Coordinated)
+        );
         assert_eq!(supervisor.cli.as_deref(), Some("claude-oss"));
         assert_eq!(supervisor.test_command.as_deref(), Some("just check"));
     }
@@ -1616,8 +1682,9 @@ test_command = "just check"
 
         let migration = migrate_existing_config(&config_path).unwrap();
         assert!(
-            migration.sections_added,
-            "migrate must append the missing [supervisor] section"
+            migration.keys_added.contains(&"default_mode".to_string()),
+            "migrate must record the start mode; got {:?}",
+            migration.keys_added
         );
 
         let after = fs::read_to_string(&config_path).unwrap();
@@ -1626,13 +1693,14 @@ test_command = "just check"
             "user branch_prefix must be preserved verbatim; got:\n{after}"
         );
         assert!(
-            after.contains("[supervisor]"),
-            "supervisor section must be appended; got:\n{after}"
+            after.contains("default_mode = \"bare\""),
+            "the start mode must be recorded; got:\n{after}"
         );
 
         // Most importantly: the result parses as valid TOML.
-        let parsed: crate::config::PawConfig = crate::config::wire::test_support::from_toml(&after)
-            .expect("config with branch_prefix + appended supervisor must parse cleanly");
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::parse_config(&after)
+                .expect("config with branch_prefix + appended supervisor must parse cleanly");
         assert_eq!(parsed.branch_prefix.as_deref(), Some("feat/"));
     }
 
@@ -1677,7 +1745,7 @@ test_command = "just check"
         assert_eq!(
             missing,
             vec![
-                ("version".to_string(), "version = 1".to_string()),
+                ("version".to_string(), "version = 2".to_string()),
                 (
                     "worktree_placement".to_string(),
                     "worktree_placement = \"child\"".to_string()
@@ -1701,7 +1769,8 @@ test_command = "just check"
         assert!(migration.changed());
         assert_eq!(
             migration.keys_added,
-            vec!["version".to_string(), "worktree_placement".to_string()]
+            vec!["worktree_placement".to_string()],
+            "a version-1 [supervisor] file is never stamped with a version"
         );
         assert!(
             !migration.sections_added,
@@ -1709,8 +1778,9 @@ test_command = "just check"
         );
 
         let after = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig = crate::config::wire::test_support::from_toml(&after)
-            .unwrap_or_else(|e| panic!("backfilled config must parse; {e}\n{after}"));
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::parse_config(&after)
+                .unwrap_or_else(|e| panic!("backfilled config must parse; {e}\n{after}"));
         assert_eq!(
             parsed.worktree_placement(),
             crate::config::WorktreePlacement::Child,
@@ -1719,11 +1789,14 @@ test_command = "just check"
         // Existing settings untouched.
         assert_eq!(parsed.branch_prefix.as_deref(), Some("feat/"));
         assert_eq!(parsed.broker.port, 9200);
-        assert!(parsed.supervisor.expect("supervisor kept").enabled);
+        assert_eq!(
+            parsed.default_mode,
+            Some(crate::config::DefaultMode::Coordinated)
+        );
         // Strictly additive: removing the single inserted assignment restores
         // the original file byte-for-byte.
         assert_eq!(
-            after.replace("version = 1\nworktree_placement = \"child\"\n\n", ""),
+            after.replace("worktree_placement = \"child\"\n\n", ""),
             initial,
             "backfill must only ADD the assignment; got:\n{after}"
         );
@@ -1738,7 +1811,7 @@ test_command = "just check"
         let initial = format!(
             "{}{}",
             crate::config::generate_default_config(),
-            supervisor_section(false, "").unwrap()
+            "default_mode = \"bare\"\n"
         );
         fs::write(&config_path, &initial).unwrap();
 
@@ -1767,12 +1840,17 @@ test_command = "just check"
         assert!(migration.sections_added);
         assert_eq!(
             migration.keys_added,
-            vec!["version".to_string(), "worktree_placement".to_string()]
+            vec![
+                "version".to_string(),
+                "worktree_placement".to_string(),
+                "default_mode".to_string()
+            ]
         );
 
         let after = fs::read_to_string(&config_path).unwrap();
-        let parsed: crate::config::PawConfig = crate::config::wire::test_support::from_toml(&after)
-            .unwrap_or_else(|e| panic!("seeded config must parse; {e}\n{after}"));
+        let parsed: crate::config::PawConfig =
+            crate::config::wire::test_support::parse_config(&after)
+                .unwrap_or_else(|e| panic!("seeded config must parse; {e}\n{after}"));
         assert_eq!(
             parsed.worktree_placement(),
             crate::config::WorktreePlacement::Child,
@@ -1784,7 +1862,10 @@ test_command = "just check"
             "# [specs]",
             "# [logging]",
             "# [broker]",
-            "# [supervisor]",
+            "# [orchestrator]",
+            "# [orchestrator.gates]",
+            "# [workers]",
+            "# [drive]",
             "# [opsx]",
             "# [governance]",
             "# [mcp]",
@@ -1905,7 +1986,7 @@ test_command = "just check"
         let migration = migrate_existing_config(&config_path).unwrap();
         assert_eq!(
             migration.keys_added,
-            vec!["version".to_string(), WORKTREE_PLACEMENT_KEY.to_string()]
+            vec![WORKTREE_PLACEMENT_KEY.to_string()]
         );
 
         let stranded = sibling_layout_worktrees(&repo_root, &recorded);
@@ -1953,11 +2034,11 @@ test_command = "just check"
         let migration = migrate_existing_config(&config_path).unwrap();
         assert_eq!(
             migration.keys_added,
-            vec!["version".to_string(), WORKTREE_PLACEMENT_KEY.to_string()]
+            vec![WORKTREE_PLACEMENT_KEY.to_string()]
         );
         let after = fs::read_to_string(&config_path).unwrap();
         let parsed: crate::config::PawConfig =
-            crate::config::wire::test_support::from_toml(&after).unwrap();
+            crate::config::wire::test_support::parse_config(&after).unwrap();
         assert_eq!(
             parsed.worktree_placement(),
             crate::config::WorktreePlacement::Child,
@@ -2389,7 +2470,7 @@ test_command = "just check"
                 .unwrap()
         };
         let first = render(dir.path());
-        assert!(first.contains("--agent supervisor "), "{first}");
+        assert!(first.contains("--agent orchestrator "), "{first}");
         assert!(!first.contains("feat-one"), "{first}");
         assert!(
             std::process::Command::new("git")

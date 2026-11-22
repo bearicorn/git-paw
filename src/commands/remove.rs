@@ -101,9 +101,10 @@ fn detach_agent(
     // 5.2 Refuse `git paw remove supervisor` with a pointer to `git paw stop`.
     // Wire identity: this names the CLI argument the user typed, not the role
     // of a session surface.
-    if branch == crate::surface::SUPERVISOR_AGENT_ID {
+    if crate::surface::is_root_identity(branch) {
         return Err(PawError::SessionError(
-            "refusing to remove the supervisor. To end the whole session, run `git paw stop` \
+            "refusing to remove the orchestrator (the repository-root session). To end the whole \
+             session, run `git paw stop` \
              (or `git paw purge` to also remove worktrees)."
                 .to_string(),
         ));

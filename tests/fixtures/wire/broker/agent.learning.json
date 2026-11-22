@@ -1,1 +1,1 @@
-{"type":"agent.learning","payload":{"id":"00112233aabbccdd","agent_id":"supervisor","branch_id":"feat-x","category":"stuck_duration","title":"feat-x stuck 12m","body":{"minutes":12},"timestamp":"2026-11-17T09:30:00Z"}}
+{"type":"agent.learning","payload":{"id":"00112233aabbccdd","agent_id":"orchestrator","branch_id":"feat-x","category":"stuck_duration","title":"feat-x stuck 12m","body":{"minutes":12},"timestamp":"2026-11-17T09:30:00Z"}}

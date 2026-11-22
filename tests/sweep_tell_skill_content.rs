@@ -34,7 +34,7 @@ fn section(heading: &str) -> String {
 /// Spec scenario "The skill routes send-keys delivery through the helper".
 #[test]
 fn send_keys_delivery_and_paste_buffer_recovery_name_sweep_tell() {
-    let routing = section("### Routing through the supervisor");
+    let routing = section("### Routing through the orchestrator");
     assert!(routing.contains("sweep.sh tell"), "/tell send-keys mode");
 
     let skill = skill();

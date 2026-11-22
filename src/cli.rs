@@ -98,14 +98,14 @@ pub enum Command {
                       `git paw add`, which refills it. A session that still has agents is \
                       revived as before, with a one-line notice that the selection was not \
                       applied.\n\n\
-                      With `--unattended`, a repository that already has a supervised session \
+                      With `--unattended`, a repository that already has a coordinated session \
                       gets a new drive loop bound to it instead: the session is driven as it \
                       stands when active, revived first when paused, recovered first when \
                       stopped. Launch-selection flags are not applied to a live session (a \
                       one-line notice says so), so \
                       re-running the command that launched a wave drives it again after its \
                       loop exits. Only one drive loop may drive a session at a time. With \
-                      `[supervisor] budget_max_tokens` / `budget_max_cost` set, the loop stops \
+                      `[drive] budget_max_tokens` / `budget_max_cost` set, the loop stops \
                       starting work on a breach; `budget_on_exhausted = \"abandon\"` ends the \
                       run non-zero.\n\n\
                       By default, every existing agent branch is rebased onto the repository's \
@@ -130,8 +130,8 @@ pub enum Command {
                       git paw start --dry-run\n  \
                       git paw start --preset backend\n  \
                       git paw start --profile routine --branches feat/auth   # worker profile from [profiles.routine]\n  \
-                      git paw start --supervisor   # dashboard + agents; your own session orchestrates\n  \
-                      git paw start --no-supervisor  # disable supervisor for this session (overrides config)\n  \
+                      git paw start --coordinated   # dashboard + agents; your own session orchestrates\n  \
+                      git paw start --bare   # worktrees and agent panes only (overrides config)\n  \
                       git paw start --no-rebase   # skip rebasing agent branches onto the default branch\n  \
                       git paw start --unattended --from-all-specs   # drive the wave; re-run to drive it again"
     )]
@@ -208,29 +208,31 @@ pub enum Command {
         #[arg(long, help = "Use a named preset from config")]
         preset: Option<String>,
 
-        /// Enable supervisor mode for this session.
+        /// Start this session in coordinated mode.
         ///
         /// Builds the dashboard at pane 0 (a full-width top row) and one
         /// coding agent per pane from pane 1. No pane runs an orchestrator:
         /// the orchestrator is your own agent session outside tmux, pointed
         /// at the context the launch writes to `.git-paw/AGENTS.local.md`
         /// and prints with the attach hint. The agents' CLI resolves from
-        /// `--cli`, then `default_cli`, then `[supervisor].cli`.
+        /// `--cli`, then `default_cli`, then `[orchestrator] cli`.
         #[arg(
             long,
+            alias = "supervisor",
             default_value_t = false,
-            help = "Enable supervisor mode: dashboard at pane 0, agents from pane 1; orchestrate from your own session via .git-paw/AGENTS.local.md"
+            help = "Start in coordinated mode: dashboard at pane 0, agents from pane 1; orchestrate from your own session via .git-paw/AGENTS.local.md"
         )]
-        supervisor: bool,
+        coordinated: bool,
 
-        /// Disable supervisor mode for this session, overriding any config setting.
+        /// Start this session in bare mode, overriding `default_mode`.
         #[arg(
             long,
-            conflicts_with = "supervisor",
+            alias = "no-supervisor",
+            conflicts_with = "coordinated",
             default_value_t = false,
-            help = "Disable supervisor for this session, overriding any [supervisor] enabled = true in config"
+            help = "Start in bare mode (worktrees and agent panes only), overriding default_mode in config"
         )]
-        no_supervisor: bool,
+        bare: bool,
 
         /// Bypass uncommitted-spec validation warning.
         #[arg(long, help = "Bypass uncommitted-spec validation warning")]
@@ -256,9 +258,9 @@ pub enum Command {
         )]
         no_rebase: bool,
 
-        /// Run the supervisor wave to completion with no human babysitting.
+        /// Run the coordinated wave to completion with no human babysitting.
         ///
-        /// Engages supervisor mode (equivalent to `--supervisor`) and then
+        /// Engages coordinated mode (equivalent to `--coordinated`) and then
         /// drives an in-process loop that sweeps every coding-agent pane on a
         /// ~15s cadence: it escalates EVERY live permission prompt for a human
         /// decision WITHOUT blocking the rest of the wave, recovers buffered
@@ -283,13 +285,13 @@ pub enum Command {
         /// `blocked`/`committed`, which is when the correction loop must still
         /// reach it.
         ///
-        /// Set `[supervisor.correction] auto_loopback = true` to also close the
-        /// verify↔fix cycle without a human hop: a failed supervisor gate
+        /// Set `[drive.correction] auto_loopback = true` to also close the
+        /// verify↔fix cycle without a human hop: a failed verification gate
         /// re-engages that worker's pane with the gate's feedback, bounded by
         /// `max_cycles` and ending in the `on_exhausted` policy. It defaults to
         /// off, so an existing unattended setup keeps today's behaviour.
         ///
-        /// Run against a repository that already has a supervised session, it
+        /// Run against a repository that already has a coordinated session, it
         /// binds a NEW drive loop to that session rather than refusing or
         /// forking a parallel one — the remedy after a loop exits on the
         /// heartbeat or is interrupted. An active session is driven as it
@@ -299,7 +301,7 @@ pub enum Command {
         /// live session (a one-line notice says so), so re-running the original launch command re-binds.
         /// The loop drives the session's own roster and reaches the broker at
         /// the endpoint recorded for that session, not the configured one. A
-        /// session launched WITHOUT supervisor mode is refused: it leaves its
+        /// session launched in bare mode is refused: it leaves its
         /// prompts for a human to submit.
         ///
         /// At most one drive loop drives a session at a time. A second
@@ -308,18 +310,18 @@ pub enum Command {
         /// the holding process. A binding left by a killed loop lapses, so
         /// there is nothing to clear by hand; `git paw stop` revokes it.
         ///
-        /// With `[supervisor] budget_max_tokens` / `budget_max_cost` set, the
+        /// With `[drive] budget_max_tokens` / `budget_max_cost` set, the
         /// loop stops starting work on a breach; `budget_on_exhausted =
         /// "abandon"` ends the run non-zero.
         ///
-        /// Mutually exclusive with `--no-supervisor` (they express opposing
-        /// intents). May be combined with `--supervisor`, `--from-all-specs`,
+        /// Mutually exclusive with `--bare` (they express opposing
+        /// intents). May be combined with `--coordinated`, `--from-all-specs`,
         /// `--specs`, `--cli`, and `--branches`.
         #[arg(
             long,
             default_value_t = false,
-            conflicts_with = "no_supervisor",
-            help = "Drive the supervisor wave to completion unattended: escalate every permission prompt for a human decision without blocking the wave, detect completion, exit with a summary (approves nothing). On a repo with a live supervised session, binds a new drive loop to it instead of launching. With `[supervisor] budget_max_tokens` / `budget_max_cost` set, the loop stops starting work on a breach; `budget_on_exhausted = \"abandon\"` ends the run non-zero."
+            conflicts_with = "bare",
+            help = "Drive the coordinated wave to completion unattended: escalate every permission prompt for a human decision without blocking the wave, detect completion, exit with a summary (approves nothing). On a repo with a live coordinated session, binds a new drive loop to it instead of launching. With `[drive] budget_max_tokens` / `budget_max_cost` set, the loop stops starting work on a breach; `budget_on_exhausted = \"abandon\"` ends the run non-zero."
         )]
         unattended: bool,
     },
@@ -337,7 +339,7 @@ pub enum Command {
                       Provide a branch name, or use --from-spec to derive the branch (and CLI) \
                       from a discovered spec. Adding past the 25-agent cap is rejected. When the \
                       session is paused, the new pane starts paused too and begins on the next \
-                      `git paw start`. The supervisor (if any) discovers the new agent on its \
+                      `git paw start`. The orchestrator (if any) discovers the new agent on its \
                       next broker poll — no restart.\n\n\
                       Works on every session built with the agent grid. A live session started \
                       by an earlier git-paw with the tiled layout is refused: stop it and run \
@@ -426,8 +428,8 @@ pub enum Command {
                       is deleted). The branch itself is deleted only when git-paw created it \
                       and it is fully merged into the default branch; otherwise it is kept and \
                       reported with its tip SHA and how to resume or discard it. \
-                      `remove supervisor` is refused — use `git paw stop` to end \
-                      the whole session. The supervisor notices the departure on its next broker \
+                      `remove orchestrator` is refused — use `git paw stop` to end \
+                      the whole session. The orchestrator notices the departure on its next broker \
                       poll (the agent stops heartbeating) — no restart.\n\n\
                       Works on every session built with the agent grid. A live session started \
                       by an earlier git-paw with the tiled layout is refused: stop it and run \
@@ -798,7 +800,7 @@ pub enum Command {
                       to the root AGENTS.md. A re-run reports a file as updated only when its \
                       content changed.\n\n\
                       Also the upgrade path after a version bump: re-running init on an \
-                      existing config appends a missing [supervisor] section and backfills any \
+                      existing config records a missing default_mode and backfills any \
                       missing top-level default key, without modifying settings you have \
                       already set.\n\n\
                       Examples:\n  git paw init"
@@ -845,7 +847,7 @@ pub enum Command {
         about = "Internal: print the session's broker authority credential",
         long_about = "Internal subcommand used by the bundled sweep.sh helper to read the \
                       broker authority credential that verdict messages (agent.verified, and \
-                      agent.feedback from supervisor) must carry. Prints the credential of \
+                      agent.feedback from the orchestrator) must carry. Prints the credential of \
                       this repository's session; refuses from a linked worktree. Not intended \
                       for direct invocation."
     )]
@@ -863,7 +865,7 @@ pub enum Command {
                       Prints ONE line for --field: a marker-list field is printed as an \
                       extended-regex alternation (each marker regex-escaped, joined by `|`); \
                       a pattern field is printed as its raw regex source. Resolves the profile \
-                      for --cli (falling back to [supervisor].cli, then default_cli, then the \
+                      for --cli (falling back to [orchestrator] cli, then default_cli, then the \
                       embedded Claude Code default) against the config loaded from the CURRENT \
                       WORKING DIRECTORY. Not intended for direct invocation."
     )]
@@ -1007,7 +1009,7 @@ pub enum Command {
                       allowlist (`git paw setup-cli` writes it).\n\n\
                       Reads `.git-paw/sessions/<session>.manual-approvals.jsonl`. Defaults to the \
                       active session; pass --session to target another. Recording is controlled by \
-                      `[supervisor] manual_approvals_log` (default on).\n\n\
+                      `[drive] manual_approvals_log` (default on).\n\n\
                       Examples:\n  \
                       git paw approvals\n  \
                       git paw approvals --json\n  \
@@ -1051,7 +1053,7 @@ pub enum Command {
                       always available.\n\n\
                       The server is client-spawned and one-shot: the MCP client owns the \
                       process lifecycle and the server exits when stdin is closed. It runs \
-                      standalone — no tmux session, broker, or supervisor is required. When a \
+                      standalone — no tmux session, broker, or orchestrator is required. When a \
                       data source is unavailable (no broker, no session, no governance config) \
                       tools return well-formed empty/null results rather than errors.\n\n\
                       Repository resolution: --repo wins; otherwise the nearest ancestor of the \
@@ -1098,7 +1100,7 @@ pub enum Command {
         about = "Diagnose the environment, configuration, and repository state",
         long_about = "Runs preflight checks and prints a grouped report answering \
                       \"why won't it launch?\". Checks are grouped under Environment, CLIs, \
-                      Config, Spec system, Bundled scripts, Broker, Supervisor, Session, and \
+                      Config, Spec system, Bundled scripts, Broker, Coordination, Session, and \
                       Hygiene; each one reports \u{2713} (pass), \u{26a0} (warning), \u{2717} \
                       (failure), or \u{25cb} (skipped: not evaluated, because the \
                       configuration could not be loaded or an observation could not be \
@@ -1301,8 +1303,8 @@ mod tests {
         specs_format: Option<SpecsFormat>,
         dry_run: bool,
         preset: Option<String>,
-        supervisor: bool,
-        no_supervisor: bool,
+        coordinated: bool,
+        bare: bool,
         force: bool,
         no_rebase: bool,
         unattended: bool,
@@ -1318,8 +1320,8 @@ mod tests {
                 specs_format,
                 dry_run,
                 preset,
-                supervisor,
-                no_supervisor,
+                coordinated,
+                bare,
                 force,
                 no_rebase,
                 unattended,
@@ -1332,8 +1334,8 @@ mod tests {
                 specs_format,
                 dry_run,
                 preset,
-                supervisor,
-                no_supervisor,
+                coordinated,
+                bare,
                 force,
                 no_rebase,
                 unattended,
@@ -1416,14 +1418,69 @@ mod tests {
                 vec!["start", "--from-all-specs", "--supervisor"],
                 StartFields {
                     from_all_specs: true,
-                    supervisor: true,
+                    coordinated: true,
                     ..Default::default()
                 },
             ),
             (
                 vec!["start", "--supervisor"],
                 StartFields {
-                    supervisor: true,
+                    coordinated: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                vec!["start", "--coordinated"],
+                StartFields {
+                    coordinated: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                vec![
+                    "start",
+                    "--coordinated",
+                    "--cli",
+                    "claude",
+                    "--branches",
+                    "feat/a,feat/b",
+                ],
+                StartFields {
+                    coordinated: true,
+                    cli: Some("claude".to_string()),
+                    branches: Some(strs(&["feat/a", "feat/b"])),
+                    ..Default::default()
+                },
+            ),
+            (
+                vec!["start", "--no-rebase", "--coordinated", "--from-all-specs"],
+                StartFields {
+                    no_rebase: true,
+                    coordinated: true,
+                    from_all_specs: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                vec!["start", "--bare"],
+                StartFields {
+                    bare: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                vec![
+                    "start",
+                    "--bare",
+                    "--cli",
+                    "claude",
+                    "--branches",
+                    "feat/a,feat/b",
+                ],
+                StartFields {
+                    bare: true,
+                    cli: Some("claude".to_string()),
+                    branches: Some(strs(&["feat/a", "feat/b"])),
                     ..Default::default()
                 },
             ),
@@ -1458,7 +1515,7 @@ mod tests {
                     "feat/a,feat/b",
                 ],
                 StartFields {
-                    supervisor: true,
+                    coordinated: true,
                     cli: Some("claude".to_string()),
                     branches: Some(strs(&["feat/a", "feat/b"])),
                     ..Default::default()
@@ -1499,7 +1556,7 @@ mod tests {
             (
                 vec!["start", "--no-supervisor"],
                 StartFields {
-                    no_supervisor: true,
+                    bare: true,
                     ..Default::default()
                 },
             ),
@@ -1513,7 +1570,7 @@ mod tests {
                     "feat/a,feat/b",
                 ],
                 StartFields {
-                    no_supervisor: true,
+                    bare: true,
                     cli: Some("claude".to_string()),
                     branches: Some(strs(&["feat/a", "feat/b"])),
                     ..Default::default()
@@ -1549,7 +1606,7 @@ mod tests {
                 vec!["start", "--no-rebase", "--supervisor"],
                 StartFields {
                     no_rebase: true,
-                    supervisor: true,
+                    coordinated: true,
                     ..Default::default()
                 },
             ),
@@ -1589,18 +1646,20 @@ mod tests {
         }
     }
 
+    /// Scenarios "--unattended with --no-supervisor is rejected" and its
+    /// `--bare` form: the parse error names both flags under any spelling.
     #[test]
-    fn start_unattended_with_no_supervisor_is_rejected() {
-        let result = Cli::try_parse_from(["git-paw", "start", "--unattended", "--no-supervisor"]);
-        assert!(
-            result.is_err(),
-            "--unattended and --no-supervisor express opposing intents and must conflict"
-        );
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.contains("--unattended") && msg.contains("--no-supervisor"),
-            "the parse error should name both conflicting flags; got: {msg}"
-        );
+    fn start_unattended_with_bare_is_rejected_under_either_spelling() {
+        for bare in ["--bare", "--no-supervisor"] {
+            let result = Cli::try_parse_from(["git-paw", "start", "--unattended", bare]);
+            let msg = result
+                .expect_err("--unattended and --bare express opposing intents")
+                .to_string();
+            assert!(
+                msg.contains("--unattended") && msg.contains("--bare"),
+                "the parse error should name both conflicting flags; got: {msg}"
+            );
+        }
     }
 
     #[test]
@@ -1612,13 +1671,13 @@ mod tests {
                 Command::Start {
                     from_all_specs: a_all,
                     specs: a_specs,
-                    supervisor: a_sup,
+                    coordinated: a_sup,
                     ..
                 },
                 Command::Start {
                     from_all_specs: c_all,
                     specs: c_specs,
-                    supervisor: c_sup,
+                    coordinated: c_sup,
                     ..
                 },
             ) => {
@@ -1736,28 +1795,41 @@ mod tests {
         assert_eq!(SpecsFormat::Speckit.as_str(), "speckit");
     }
 
-    // -- --no-supervisor flag --
+    // -- --coordinated / --bare and their deprecated aliases --
 
+    /// Scenario "Both flags together are rejected", under every spelling and
+    /// in either order.
     #[test]
-    fn start_with_supervisor_and_no_supervisor_is_rejected() {
-        let result = Cli::try_parse_from(["git-paw", "start", "--supervisor", "--no-supervisor"]);
-        assert!(
-            result.is_err(),
-            "--supervisor + --no-supervisor must be rejected by clap"
-        );
-        let err = result.unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("--supervisor") && msg.contains("--no-supervisor"),
-            "error should mention both flags, got: {msg}"
-        );
+    fn start_with_coordinated_and_bare_is_rejected_under_any_spelling() {
+        for coordinated in ["--coordinated", "--supervisor"] {
+            for bare in ["--bare", "--no-supervisor"] {
+                for args in [[coordinated, bare], [bare, coordinated]] {
+                    let msg = Cli::try_parse_from(["git-paw", "start", args[0], args[1]])
+                        .expect_err("the two modes conflict")
+                        .to_string();
+                    assert!(
+                        msg.contains("--coordinated") && msg.contains("--bare"),
+                        "error should mention both flags for {args:?}, got: {msg}"
+                    );
+                }
+            }
+        }
     }
 
+    /// Scenario "An alias parses like its flag": each deprecated spelling
+    /// yields the same `Command::Start` as the canonical flag.
     #[test]
-    fn start_with_no_supervisor_and_supervisor_reversed_is_also_rejected() {
-        // clap's conflicts_with is bidirectional; order of flags shouldn't matter.
-        let result = Cli::try_parse_from(["git-paw", "start", "--no-supervisor", "--supervisor"]);
-        assert!(result.is_err());
+    fn deprecated_mode_aliases_parse_equal_to_the_canonical_flags() {
+        for (alias, canonical) in [
+            ("--supervisor", "--coordinated"),
+            ("--no-supervisor", "--bare"),
+        ] {
+            assert_eq!(
+                start_fields(&["start", alias, "--cli", "claude"]),
+                start_fields(&["start", canonical, "--cli", "claude"]),
+                "{alias}"
+            );
+        }
     }
 
     // -- Add subcommand --
@@ -2226,12 +2298,7 @@ mod tests {
         let cases: &[(&[&str], &[&str])] = &[
             (
                 &["start", "--help"],
-                &[
-                    "--specs-format",
-                    "--supervisor",
-                    "--no-supervisor",
-                    "--no-rebase",
-                ],
+                &["--specs-format", "--coordinated", "--bare", "--no-rebase"],
             ),
             (
                 &["add", "--help"],
@@ -2790,7 +2857,7 @@ mod tests {
             "Environment",
             "Config",
             "Broker",
-            "Supervisor",
+            "Coordination",
             "Session",
             "Hygiene",
         ] {

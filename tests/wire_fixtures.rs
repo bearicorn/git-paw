@@ -68,7 +68,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
         (
             "agent.status.full.json",
             BrokerMessage::Status {
-                agent_id: "supervisor".into(),
+                agent_id: "orchestrator".into(),
                 payload: StatusPayload {
                     status: "working".into(),
                     modified_files: vec!["src/main.rs".into(), "README.md".into()],
@@ -106,7 +106,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
             BrokerMessage::Verified {
                 agent_id: "feat-x".into(),
                 payload: VerifiedPayload {
-                    verified_by: "supervisor".into(),
+                    verified_by: "orchestrator".into(),
                     message: Some("tests pass".into()),
                 },
             },
@@ -116,7 +116,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
             BrokerMessage::Feedback {
                 agent_id: "feat-x".into(),
                 payload: FeedbackPayload {
-                    from: "supervisor".into(),
+                    from: "orchestrator".into(),
                     errors: vec!["clippy: unused import".into()],
                 },
             },
@@ -126,7 +126,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
             BrokerMessage::Answer {
                 agent_id: "feat-x".into(),
                 payload: AnswerPayload {
-                    from: "supervisor".into(),
+                    from: "orchestrator".into(),
                     answer: "use the shared type".into(),
                     re: Some("which type?".into()),
                 },
@@ -178,7 +178,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
             "agent.advanced-main.with-summary.json",
             BrokerMessage::AdvancedMain {
                 payload: AdvancedMainPayload {
-                    from: "supervisor".into(),
+                    from: "orchestrator".into(),
                     merged_branch: "feat/x".into(),
                     new_main_sha: "0123456789ab".into(),
                     base: "main".into(),
@@ -191,7 +191,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
             "agent.advanced-main.no-summary.json",
             BrokerMessage::AdvancedMain {
                 payload: AdvancedMainPayload {
-                    from: "supervisor".into(),
+                    from: "orchestrator".into(),
                     merged_branch: "feat/x".into(),
                     new_main_sha: "0123456789ab".into(),
                     base: "main".into(),
@@ -205,7 +205,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
             BrokerMessage::Learning {
                 payload: LearningPayload {
                     id: "00112233aabbccdd".into(),
-                    agent_id: "supervisor".into(),
+                    agent_id: "orchestrator".into(),
                     branch_id: Some("feat-x".into()),
                     category: "stuck_duration".into(),
                     title: "feat-x stuck 12m".into(),
@@ -215,7 +215,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
             },
         ),
         (
-            "supervisor.verify-now.json",
+            "orchestrator.verify-now.json",
             BrokerMessage::VerifyNow {
                 branch_id: "feat-x".into(),
             },
@@ -262,7 +262,7 @@ fn the_emitted_type_values_are_exactly_the_eleven() {
         "agent.intent",
         "agent.advanced-main",
         "agent.learning",
-        "supervisor.verify-now",
+        "orchestrator.verify-now",
     ]
     .into_iter()
     .map(String::from)
@@ -300,7 +300,7 @@ fn each_variant_keeps_its_top_level_layout() {
                 "type",
             ],
             "agent.learning" => &["payload", "type"],
-            "supervisor.verify-now" => &["branch_id", "type"],
+            "orchestrator.verify-now" => &["branch_id", "type"],
             _ => &["agent_id", "payload", "type"],
         };
         assert_eq!(keys, expected, "{name}");
@@ -373,7 +373,7 @@ fn sessions() -> Vec<(&'static str, Session)> {
     broker.broker_log_path = Some(PathBuf::from("/data/git-paw/sessions/paw-repo.broker.log"));
 
     let mut dashboard = broker.clone();
-    dashboard.mode = SessionMode::Supervisor;
+    dashboard.mode = SessionMode::Coordinated;
     dashboard.dashboard_pane = Some(1);
     dashboard.status = SessionStatus::Paused;
 

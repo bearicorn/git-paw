@@ -317,46 +317,46 @@ git paw start --from-all-specs --dry-run
 git paw start --specs add-auth --dry-run
 ```
 
-## Combining `--from-all-specs` with supervisor mode
+## Combining `--from-all-specs` with coordinated mode
 
-`--from-all-specs --supervisor` (or `--from-all-specs` with `[supervisor] enabled = true`
-in your config) engages the supervisor flow against the discovered specs.
+`--from-all-specs --coordinated` (or `--from-all-specs` with `default_mode = "coordinated"`
+in your config) engages the orchestrator flow against the discovered specs.
 git-paw scans the configured specs directory, creates one worktree per spec,
 and builds one tmux session with the dashboard pane (pane 0) and the per-spec
 agent panes from pane 1 — the orchestrator runs outside the session, reading
 the context rendered into `.git-paw/AGENTS.local.md` — then returns with an
 attach hint (or, with `--unattended`, runs the in-process drive loop instead)
-— same supervisor architecture as `--branches`-driven sessions, just with
+— same coordinated-mode architecture as `--branches`-driven sessions, just with
 branches discovered from specs.
 
 The [CLI Resolution](#cli-resolution) chain above applies identically here —
-`--supervisor` never bypasses or alters it. In particular, `default_spec_cli`
+`--coordinated` never bypasses or alters it. In particular, `default_spec_cli`
 is honoured for a spec-driven worker pane exactly as it is without
-`--supervisor`, so a `[clis.<name>]` sandbox pinned via `default_spec_cli`
+`--coordinated`, so a `[clis.<name>]` sandbox pinned via `default_spec_cli`
 cannot be silently swapped for a different CLI just because the launch went
-through the supervisor flow. `git paw doctor` also reports the effective
+through the orchestrator flow. `git paw doctor` also reports the effective
 spec-worker CLI and warns if a configured `default_spec_cli` is never
 actually reachable by any discovered spec — see [Doctor](doctor.md).
 
 ```bash
-# Spec-driven session with supervisor watching
-git paw start --from-all-specs --supervisor
+# Spec-driven session in coordinated mode
+git paw start --from-all-specs --coordinated
 
-# Same outcome via [supervisor] enabled = true in .git-paw/config.toml
+# Same outcome via default_mode = "coordinated" in .git-paw/config.toml
 git paw start --from-all-specs
 
-# Skip supervisor for this session even if enabled in config
-git paw start --from-all-specs --no-supervisor
+# Bare mode for this session even if default_mode = "coordinated"
+git paw start --from-all-specs --bare
 ```
 
-A spec-mode launch without supervisor mode prints a warning when it finds uncommitted changes in the selected specs; `git paw start --from-all-specs --force` bypasses that warning. The check does not run under supervisor mode, so `start --force` has no effect under supervisor mode.
+A spec-mode launch in bare mode prints a warning when it finds uncommitted changes in the selected specs; `git paw start --from-all-specs --force` bypasses that warning. The check does not run in coordinated mode, so `start --force` has no effect in coordinated mode.
 
 When `[broker] enabled = true` — the broker defaults to disabled and must be
-opted into explicitly in config (supervisor mode does not turn it on for
+opted into explicitly in config (coordinated mode does not turn it on for
 you) — each spec agent pane receives a boot block via `tmux send-keys`
 carrying its `BRANCH_ID`, broker URL, and the patterns for publishing through
 the bundled `broker.sh` helper. This applies to both spec-mode-only
-(`--from-all-specs` without supervisor) and supervisor mode; a spec-mode-only
+(`--from-all-specs` in bare mode) and coordinated mode; a spec-mode-only
 launch additionally submits the boot block (rather than leaving it
 pre-filled) and appends the task prompt naming the agent's spec assignment,
 so the agent starts work without a human completing the prompt by hand — see
@@ -373,27 +373,27 @@ Not every launch path treats its agent pane's initial prompt the same way:
   `Enter` is sent. This is deliberate: the launch is human-driven, so you
   type your actual task after the boot instructions and submit it yourself.
 - **A spec-driven launch** (`--specs` / `--from-all-specs`, with or without
-  `--supervisor`) has no human typing the task — the task comes from the
+  `--coordinated`) has no human typing the task — the task comes from the
   spec — so leaving the prompt pre-filled would strand the agent with
-  nothing to act on. Both the supervisor path and the non-supervisor
+  nothing to act on. Both the orchestrator path and the bare
   spec-mode path submit the agent's prompt automatically: the text is
   injected, then — after a brief per-CLI settle delay — a separate `Enter`
   submits it. That prompt is the boot block (when the broker is enabled),
   the task prompt's prose naming the agent's spec assignment, and the
   worktree rule, joined by blank lines.
-- With `[broker] enabled = false`, the **non-supervisor** spec-mode path
-  (bare `--specs` / `--from-all-specs`, no `--supervisor`) injects no boot
+- With `[broker] enabled = false`, the **bare** spec-mode path
+  (bare `--specs` / `--from-all-specs`, no `--coordinated`) injects no boot
   block — it is broker-specific content — but still injects and submits the
   task prompt, since the agent's assignment does not depend on the broker.
-  The **supervisor** path builds its agent panes' prompt the same way
-  regardless of whether the broker is enabled, so a supervisor-mode agent
+  The **coordinated** path builds its agent panes' prompt the same way
+  regardless of whether the broker is enabled, so a coordinated-mode agent
   still receives a boot block even with the broker off; only its
   broker-coordination instructions are then inert.
 
 Every launch path also composes its pane's command from the [resolved
-approval flags](../configuration/README.md#supervisor) (`agent_approval` and
+approval flags](../configuration/README.md#coordinated-mode) (`[workers] approval` and
 any per-CLI `approval_args` override) — a bare or spec-driven launch is not
-exempt just because no supervisor is watching.
+exempt just because no orchestrator is watching.
 
 ## The workflow entry point
 
@@ -503,9 +503,9 @@ Session 'paw-myproject' started in detached mode.
 Attach with:  tmux attach -t paw-myproject
 ```
 
-Supervisor mode never auto-attaches, interactive terminal or not: the
+Coordinated mode never auto-attaches, interactive terminal or not: the
 orchestrator is your own agent session outside tmux, and (without
-`--unattended`) the launch prints `Supervisor session '<name>' launched with
+`--unattended`) the launch prints `Coordinated session '<name>' launched with
 <N> coding agent(s).`, the orchestrator-context path
 (`.git-paw/AGENTS.local.md`), and the same `Attach with:` hint. Attach later from a real
 terminal:

@@ -124,7 +124,7 @@ pub fn start(
     // supervisor CLI. The supervisor is responsible for verification and merge.
     // --no-supervisor explicitly overrides this so a user can skip the auto-start
     // flow without editing config.
-    if !no_supervisor && config.supervisor.as_ref().is_some_and(|s| s.enabled) {
+    if !no_supervisor && config.coordinated_by_default() {
         // This config-driven handoff is only reachable when `--unattended` was
         // NOT passed: `--unattended` resolves supervisor mode active in the
         // dispatch, which routes straight to `supervisor` and never falls

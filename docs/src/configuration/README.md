@@ -30,7 +30,11 @@ on Linux (`$XDG_CONFIG_HOME/git-paw/agent-skills/` when that is set) or
 ```toml
 # Schema version of this file's layout (absent means 1; see
 # "Compatibility and versioning")
-version = 1
+version = 2
+
+# Start mode when neither --coordinated nor --bare is given: "coordinated"
+# or "bare". Omit it to be asked at each `git paw start`.
+# default_mode = "coordinated"
 
 # CLI pre-selected in the interactive picker when --cli is not provided
 default_cli = "my-cli"
@@ -148,6 +152,26 @@ cli = "codex"
 # constitution = ".specify/memory/constitution.md"
 # readme = "README.md"
 # docs = "docs/src"
+
+# Coordinated mode (see "Coordinated mode" below)
+# [orchestrator]
+# cli = "claude"
+# [orchestrator.gates]
+# test_command = "just check"
+# [orchestrator.escalation]
+# enabled = true
+# [workers]
+# approval = "auto"
+# [workers.tell]
+# mode = "feedback"
+# [drive]
+# manual_approvals_log = true
+# [drive.correction]
+# auto_loopback = true
+# [drive.conflict]
+# window_seconds = 120
+# [drive.learnings]
+# enabled = false
 ```
 
 ## Upgrading an Existing Config
@@ -156,21 +180,27 @@ cli = "codex"
 already-initialised repo and it brings `.git-paw/config.toml` up to the current
 defaults. The migration is **strictly additive** — it appends
 
-- a `[supervisor]` section when the file has none (init asks whether to enable
-  supervisor mode in an interactive terminal, and writes `enabled = false`
-  otherwise), and
+- a [`default_mode`](#default_mode) line when the file has neither
+  `default_mode` nor a version-1 `[supervisor]` table (init asks "Use
+  coordinated mode by default?" in an interactive terminal — on yes it also
+  asks for a test command and appends `[orchestrator.gates] test_command` —
+  and writes `default_mode = "bare"` otherwise), and
 - any **top-level default key** the file is missing, written with its
   generated-default value (for example `worktree_placement`, added in v0.8.0,
   and the schema [`version`](#version)). A key you already declared is never
-  changed.
+  changed. `version = 2` is added only to a file with no `[supervisor]`
+  table: a version-1 file is left unversioned and byte-identical, and init
+  prints one line pointing at `git paw config check`, which lists each key's
+  version-2 name (see [Migrating from `[supervisor]`](#migrating-from-supervisor)).
 
 An existing but empty `config.toml` is instead seeded with the full generated
 template. The other sections appear in the template only as commented examples,
 so they are not appended to a file you have already written.
 
 It never modifies or removes a section, a key, or a commented example you have
-already set, so your customised settings survive verbatim. Once `[supervisor]`
-and every top-level default key are present the config is left untouched, and
+already set, so your customised settings survive verbatim. Once the start
+mode (`default_mode`, or a version-1 `[supervisor]` table) and every top-level
+default key are present the config is left untouched, and
 — if nothing else needed creating — init reports
 `Already initialized. Nothing to do.` (The bundled skill packages under `.git-paw/skills/`,
 their `.git-paw/scripts/` compatibility copies and the `AGENTS.md` pointer section are
@@ -192,19 +222,56 @@ case.
 ### `version`
 
 The schema version of the file's layout: a positive integer, written as the
-first top-level key. A file without it is read as version 1, which is the
-layout every git-paw release before this key accepted, so existing configs
-need no change. git-paw writes `version = 1` whenever it saves a config
-(`git paw add-cli`, `git paw remove-cli`), the `git paw init` template declares
-it, and `init` adds it to an existing config that lacks it.
+first top-level key. The current version is **2**. A file without it is read
+as version 1, the layout every git-paw release before this key accepted, so
+existing configs need no change: a version-1 file is migrated in memory as it
+loads (see [Migrating from `[supervisor]`](#migrating-from-supervisor)).
+git-paw writes `version = 2` whenever it saves a config (`git paw add-cli`,
+`git paw remove-cli`), the `git paw init` template declares it, and `init`
+adds it to an existing config that lacks it and has no `[supervisor]` table.
 
 ```toml
-version = 1
+version = 2
 ```
+
+A file declaring `version = 2` that still contains a `[supervisor]` table
+fails to load with an error naming the file and the table.
 
 A file declaring a version newer than the running git-paw supports fails to
 load with an error naming the file and both versions — upgrade git-paw. A
 version of `0`, a negative number, or a non-integer fails to load too.
+
+### `default_mode`
+
+The start mode `git paw start` uses when neither `--coordinated` nor `--bare`
+is passed: `"coordinated"` (the broker, agent boot prompts and the dashboard,
+with your own agent session as the orchestrator — see
+[Coordinated mode](#coordinated-mode)) or `"bare"` (worktrees and agent panes
+only). Any other value fails the load with an error naming the key and both
+accepted values. Absent, `git paw start` asks "Start in coordinated mode?"
+(and starts bare without asking when stdin is not a terminal or on
+`--dry-run`); `default_mode = "bare"` is an explicit opt-out that never asks.
+
+```toml
+default_mode = "coordinated"
+```
+
+The start mode resolves in this order, first match wins:
+
+1. `--bare` → bare (no prompt, regardless of config).
+2. `--coordinated` or `--unattended` → coordinated (no prompt).
+3. `default_mode = "coordinated"` → coordinated (no prompt).
+4. `default_mode = "bare"` → bare (no prompt).
+5. No `default_mode` and `--dry-run` → bare (no prompt).
+6. No `default_mode` → prompts "Start in coordinated mode?"; when stdin is
+   not a terminal, bare without prompting.
+
+`default_mode` is read after migration, so a version-1 `[supervisor] enabled =
+true` resolves as `"coordinated"`, and `enabled = false` or a `[supervisor]`
+table without `enabled` as `"bare"`. `--coordinated` and `--bare` are mutually
+exclusive, and so are `--unattended` and `--bare`. The deprecated spellings
+`--supervisor` and `--no-supervisor` still parse as `--coordinated` and `--bare`
+until 1.0.0, with a warning.
 
 ### `default_cli`
 
@@ -224,7 +291,7 @@ default_cli = "my-cli"
 A worker profile (`[profiles.<name>]` with `kind = "worker"`, see
 [Agent profiles](#agent-profiles)) pre-selected in every interactive CLI
 picker, ahead of `default_cli`. Like `default_cli` it never skips a picker;
-a launch with no picker (`git paw add`, `git paw start --supervisor
+a launch with no picker (`git paw add`, `git paw start --coordinated
 --branches`) falls back to it before `default_cli`. A value naming no
 profile, or a delegate profile, fails any launch that consults it.
 
@@ -553,7 +620,7 @@ The two hooks fail in deliberately opposite directions:
 > credential.
 
 > **Hooks run arbitrary consumer commands.** This is by design and is the same
-> trust model as `[clis.*].command` and the `[supervisor]` command keys: the
+> trust model as `[clis.*].command` and the `[orchestrator.gates]` command keys: the
 > command comes from your repository's config file and runs with your
 > privileges. git-paw never builds a hook out of broker, network, or
 > agent-supplied input. Treat write access to `.git-paw/config.toml` as
@@ -683,7 +750,7 @@ approval_markers = ["proceed? (y/n)"]
 | `args` | no | Arguments appended verbatim after `command` on every launch of this CLI (start, `add`, recovery, readiness relaunch), before the approval flags. In a pane, `args` is interpreted by the pane's shell, so it carries the same trust as `command`: quoting and expansion apply, and anyone who can edit the config can run anything there. The headless orchestrator hand-off splits `args` on whitespace instead (no shell, so quoting is not supported there). Put permission flags in `approval_args`, not here. Omitted when the config is written back. |
 | `submit_delay_ms` | no | Boot-prompt settle delay (ms) before the submit `Enter`; per-CLI so the launcher stays CLI-agnostic. |
 | `settings_path` | no | Path to the CLI's claude-format settings file. git-paw never reads or writes the file itself — not even [`git paw setup-cli`](../user-guide/cli-setup.md), whose only target is the main checkout's project-local settings file. Its **parent directory** locates a claude-family CLI's usage reports: [usage attribution](../user-guide/supervisor.md#usage-and-the-budget-guardrail) searches there first, then `CLAUDE_CONFIG_DIR`, then `~/.claude`. Only an absolute path (after `~` expansion) is used. |
-| `approval_args` | no | Map from approval-level name (`"manual"`, `"auto"`, `"full-auto"`) to the flags appended to the launch command at that level. Consulted **before** the [built-in flag table](#supervisor); an unknown level key is rejected at config load with an error naming the key. |
+| `approval_args` | no | Map from approval-level name (`"manual"`, `"auto"`, `"full-auto"`) to the flags appended to the launch command at that level. Consulted **before** the [built-in flag table](#workers); an unknown level key is rejected at config load with an error naming the key. |
 | `session_id_args` | no | Template (containing `{{SESSION_ID}}`) for the flag(s) that assign a fresh session identifier at launch. Consulted **before** the built-in table (`claude` only); a CLI resolving neither launches unchanged, with no id recorded. |
 | `resume_args` | no | Template (containing `{{SESSION_ID}}`) for the flag(s) that resume a previously assigned session. Appended on recovery when the worktree's recorded id and this CLI's resolved template are both present; a template omitting the placeholder is rejected at config load. |
 | `headless_args` | no | Arguments that make the CLI run one non-interactive turn reading its prompt from stdin, used for the drive loop's [headless orchestrator hand-off](../user-guide/supervisor.md#headless-hand-off-of-judgment-calls). Consulted **before** the built-in table (`claude` → `-p`, `codex` → `exec`); a CLI resolving neither has no headless form, and the hand-off is unavailable for it. An empty string is rejected at config load, naming the key. The hand-off spawns this entry's `command` directly, not through a shell, so it must name a single program (a path or a name on `PATH`); the headless arguments and approval flags are split on whitespace, so quoted arguments are not supported there. |
@@ -831,7 +898,7 @@ timeout_seconds = 300
 | `cli` | both | yes | a detected CLI id or a `[clis.<name>]` key; checked when the profile is used |
 | `args` | both | no | arguments appended right after the CLI's own `args` |
 | `skill` | both | delegate: yes | role skill, resolved like any skill (repository `.agents/skills/`, user config, bundled); never `orchestrator` / `supervisor` |
-| `approval` | both | no | `manual`, `auto` or `full-auto`; a worker defaults to `[supervisor] agent_approval`, a delegate to `manual` and refuses `full-auto` |
+| `approval` | both | no | `manual`, `auto` or `full-auto`; a worker defaults to `[workers] approval`, a delegate to `manual` and refuses `full-auto` |
 | `timeout_seconds` | delegate only | no | run time limit, default `600`; `0` is refused |
 
 The profile name must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. Any invalid
@@ -989,14 +1056,45 @@ Each session also keeps its own broker log, `<session_name>.broker.log`, so two 
 
 See [Agent Coordination](../user-guide/coordination.md) for usage details.
 
-## Supervisor
+## Coordinated mode
 
-Configure the supervisor agent for orchestrating parallel coding sessions. When enabled, the supervisor monitors agents, runs tests, verifies work, and coordinates merges.
+Coordinated mode runs the broker, the agents' coordination boot prompts and
+the dashboard, with your own agent session as the **orchestrator**. Its
+configuration lives in three version-2 tables, each with its own sub-tables,
+plus the top-level [`default_mode`](#default_mode) key:
+
+| Table | What it configures |
+|---|---|
+| [`[orchestrator]`](#orchestrator) | How git-paw invokes and nudges the orchestrator: its CLI, its own approval level, the commit nudge, auto-revert |
+| [`[orchestrator.gates]`](#orchestratorgates) | The gate commands the orchestrator runs while verifying a branch |
+| [`[orchestrator.escalation]`](#orchestratorescalation) | The headless hand-off of judgment calls |
+| [`[workers]`](#workers) | Policy for the worker panes: approval level and branch guard |
+| [`[workers.tell]`](#workerstell) | Routing your prompts to a worker through the orchestrator (`/tell`) |
+| [`[drive]`](#drive) | git-paw's own machinery: approvals log, branch refresh, stuck detection, budget caps |
+| [`[drive.correction]`](#drivecorrection) | The unattended correction loop |
+| [`[drive.conflict]`](#driveconflict) | The broker's conflict detector |
+| [`[drive.learnings]`](#drivelearnings) | Learnings mode |
+
+All of them are optional, and every key has a default. A file written before
+version 2 keeps these settings in one `[supervisor]` table; git-paw still reads
+it — see [Migrating from `[supervisor]`](#migrating-from-supervisor).
+
+The three tables **merge across files as one unit**: if the repository's
+`.git-paw/config.toml` sets any of `[orchestrator]`, `[workers]` or `[drive]`
+(or any of their sub-tables), the global file's three tables are ignored
+entirely; otherwise the global file's tables apply. `default_mode` merges like
+any other top-level key — see [Merging Rules](#merging-rules).
 
 ```toml
-[supervisor]
-enabled = true
+version = 2
+default_mode = "coordinated"
+
+[orchestrator]
 cli = "claude"
+approval = "full-auto"
+verify_on_commit_nudge = true
+
+[orchestrator.gates]
 test_command = "just check"
 lint_command = "cargo clippy -- -D warnings"
 build_command = "cargo build"
@@ -1005,53 +1103,102 @@ doc_build_command = "mdbook build docs/"
 doc_tool_command = "cargo doc --no-deps"
 spec_validate_command = "openspec validate {{CHANGE_ID}} --strict"
 security_audit_command = "cargo audit"
-agent_approval = "auto"
-approval = "full-auto"
-verify_on_commit_nudge = true
+
+[workers]
+approval = "auto"
 strict_branch_guard = true
+
+[drive]
 manual_approvals_log = true
 no_progress_window_seconds = 1500
 context_bloat_threshold_k = 250
-blocked_on_supervisor_window_seconds = 900
+blocked_on_orchestrator_window_seconds = 900
 branch_refresh = false
 ```
 
+### Orchestrator
+
+`[orchestrator]` describes the orchestrator — your own agent session outside
+tmux. No pane runs it, so none of these keys changes a pane command.
+
 | Field | Default | Description |
 |-------|---------|-------------|
-| `enabled` | `false` | Whether to use supervisor mode by default (can also use `--supervisor` flag, or override with `--no-supervisor` for a single session) |
-| `cli` | (uses `default_cli`) | The orchestrator's CLI, named in its context (`.git-paw/AGENTS.local.md`); no pane runs it, and no orchestrator CLI is needed to launch. Also the coding agents' last CLI fallback (`--cli` > `default_cli` > `[supervisor].cli`) |
-| `test_command` | (none) | Test runner — gate 1 (e.g. `"just check"`, `"cargo test"`, `"npm test"`, `"pytest"`) |
+| `cli` | (uses `default_cli`) | The orchestrator's CLI, named in its context (`.git-paw/AGENTS.local.md`); no pane runs it, and no orchestrator CLI is needed to launch. Also the workers' last CLI fallback (`--cli` > `default_cli` > `[orchestrator] cli`) |
+| `approval` | (unset) | The orchestrator's **own** permission level: `"manual"`, `"auto"`, or `"full-auto"`, distinct from [`[workers] approval`](#workers). It is the approval level of the drive loop's [headless orchestrator invocations](../user-guide/supervisor.md#headless-hand-off-of-judgment-calls), whose flags resolve for `(cli, approval)` and fall back to `[workers] approval` when unset. `full-auto` on a CLI with no flag row and no `approval_args` override warns and runs the invocation without flags. Workers resolve from `[workers] approval` alone |
+| `verify_on_commit_nudge` | `true` | When on, the broker posts an `orchestrator.verify-now` message to the orchestrator's inbox (`/messages/orchestrator`) on every `agent.artifact { status: "committed" }`, so the orchestrator verifies each commit promptly on an explicit event instead of batching. Set `false` to fall back to sweep-cadence verification |
+| `auto_revert` | `false` | Used by [opsx role gating](#opsx-role-gating) in `block` mode: when `true`, the orchestrator reverts a coding agent's archive commit without first confirming with you. Default off — a revert always asks first |
+
+### `[orchestrator.gates]`
+
+The eight gate commands feed the orchestrator skill's five verification gates
+(testing, regression analysis, spec audit, doc audit, security audit).
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `test_command` | (none) | Test runner — gate 1 (e.g. `"just check"`, `"cargo test"`, `"npm test"`, `"pytest"`). Also read by `sweep.sh` (see [Script-read keys](#script-read-keys)) |
 | `lint_command` | (none) | Lint check — gate 1 (e.g. `"cargo clippy -- -D warnings"`, `"npm run lint"`, `"ruff check ."`, `"golangci-lint run"`) |
 | `build_command` | (none) | Compile step — gate 1 when build is distinct from test (e.g. `"cargo build"`, `"npm run build"`, `"mvn package"`, `"go build ./..."`) |
 | `fmt_check_command` | (none) | Formatter check — gate 1 (e.g. `"cargo fmt --check"`, `"prettier --check ."`, `"gofmt -l ."`, `"black --check ."`) |
 | `doc_build_command` | (none) | Documentation build — gate 4 (e.g. `"mdbook build docs/"`, `"sphinx-build"`, `"mkdocs build"`) |
 | `doc_tool_command` | (none) | API-doc generator — distinct from `doc_build_command`; gates the per-language extractor for changed public items (e.g. `"cargo doc --no-deps"`, `"sphinx-build -W docs docs/_build"`, `"javadoc"`, `"npx typedoc"`, `"go doc"`). Renders empty (not `(not configured)`) when unset so the surrounding prose reads naturally |
-| `spec_validate_command` | (none) | Spec validator — gate 3 (e.g. `"openspec validate {{CHANGE_ID}} --strict"` for OpenSpec). `{{CHANGE_ID}}` is substituted by the supervisor agent at verification time with the change name being audited; it is **not** expanded at config load |
+| `spec_validate_command` | (none) | Spec validator — gate 3 (e.g. `"openspec validate {{CHANGE_ID}} --strict"` for OpenSpec). `{{CHANGE_ID}}` is substituted by the orchestrator at verification time with the change name being audited; it is **not** expanded at config load |
 | `security_audit_command` | (none) | Security audit tooling — gate 5 (e.g. `"cargo audit"`, `"npm audit"`, `"bandit -r ."`, `"gosec ./..."`) |
-| `agent_approval` | `"auto"` | Permission level for coding agents: `"manual"`, `"auto"`, or `"full-auto"` |
-| `approval` | (unset) | The orchestrator's **own** permission level: `"manual"`, `"auto"`, or `"full-auto"`, distinct from `agent_approval`. No pane runs an orchestrator, so it changes **no** pane command; it is the approval level of the drive loop's [headless orchestrator invocations](../user-guide/supervisor.md#headless-hand-off-of-judgment-calls), whose flags resolve for `(cli, approval)` and fall back to `agent_approval` when unset. `full-auto` on a CLI with no flag row and no `approval_args` override warns and runs the invocation without flags. Coding agents resolve from `agent_approval` alone |
-| `verify_on_commit_nudge` | `true` | When on, the broker posts a `supervisor.verify-now` message to the supervisor inbox on every `agent.artifact { status: "committed" }`, so the supervisor verifies each commit promptly on an explicit event instead of batching. Set `false` to fall back to sweep-cadence verification |
+
+**Gate-command templating.** For each key set in this table, the orchestrator
+skill substitutes the matching `{{...}}` placeholder at session boot and the
+orchestrator runs the literal command during that gate. For each key
+**omitted**, the placeholder renders as `(not configured)` and the orchestrator
+skips that tooling step — the gate's manual review still applies (e.g. the
+OWASP-category diff scan for the security gate, the spec scenario coverage
+check for the spec gate). A config that names only some of the keys still
+works; it just runs a less-rigorous verification cycle until the keys are
+filled in. To explicitly opt out of a single gate's tooling, set the field to
+`"(not configured)"` verbatim — the orchestrator recognises that as the same
+skip token. `git paw doctor` checks each configured command's binary in its
+**Coordination** group.
+
+### `[orchestrator.escalation]`
+
+The `[orchestrator.escalation]` table controls whether the `--unattended` drive
+loop hands a judgment call — an ambiguous question, a merge decision or a
+correction-exhausted branch, never a permission prompt — to a one-shot,
+non-interactive run of the orchestrator CLI. See
+[Coordinated mode § Headless hand-off of judgment calls](../user-guide/supervisor.md#headless-hand-off-of-judgment-calls).
+
+```toml
+[orchestrator.escalation]
+enabled = true
+timeout_seconds = 1800
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `true` | Whether to hand judgment calls to a headless one-shot when one resolves (`[orchestrator] cli`, else `default_cli`, with a [`headless_args`](#custom-clis) form). `false` keeps the broker-only path — set it when you drive the session from your own interactive orchestrator. |
+| `timeout_seconds` | `1800` | Upper bound on one invocation; on expiry its whole process group is killed and the outcome recorded as `timeout`. Must be a positive integer — `0` is a config error naming the key. |
+
+The table is optional: a config without it loads with both defaults. The
+invocation's permission level is [`[orchestrator] approval`](#orchestrator)
+(falling back to `[workers] approval`).
+
+### Workers
+
+`[workers]` is the policy applied to the worker panes and their branches.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `approval` | `"auto"` | Permission level for the workers (coding agents): `"manual"`, `"auto"`, or `"full-auto"` |
 | `strict_branch_guard` | `true` | When `true`, a per-worktree **pre-commit** hook refuses any commit whose checked-out branch differs from the branch the worktree was created for, blocking cross-worktree contamination (linked worktrees share `.git/refs`, so a stray `cd` can otherwise advance the wrong branch). Set `false` to disable *enforcement* — the **post-commit** hook still publishes an `agent.feedback` + `agent.learning` record when it detects a mismatch (detection without enforcement) |
-| `manual_approvals_log` | `true` | When `true`, every live permission prompt the `--unattended` drive loop escalates for a human decision is appended to `.git-paw/sessions/<session>.manual-approvals.jsonl` and surfaced via [`git paw approvals`](../cli-reference.md). Applies to `--unattended` runs only — an attended session runs no drive loop and records nothing. On a pattern's first sighting a `permission_pattern` learning is also emitted (when `learnings = true`). Set `false` to suppress both the log writes and the learnings emission; the opt-out affects writes only, so `git paw approvals` still reads any pre-existing log |
-| `no_progress_window_seconds` | `1500` (~25 min) | Read by `.git-paw/skills/orchestrator/scripts/sweep.sh`: an agent is flagged `no-progress` when BOTH its completed-task-checkbox count AND its branch commit count stay unchanged for this many seconds. Set longer to tolerate long build/research steps, shorter to nudge sooner. Omitted → the documented default |
-| `context_bloat_threshold_k` | `250` (thousand tokens) | Read by `.git-paw/skills/orchestrator/scripts/sweep.sh`: when an agent's pane shows a `/clear to save <N>k tokens` hint whose `N` meets or exceeds this value, the agent is proactively flagged `context-bloat` so the supervisor can pre-empt the eventual freeze. Omitted → the documented default |
-| `blocked_on_supervisor_window_seconds` | `900` (~15 min) | Read by `.git-paw/skills/orchestrator/scripts/sweep.sh`: an agent whose latest unanswered `agent.blocked` names the supervisor as the blocker is flagged `blocked-on-supervisor` once it has waited longer than this window, forcing the supervisor to answer. Omitted → the documented default |
-| `branch_refresh` | `false` | When `true`, the [unattended drive loop](../user-guide/supervisor.md#unattended-mode---unattended) rebases an idle, clean worker branch onto the default branch after a successful merge — see [Branch refresh](../user-guide/supervisor.md#branch-refresh-opt-in) for the full precondition gate list. Default off: history is rewritten under a live agent only on explicit opt-in |
-| `learnings` | `false` | Master switch for [learnings mode](#learnings-mode-tuning): when `true` (and the broker is enabled), the session's friction signals are appended to `.git-paw/session-learnings.md`. Tuned by the `[supervisor.learnings_config]` sub-table |
-| `auto_revert` | `false` | Used by [opsx role gating](#opsx-role-gating) in `block` mode: when `true`, the supervisor reverts a coding agent's archive commit without first confirming with you. Default off — a revert always asks first |
 
 **Approval flag resolution.** When composing a pane's launch command, git-paw
 resolves the permission flags for a `(CLI, level)` pair in order: (1) the
 per-CLI [`[clis.<name>] approval_args`](#custom-clis) override, (2) the
-built-in table below, (3) no flags. Coding-agent panes always resolve at
-`agent_approval`; no pane resolves at `approval` — only the drive loop's
-headless orchestrator invocation does. This resolution applies on **every**
-launch path that spawns a worker CLI — supervisor mode, a bare `git paw
-start`, a non-supervisor `--specs` / `--from-all-specs` launch, and `git paw
-add` alike — not only supervisor sessions, even though `agent_approval` is
-declared under `[supervisor]`. A bare or spec-driven launch with no
-`[supervisor]` section at all still resolves `agent_approval` against its
-default (`"auto"`).
+built-in table below, (3) no flags. Worker panes always resolve at
+`[workers] approval`; no pane resolves at `[orchestrator] approval` — only the
+drive loop's headless orchestrator invocation does. This resolution applies on
+**every** launch path that spawns a worker CLI — coordinated mode, a bare
+`git paw start`, a bare `--specs` / `--from-all-specs` launch, and `git paw
+add` alike. A launch with no `[workers]` table at all still resolves the
+approval against its default (`"auto"`).
 
 | CLI | `full-auto` | `auto` |
 |-----|-------------|--------|
@@ -1070,6 +1217,14 @@ default its CLI's config directory happens to carry. For Claude,
 `--permission-mode acceptEdits` has the CLI accept file edits without asking;
 shell commands still raise a prompt.
 
+**Approval levels:**
+
+| Level | Behavior |
+|-------|----------|
+| `manual` | Agents prompt for every action (safest, slowest) |
+| `auto` | Low-friction mode — the CLI's mapped `auto` flag from the table above (e.g. accept-edits for Claude); a CLI with no mapped flag keeps its default behavior |
+| `full-auto` | Skip all permission prompts (fastest, agents run unattended) |
+
 These resolved flags are git-paw's only **automatic** influence on what an
 agent runs without a prompt. git-paw approves no prompt itself: anything the
 chosen mode leaves prompting is escalated for a human decision under
@@ -1085,63 +1240,289 @@ writing, and `--undo` removes exactly what it added. Those rules are then the
 decides nothing about any prompt. See
 [Agent permissions](../user-guide/supervisor.md#agent-permissions).
 
-**Gate-command templating.** The eight `*_command` keys feed the supervisor
-skill's five verification gates (testing, regression analysis, spec audit, doc
-audit, security audit). For each key set on this section, the supervisor skill
-substitutes the matching `{{...}}` placeholder at session boot and the
-supervisor agent runs the literal command during that gate. For each key
-**omitted**, the placeholder renders as `(not configured)` and the supervisor
-agent skips that tooling step — the gate's manual review still applies (e.g.
-the OWASP-category diff scan for the security gate, the spec scenario
-coverage check for the spec gate). Pre-v0.5.x configs that did not name any
-of the six new keys continue to work; they just run a less-rigorous
-verification cycle until the keys are filled in. A user wanting to explicitly
-opt out of a single gate's tooling can set the field to `"(not configured)"`
-verbatim — the supervisor agent recognises that as the same skip token.
+### `[workers.tell]`
 
-**Resolution chain** — git-paw picks supervisor mode using the first matching rule:
+The `[workers.tell]` table tunes the `/agents` and `/tell` commands you type to
+the orchestrator to route prompts to individual workers (see
+[Routing through the orchestrator](../user-guide/supervisor.md#routing-through-the-orchestrator)).
 
-1. `--no-supervisor` → off (highest precedence; overrides everything below).
-2. `--supervisor` → on.
-3. `[supervisor] enabled = true` → on.
-4. `[supervisor] enabled = false` → off.
-5. No `[supervisor]` section + `--dry-run` → off.
-6. No `[supervisor]` section + interactive TTY → prompts you.
-7. No `[supervisor]` section + non-TTY → off.
+```toml
+[workers.tell]
+mode = "feedback"
+inventory_max_age_seconds = 60
+```
 
-`--supervisor` and `--no-supervisor` are mutually exclusive — passing both produces a parse error.
+| Field | Default | Description |
+|-------|---------|-------------|
+| `mode` | `"feedback"` | Default delivery channel for `/tell`. `"feedback"` queues an `agent.feedback` the target picks up on its next inbox poll (safe for mixed-mode sessions). `"send-keys"` types the prompt straight into the target's input with `sweep.sh tell`, which verifies it submitted — used only when the target is in accept-edits mode, otherwise `/tell` falls back to `feedback` and prints a note. |
+| `inventory_max_age_seconds` | `60` | How stale the cached `/agents` inventory may be before `/tell`/`/agents` re-poll the broker. Lower it for tighter freshness at the cost of more frequent polling. |
 
-**Approval levels:**
+The table is fully optional; without it both defaults apply.
 
-| Level | Behavior |
-|-------|----------|
-| `manual` | Agents prompt for every action (safest, slowest) |
-| `auto` | Low-friction mode — the CLI's mapped `auto` flag from the table above (e.g. accept-edits for Claude); a CLI with no mapped flag keeps its default behavior |
-| `full-auto` | Skip all permission prompts (fastest, agents run unattended) |
+### Drive
 
-The supervisor translates the approval level into CLI-specific flags at launch (e.g. `--dangerously-skip-permissions` for Claude in full-auto mode).
+`[drive]` configures git-paw's own coordination machinery: the `--unattended`
+drive loop and the stuck detection the bundled `sweep.sh` performs.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `manual_approvals_log` | `true` | When `true`, every live permission prompt the `--unattended` drive loop escalates for a human decision is appended to `.git-paw/sessions/<session>.manual-approvals.jsonl` and surfaced via [`git paw approvals`](../cli-reference.md). Applies to `--unattended` runs only — an attended session runs no drive loop and records nothing. On a pattern's first sighting a `permission_pattern` learning is also emitted (when `[drive.learnings] enabled = true`). Set `false` to suppress both the log writes and the learnings emission; the opt-out affects writes only, so `git paw approvals` still reads any pre-existing log |
+| `branch_refresh` | `false` | When `true`, the [unattended drive loop](../user-guide/supervisor.md#unattended-mode---unattended) rebases an idle, clean worker branch onto the default branch after a successful merge — see [Branch refresh](../user-guide/supervisor.md#branch-refresh-opt-in) for the full precondition gate list. Default off: history is rewritten under a live agent only on explicit opt-in |
+| `no_progress_window_seconds` | `1500` (~25 min) | Read by `.git-paw/skills/orchestrator/scripts/sweep.sh`: an agent is flagged `no-progress` when BOTH its completed-task-checkbox count AND its branch commit count stay unchanged for this many seconds. Set longer to tolerate long build/research steps, shorter to nudge sooner. Omitted → the documented default |
+| `context_bloat_threshold_k` | `250` (thousand tokens) | Read by `.git-paw/skills/orchestrator/scripts/sweep.sh`: when an agent's pane shows a `/clear to save <N>k tokens` hint whose `N` meets or exceeds this value, the agent is proactively flagged `context-bloat` so the orchestrator can pre-empt the eventual freeze. Omitted → the documented default |
+| `blocked_on_orchestrator_window_seconds` | `900` (~15 min) | Read by `.git-paw/skills/orchestrator/scripts/sweep.sh`: an agent whose latest unanswered `agent.blocked` names the orchestrator as the blocker is flagged `blocked-on-orchestrator` once it has waited longer than this window, forcing the orchestrator to answer. Omitted → the documented default |
+| `budget_max_tokens`, `budget_max_cost`, `budget_on_exhausted` | none / none / `"escalate"` | See [Budget caps](#budget-caps) |
+
+#### Budget caps
+
+Optional `[drive]` keys cap what an `--unattended` run spends, measured over
+the usage git-paw can attribute: each worker's session and each headless
+hand-off it started. Your own session is never included. See
+[Coordinated mode § Usage and the budget guardrail](../user-guide/supervisor.md#usage-and-the-budget-guardrail).
+
+```toml
+[drive]
+budget_max_tokens = 300000000   # input + output + cache-read + cache-write tokens
+budget_max_cost = 25.0          # in the currency the agent CLI reports
+budget_on_exhausted = "escalate"  # or "abandon"
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `budget_max_tokens` | none (no cap) | `input + output + cache-read + cache-write` tokens across the attributed usage. `git paw status --json` reports `usage_total.tokens` with the same formula, but over the current workers only; the drive loop's cap also keeps the spend of removed workers and of its headless runs. Cache reads dominate real usage (one worker's task can read tens of millions of cached tokens), so size the cap from a past run's `usage_total.tokens`. Must be a positive integer — `0` or a negative value is a config error naming the key. |
+| `budget_max_cost` | none (no cap) | Cost in the currency the agent CLI's own cost figure uses. git-paw ships no price table, so this cap is evaluated only when every worker CLI reports a cost. Claude Code reports none, so for a Claude fleet the cap can never fire: `git paw doctor` warns, and the loop escalates once at start. Must be a positive number — `0` or a negative value is a config error naming the key. |
+| `budget_on_exhausted` | `"escalate"` | What a breach does to the run: `"escalate"` keeps sweeping until another exit condition; `"abandon"` exits with outcome `budget-exhausted` and a non-zero status. Independent of [`[drive.correction] on_exhausted`](#correction-loop-tuning). Any other value is a config error naming the accepted set. |
+
+On the first breach the loop records one `budget-exhausted` escalation and
+stops every spend it initiates — nudges, re-engagement and correction text,
+headless hand-offs, and branch refreshes with their notifications. A human's
+text already typed into a pane is still submitted. It never interrupts or
+kills a worker. The keys are omitted on save when absent.
+
+### Correction loop tuning
+
+The `[drive.correction]` table governs the self-healing correction cycle
+the `--unattended` drive loop runs when a verification gate fails: instead of
+publishing `agent.feedback` into an inbox a blocked worker never polls, the
+loop injects the gate-tagged feedback straight into the worker's pane and
+re-verifies. See
+[Coordinated mode § Unattended correction loop](../user-guide/supervisor.md#unattended-correction-loop)
+for the runtime walkthrough.
+
+```toml
+[drive.correction]
+auto_loopback = true       # default false — opt in to enable the loop
+max_cycles = 5
+on_exhausted = "escalate"  # "escalate" (default) | "abandon"
+escalate_after_cycles = 3
+gate_tags = ["testing", "regression", "spec audit", "doc audit", "security audit", "scope"]
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `auto_loopback` | `false` | Whether a failing gate automatically re-engages the worker's pane with that gate's feedback. **Off by default** so an existing unattended setup behaves identically after an upgrade; the recommended config above turns it on. When `false`, the feedback is published exactly as before and no keystrokes are sent. |
+| `max_cycles` | `5` | Verify↔fix rounds the loop drives for one branch before giving up and applying `on_exhausted`. A branch that passes its gate leaves the cycle early and its counter resets. Must be a positive integer — `0` is a config error; to turn the loop off set `auto_loopback = false`. |
+| `on_exhausted` | `"escalate"` | What to do with a branch that reaches `max_cycles`. `"escalate"` flags it to the orchestrator/human as unrecoverable; `"abandon"` marks it failed and leaves it un-corrected without an escalation. Neither re-engages the branch again. A budget breach has its own policy, [`budget_on_exhausted`](#budget-caps). Any other value is a config error naming the accepted set. |
+| `escalate_after_cycles` | `3` | Cycle count at which a slow-converging worker is flagged **once**, as an early heads-up, while re-engagement continues to `max_cycles`. No distinct early flag is emitted when this is greater than or equal to `max_cycles`. Must be a positive integer — `0` is a config error; to suppress the flag, set it to `max_cycles` or higher. |
+| `gate_tags` | `["testing", "regression", "spec audit", "doc audit", "security audit", "scope"]` | Gate names recognised as a `[<gate>]` prefix on an orchestrator `agent.feedback` error line; only a matching tag (case-insensitive) counts as a failing gate verdict that starts a correction cycle. The default reproduces git-paw's own five-gate framework plus `scope` exactly. A consumer whose review process names different gates lists them here instead — the correction *loop* itself is unaffected, only the tag vocabulary it recognises. Must be non-empty; an empty list is a config error (it would silently disable the loop even with `auto_loopback = true` — set `auto_loopback = false` instead). |
+
+The `[drive.correction]` table is fully optional; without it every field takes
+the default above — and because `auto_loopback` defaults to `false`, the loop
+stays off. Cycle counts live in the drive loop's in-process state and are
+**not persisted**: restarting the drive loop resets every branch's budget.
+
+When `[drive.learnings] enabled = true`, a branch that exhausts its budget also
+appends a `correction_exhausted` learning carrying the branch, the worker CLI,
+and the cycle count — the signal that tells you a worker's model tier is
+under-powered for a class of task. With learnings disabled, nothing is
+recorded.
+
+### Conflict detector tuning
+
+In coordinated mode, the broker runs an in-process conflict detector that
+auto-emits `agent.feedback` (and optionally `agent.question`) on forward,
+in-flight, and ownership conflicts. See
+[Agent Coordination § Automatic Conflict Detection](../user-guide/coordination.md#automatic-conflict-detection-v050) for the runtime semantics; the table below
+documents the configuration surface.
+
+```toml
+[drive.conflict]
+window_seconds = 120
+warn_on_intent_overlap = true
+escalate_on_violation = true
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `window_seconds` | `120` | Seconds the detector waits before escalating an unresolved in-flight conflict to the orchestrator's inbox via `agent.question`. |
+| `warn_on_intent_overlap` | `true` | Master switch for forward-conflict feedback. When `false`, two agents declaring overlapping `agent.intent` files no longer trigger `agent.feedback`, but the intent tracker still records them (so in-flight and ownership detection continue to work). |
+| `escalate_on_violation` | `true` | Whether ownership violations escalate to the orchestrator's inbox. When `false`, the violator still receives `agent.feedback`, but no follow-up `agent.question` lands in the orchestrator's inbox. |
+
+The `[drive.conflict]` table is fully optional; without it every field takes
+the default above. A bare session runs no detector — no auto-emitted warnings
+fire regardless of the values here.
+
+### Learnings mode tuning
+
+In coordinated mode, `[drive.learnings] enabled = true` (default `false`)
+activates the learnings subsystem. Entries are appended to
+`.git-paw/session-learnings.md` covering the four deterministic categories
+(conflict events, where agents got stuck, recovery cycles, permission patterns
+— see [Learnings](../user-guide/learnings.md)). The other two keys tune the
+flush cadence and the broker copy.
+
+```toml
+[drive.learnings]
+enabled = true
+flush_interval_seconds = 60
+broker_publish = "auto"
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `false` | Master switch: when `true` (and the broker is enabled), the session's friction signals are appended to `.git-paw/session-learnings.md`. |
+| `flush_interval_seconds` | `60` | How often the learnings aggregator flushes accumulated entries from memory to `.git-paw/session-learnings.md`. The file is append-only across sessions; a longer interval batches more entries per write. |
+| `broker_publish` | `"auto"` | Whether flushed entries are *also* published to the broker as `agent.learning` messages. `"auto"` follows `[broker] enabled` (publish when the broker is running, file-only when it is not); `"force_off"` keeps file-only output even with an active broker. The Markdown file is written either way. |
+
+There are **no configuration fields for the qualitative signals**
+(`recurring_failure_shape`, `doc_gap`, `adr_drift`, `scope_mistake`,
+`tooling_friction`). Their detection thresholds live in the orchestrator skill
+prose, not in `[drive.learnings]` — to tune how readily the orchestrator
+publishes a category, edit your local copy of the orchestrator skill rather
+than a config value. The orchestrator publishes each qualitative learning
+through the bundled `.git-paw/skills/orchestrator/scripts/sweep.sh learn`
+helper, so no broad `curl` allowlist grant is required.
+
+See the [Learnings Mode chapter](../user-guide/learnings.md) for the
+category-by-category walkthrough, the output-file format, and how to consume
+learnings programmatically via the `agent.learning` broker variant and the
+MCP `get_learnings()` tool.
+
+## Migrating from `[supervisor]`
+
+Config version 1 kept every coordinated-mode setting in one `[supervisor]`
+table. Version 2 splits it into `default_mode`, `[orchestrator]`, `[workers]`
+and `[drive]`. A version-1 file keeps working:
+
+- **It is migrated in memory, never rewritten.** Loading reads each
+  version-1 key at its version-2 path below; the file on disk is not touched.
+- **It warns once per key family.** Each file prints one deprecation warning
+  per process for each family it uses — `default_mode`, `[orchestrator]`,
+  `[orchestrator.gates]`, `[workers]` and `[drive]` — naming every version-1
+  key found and its version-2 path. Warnings go to stderr and never change the
+  exit code.
+- **An old key next to its new spelling is an error.** A file that sets both,
+  say, `[supervisor] test_command` and `[orchestrator.gates] test_command`
+  fails to load naming both; keep only the version-2 one. Unrelated old and
+  new keys may share a file.
+- **`version = 2` with a `[supervisor]` table is an error.** Move its keys
+  first, then declare the version.
+- `git paw config check` lists each version-1 key in a file with its version-2
+  name, and `git paw doctor` shows the same findings.
+- `git paw add-cli` / `git paw remove-cli` rewrite the global file they edit
+  with the version-2 names and print one line saying so. `git paw init` never
+  rewrites a `[supervisor]` table and leaves such a file unversioned.
+
+| Version-1 path | Version-2 path |
+|---|---|
+| `[supervisor] enabled` | `default_mode` |
+| `[supervisor] cli` | `[orchestrator] cli` |
+| `[supervisor] approval` | `[orchestrator] approval` |
+| `[supervisor] verify_on_commit_nudge` | `[orchestrator] verify_on_commit_nudge` |
+| `[supervisor] auto_revert` | `[orchestrator] auto_revert` |
+| `[supervisor.escalation]` | `[orchestrator.escalation]` |
+| `[supervisor] test_command` | `[orchestrator.gates] test_command` |
+| `[supervisor] lint_command` | `[orchestrator.gates] lint_command` |
+| `[supervisor] build_command` | `[orchestrator.gates] build_command` |
+| `[supervisor] doc_build_command` | `[orchestrator.gates] doc_build_command` |
+| `[supervisor] doc_tool_command` | `[orchestrator.gates] doc_tool_command` |
+| `[supervisor] spec_validate_command` | `[orchestrator.gates] spec_validate_command` |
+| `[supervisor] fmt_check_command` | `[orchestrator.gates] fmt_check_command` |
+| `[supervisor] security_audit_command` | `[orchestrator.gates] security_audit_command` |
+| `[supervisor] agent_approval` | `[workers] approval` |
+| `[supervisor] strict_branch_guard` | `[workers] strict_branch_guard` |
+| `[supervisor.tell]` | `[workers.tell]` |
+| `[supervisor.auto_approve]` | dropped — deprecated 0.17.0, no effect |
+| `[supervisor.common_dev_allowlist]` | dropped — deprecated 0.17.0, no effect |
+| `[supervisor.correction]` | `[drive.correction]` |
+| `[supervisor.conflict]` | `[drive.conflict]` |
+| `[supervisor] learnings` | `[drive.learnings] enabled` |
+| `[supervisor.learnings_config] flush_interval_seconds` | `[drive.learnings] flush_interval_seconds` |
+| `[supervisor.learnings_config] broker_publish` | `[drive.learnings] broker_publish` |
+| `[supervisor] manual_approvals_log` | `[drive] manual_approvals_log` |
+| `[supervisor] branch_refresh` | `[drive] branch_refresh` |
+| `[supervisor] no_progress_window_seconds` | `[drive] no_progress_window_seconds` |
+| `[supervisor] context_bloat_threshold_k` | `[drive] context_bloat_threshold_k` |
+| `[supervisor] budget_max_tokens` | `[drive] budget_max_tokens` |
+| `[supervisor] budget_max_cost` | `[drive] budget_max_cost` |
+| `[supervisor] budget_on_exhausted` | `[drive] budget_on_exhausted` |
+| `[supervisor] blocked_on_supervisor_window_seconds` | `[drive] blocked_on_orchestrator_window_seconds` |
+
+A sub-table row moves the whole table with its keys unchanged.
+`[supervisor] enabled = true` becomes `default_mode = "coordinated"` and
+`enabled = false` becomes `default_mode = "bare"`; a `[supervisor]` table
+without `enabled` also means `default_mode = "bare"`. Every key keeps its
+meaning, type and default at its new path.
+
+A version-1 file:
+
+```toml
+[supervisor]
+enabled = true
+cli = "claude"
+test_command = "just check"
+agent_approval = "auto"
+learnings = true
+
+[supervisor.conflict]
+window_seconds = 300
+```
+
+is read as this version-2 file:
+
+```toml
+version = 2
+default_mode = "coordinated"
+
+[orchestrator]
+cli = "claude"
+
+[orchestrator.gates]
+test_command = "just check"
+
+[workers]
+approval = "auto"
+
+[drive.learnings]
+enabled = true
+
+[drive.conflict]
+window_seconds = 300
+```
 
 ### Deprecated auto-approval tables
 
-`[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]` are
-**deprecated and have no effect.** They configured a git-paw command classifier
-that decided an agent's command was safe and then answered the permission
-prompt for it. That classifier is retired: three successive security reviews
-each found new command shapes it wrongly called safe, and each fix opened the
-next hole. git-paw now makes no safety judgement about an agent's command and
-approves no permission prompt.
+`[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]` were
+**deprecated in 0.17.0 and have no effect.** They configured a git-paw command
+classifier that decided an agent's command was safe and then answered the
+permission prompt for it. That classifier is retired: three successive security
+reviews each found new command shapes it wrongly called safe, and each fix
+opened the next hole. git-paw now makes no safety judgement about an agent's
+command and approves no permission prompt.
 
-Both tables, and every field in them, **still parse and round-trip**, so an
-existing configuration loads and saves unchanged — nothing breaks and no
-migration is forced. But:
+Version 2 has no spelling for either table: the migration **drops** them rather
+than moving them under `[workers]`. A version-1 file that declares them still
+loads, so nothing breaks. But:
 
 - none of their values is consulted by anything;
 - each configuration file that declares either table prints **one deprecation
   warning per process**, naming the tables it found, on stderr;
-- `git paw init` no longer writes either table into the default config.
+- git-paw never writes either table: `git paw init` does not seed them, and an
+  `add-cli` / `remove-cli` rewrite of the global file drops them and names them
+  in its one-line notice. No other file is rewritten to drop them.
 
 ```toml
-# Deprecated — parsed, warned about, and ignored.
+# Deprecated — parsed from a version-1 file, warned about, and ignored.
 [supervisor.auto_approve]
 enabled = true
 safe_commands = ["just lint", "just test"]
@@ -1172,7 +1553,7 @@ job:
   so prefer the project-local allowlist that
   [`git paw setup-cli`](../user-guide/cli-setup.md) writes.
 - For a run that must not stop for prompts at all, set
-  `[supervisor] approval = "full-auto"` and run inside the documented
+  `[workers] approval = "full-auto"` and run inside the documented
   [sandbox](../user-guide/sandbox.md). Note that `full-auto` skips the prompts
   entirely, so nothing is escalated either.
 - `approve_worktree_writes` and the protected-path and `.git/`-write rules it
@@ -1190,182 +1571,6 @@ See [Agent permissions](../user-guide/supervisor.md#agent-permissions) and the
 > created; it removes none. Review that file and delete grants you did not
 > intend — git-paw never edits or deletes it.
 
-### Conflict detector tuning
-
-When supervisor mode is enabled, the broker runs an in-process conflict
-detector that auto-emits `agent.feedback` (and optionally `agent.question`)
-on forward, in-flight, and ownership conflicts. See
-[Agent Coordination § Automatic Conflict Detection](../user-guide/coordination.md#automatic-conflict-detection-v050) for the runtime semantics; the table below
-documents the configuration surface.
-
-```toml
-[supervisor.conflict]
-window_seconds = 120
-warn_on_intent_overlap = true
-escalate_on_violation = true
-```
-
-| Field | Default | Description |
-|-------|---------|-------------|
-| `window_seconds` | `120` | Seconds the detector waits before escalating an unresolved in-flight conflict to the supervisor inbox via `agent.question`. |
-| `warn_on_intent_overlap` | `true` | Master switch for forward-conflict feedback. When `false`, two agents declaring overlapping `agent.intent` files no longer trigger `agent.feedback`, but the intent tracker still records them (so in-flight and ownership detection continue to work). |
-| `escalate_on_violation` | `true` | Whether ownership violations escalate to the supervisor inbox. When `false`, the violator still receives `agent.feedback`, but no follow-up `agent.question` lands in the supervisor inbox. |
-
-The `[supervisor.conflict]` table is fully optional. A v0.4 config with
-`[supervisor]` and no `[supervisor.conflict]` loads cleanly with every field
-at the defaults above. Setting `[supervisor] enabled = false` (or omitting
-the section) disables the detector subsystem entirely — no auto-emitted
-warnings fire regardless of the values here.
-
-### Correction loop tuning
-
-The `[supervisor.correction]` table governs the self-healing correction cycle
-the `--unattended` drive loop runs when a supervisor gate fails: instead of
-publishing `agent.feedback` into an inbox a blocked worker never polls, the
-loop injects the gate-tagged feedback straight into the worker's pane and
-re-verifies. See
-[Supervisor § Unattended correction loop](../user-guide/supervisor.md#unattended-correction-loop)
-for the runtime walkthrough.
-
-```toml
-[supervisor.correction]
-auto_loopback = true       # default false — opt in to enable the loop
-max_cycles = 5
-on_exhausted = "escalate"  # "escalate" (default) | "abandon"
-escalate_after_cycles = 3
-gate_tags = ["testing", "regression", "spec audit", "doc audit", "security audit", "scope"]
-```
-
-| Field | Default | Description |
-|-------|---------|-------------|
-| `auto_loopback` | `false` | Whether a failing gate automatically re-engages the worker's pane with that gate's feedback. **Off by default** so an existing unattended setup behaves identically after an upgrade; the recommended config above turns it on. When `false`, the feedback is published exactly as before and no keystrokes are sent. |
-| `max_cycles` | `5` | Verify↔fix rounds the loop drives for one branch before giving up and applying `on_exhausted`. A branch that passes its gate leaves the cycle early and its counter resets. Must be a positive integer — `0` is a config error; to turn the loop off set `auto_loopback = false`. |
-| `on_exhausted` | `"escalate"` | What to do with a branch that reaches `max_cycles`. `"escalate"` flags it to the orchestrator/human as unrecoverable; `"abandon"` marks it failed and leaves it un-corrected without an escalation. Neither re-engages the branch again. A budget breach has its own policy, [`budget_on_exhausted`](#budget-caps). Any other value is a config error naming the accepted set. |
-| `escalate_after_cycles` | `3` | Cycle count at which a slow-converging worker is flagged **once**, as an early heads-up, while re-engagement continues to `max_cycles`. No distinct early flag is emitted when this is greater than or equal to `max_cycles`. Must be a positive integer — `0` is a config error; to suppress the flag, set it to `max_cycles` or higher. |
-| `gate_tags` | `["testing", "regression", "spec audit", "doc audit", "security audit", "scope"]` | Gate names recognised as a `[<gate>]` prefix on a supervisor `agent.feedback` error line; only a matching tag (case-insensitive) counts as a failing gate verdict that starts a correction cycle. The default reproduces git-paw's own five-gate framework plus `scope` exactly. A consumer whose review process names different gates lists them here instead — the correction *loop* itself is unaffected, only the tag vocabulary it recognises. Must be non-empty; an empty list is a config error (it would silently disable the loop even with `auto_loopback = true` — set `auto_loopback = false` instead). |
-
-The `[supervisor.correction]` table is fully optional. A v0.13.0 config with
-`[supervisor]` and no `[supervisor.correction]` loads cleanly with every field
-at the defaults above — and because `auto_loopback` defaults to `false`, its
-observable behaviour is unchanged. Cycle counts live in the drive loop's
-in-process state and are **not persisted**: restarting the supervisor resets
-every branch's budget.
-
-When `[supervisor] learnings = true`, a branch that exhausts its budget also
-appends a `correction_exhausted` learning carrying the branch, the worker CLI,
-and the cycle count — the signal that tells you a worker's model tier is
-under-powered for a class of task. With learnings disabled, nothing is
-recorded.
-
-### Headless escalation hand-off
-
-The `[supervisor.escalation]` table controls whether the `--unattended` drive
-loop hands a judgment call — an ambiguous question, a merge decision or a
-correction-exhausted branch, never a permission prompt — to a one-shot,
-non-interactive run of the orchestrator CLI. See
-[Supervisor § Headless hand-off of judgment calls](../user-guide/supervisor.md#headless-hand-off-of-judgment-calls).
-
-```toml
-[supervisor.escalation]
-enabled = true
-timeout_seconds = 1800
-```
-
-| Field | Default | Description |
-|-------|---------|-------------|
-| `enabled` | `true` | Whether to hand judgment calls to a headless one-shot when one resolves (`[supervisor].cli`, else `default_cli`, with a [`headless_args`](#custom-clis) form). `false` keeps the broker-only path — set it when you drive the session from your own interactive orchestrator. |
-| `timeout_seconds` | `1800` | Upper bound on one invocation; on expiry its whole process group is killed and the outcome recorded as `timeout`. Must be a positive integer — `0` is a config error naming the key. |
-
-The table is optional: a config without it loads with both defaults. The
-invocation's permission level is [`[supervisor] approval`](#supervisor)
-(falling back to `agent_approval`).
-
-### Budget caps
-
-Optional `[supervisor]` keys cap what an `--unattended` run spends, measured
-over the usage git-paw can attribute: each worker's session and each headless
-hand-off it started. Your own session is never included. See
-[Supervisor § Usage and the budget guardrail](../user-guide/supervisor.md#usage-and-the-budget-guardrail).
-
-```toml
-[supervisor]
-budget_max_tokens = 300000000   # input + output + cache-read + cache-write tokens
-budget_max_cost = 25.0          # in the currency the agent CLI reports
-budget_on_exhausted = "escalate"  # or "abandon"
-```
-
-| Field | Default | Description |
-|-------|---------|-------------|
-| `budget_max_tokens` | none (no cap) | `input + output + cache-read + cache-write` tokens across the attributed usage. `git paw status --json` reports `usage_total.tokens` with the same formula, but over the current workers only; the drive loop's cap also keeps the spend of removed workers and of its headless runs. Cache reads dominate real usage (one worker's task can read tens of millions of cached tokens), so size the cap from a past run's `usage_total.tokens`. Must be a positive integer — `0` or a negative value is a config error naming the key. |
-| `budget_max_cost` | none (no cap) | Cost in the currency the agent CLI's own cost figure uses. git-paw ships no price table, so this cap is evaluated only when every worker CLI reports a cost. Claude Code reports none, so for a Claude fleet the cap can never fire: `git paw doctor` warns, and the loop escalates once at start. Must be a positive number — `0` or a negative value is a config error naming the key. |
-| `budget_on_exhausted` | `"escalate"` | What a breach does to the run: `"escalate"` keeps sweeping until another exit condition; `"abandon"` exits with outcome `budget-exhausted` and a non-zero status. Independent of [`[supervisor.correction] on_exhausted`](#correction-loop-tuning). Any other value is a config error naming the accepted set. |
-
-On the first breach the loop records one `budget-exhausted` escalation and
-stops every spend it initiates — nudges, re-engagement and correction text,
-headless hand-offs, and branch refreshes with their notifications. A human's
-text already typed into a pane is still submitted. It never interrupts or
-kills a worker. The keys are omitted on save when absent, so an existing config
-round-trips unchanged.
-
-### Routing through the supervisor (`/tell`)
-
-The `[supervisor.tell]` table tunes the `/agents` and `/tell` commands you
-type to the orchestrator to route prompts to individual agents (see
-[Routing through the supervisor](../user-guide/supervisor.md#routing-through-the-supervisor)).
-
-```toml
-[supervisor.tell]
-mode = "feedback"
-inventory_max_age_seconds = 60
-```
-
-| Field | Default | Description |
-|-------|---------|-------------|
-| `mode` | `"feedback"` | Default delivery channel for `/tell`. `"feedback"` queues an `agent.feedback` the target picks up on its next inbox poll (safe for mixed-mode sessions). `"send-keys"` types the prompt straight into the target's input with `sweep.sh tell`, which verifies it submitted — used only when the target is in accept-edits mode, otherwise `/tell` falls back to `feedback` and prints a note. |
-| `inventory_max_age_seconds` | `60` | How stale the cached `/agents` inventory may be before `/tell`/`/agents` re-poll the broker. Lower it for tighter freshness at the cost of more frequent polling. |
-
-The `[supervisor.tell]` table is fully optional. A v0.5.0 config with
-`[supervisor]` and no `[supervisor.tell]` loads with both defaults above and
-round-trips unchanged.
-
-### Learnings mode tuning
-
-When supervisor mode is active, the parent `[supervisor] learnings = true`
-flag (default `false`) activates the learnings subsystem. Entries are
-appended to `.git-paw/session-learnings.md` covering the four deterministic
-categories (conflict events, where agents got stuck, recovery cycles,
-permission patterns — see [Learnings](../user-guide/learnings.md)). The
-`[supervisor.learnings_config]` sub-table tunes the flush cadence; the
-master switch lives on the parent table.
-
-```toml
-[supervisor]
-learnings = true
-
-[supervisor.learnings_config]
-flush_interval_seconds = 60
-broker_publish = "auto"
-```
-
-| Field | Default | Description |
-|-------|---------|-------------|
-| `flush_interval_seconds` | `60` | How often the learnings aggregator flushes accumulated entries from memory to `.git-paw/session-learnings.md`. The file is append-only across sessions; a longer interval batches more entries per write. |
-| `broker_publish` | `"auto"` | Whether flushed entries are *also* published to the broker as `agent.learning` messages. `"auto"` follows `[broker] enabled` (publish when the broker is running, file-only when it is not); `"force_off"` keeps file-only output even with an active broker. The Markdown file is written either way. |
-
-There are **no configuration fields for the qualitative signals**
-(`recurring_failure_shape`, `doc_gap`, `adr_drift`, `scope_mistake`,
-`tooling_friction`). Their detection thresholds live in the supervisor skill
-prose, not in `[supervisor.learnings_config]` — to tune how readily the
-supervisor publishes a category, edit your local copy of the supervisor
-skill rather than a config value. The supervisor publishes each qualitative
-learning through the bundled `.git-paw/skills/orchestrator/scripts/sweep.sh learn` helper, so no
-broad `curl` allowlist grant is required.
-
-See the [Learnings Mode chapter](../user-guide/learnings.md) for the
-category-by-category walkthrough, the output-file format, and how to consume
-learnings programmatically via the `agent.learning` broker variant and the
-MCP `get_learnings()` tool.
-
 ## opsx role gating
 
 ```toml
@@ -1381,21 +1586,21 @@ activity committed from a coding-agent worktree** and reacts per `role_gating`:
 | Mode | Behaviour on a coding-agent archive |
 |---|---|
 | `warn` (default) | publish an `agent.feedback` to the offending agent **and** record an `agent.learning` with category `permission_pattern` |
-| `block` | warn behaviour **plus** publish an `agent.feedback` to the supervisor requesting it revert the offending commit (the supervisor performs the revert via its merge-orchestration skill — git-paw never runs `git revert` itself) |
+| `block` | warn behaviour **plus** publish an `agent.feedback` to the orchestrator requesting it revert the offending commit (the orchestrator performs the revert via its merge-orchestration skill — git-paw never runs `git revert` itself) |
 | `off` | guard disabled entirely |
 
 The guard is **inert under non-OpenSpec engines** (`speckit`, `markdown`, or no
 spec source) regardless of the mode, and the `/opsx:` forbidden-command sections
-are omitted from the bundled coordination/supervisor skills there too.
+are omitted from the bundled coordination/orchestrator skills there too.
 
 A commit is treated as archive activity when **either** its message matches the
 canonical archive shape `chore(specs): archive <name>; sync deltas to main
 specs` **or** its diff moves files into `openspec/changes/archive/<name>/`
 and/or adds a main spec under `openspec/specs/<capability>/spec.md`. The
-supervisor's own archives (`agent_id == "supervisor"`) never count as a
-violation. See the [Supervisor guide](../user-guide/supervisor.md#opsx-role-gating)
-for how to read the warning text and tune `block` mode with
-`[supervisor] auto_revert`.
+orchestrator's own archives (agent id `orchestrator`, or the deprecated
+`supervisor`) never count as a violation. See the
+[Coordinated mode guide](../user-guide/supervisor.md#opsx-role-gating) for how
+to read the warning text and tune `block` mode with `[orchestrator] auto_revert`.
 
 > **v0.6.0 behaviour change.** `role_gating` defaults to `warn`. Sessions where a
 > coding agent archives a change will now see guard feedback and a learnings
@@ -1403,7 +1608,7 @@ for how to read the warning text and tune `block` mode with
 
 ## Governance
 
-Point git-paw at your project's existing governance documents so the supervisor can read them as context. All fields are optional — list only the docs you have.
+Point git-paw at your project's existing governance documents so the orchestrator can read them as context. All fields are optional — list only the docs you have.
 
 ```toml
 [governance]
@@ -1426,7 +1631,7 @@ docs = "docs/src"                         # documentation root directory
 | `readme` | file | Repository README. Surfaced by the MCP `get_readme` tool ([MCP server](../user-guide/mcp.md)); unset → the tool returns `null`. |
 | `docs` | directory | Documentation root. Surfaced by the MCP `list_docs`/`get_doc` tools, which enumerate and read `*.md` files confined to this directory; unset → those tools return empty/`null`. |
 
-git-paw does not dictate the structure, format, or rubric of any of these documents. The supervisor LLM reads them as context and applies judgment during its existing audit flow. There is no `[governance.gates]` table and no per-doc enforcement switch — gating-per-doc would require git-paw to define "failure" for each doc type, and that is a process choice your team owns.
+git-paw does not dictate the structure, format, or rubric of any of these documents. The orchestrator reads them as context and applies judgment during its existing audit flow. There is no `[governance.gates]` table and no per-doc enforcement switch — gating-per-doc would require git-paw to define "failure" for each doc type, and that is a process choice your team owns.
 
 Paths are stored verbatim and resolved against the repository root at use time. Relative paths point at files inside the repo; absolute paths are accepted as-is. A path that does not exist still loads cleanly — git-paw does not stat the filesystem at config-load. If you point at a missing file, the runtime consumer flags it.
 
@@ -1443,9 +1648,9 @@ constitution = ""   # disables auto-wiring without deleting the slot
 
 Auto-wiring only runs for the Spec Kit backend. With `[specs] type = "openspec"`, `type = "markdown"`, or no `[specs]` section, `governance.constitution` stays whatever the TOML says (defaulting to `None`).
 
-### What the supervisor does with these paths
+### What the orchestrator does with these paths
 
-This `[governance]` table is the storage slot. The runtime consumer is the supervisor's boot prompt, which lists each configured doc so the supervisor can read it and apply it to its audit. See the [Governance](../user-guide/governance.md) chapter of the user guide for what that looks like end-to-end.
+This `[governance]` table is the storage slot. The runtime consumer is the orchestrator's context, which lists each configured doc so the orchestrator can read it and apply it to its audit. See the [Governance](../user-guide/governance.md) chapter of the user guide for what that looks like end-to-end.
 
 ## MCP
 
@@ -1466,7 +1671,7 @@ The section is optional; omitting it (or `name`) makes the server advertise `git
 
 ## Dashboard
 
-Configure the dashboard TUI rendered in its own pane when the broker is enabled (pane 0 in every mode; in supervisor mode it is the full-width top row).
+Configure the dashboard TUI rendered in its own pane when the broker is enabled (pane 0 in every mode; in coordinated mode it is the full-width top row).
 
 ```toml
 [dashboard]
@@ -1515,17 +1720,17 @@ border_affordances = true  # default
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `border_affordances` | `true` | When `true`, git-paw applies *pane affordances* to the sessions it creates: double-line pane borders (`═║` instead of the default `─│`), a per-pane label bar showing each pane's index and role/branch (e.g. `0: supervisor`, `1: dashboard`, `2: feat/foo`), a dim border on inactive panes, and a cyan-bold border on the focused pane. Set to `false` to opt out and inherit your own tmux styling instead. |
+| `border_affordances` | `true` | When `true`, git-paw applies *pane affordances* to the sessions it creates: double-line pane borders (`═║` instead of the default `─│`), a per-pane label bar showing each pane's index and role/branch (e.g. `0: dashboard`, `1: feat/foo`, `2: feat/bar`), a dim border on inactive panes, and a cyan-bold border on the focused pane. Set to `false` to opt out and inherit your own tmux styling instead. |
 
-These options are scoped to git-paw-managed sessions (`paw-*`) only — your other tmux sessions are never touched. They apply to both `git paw start` and supervisor-mode sessions.
+These options are scoped to git-paw-managed sessions (`paw-*`) only — your other tmux sessions are never touched. They apply to both bare and coordinated sessions.
 
-**This setting is purely visual.** Independently of it, git-paw tags every pane it creates with a pane-scoped `@paw_role` tmux option naming that pane's role (`supervisor`, `dashboard`, or the agent's branch). The option draws nothing on its own — only the label bar above renders it — but `git paw status` and `git paw doctor` use it to tell a coding-agent pane from an infrastructure pane when they check whether a session's agents are still running. Turning affordances off therefore changes how a session looks, never how accurately its state is reported.
+**This setting is purely visual.** Independently of it, git-paw tags every pane it creates with a pane-scoped `@paw_role` tmux option naming that pane's role (`dashboard`, or the agent's branch). The option draws nothing on its own — only the label bar above renders it — but `git paw status` and `git paw doctor` use it to tell a coding-agent pane from an infrastructure pane when they check whether a session's agents are still running. Turning affordances off therefore changes how a session looks, never how accurately its state is reported.
 
 **Without colour.** With `NO_COLOR` set to a non-empty value when the session launches, the affordances carry text attributes only: the focused pane's border is bold (`pane-active-border-style bold`), the other borders use your terminal's default (`pane-border-style default`), and the label bar is reverse video without a colour. The double border lines and labels are unchanged.
 
 **When to disable.** Turn `border_affordances` off if you run a tmux theme you prefer, are on tmux older than 3.2 (where the double border lines aren't recognised — git-paw warns and continues, but you may prefer the consistent default look), or find the label strip noisy on small terminals.
 
-See [Supervisor](../user-guide/supervisor.md) for how the labelled layout looks in a supervisor session.
+See [Coordinated mode](../user-guide/supervisor.md) for how the labelled layout looks in a coordinated session.
 
 ## Finish
 
@@ -1540,7 +1745,7 @@ strategy = "ff-only"  # default
 |-------|---------|-------------|
 | `strategy` | `"ff-only"` | `"ff-only"` integrates only by fast-forward and refuses a diverged branch with exit code 3. `"merge-commit"` fast-forwards when it can and otherwise creates a merge commit whose parents are the target tip and the branch tip; a conflicting merge is still refused with exit code 3. `--ff-only` and `--merge-commit` override this for one invocation. |
 
-A config without `[finish]` loads unchanged and resolves to `"ff-only"`. The table is top-level because `finish` works for every session, supervised or not.
+A config without `[finish]` loads unchanged and resolves to `"ff-only"`. The table is top-level because `finish` works for every session, coordinated or bare.
 
 ## Merging Rules
 
@@ -1559,7 +1764,8 @@ When both global and repo configs exist, they merge with these rules:
 | `specs` | Repo wins |
 | `logging` | Repo wins |
 | `broker` | Repo wins |
-| `supervisor` | Repo wins |
+| `default_mode` | Repo wins |
+| `orchestrator`, `workers`, `drive` | One unit: if the repo file sets any of the three tables (or a sub-table), the global file's three tables are ignored; otherwise the global ones apply. A version-1 `[supervisor]` table is migrated first, so it counts as setting them |
 | `dashboard` | Repo wins |
 | `governance` | Per-field merge (repo wins on each set field, unset fields fall back to global) |
 | `layout` | Repo wins |
@@ -1567,6 +1773,11 @@ When both global and repo configs exist, they merge with these rules:
 | `opsx` | Repo wins |
 | `mcp` | Per-field merge (repo wins on each set field, unset fields fall back to global) |
 | `worktree` | Repo wins (the whole table, including its `env`, `ports`, and `hooks` sub-tables) |
+
+**Example:** A global `[workers] approval = "full-auto"` does not reach a
+repository whose file sets only `[orchestrator.gates] test_command`: the
+repository's coordination tables replace the global ones as a whole, so the
+worker approval resolves to its default `"auto"`.
 
 **Example:** If global config defines `[clis.my-agent]` and repo config defines `[clis.my-agent]` with a different command, the repo version wins. But a `[clis.other-tool]` in global config still appears — maps are merged, not replaced.
 
@@ -1582,7 +1793,8 @@ The `config.toml` layout is a contract. These rules govern how it changes:
 - **Only an incompatible change bumps it.** Renaming, moving, or changing the
   meaning of a key raises the version. git-paw then reads every older version
   by migrating it in memory as it loads; any notes the migration prints go to
-  stderr as `note: <path>: …`.
+  stderr. Version 2 moved the `[supervisor]` table — see
+  [Migrating from `[supervisor]`](#migrating-from-supervisor).
 - **git-paw never rewrites a file to migrate it.** Loading never writes,
   renames, or touches the file on disk. Only commands that already save the
   config (`add-cli`, `remove-cli`) write it, and they write the current
@@ -1599,6 +1811,15 @@ names and places are part of the contract too:
 - `[broker] port`
 - `[broker] bind`
 - `docs_base_url` (top level)
+- `[orchestrator.gates] test_command`
+- `[drive] no_progress_window_seconds`
+- `[drive] context_bloat_threshold_k`
+- `[drive] blocked_on_orchestrator_window_seconds`
+
+As migration support, each of the last four falls back to its version-1 key
+when the version-2 key is absent — through the TOML parser and through the
+regex fallback alike:
+
 - `[supervisor] test_command`
 - `[supervisor] no_progress_window_seconds`
 - `[supervisor] context_bloat_threshold_k`
@@ -1621,7 +1842,8 @@ If no config files exist, git-paw uses defaults:
 whether `.git-paw/config.toml` parses, its schema [`version`](#version), the
 effective `worktree_placement`, the
 resolved spec system and its spec count, the `[broker]` bind/port state, and
-whether each `[supervisor]` gate command's binary is on `PATH`. It also flags
+and, when coordinated mode is the default, whether each `[orchestrator.gates]`
+command's binary is on `PATH` (the **Coordination** group). It also flags
 keys this version does not recognise, which is the quickest way to catch a
 typo'd field that would otherwise be silently ignored.
 

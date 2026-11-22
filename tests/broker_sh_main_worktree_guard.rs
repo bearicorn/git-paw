@@ -173,7 +173,7 @@ fn explicit_agent_still_publishes_from_the_main_working_tree() {
     let out = run(
         &broker_sh,
         repo.path(),
-        &["--agent", "supervisor", "question", "which order?"],
+        &["--agent", "orchestrator", "question", "which order?"],
     );
 
     assert!(
@@ -183,8 +183,8 @@ fn explicit_agent_still_publishes_from_the_main_working_tree() {
     );
     let log = get(port, "/log?since=0");
     assert!(
-        log.contains("agent.question") && log.contains("supervisor"),
-        "the broker should hold the supervisor's question; /log:\n{log}"
+        log.contains("agent.question") && log.contains("\"orchestrator\""),
+        "the broker should hold the orchestrator's question; /log:\n{log}"
     );
 
     drop(handle);

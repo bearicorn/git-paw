@@ -506,7 +506,7 @@ fn supervised_launch_writes_the_session_context_and_refreshes_the_exports() {
     );
     assert!(sidecar.contains(ORCHESTRATOR_MD));
     assert!(
-        !sidecar.contains("## Supervisor Skills"),
+        !sidecar.contains("## Orchestrator Skills"),
         "no duplicated skill body"
     );
 

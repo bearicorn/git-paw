@@ -26,7 +26,7 @@ const GROUPS: [&str; 9] = [
     "Spec system",
     "Bundled scripts",
     "Broker",
-    "Supervisor",
+    "Coordination",
     "Session",
     "Hygiene",
 ];
@@ -383,14 +383,14 @@ fn a_root_skill_rendered_before_a_config_change_is_stale() {
     assert!(String::from_utf8_lossy(&before).contains("(not configured)"));
     let config = sandbox.repo.join(".git-paw/config.toml");
     let mut text = std::fs::read_to_string(&config).expect("read config");
-    text = if text.contains("\n[supervisor]\n") {
+    text = if text.contains("\n[orchestrator.gates]\n") {
         text.replacen(
-            "\n[supervisor]\n",
-            "\n[supervisor]\ntest_command = \"make test\"\n",
+            "\n[orchestrator.gates]\n",
+            "\n[orchestrator.gates]\ntest_command = \"make test\"\n",
             1,
         )
     } else {
-        format!("{text}\n[supervisor]\ntest_command = \"make test\"\n")
+        format!("{text}\n[orchestrator.gates]\ntest_command = \"make test\"\n")
     };
     std::fs::write(&config, text).expect("write config");
 
@@ -1625,7 +1625,8 @@ fn doctor_reports_the_config_schema_version() {
     for (body, expected_status, expected_detail) in [
         ("version = 1\n", "ok", "version 1"),
         ("default_cli = \"claude\"\n", "ok", "implicit"),
-        ("version = 2\n", "fail", "version 2"),
+        ("version = 2\n", "ok", "version 2"),
+        ("version = 3\n", "fail", "version 3"),
     ] {
         let sandbox = Sandbox::new();
         sandbox.init();
@@ -1693,7 +1694,7 @@ fn a_config_syntax_error_skips_the_config_derived_groups_instead_of_defaulting()
     write_broken_config(&sandbox);
     let (code, stdout) = sandbox.doctor(&[]);
     assert_ne!(code, 0, "the Config \u{2717} fails the run:\n{stdout}");
-    for group in ["Broker", "Supervisor", "Spec system"] {
+    for group in ["Broker", "Coordination", "Spec system"] {
         let section = stdout
             .split("\n\n")
             .find(|block| block.starts_with(group))
@@ -1749,7 +1750,7 @@ fn a_config_syntax_error_reports_skipped_checks_in_json_with_a_fail_status() {
     let (code, document) = sandbox.doctor_json();
     assert_ne!(code, 0);
     assert_eq!(document["status"], "fail", "{document}");
-    for group in ["Broker", "Supervisor", "Spec system"] {
+    for group in ["Broker", "Coordination", "Spec system"] {
         let entries: Vec<_> = checks(&document)
             .iter()
             .filter(|c| c["group"] == group)

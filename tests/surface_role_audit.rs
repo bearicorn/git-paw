@@ -163,7 +163,7 @@ fn stripping_test_modules_keeps_the_production_code_the_rules_govern() {
 /// A role decision reads the same however it is written, so the audit must
 /// catch all of them.
 fn wire_identity_shapes() -> Vec<(&'static str, Regex)> {
-    let wire = r#"(?:SUPERVISOR_AGENT_ID|"supervisor")"#;
+    let wire = r#"(?:ROOT_AGENT_ID|"orchestrator"|"supervisor")"#;
     vec![
         (
             "compared on the right",
@@ -175,7 +175,7 @@ fn wire_identity_shapes() -> Vec<(&'static str, Regex)> {
         ),
         (
             "matched as a pattern",
-            // `matches!(x, SUPERVISOR_AGENT_ID)` or a `… => ` match arm.
+            // `matches!(x, ROOT_AGENT_ID)` or a `… => ` match arm.
             Regex::new(&format!(
                 r"matches!\s*\([^)]*{wire}|{wire}\s*(?:\|[^=]*)?=>"
             ))
@@ -193,13 +193,13 @@ fn every_wire_identity_spelling_is_caught() {
     let caught = |line: &str| shapes.iter().any(|(_, r)| r.is_match(line));
 
     for line in [
-        r"if agent_id == SUPERVISOR_AGENT_ID {",
+        r"if agent_id == ROOT_AGENT_ID {",
         r#"if agent_id == "supervisor" {"#,
-        r"if SUPERVISOR_AGENT_ID == agent_id {",
+        r"if ROOT_AGENT_ID == agent_id {",
         r#"if "supervisor" == agent_id {"#,
-        r"if payload.from != SUPERVISOR_AGENT_ID {",
-        r"if matches!(id, SUPERVISOR_AGENT_ID) {",
-        r"    SUPERVISOR_AGENT_ID => SurfaceRole::Supervisor,",
+        r"if payload.from != ROOT_AGENT_ID {",
+        r"if matches!(id, ROOT_AGENT_ID) {",
+        r"    ROOT_AGENT_ID => SurfaceRole::Supervisor,",
         r#"    "supervisor" => SurfaceRole::Supervisor,"#,
         r#"    "supervisor" | "dashboard" => None,"#,
     ] {
@@ -207,9 +207,9 @@ fn every_wire_identity_spelling_is_caught() {
     }
 
     for line in [
-        r#"pub const SUPERVISOR_AGENT_ID: &str = "supervisor";"#,
-        r"use crate::surface::SUPERVISOR_AGENT_ID;",
-        r"agent_id: SUPERVISOR_AGENT_ID.to_string(),",
+        r#"pub const ROOT_AGENT_ID: &str = "supervisor";"#,
+        r"use crate::surface::ROOT_AGENT_ID;",
+        r"agent_id: ROOT_AGENT_ID.to_string(),",
         r"if role.is_supervisor() {",
         r#"let tmpl = resolve("supervisor")?;"#,
     ] {
@@ -378,9 +378,9 @@ fn the_tmux_adapter_imports_no_layout_geometry_from_the_supervisor_module() {
 }
 
 #[test]
-fn the_supervisor_wire_identity_has_exactly_one_definition() {
+fn the_root_wire_identity_has_exactly_one_definition() {
     let root = repo_root();
-    let definition = Regex::new(r#"const\s+SUPERVISOR_AGENT_ID\s*:\s*&str\s*=\s*"supervisor""#)
+    let definition = Regex::new(r#"const\s+ROOT_AGENT_ID\s*:\s*&str\s*=\s*"orchestrator""#)
         .expect("definition regex compiles");
     let mut definitions: Vec<String> = Vec::new();
 
@@ -401,7 +401,7 @@ fn the_supervisor_wire_identity_has_exactly_one_definition() {
     assert_eq!(
         definitions.len(),
         1,
-        "the supervisor's broker wire identity must be defined in exactly one place \
+        "the root broker wire identity must be defined in exactly one place \
          (`crate::surface`); every other module re-exports it. Definitions found:\n  {}",
         definitions.join("\n  ")
     );

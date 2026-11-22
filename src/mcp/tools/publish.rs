@@ -6,7 +6,7 @@
 //! `broker.sh` helper covers, plus the two verdict events `sweep.sh verified`
 //! / `feedback-gate` cover, nothing else. Each tool derives the publishing
 //! identity from the session (design D3): a worktree session publishes as its
-//! branch slug, a root session as `supervisor`. No tool schema here accepts
+//! branch slug, a root session as `orchestrator`. No tool schema here accepts
 //! an `agent_id` or publisher parameter, so a session cannot publish as a
 //! peer. The verdict tools are registered only for a root session (they are
 //! absent from a worktree server, so a coding agent cannot self-verify), and
@@ -32,7 +32,7 @@ use crate::broker::publish::{
 use crate::error::PawError;
 use crate::mcp::server::GitPawMcpServer;
 use crate::mcp::{RepoContext, SessionAuthority};
-use crate::surface::SUPERVISOR_AGENT_ID;
+use crate::surface::ROOT_AGENT_ID;
 
 /// Maps an internal error to an MCP protocol error. Takes the error by value
 /// so it composes directly with `Result::map_err`.
@@ -45,7 +45,7 @@ fn to_err(e: PawError) -> ErrorData {
 /// one.
 ///
 /// A root session (the repository's main working tree) publishes as the root
-/// identity `supervisor`: the main working tree is the orchestrator's, and
+/// identity `orchestrator`: the main working tree is the orchestrator's, and
 /// deriving from its branch would name an agent after the default branch
 /// (`main` → `agent-main`). A worktree session publishes as its slugified
 /// branch.
@@ -57,7 +57,7 @@ fn to_err(e: PawError) -> ErrorData {
 /// [`RepoLayout::is_linked_worktree`]: crate::cli_setup::shell::RepoLayout::is_linked_worktree
 fn resolve_agent_id(ctx: &RepoContext) -> Result<String, PawError> {
     if ctx.is_main_worktree {
-        return Ok(SUPERVISOR_AGENT_ID.to_string());
+        return Ok(ROOT_AGENT_ID.to_string());
     }
     let branch = crate::git::current_branch(&ctx.root)?;
     Ok(slugify_branch(&branch))
@@ -207,8 +207,8 @@ impl GitPawMcpServer {
 
     /// `publish_question` — QUESTION / uncertainty-escalation boot event.
     #[tool(
-        description = "Publish an agent.question event to the broker, routed to the supervisor inbox \
-                       for a human/supervisor reply. Call this and WAIT for an answer whenever you are \
+        description = "Publish an agent.question event to the broker, routed to the orchestrator inbox \
+                       for a human/orchestrator reply. Call this and WAIT for an answer whenever you are \
                        uncertain what is wanted — do not guess. The publishing agent_id is resolved \
                        automatically from this session's worktree branch."
     )]
@@ -257,7 +257,7 @@ fn required(field: &str, value: &str) -> Result<String, PawError> {
 }
 
 /// The verdict tools, registered for a root session only (see
-/// [`GitPawMcpServer::new`]). They publish as `supervisor` and attach the
+/// [`GitPawMcpServer::new`]). They publish as `orchestrator` and attach the
 /// session's authority credential, as `sweep.sh verified` / `feedback-gate`
 /// do.
 #[tool_router(router = verdict_router, vis = "pub(crate)")]
@@ -265,7 +265,7 @@ impl GitPawMcpServer {
     /// `publish_verified` — the root's verdict that an agent passed
     /// verification.
     #[tool(
-        description = "Publish an agent.verified verdict for the named agent, as the supervisor (root \
+        description = "Publish an agent.verified verdict for the named agent, as the orchestrator (root \
                        session only). Use it after the agent's work has passed every verification \
                        gate. The verifier identity and the session credential are attached \
                        automatically; the agent parameter names the agent whose work was verified."
@@ -280,7 +280,7 @@ impl GitPawMcpServer {
         let msg = BrokerMessage::Verified {
             agent_id: agent,
             payload: VerifiedPayload {
-                verified_by: SUPERVISOR_AGENT_ID.to_string(),
+                verified_by: ROOT_AGENT_ID.to_string(),
                 message: Some(message),
             },
         };
@@ -292,7 +292,7 @@ impl GitPawMcpServer {
 
     /// `publish_feedback` — the root's corrective feedback to an agent.
     #[tool(
-        description = "Publish an agent.feedback message to the named agent, from the supervisor \
+        description = "Publish an agent.feedback message to the named agent, from the orchestrator \
                        (root session only): the errors it must address before it can be verified, \
                        optionally tagged with the gate that failed. The sender identity and the \
                        session credential are attached automatically."
@@ -328,7 +328,7 @@ impl GitPawMcpServer {
         let msg = BrokerMessage::Feedback {
             agent_id: agent,
             payload: FeedbackPayload {
-                from: SUPERVISOR_AGENT_ID.to_string(),
+                from: ROOT_AGENT_ID.to_string(),
                 errors,
             },
         };
@@ -664,9 +664,9 @@ mod tests {
 
     /// Cross-module E2E (tasks.md 5.1): MCP tool call → broker publish →
     /// delivery → peer poll returns the message. `publish_question` routes
-    /// to the `"supervisor"` inbox (creating it if absent); a peer `GET
-    /// /messages/supervisor` — the same endpoint `broker.sh poll` and the
-    /// supervisor pane use — must see it.
+    /// to the `"orchestrator"` inbox (creating it if absent); a peer `GET
+    /// /messages/orchestrator` — the root inbox the orchestrator polls — must
+    /// see it.
     #[test]
     fn e2e_mcp_publish_question_delivers_to_peer_poll() {
         let (handle, url) = spawn_test_broker();
@@ -679,7 +679,7 @@ mod tests {
             }))
             .expect("publish_question succeeds against a live broker");
 
-        let body = http_get(&url, "/messages/supervisor?since=0");
+        let body = http_get(&url, "/messages/orchestrator?since=0");
         let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid JSON body");
         let messages = parsed["messages"].as_array().expect("messages array");
         assert!(
@@ -691,7 +691,7 @@ mod tests {
                         .and_then(serde_json::Value::as_str)
                         == Some("should I proceed?")
             }),
-            "supervisor's peer poll must see the published question; got {messages:?}"
+            "the orchestrator's peer poll must see the published question; got {messages:?}"
         );
         drop(handle);
     }
@@ -795,7 +795,7 @@ mod tests {
 
     /// `mcp-agent-publish` "Publish tools act as the calling agent only": a
     /// root session publishes the worker events as the root identity
-    /// `supervisor`, never as an agent named after the default branch.
+    /// `orchestrator`, never as an agent named after the default branch.
     #[test]
     fn a_root_session_publishes_worker_events_as_supervisor() {
         let (handle, url) = spawn_test_broker();
@@ -813,9 +813,9 @@ mod tests {
             log.iter().any(|m| matches!(
                 m,
                 BrokerMessage::Status { agent_id, payload }
-                    if agent_id == "supervisor" && payload.message.as_deref() == Some("orchestrating")
+                    if agent_id == "orchestrator" && payload.message.as_deref() == Some("orchestrating")
             )),
-            "the root session must publish as supervisor; log: {log:?}"
+            "the root session must publish as orchestrator; log: {log:?}"
         );
         assert!(
             !log.iter()
@@ -851,13 +851,13 @@ mod tests {
         assert_eq!(verified.len(), 1, "one verdict; log: {log:?}");
         let (agent_id, payload) = verified[0];
         assert_eq!(agent_id, "feat-x");
-        assert_eq!(payload.verified_by, "supervisor");
+        assert_eq!(payload.verified_by, "orchestrator");
         assert_eq!(payload.message.as_deref(), Some("gates green"));
         drop(handle);
     }
 
     /// Wire-identical to `sweep.sh feedback-gate <agent> <gate> <message>`:
-    /// each error is tagged `[<gate>] `, from `supervisor`.
+    /// each error is tagged `[<gate>] `, from `orchestrator`.
     #[test]
     fn publish_feedback_tags_errors_with_the_gate_as_the_helper_does() {
         let (handle, url) = spawn_authority_broker(CREDENTIAL);
@@ -895,12 +895,12 @@ mod tests {
             vec![
                 (
                     "feat-x".to_string(),
-                    "supervisor".to_string(),
+                    "orchestrator".to_string(),
                     vec!["[testing] two tests fail".to_string()]
                 ),
                 (
                     "feat-x".to_string(),
-                    "supervisor".to_string(),
+                    "orchestrator".to_string(),
                     vec!["rename the flag".to_string()]
                 ),
             ]

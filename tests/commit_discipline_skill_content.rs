@@ -90,8 +90,8 @@ fn standby_forbids_self_verify_and_archive_in_generic_terms() {
     // not run` heading, which lives inside the `opsx-role-gating` sentinel
     // block stripped for non-OpenSpec backends.)
     assert!(
-        section.contains("supervisor-only"),
-        "stand-by guidance must cross-reference the supervisor-only rule"
+        section.contains("orchestrator-only"),
+        "stand-by guidance must cross-reference the orchestrator-only rule"
     );
 }
 
@@ -208,7 +208,7 @@ fn supervisor_states_it_verifies_and_archives_post_commit() {
         "supervisor skill must name /opsx:verify and /opsx:archive as the supervisor's job"
     );
     assert!(
-        skill.contains("supervisor, not the agent") || skill.contains("not the agent"),
+        skill.contains("orchestrator, not the agent") || skill.contains("not the agent"),
         "supervisor skill must state the supervisor (not the agent) verifies/archives"
     );
     // Cross-references the agent-side stand-by protocol in coordination.md.

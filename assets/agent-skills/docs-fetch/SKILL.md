@@ -20,7 +20,7 @@ Consult the docs when the answer is a git-paw fact you are unsure of, for exampl
 
 - how a git-paw subcommand, flag, or config field behaves,
 - what a coordination or governance convention requires,
-- how a workflow (spec-driven launch, supervisor mode, pause/resume) is meant to run.
+- how a workflow (spec-driven launch, coordinated mode, pause/resume) is meant to run.
 
 Do not consult the docs for facts already in your context (this skill, your
 assignment, the specs, the code) or for questions about the project you are

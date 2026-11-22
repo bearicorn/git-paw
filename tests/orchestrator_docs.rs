@@ -129,7 +129,7 @@ fn quick_start_describes_the_external_orchestrator_workflow() {
     let doc = quick_start();
     for needle in [
         "git paw init",
-        "git paw start --supervisor",
+        "git paw start --coordinated",
         ".git-paw/skills/orchestrator/SKILL.md",
         "sweep.sh verified",
         "--unattended",

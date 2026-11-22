@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Supervisor-sweep helpers for a paw-* tmux session.
+# Orchestrator sweep helpers for a paw-* tmux session.
 #
 # Generalized helper installed by `git paw init` into
 # `<repo>/.git-paw/scripts/sweep.sh`. The orchestrator invokes this
@@ -9,7 +9,7 @@
 #     modified file's session_name field),
 #   - broker URL from <repo>/.git-paw/config.toml [broker] port (default
 #     9119) and bind (default 127.0.0.1),
-#   - test command from <repo>/.git-paw/config.toml [supervisor]
+#   - test command from <repo>/.git-paw/config.toml [orchestrator.gates] (version-1 [supervisor] fallback)
 #     test_command (commands that need it no-op with a message when unset).
 #
 # Subcommands implemented (per supervisor-bugfixes-v0-5-x §3.2):
@@ -25,15 +25,15 @@
 #                                         explicit instruction
 #   status [--all]                      — broker /status, phantoms filtered by default
 #   worktrees-status                    — uncommitted-file count per agent worktree
-#   inbox                               — agent.question/feedback/blocked from supervisor inbox
+#   inbox                               — agent.question/feedback/blocked from the orchestrator inbox
 #   feedback-gate <agent> <gate> <msg…> — publish agent.feedback with bracketed gate prefix
 #   verified <agent> <msg…>             — publish agent.verified
 #   status-publish [--phase <p>] [--detail '<obj>'] <msg…>
-#                                       — publish agent.status as supervisor
+#                                       — publish agent.status as orchestrator
 #                                         (--phase / --detail are optional; the
 #                                         plain <msg…> form is unchanged)
 #   learn <category> <title> <body-json>
-#                                       — publish agent.learning as supervisor
+#                                       — publish agent.learning as orchestrator
 #                                         (least-privilege publish path for
 #                                         qualitative learnings; body passes
 #                                         through verbatim)
@@ -120,104 +120,91 @@ PY
   printf '%s\n' "${name}"
 }
 
-# Parse [supervisor].test_command from config.toml. Prints empty string if
-# unset — callers SHALL check for non-empty before using.
-discover_test_command() {
+# Read one value from config.toml: the first of the candidate
+# "<section>.<key>" locations that the file sets. Candidates name the
+# version-2 location first and its version-1 [supervisor] fallback second,
+# mirroring the in-memory config migration. Reads through tomllib (or tomli)
+# when available, else through a line-based regex over the section headers.
+# Prints the raw value (a string unquoted), or nothing when no candidate is set.
+read_config_value() {
   if [[ ! -f "${CONFIG_TOML}" ]]; then
     return
   fi
-  "${PY}" - "${CONFIG_TOML}" <<'PY'
+  "${PY}" - "${CONFIG_TOML}" "$@" <<'PY'
+import re
 import sys
+
+path, candidates = sys.argv[1], sys.argv[2:]
 
 try:
     import tomllib
-    mode = "rb"
 except ModuleNotFoundError:
     try:
         import tomli as tomllib
-        mode = "rb"
     except ModuleNotFoundError:
         tomllib = None
 
+
+def split(candidate):
+    section, _, key = candidate.rpartition(".")
+    return section, key
+
+
 if tomllib is None:
-    import re
-    text = open(sys.argv[1]).read()
-    in_sup = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            in_sup = stripped == "[supervisor]"
-            continue
-        if not in_sup:
-            continue
-        m = re.match(r"^\s*test_command\s*=\s*\"([^\"]*)\"", line)
-        if m:
-            print(m.group(1))
+    text = open(path).read()
+    for candidate in candidates:
+        section, key = split(candidate)
+        header = "[" + section + "]"
+        inside = False
+        pat = re.compile(r"^\s*" + re.escape(key) + r"\s*=\s*(\"([^\"]*)\"|(-?\d+))")
+        found = None
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                inside = stripped == header
+                continue
+            if not inside:
+                continue
+            m = pat.match(line)
+            if m:
+                found = m.group(2) if m.group(2) is not None else m.group(3)
+                break
+        if found is not None:
+            print(found)
             break
 else:
-    with open(sys.argv[1], mode) as f:
+    with open(path, "rb") as f:
         data = tomllib.load(f)
-    sup = data.get("supervisor", {})
-    tc = sup.get("test_command")
-    if tc:
-        print(tc)
+    for candidate in candidates:
+        section, key = split(candidate)
+        table = data
+        for part in section.split("."):
+            table = table.get(part, {}) if isinstance(table, dict) else {}
+        value = table.get(key) if isinstance(table, dict) else None
+        if value is None or isinstance(value, bool):
+            continue
+        print(value)
+        break
 PY
 }
 
-# Parse an integer [supervisor].<field> from config.toml. Prints <default>
-# when the file, section, or field is absent (or not an integer). Mirrors
-# discover_test_command's tomllib-with-regex-fallback shape.
-discover_supervisor_int() {
-  local field=$1 default=$2
-  if [[ ! -f "${CONFIG_TOML}" ]]; then
+# The gate test command: [orchestrator.gates] test_command, else the
+# version-1 [supervisor] test_command. Prints empty string if unset; callers
+# SHALL check for non-empty before using.
+discover_test_command() {
+  read_config_value orchestrator.gates.test_command supervisor.test_command
+}
+
+# An integer stuck-detection window from [drive] <field>, else the version-1
+# [supervisor] <v1_field>. Prints <default> when neither is set to an integer.
+discover_drive_int() {
+  local field=$1 v1_field=$2 default=$3 value
+  value=$(read_config_value "drive.${field}" "supervisor.${v1_field}")
+  if [[ "${value}" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "${value}"
+  else
     printf '%s\n' "${default}"
-    return
   fi
-  FIELD="${field}" DEFAULT="${default}" "${PY}" - "${CONFIG_TOML}" <<'PY'
-import os, sys
-
-field = os.environ["FIELD"]
-default = os.environ["DEFAULT"]
-
-try:
-    import tomllib
-    mode = "rb"
-except ModuleNotFoundError:
-    try:
-        import tomli as tomllib
-        mode = "rb"
-    except ModuleNotFoundError:
-        tomllib = None
-
-val = None
-if tomllib is None:
-    import re
-    text = open(sys.argv[1]).read()
-    in_sup = False
-    pat = re.compile(r"^\s*" + re.escape(field) + r"\s*=\s*(\d+)")
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            in_sup = stripped == "[supervisor]"
-            continue
-        if not in_sup:
-            continue
-        m = pat.match(line)
-        if m:
-            val = m.group(1)
-            break
-else:
-    with open(sys.argv[1], mode) as f:
-        data = tomllib.load(f)
-    sup = data.get("supervisor", {})
-    v = sup.get(field)
-    if isinstance(v, bool):
-        v = None
-    if isinstance(v, int):
-        val = str(v)
-
-print(val if val is not None else default)
-PY
 }
 
 # Most-recently-modified session JSON path (for pane->agent resolution).
@@ -445,12 +432,12 @@ use_pane_profile() {
 # `agent<TAB>checkbox_count<TAB>commit_count<TAB>timestamp`.
 SWEEP_PROGRESS_FILE="${MAIN_ROOT}/.git-paw/.sweep-progress"
 
-# Detection thresholds/windows, read from [supervisor] config with documented
+# Detection thresholds/windows, read from [drive] (version-1 [supervisor]) with documented
 # defaults (no-progress ~25 min, context-bloat 250k tokens, blocked-on-
-# supervisor ~15 min). See src/config.rs SupervisorConfig for the field docs.
-NO_PROGRESS_WINDOW_SECONDS=$(discover_supervisor_int no_progress_window_seconds 1500)
-CONTEXT_BLOAT_THRESHOLD_K=$(discover_supervisor_int context_bloat_threshold_k 250)
-BLOCKED_ON_SUPERVISOR_WINDOW_SECONDS=$(discover_supervisor_int blocked_on_supervisor_window_seconds 900)
+# orchestrator ~15 min). See src/config/supervisor.rs SupervisorConfig for the field docs.
+NO_PROGRESS_WINDOW_SECONDS=$(discover_drive_int no_progress_window_seconds no_progress_window_seconds 1500)
+CONTEXT_BLOAT_THRESHOLD_K=$(discover_drive_int context_bloat_threshold_k context_bloat_threshold_k 250)
+BLOCKED_ON_ORCHESTRATOR_WINDOW_SECONDS=$(discover_drive_int blocked_on_orchestrator_window_seconds blocked_on_supervisor_window_seconds 900)
 
 if [[ -z "${SESSION}" ]]; then
   # `status`, `verified`, `feedback-gate`, `status-publish`, and `inbox`
@@ -515,7 +502,7 @@ usage: $0 <subcommand> [args]
                                       sequence numbers began again). With no broker it
                                       prints {"no_session": true} and exits 0
   worktrees-status                    uncommitted-file count per agent worktree
-  inbox                               supervisor inbox payloads (question/feedback/blocked)
+  inbox                               orchestrator inbox payloads (question/feedback/blocked)
   feedback-gate <agent> <gate> <msg…> publish agent.feedback with bracketed gate prefix
   verified <agent> <msg…>             publish agent.verified
   conflict-ack <agent-a> <agent-b> <file> [note…]
@@ -525,17 +512,17 @@ usage: $0 <subcommand> [args]
                                       detector keeps tracking the overlap. Both
                                       agents are told; a default note explains
                                       there is nothing to fix if none is given
-  answer <agent> <text> [re]          publish agent.answer from supervisor to <agent>
+  answer <agent> <text> [re]          publish agent.answer from the orchestrator to <agent>
                                       (the asking agent); [re] names the question
   advanced-main <merged-branch> <summary…>
                                       publish agent.advanced-main after a merge; run on
                                       the branch merged into — base, the 12-char HEAD
                                       SHA and the UTC time are resolved here
   status-publish [--phase <p>] [--detail '<obj>'] <msg…>
-                                      publish an agent.status from agent_id="supervisor";
+                                      publish an agent.status from agent_id="orchestrator";
                                       --phase adds a phase label, --detail a JSON-object detail
   learn <category> <title> <body-json>
-                                      publish an agent.learning from agent_id="supervisor"
+                                      publish an agent.learning from agent_id="orchestrator"
                                       (least-privilege qualitative-learning publish path)
 
 Discovered configuration:
@@ -543,6 +530,7 @@ Discovered configuration:
   broker:         ${BROKER}
   project root:   ${PROJECT_ROOT}
   test_command:   ${TEST_COMMAND:-<unset>}
+  stuck windows:  no-progress ${NO_PROGRESS_WINDOW_SECONDS}s, context-bloat ${CONTEXT_BLOAT_THRESHOLD_K}k, blocked-on-orchestrator ${BLOCKED_ON_ORCHESTRATOR_WINDOW_SECONDS}s
 USAGE
 }
 
@@ -843,12 +831,13 @@ cmd_status() {
   # Pipe curl into python via `-c` so the script body doesn't compete
   # with the curl body for stdin (bash heredocs win over pipes, so
   # `python3 - <<'PY'` swallowed the pipe content and read its own body).
-  # Known agents come from the session's own roster (`supervisor` plus every
+  # Known agents come from the session's own roster (`orchestrator` plus every
   # discovery-file `branch_id`), so an agent on any branch prefix — a
   # spec-driven `spec/…` branch, a `fix/…` branch, anything the operator chose
   # — is shown rather than hidden as a phantom. Without a discovery file the
   # roster is empty and the filter falls back to the broker's own agent-id
-  # rule (`supervisor`, or a `<prefix>-<name>` / `<prefix>/<name>` slug).
+  # rule (`orchestrator` -- or its deprecated spelling `supervisor` -- or a
+  # `<prefix>-<name>` / `<prefix>/<name>` slug).
   local roster
   roster=$(roster_agent_ids)
   curl -s "${PAW_BROKER_CURL_BOUNDS[@]}" "${BROKER}/status" | SHOW_ALL=${show_all} ROSTER="${roster}" "${PY}" -c "$(cat <<'PY'
@@ -860,9 +849,9 @@ except Exception as exc:  # noqa: BLE001
     sys.exit(5)
 show_all = os.environ.get("SHOW_ALL") == "1"
 known = {line.strip() for line in os.environ.get("ROSTER", "").splitlines() if line.strip()}
-broker_rule = re.compile(r"^(supervisor|[a-z0-9][a-z0-9-]*[/-][a-z0-9][a-z0-9-]*)$")
+broker_rule = re.compile(r"^(orchestrator|supervisor|[a-z0-9][a-z0-9-]*[/-][a-z0-9][a-z0-9-]*)$")
 def is_known(aid):
-    if aid == "supervisor":
+    if aid in ("orchestrator", "supervisor"):
         return True
     if known:
         return aid in known
@@ -989,12 +978,12 @@ PY
 }
 
 cmd_inbox() {
-  curl -s "${PAW_BROKER_CURL_BOUNDS[@]}" "${BROKER}/messages/supervisor?since=0" | "${PY}" -c "$(cat <<'PY'
+  curl -s "${PAW_BROKER_CURL_BOUNDS[@]}" "${BROKER}/messages/orchestrator?since=0" | "${PY}" -c "$(cat <<'PY'
 import json, sys
 try:
     data = json.load(sys.stdin)
 except Exception as exc:  # noqa: BLE001
-    print(f"sweep.sh: failed to parse broker /messages/supervisor: {exc}", file=sys.stderr)
+    print(f"sweep.sh: failed to parse broker /messages/orchestrator: {exc}", file=sys.stderr)
     sys.exit(5)
 for m in data.get("messages", []):
     t = m.get("type")
@@ -1029,7 +1018,7 @@ target, gate, msg = sys.argv[1], sys.argv[2], sys.argv[3]
 print(json.dumps({
     "type": "agent.feedback",
     "agent_id": target,
-    "payload": {"from": "supervisor", "errors": [f"[{gate}] {msg}"]},
+    "payload": {"from": "orchestrator", "errors": [f"[{gate}] {msg}"]},
 }))
 PY
 )
@@ -1052,7 +1041,7 @@ target, msg = sys.argv[1], sys.argv[2]
 print(json.dumps({
     "type": "agent.verified",
     "agent_id": target,
-    "payload": {"verified_by": "supervisor", "message": msg},
+    "payload": {"verified_by": "orchestrator", "message": msg},
 }))
 PY
 )
@@ -1096,7 +1085,7 @@ errors = [f"[conflict-ack] {a} {b} {path}", note]
 print(json.dumps({
     "type": "agent.feedback",
     "agent_id": target,
-    "payload": {"from": "supervisor", "errors": errors},
+    "payload": {"from": "orchestrator", "errors": errors},
 }))
 PY
 )
@@ -1108,7 +1097,7 @@ PY
   echo "conflict-ack: ${a} + ${b} on ${file}"
 }
 
-# Publish an agent.answer from the supervisor to the agent that asked.
+# Publish an agent.answer from the orchestrator to the agent that asked.
 #
 # The top-level agent_id is the RECIPIENT (the asking agent); the sender is
 # the payload from field, as for agent.feedback. An answer is authoritative
@@ -1123,7 +1112,7 @@ cmd_answer() {
   payload=$("${PY}" - "${target}" "${text}" "${re}" <<'PY'
 import json, sys
 target, text, re = sys.argv[1:4]
-body = {"from": "supervisor", "answer": text}
+body = {"from": "orchestrator", "answer": text}
 if re:
     body["re"] = re
 print(json.dumps({"type": "agent.answer", "agent_id": target, "payload": body}))
@@ -1161,7 +1150,7 @@ import json, sys
 merged, summary, base, sha, merged_at = sys.argv[1:6]
 print(json.dumps({
     "type": "agent.advanced-main",
-    "from": "supervisor",
+    "from": "orchestrator",
     "merged_branch": merged,
     "new_main_sha": sha,
     "base": base,
@@ -1233,7 +1222,7 @@ if os.environ.get("HAVE_DETAIL") == "1":
     payload["detail"] = parsed
 print(json.dumps({
     "type": "agent.status",
-    "agent_id": "supervisor",
+    "agent_id": "orchestrator",
     "payload": payload,
 }))
 PY
@@ -1243,10 +1232,10 @@ PY
     exit "${rc}"
   fi
   publish "${payload}" >/dev/null || exit 1
-  echo "supervisor status published"
+  echo "orchestrator status published"
 }
 
-# Publish an agent.learning from agent_id="supervisor" — the least-privilege
+# Publish an agent.learning from agent_id="orchestrator" — the least-privilege
 # publish path for qualitative learnings (mirrors cmd_feedback_gate /
 # cmd_verified so the supervisor never hand-rolls a raw curl to /publish for a
 # learning). <category> and <title> pass through unchanged; <body-json> is
@@ -1432,7 +1421,7 @@ print(json.dumps({
     "type": "agent.learning",
     "payload": {
         "id": rec_id,
-        "agent_id": "supervisor",
+        "agent_id": "orchestrator",
         "category": category,
         "title": title,
         "body": body,
@@ -1490,7 +1479,7 @@ PY
 }
 
 # Print this session's ROSTER agent ids, one per line: every `branch_id` in the
-# per-repo discovery file's `agents` array. `supervisor` is NOT printed — it is
+# per-repo discovery file's `agents` array. `orchestrator` is NOT printed — it is
 # always known and the caller treats it separately, so it needs no roster entry.
 # Prints nothing when no discovery file is present, which is the caller's
 # signal to fall back to the broker's own agent-id rule rather than a
@@ -1591,10 +1580,10 @@ agent_commit_count() {
   git -C "${wt}" rev-list --count HEAD 2>/dev/null
 }
 
-# Compute the unanswered age (seconds) of an agent's latest supervisor-targeted
+# Compute the unanswered age (seconds) of an agent's latest orchestrator-targeted
 # agent.blocked, from a broker /log JSON blob. Prints nothing when there is no
 # such block or when a later agent.feedback/agent.verified to the agent shows
-# the supervisor already answered.
+# the orchestrator already answered.
 agent_blocked_age() {
   local json=$1 agent=$2
   [[ -z "${agent}" ]] && return
@@ -1612,12 +1601,12 @@ for e in entries:
     m = e.get("message", {})
     if m.get("type") == "agent.blocked" and m.get("agent_id") == agent:
         p = m.get("payload", {})
-        if str(p.get("from", "")).lower() == "supervisor":
+        if str(p.get("from", "")).lower() in ("orchestrator", "supervisor"):
             block_seq = e.get("seq", 0)
             block_ts = e.get("timestamp_unix_secs")
 if block_seq is None:
     raise SystemExit(0)
-# A later supervisor response addressed to the agent means it was answered.
+# A later orchestrator response addressed to the agent means it was answered.
 for e in entries:
     if e.get("seq", 0) <= block_seq:
         continue
@@ -1646,7 +1635,7 @@ stuck_eval() {
     MARKERS="${STUCK_MARKERS_REGEX}" STREAM_MARKERS="${STREAM_TIMEOUT_MARKERS_REGEX}" \
     PASTE_MARKER="${PASTE_BUFFER_MARKER_REGEX}" \
     BLOAT_MARKER="${CONTEXT_BLOAT_MARKER_REGEX}" BLOAT_THRESHOLD_K="${CONTEXT_BLOAT_THRESHOLD_K}" \
-    NO_PROGRESS_WINDOW="${NO_PROGRESS_WINDOW_SECONDS}" BLOCKED_WINDOW="${BLOCKED_ON_SUPERVISOR_WINDOW_SECONDS}" \
+    NO_PROGRESS_WINDOW="${NO_PROGRESS_WINDOW_SECONDS}" BLOCKED_WINDOW="${BLOCKED_ON_ORCHESTRATOR_WINDOW_SECONDS}" \
     PROGRESS="${SWEEP_PROGRESS_FILE}" CHECKBOX="${checkbox}" COMMIT="${commit}" BLOCKED_AGE="${blocked_age}" \
     BROKER="${BROKER}" DEDUP="${STUCK_DEDUP_FILE}" WINDOW="${STUCK_DEDUP_WINDOW_SECONDS}" \
     "${PY}" -c "$(cat <<'PY'
@@ -1836,7 +1825,7 @@ if bloat_marker:
             )
             raise SystemExit(0)
 
-# 4. Blocked-on-supervisor: an unanswered supervisor-targeted block whose wait
+# 4. Blocked-on-orchestrator: an unanswered orchestrator-targeted block whose wait
 #    exceeds the window. blocked_age is computed by detect-stuck from the
 #    broker agent.blocked stream (passed here as an arg for fixture testing).
 if blocked_age_raw:
@@ -1846,10 +1835,10 @@ if blocked_age_raw:
         blocked_age = None
     if blocked_age is not None and blocked_window and blocked_age >= blocked_window:
         publish(
-            "blocked-on-supervisor",
-            f"blocked on supervisor for {blocked_age}s (unanswered)",
-            {"from": "supervisor", "unanswered_for_seconds": blocked_age},
-            "blocked-on-supervisor",
+            "blocked-on-orchestrator",
+            f"blocked on orchestrator for {blocked_age}s (unanswered)",
+            {"from": "orchestrator", "unanswered_for_seconds": blocked_age},
+            "blocked-on-orchestrator",
         )
         raise SystemExit(0)
 
@@ -1926,7 +1915,7 @@ cmd_detect_stuck() {
 
 # Read a pane capture from stdin and run the stuck decision for one agent.
 # Extra positional args (checkbox_count, commit_count, blocked_age_seconds) let
-# the no-progress and blocked-on-supervisor branches be driven from fixtures
+# the no-progress and blocked-on-orchestrator branches be driven from fixtures
 # without tmux or a live broker.
 cmd_stuck_eval() {
   local agent=${1:-} last_seen=${2:-0} checkbox=${3:-} commit=${4:-} blocked_age=${5:-}

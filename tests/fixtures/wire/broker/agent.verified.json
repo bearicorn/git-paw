@@ -1,1 +1,1 @@
-{"type":"agent.verified","agent_id":"feat-x","payload":{"verified_by":"supervisor","message":"tests pass"}}
+{"type":"agent.verified","agent_id":"feat-x","payload":{"verified_by":"orchestrator","message":"tests pass"}}

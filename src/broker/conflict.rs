@@ -267,7 +267,7 @@ fn regions_intersect(a: &[Region], b: &[Region]) -> (Vec<Region>, bool) {
 /// recipients (and the dashboard) treat detector output the same as
 /// human-typed supervisor feedback while the leading `[conflict-detector]`
 /// token disambiguates inside the text.
-pub const CONFLICT_DETECTOR_SENDER: &str = "supervisor";
+pub const CONFLICT_DETECTOR_SENDER: &str = crate::surface::ROOT_AGENT_ID;
 
 /// Token that prefixes every detector-emitted error / question text. Used
 /// by skill tests and the dashboard to identify auto-warnings.
@@ -1541,7 +1541,7 @@ mod tests {
     }
 
     fn supervisor_questions(state: &Arc<BrokerState>) -> Vec<BrokerMessage> {
-        let (msgs, _) = delivery::poll_messages(state, "supervisor", 0);
+        let (msgs, _) = delivery::poll_messages(state, "orchestrator", 0);
         msgs.into_iter()
             .filter(|m| matches!(m, BrokerMessage::Question { .. }))
             .collect()
@@ -2411,8 +2411,8 @@ mod tests {
 
     #[test]
     fn detector_filters_own_emissions() {
-        // Re-entrancy guard — feedback/question emitted with from="supervisor"
-        // (or agent_id="supervisor") must not be re-processed.
+        // Re-entrancy guard — feedback/question emitted with from="orchestrator"
+        // (or agent_id="orchestrator") must not be re-processed.
         let state = fresh_state();
         let mut t = ConflictTracker::new();
         let now = Instant::now();
@@ -2485,10 +2485,10 @@ mod tests {
     fn auto_emitted_question_targets_supervisor_inbox_with_tag() {
         let state = fresh_state();
         emit_question(&state, "[conflict-detector] test".into());
-        let (msgs, _) = delivery::poll_messages(&state, "supervisor", 0);
+        let (msgs, _) = delivery::poll_messages(&state, "orchestrator", 0);
         assert_eq!(msgs.len(), 1);
         if let BrokerMessage::Question { agent_id, payload } = &msgs[0] {
-            assert_eq!(agent_id, "supervisor");
+            assert_eq!(agent_id, "orchestrator");
             assert!(payload.question.contains(CONFLICT_DETECTOR_TAG));
         } else {
             panic!("expected Question");

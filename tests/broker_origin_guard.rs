@@ -608,7 +608,7 @@ fn bundled_shell_clients_are_unaffected() {
         "agent.status",
         "agent.artifact",
         "feat-guard-fixture",
-        "supervisor",
+        "orchestrator",
     ] {
         assert!(
             log.contains(expected),

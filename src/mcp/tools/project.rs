@@ -44,7 +44,7 @@ pub struct GetTaskParams {
 /// Parameters for [`GitPawMcpServer::get_skill`].
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct GetSkillParams {
-    /// Skill name (e.g. "coordination", "supervisor").
+    /// Skill name (e.g. "coordination", "orchestrator").
     pub name: String,
 }
 

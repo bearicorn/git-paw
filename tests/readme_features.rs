@@ -153,7 +153,7 @@ fn commands_link_the_cli_reference_which_names_every_flag() {
     assert_contains_all(
         "docs/src/cli-reference.md",
         &read("docs/src/cli-reference.md"),
-        &["--specs-format", "--no-supervisor", "start --force"],
+        &["--specs-format", "--coordinated", "--bare", "start --force"],
     );
 }
 
@@ -241,7 +241,7 @@ fn quick_start_links_pages_and_shows_commands() {
             "quick-start-per-branch.md",
             "quick-start-orchestrator.md",
             "git paw init",
-            "git paw start --supervisor",
+            "git paw start --coordinated",
             "git paw start --unattended --from-all-specs",
         ],
     );
@@ -309,9 +309,9 @@ fn normalized(text: &str) -> String {
         .join(" ")
 }
 
-/// Scenario: start --force under supervisor mode is documented.
+/// Scenario: start --force in coordinated mode is documented.
 #[test]
-fn start_force_no_effect_under_supervisor_is_documented() {
+fn start_force_no_effect_in_coordinated_mode_is_documented() {
     for page in [
         "docs/src/cli-reference.md",
         "docs/src/user-guide/spec-driven-launch.md",
@@ -319,7 +319,7 @@ fn start_force_no_effect_under_supervisor_is_documented() {
         assert_contains_all(
             page,
             &normalized(&read(page)),
-            &["start --force", "no effect under supervisor mode"],
+            &["start --force", "no effect in coordinated mode"],
         );
     }
 }
@@ -366,15 +366,13 @@ fn command_lines(page: &str) -> Vec<String> {
     out
 }
 
-/// Scenario: Quick start supervisor mentions --no-supervisor.
+/// Scenario: Quick start supervisor mentions --no-supervisor (read as `--bare`).
 #[test]
-fn orchestrator_quick_start_shows_no_supervisor_in_an_example() {
+fn orchestrator_quick_start_shows_bare_in_an_example() {
     let page = read("docs/src/quick-start-orchestrator.md");
     assert!(
-        command_lines(&page)
-            .iter()
-            .any(|l| l.contains("--no-supervisor")),
-        "quick-start-orchestrator.md must show `--no-supervisor` in a command-line example"
+        command_lines(&page).iter().any(|l| l.contains("--bare")),
+        "quick-start-orchestrator.md must show `--bare` in a command-line example"
     );
 }
 
@@ -391,6 +389,6 @@ fn orchestrator_quick_start_shows_start_force_and_its_no_effect_note() {
     assert_contains_all(
         "docs/src/quick-start-orchestrator.md",
         &normalized(&page),
-        &["--force", "no effect under supervisor mode"],
+        &["--force", "no effect in coordinated mode"],
     );
 }

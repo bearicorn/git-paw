@@ -95,8 +95,8 @@ fn loading_leaves_the_file_bytes_and_mtime_unchanged() {
 fn unsupported_versions_are_refused_naming_the_file_and_value() {
     for (line, needles) in [
         (
-            "version = 2",
-            &["version 2", "supports (1)", "upgrade git-paw"][..],
+            "version = 3",
+            &["version 3", "supports (2)", "upgrade git-paw"][..],
         ),
         ("version = \"one\"", &["\"one\"", "invalid"][..]),
         ("version = 0", &["version 0", "invalid"][..]),
@@ -305,7 +305,7 @@ fn a_fully_populated_model_round_trips_through_the_file_format() {
     let reparsed: PawConfig = written.parse().expect("written config parses");
     assert_eq!(reparsed, model, "written:\n{written}");
     assert!(
-        written.starts_with("version = 1\n"),
+        written.starts_with("version = 2\n"),
         "written config declares the current version first:\n{written}"
     );
 }
@@ -349,7 +349,7 @@ fn add_cli_stamps_an_unversioned_global_config_and_keeps_both_clis() {
         .success();
 
     let written = fs::read_to_string(&path).expect("read global config");
-    assert!(written.starts_with("version = 1\n"), "written:\n{written}");
+    assert!(written.starts_with("version = 2\n"), "written:\n{written}");
     let config: PawConfig = written.parse().expect("parses");
     assert_eq!(config.clis["existing"].command, "/usr/bin/existing");
     assert_eq!(config.clis["my-agent"].command, "/usr/local/bin/my-agent");

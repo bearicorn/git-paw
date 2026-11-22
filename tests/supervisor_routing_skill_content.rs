@@ -24,7 +24,7 @@ fn supervisor_skill() -> String {
 
 /// The routing section, lower-cased, for case-insensitive substring scans.
 fn routing_section() -> String {
-    section_starting_with("### Routing through the supervisor")
+    section_starting_with("### Routing through the orchestrator")
 }
 
 /// The pane→agent resolution section, lower-cased and whitespace-collapsed.
@@ -63,8 +63,8 @@ fn documents_agents_and_tell_commands() {
 fn inventory_row_shape_includes_supervisor_and_fields() {
     let section = routing_section();
     assert!(
-        section.contains("one row per agent") && section.contains("supervisor"),
-        "must state one row per agent plus the supervisor row"
+        section.contains("one row per agent") && section.contains("orchestrator"),
+        "must state one row per agent plus the orchestrator row"
     );
     for field in [
         "branch_id",
@@ -188,16 +188,16 @@ fn send_keys_delivery_safety() {
 fn learnings_recording_documented() {
     let section = routing_section();
     assert!(
-        section.contains("### supervisor routing"),
-        "must name the Supervisor routing learnings section"
+        section.contains("### orchestrator routing"),
+        "must name the Orchestrator routing learnings section"
     );
     assert!(
-        section.contains("learnings = true"),
-        "recording must be gated on learnings = true"
+        section.contains("[drive.learnings] enabled = true"),
+        "recording must be gated on [drive.learnings] enabled = true"
     );
     assert!(
-        section.contains("learnings = false"),
-        "must state nothing is written when learnings = false"
+        section.contains("[drive.learnings] enabled = false"),
+        "must state nothing is written when [drive.learnings] enabled = false"
     );
     assert!(
         section.contains("200"),

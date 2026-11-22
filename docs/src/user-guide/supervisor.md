@@ -1,21 +1,68 @@
-# Supervisor
+# Coordinated mode
+
+**Coordinated mode** is a git-paw session with the broker, the dashboard and
+broker boot prompts for every coding agent (the **workers**), driven by an
+**orchestrator**: your own agent session, outside tmux, at the repository
+root. A **bare** session has only worktrees and agent panes. Releases before
+0.21.0 called coordinated mode "supervisor mode".
 
 This chapter mirrors the user-facing prose for the bundled orchestrator
 skill (`assets/agent-skills/orchestrator/SKILL.md`, exported to
-`.git-paw/skills/orchestrator/SKILL.md`; `supervisor` remains an alias of its
-name) — the doctrine the orchestrator runs against in supervisor mode. Sections
-here document the same rules the skill teaches, so users reading the mdBook can
-understand the orchestrator's behaviour without opening the skill file
-directly.
+`.git-paw/skills/orchestrator/SKILL.md`) — the doctrine the orchestrator runs
+against in coordinated mode. Sections here document the same rules the skill
+teaches, so users reading the mdBook can understand the orchestrator's
+behaviour without opening the skill file directly.
 
-For the launcher-level "how do I start supervisor mode" walkthrough, see
+For the launcher-level "how do I start coordinated mode" walkthrough, see
 [Quick Start: Orchestrator Mode](../quick-start-orchestrator.md). For the
-broker-side message contract the supervisor exchanges with coding agents, see
+broker-side message contract the orchestrator exchanges with coding agents, see
 [Agent Coordination](coordination.md).
+
+## Starting in coordinated mode
+
+`git paw start --coordinated` starts a coordinated session; `git paw start
+--bare` starts a bare one. The two flags are mutually exclusive. git-paw picks
+the start mode from the first rule that matches:
+
+1. `--bare` → bare.
+2. `--coordinated` or `--unattended` → coordinated.
+3. `default_mode` in the config (`"coordinated"` or `"bare"`).
+4. `--dry-run` → bare.
+5. Otherwise git-paw asks "Start in coordinated mode?"; when stdin is not a
+   terminal it starts bare without asking.
+
+`git paw init` asks "Use coordinated mode by default?" and writes
+`default_mode` (with `[orchestrator.gates] test_command` on yes):
+
+```toml
+default_mode = "coordinated"   # or "bare"
+```
+
+`--supervisor` and `--no-supervisor` still work as hidden aliases of
+`--coordinated` and `--bare` until 1.0.0; each use prints one deprecation
+warning on stderr. A version-1 config's `[supervisor] enabled = true` /
+`false` is read as `default_mode = "coordinated"` / `"bare"`, and the other
+`[supervisor]` keys as their version-2 keys in `[orchestrator]`,
+`[orchestrator.gates]`, `[workers]` and `[drive]`, with one warning per key
+family — see
+[Migrating from `[supervisor]`](../configuration/README.md#migrating-from-supervisor).
+
+The session's root identity on the broker is `orchestrator` (its inbox is
+`/messages/orchestrator`; the old `supervisor` spelling is still accepted and
+normalized). It is not an agent, so `git paw remove orchestrator` (or
+`supervisor`) is refused with a pointer to `git paw stop`, which ends the
+whole session. The MCP `get_session_status` tool reports the mode as
+`session_mode` (`"coordinated"` or `"bare"`); its older `mode` field is
+deprecated. `git paw doctor` reports the mode, the gate commands and the
+`sweep.sh` helper in its **Coordination** group (check ids
+`coordination.mode`, `coordination.gate-commands` or one
+`coordination.gate-<name>` per configured gate, `coordination.sweep-sh` and
+`coordination.budget-max-cost`). The bundled skill is named `orchestrator`;
+asking for it as `supervisor` still works and warns.
 
 ## Which CLI the coding agents launch with
 
-A supervised launch given neither `--branches` nor a spec selection runs the
+A coordinated launch given neither `--branches` nor a spec selection runs the
 same interactive selection flow as `git paw start`: the branch picker, the
 assignment-mode prompt, and the CLI picker (uniform, or one picker per branch).
 Each coding agent then launches with **the CLI that selection mapped to its
@@ -23,14 +70,14 @@ branch** — the uniform choice, or that branch's own per-branch choice.
 `default_cli` only pre-selects an entry in those pickers; it never skips them.
 
 The session-wide fallback — `--cli`, else `default_cli`, else
-`[supervisor].cli` — applies only to launch paths that show no CLI picker,
+`[orchestrator] cli` — applies only to launch paths that show no CLI picker,
 such as `--branches` without `--cli`; when none of the three is set the
 launch fails, naming `--cli` and `default_cli`. Spec-driven branches keep
 their own resolution chain (see [Spec-driven launch](spec-driven-launch.md)).
 
 ## Session layout: the orchestrator runs outside the session
 
-A supervised session holds the **dashboard at pane 0**, as a full-width top
+A coordinated session holds the **dashboard at pane 0**, as a full-width top
 row, and **one coding agent per pane from pane 1**, row-major below it (at
 most five per row). No pane runs an orchestrator CLI. The orchestrator is your
 own agent session, run outside tmux at the repository root. The launch
@@ -43,15 +90,15 @@ broker URL, the helper paths, any `[governance]` documents and, under
 orchestrator reads them and drives the run through the bundled helpers
 (`.git-paw/skills/orchestrator/scripts/sweep.sh`, `broker.sh`) or the MCP server. See
 [Driving the session from your own agent](#driving-the-session-from-your-own-agent). Its
-roster row (`supervisor`) appears on the dashboard once it publishes its own
+roster row (`orchestrator`) appears on the dashboard once it publishes its own
 `agent.status`; the launcher never publishes on its behalf.
 
-`[supervisor].cli` (else `default_cli`) names the orchestrator's CLI in that
+`[orchestrator] cli` (else `default_cli`) names the orchestrator's CLI in that
 context and is the coding agents' last CLI fallback; no orchestrator CLI is
 needed to launch. It is also the CLI the `--unattended` drive loop runs
 headlessly for a judgment call (see
 [Headless hand-off](#headless-hand-off-of-judgment-calls)).
-`[supervisor].approval` shapes no pane command — it is the approval level of
+`[orchestrator] approval` shapes no pane command — it is the approval level of
 those headless invocations.
 
 A live session started by an earlier release (orchestrator CLI at pane 0,
@@ -67,7 +114,7 @@ at the repository root, outside tmux. git-paw gives it three things:
 
 | File | Written by | What it holds |
 |---|---|---|
-| `.git-paw/skills/orchestrator/SKILL.md` | `git paw init`, refreshed by `git paw start` | The orchestrator skill (the procedure: five gates, merge orchestration, stuck detection, routing), rendered with your `[supervisor]` gate commands and configured spec format. It carries no session value, so one file serves every session. The three audit gates live beside it in `references/gates/` (see [Audit-gate references and delegation](#audit-gate-references-and-delegation)). |
+| `.git-paw/skills/orchestrator/SKILL.md` | `git paw init`, refreshed by `git paw start` | The orchestrator skill (the procedure: five gates, merge orchestration, stuck detection, routing), rendered with your `[orchestrator.gates]` gate commands and configured spec format. It carries no session value, so one file serves every session. The three audit gates live beside it in `references/gates/` (see [Audit-gate references and delegation](#audit-gate-references-and-delegation)). |
 | `.git-paw/AGENTS.local.md` | `git paw start` | The **session context**: session name, broker URL, helper paths, the discovery file, `[governance]` documents, the drive-loop directive under `--unattended`, and a pointer to `SKILL.md`. The only file carrying this session's values. |
 | `AGENTS.md` pointer section | `git paw init` | A short section between `<!-- git-paw-orchestrator:start -->` and `<!-- git-paw-orchestrator:end -->` telling the agent session at the repository root that, when a git-paw session is active, it is the orchestrator and should read the two files above. The section scopes itself to that root session: coding agents in worktrees, which check out the same tracked `AGENTS.md`, are told to ignore it. `git paw stop` and `git paw purge` leave it in place. See [AGENTS.md Injection](agents-md.md#orchestrator-pointer-section). |
 
@@ -75,7 +122,7 @@ Both `.git-paw/skills/` exports (the orchestrator skill and the `cli-setup`
 skill beside it) are in the standard skill-directory layout, so a skill-aware
 CLI can load them directly; copy or symlink them into a vendor skill directory
 if your CLI needs that. Over MCP, `get_skill` serves the same skill under the
-name `orchestrator` (or its alias `supervisor`).
+name `orchestrator` (the deprecated name `supervisor` still works and warns).
 
 **The surfaces it uses.**
 
@@ -94,7 +141,7 @@ name `orchestrator` (or its alias `supervisor`).
 - **Answer and announce** with `sweep.sh answer <agent> <text> [re]` and, after
   each merge, `sweep.sh advanced-main <merged-branch> <summary>`. Its own
   questions and main-side intents go through
-  `broker.sh --agent supervisor question|intent`. The skill contains no raw
+  `broker.sh --agent orchestrator question|intent`. The skill contains no raw
   HTTP request.
 - **Run the session** from the root session with `git paw` commands or the MCP
   `start_session`, `pause_session`, `stop_session` and `purge_session` tools.
@@ -113,24 +160,24 @@ phone — see [Remote Control](remote-control.md).
 
 ## Unattended mode (`--unattended`)
 
-`git paw start --unattended` runs a supervisor wave to completion with **no
-human in the seat**. Without it, `git paw start --supervisor` builds the tmux
+`git paw start --unattended` runs a coordinated wave to completion with **no
+human in the seat**. Without it, `git paw start --coordinated` builds the tmux
 session and returns immediately with an attach hint, expecting a human (or a
 throwaway pane-scraper script) to watch the panes, answer permission prompts,
 and notice when the work is done. `--unattended` folds the *driving* half of
 that operator loop into the tool itself.
 
-`--unattended` engages supervisor mode (you do not also need `--supervisor`),
+`--unattended` engages coordinated mode (you do not also need `--coordinated`),
 then — instead of returning — runs an **in-process drive loop** in the
 foreground `git paw start` process. It is designed for detached operation: it
 does not attach a terminal and does not replace your shell with an interactive
-supervisor CLI. It is mutually exclusive with `--no-supervisor`.
+orchestrator CLI. It is mutually exclusive with `--bare`.
 
 > **`--unattended` approves nothing.** The loop detects live permission prompts
 > and escalates every one of them for a human decision; it never answers one.
 > For a run that genuinely does not stop for prompts, the decision has to be
 > made *before* the prompt exists — in your agent CLI's own allow rules, or by
-> launching the agents at `[supervisor] agent_approval = "full-auto"` inside the
+> launching the agents at `[workers] approval = "full-auto"` inside the
 > documented [sandbox](./sandbox.md). See [Agent permissions](#agent-permissions).
 
 Each poll (~15 seconds) the loop:
@@ -154,7 +201,7 @@ Each poll (~15 seconds) the loop:
 - **Escalates every live prompt, whatever the command is.** The loop makes no
   judgement about the prompted command — `ls -la` and `rm -rf /` are handled
   identically. The prompt is recorded on the broker as an `agent.question`
-  review item (from `supervisor`), written to the
+  review item (from `orchestrator`), written to the
   [manual-decision log](#manual-approvals), captured as a learning, and listed
   in the exit summary. **No keystroke is sent**, to that pane or any other: the
   orchestrator outside the session reads the review item and relays it to the
@@ -177,12 +224,12 @@ Each poll (~15 seconds) the loop:
   rather than every fifteen seconds. A prompt nobody ever answers does not, on
   its own, end the run — the wave ends on completion or the heartbeat.
 - **Leaves judgment calls on the broker** — see
-  [The loop is a pump, the supervisor is the brain](#the-loop-is-a-pump-the-supervisor-is-the-brain)
+  [The loop is a pump, the orchestrator is the brain](#the-loop-is-a-pump-the-orchestrator-is-the-brain)
   — and hands a question, a merge decision or a correction-exhausted branch to
   a [headless one-shot orchestrator](#headless-hand-off-of-judgment-calls)
   when one resolves.
 - **Re-engages a gate-failed worker**, when
-  [`[supervisor.correction] auto_loopback`](#unattended-correction-loop) is
+  [`[drive.correction] auto_loopback`](#unattended-correction-loop) is
   enabled — closing the verify↔fix cycle without a human hop.
 
 The loop keeps polling until one of:
@@ -206,7 +253,7 @@ The loop keeps polling until one of:
 4. **Session torn down** — the loop's own session instance is purged, stopped,
    or replaced, its binding is revoked, or its tmux session is gone (see
    [Session-instance lifecycle](#session-instance-lifecycle) below).
-5. **Budget exhausted** — with `[supervisor] budget_on_exhausted = "abandon"`,
+5. **Budget exhausted** — with `[drive] budget_on_exhausted = "abandon"`,
    a breached `budget_max_tokens` or `budget_max_cost` cap ends the run with
    outcome `budget-exhausted` and a non-zero exit status, leaving every worker
    running (see [Usage and the budget guardrail](#usage-and-the-budget-guardrail)).
@@ -346,11 +393,11 @@ reaches the broker at the endpoint **recorded for that session** rather than
 the one in your current configuration — so a `[broker] port` changed after
 launch cannot point the loop at another repository's broker, or at none.
 
-**Bare sessions are refused.** A session started without supervisor mode
+**Bare sessions are refused.** A session started without coordinated mode
 deliberately leaves its boot prompts unsubmitted for a human to send, and the
 loop's buffered-input recovery would submit them. `start --unattended` against
 one exits non-zero naming the session, stating that only a session launched in
-supervised mode can be driven unattended, and pointing at `git paw attach` for
+coordinated mode can be driven unattended, and pointing at `git paw attach` for
 driving it by hand. Nothing about the session is changed. A `--dry-run`
 likewise binds nothing and is unaffected.
 
@@ -464,7 +511,7 @@ git paw start --unattended --branches feat/auth,feat/api
 Multiple feedback → fix → re-verify cycles per agent are normal and are **not**
 treated as a stuck signal — the loop lets agents iterate.
 
-### The loop is a pump, the supervisor is the brain
+### The loop is a pump, the orchestrator is the brain
 
 The drive loop is deliberately mechanical: it cannot decide *anything*. The
 orchestrator is the opposite — it can reason about anything — and it runs
@@ -473,7 +520,7 @@ loop meets is a **broker review item**, and nothing is injected into any pane:
 
 | Judgment call | The broker record |
 |---|---|
-| A live permission prompt — **to relay to the human, not to decide** | the loop's `agent.question` from `supervisor` |
+| A live permission prompt — **to relay to the human, not to decide** | the loop's `agent.question` from `orchestrator` |
 | An ambiguous question | the worker's own `agent.question` |
 | A merge decision | the worker's own `committed`/`done` `agent.artifact` |
 | A non-converging branch | the loop's correction slow / exhausted escalation |
@@ -537,7 +584,7 @@ them would silently disable it for its most common path. Finished and quiet are
 different conditions; only the first ends a worker's eligibility for a nudge.
 
 **What the orchestrator does with a judgment call** is documented in the
-bundled supervisor skill under *Judgment calls handed to you*: derive spawn order from
+bundled orchestrator skill under *Judgment calls handed to you*: derive spawn order from
 the agents' `agent.intent` declarations and the conflict detector's edges; answer
 a question from the specs plus cross-agent state; sequence merges after
 verifying; and declare a worker unrecoverable only per
@@ -572,17 +619,17 @@ process answers a permission prompt. It stays on the broker, in the exit
 summary and in the [manual-decision log](#manual-approvals), for you or for an
 orchestrator you tell to run `sweep.sh approve`.
 
-**Resolution.** The CLI is `[supervisor].cli`, else `default_cli`. Its
+**Resolution.** The CLI is `[orchestrator] cli`, else `default_cli`. Its
 headless form is `[clis.<name>].headless_args`, else the built-in row
 (`claude` → `-p`, `codex` → `exec`), else none. The launch output reports the
 result once, at loop start — for example `headless hand-off: claude -p` — or
 says why the hand-off is unavailable (no CLI resolved, the CLI has no headless
 form and which `[clis.<name>].headless_args` key would supply one, or
-`[supervisor.escalation] enabled = false`). With no hand-off the loop behaves
+`[orchestrator.escalation] enabled = false`). With no hand-off the loop behaves
 exactly as without it: broker records and the exit summary only.
 
 **The invocation.** The argv is the CLI, then the approval flags resolved from
-`[supervisor].approval` (falling back to `agent_approval`), then the headless
+`[orchestrator] approval` (falling back to `[workers] approval`), then the headless
 arguments — e.g. `claude --dangerously-skip-permissions -p`. The escalation
 context arrives on **stdin**, never on argv, so nothing appears in `ps`. It
 names the agent and the call — the worker-written part fenced between markers
@@ -611,7 +658,7 @@ Each agent also gets **one pending question at a time**: while a question from
 an agent is queued or running, its further questions stay on the broker only,
 and the exit summary counts them — a looping worker cannot queue an LLM run per
 question.
-`[supervisor.escalation] timeout_seconds` (default 1800) bounds each one: on
+`[orchestrator.escalation] timeout_seconds` (default 1800) bounds each one: on
 expiry its whole process group is killed and the outcome recorded as
 `timeout`. The loop never waits on a one-shot — the sweep continues while it
 runs. At wind-down the loop stops starting queued one-shots but lets the
@@ -622,9 +669,9 @@ git-paw itself is interrupted while a one-shot runs, the one-shot is **not**
 killed — see the [security posture](security-posture.md#the-headless-orchestrator-one-shot).
 
 **Outcomes.** Each finished or timed-out one-shot is published as an
-`agent.status` from `supervisor` (status `working`) whose `detail` carries
+`agent.status` from `orchestrator` (status `working`) whose `detail` carries
 `escalation_key`, `exit_code` (or `"timeout"`) and `duration_seconds`; it is
-in the broker log, and the supervisor's `/status` row shows the phase
+in the broker log, and the orchestrator's `/status` row shows the phase
 `escalation` until its next message. The exit summary adds the number of
 invocations with a per-outcome count (completed, non-zero exit, timed out),
 the number still queued and the escalation-log path — or, when no invocation
@@ -632,16 +679,16 @@ ran, why the hand-off was unavailable or disabled. A handed-off escalation is
 still listed among the escalations awaiting review.
 
 ```toml
-[supervisor]
+[orchestrator]
 cli = "claude"
 approval = "full-auto"      # what the one-shot may do unattended — see below
 
-[supervisor.escalation]
+[orchestrator.escalation]
 enabled = true              # default
 timeout_seconds = 1800      # default; 0 is rejected
 ```
 
-**What a one-shot can do depends on `[supervisor].approval`.** Nobody answers
+**What a one-shot can do depends on `[orchestrator] approval`.** Nobody answers
 the one-shot's own permission prompts, so it can do exactly what its approval
 level and the CLI's own allow rules permit. Under `auto` with the
 [`git paw setup-cli`](#per-cli-setup-consent-only) grants it can read state and
@@ -660,17 +707,17 @@ without any other change.
 
 ### Unattended correction loop
 
-When a supervisor gate fails, git-paw publishes `agent.feedback` to the
+When a verification gate fails, git-paw publishes `agent.feedback` to the
 branch's inbox — but a *blocked* worker is not polling its inbox, so the
 correction stalls until a human re-engages the pane by hand. That single human
 hop was the dominant cost measured across the v0.9.0–v0.11.0 dogfoods (4–8
 manual verify↔fix cycles per branch).
 
-The `[supervisor.correction]` table promotes that cycle into the drive loop.
+The `[drive.correction]` table promotes that cycle into the drive loop.
 Enable it with:
 
 ```toml
-[supervisor.correction]
+[drive.correction]
 auto_loopback = true       # default is false, for back-compat
 max_cycles = 5
 on_exhausted = "escalate"  # or "abandon"
@@ -680,7 +727,7 @@ escalate_after_cycles = 3
 With `auto_loopback = true`, each poll the loop:
 
 1. **Watches for failing gate verdicts.** A gate failure arrives as an
-   `agent.feedback` from the supervisor whose errors carry a `[<gate>]` tag
+   `agent.feedback` from the orchestrator whose errors carry a `[<gate>]` tag
    naming one of `gate_tags` (default: `[testing]`, `[regression]`,
    `[spec audit]`, `[doc audit]`, `[security audit]`, `[scope]`) — the shape
    `.git-paw/skills/orchestrator/scripts/sweep.sh feedback-gate` publishes. A passing gate
@@ -709,14 +756,14 @@ With `auto_loopback = true`, each poll the loop:
    summary lists it under *Correction budget exhausted*.
 
 Cycle counts are held in the drive loop's memory and are not persisted —
-restarting the supervisor restarts every branch's budget.
+restarting the orchestrator restarts every branch's budget.
 
 The feature is **opt-in**: with `auto_loopback = false`, or with no
-`[supervisor.correction]` table at all, the loop sends no re-engagement
+`[drive.correction]` table at all, the loop sends no re-engagement
 keystrokes and the gate feedback is published exactly as it was before this
 existed.
 
-When `[supervisor] learnings = true`, exhausting a branch's budget also appends
+When `[drive.learnings] enabled = true`, exhausting a branch's budget also appends
 a `correction_exhausted` learning carrying the branch, the worker CLI, and the
 cycle count — the tiered-model tuning signal that tells you a worker's model is
 under-powered for a class of task. With learnings off, nothing is recorded.
@@ -757,10 +804,10 @@ tokens. Unknown usage is never counted as zero: totals cover known usage only
 and say how many workers are unknown. Read the figures with
 `git paw status --json` (see the [CLI reference](../cli-reference.md)).
 
-**The guardrail.** Set a cap in `[supervisor]`:
+**The guardrail.** Set a cap in `[drive]`:
 
 ```toml
-[supervisor]
+[drive]
 budget_max_tokens = 300000000     # input + output + cache-read + cache-write
 budget_max_cost = 25.0            # only checked when every worker CLI reports cost
 budget_on_exhausted = "escalate"  # or "abandon"
@@ -788,7 +835,7 @@ With a cap set, the drive loop:
 5. **Applies `budget_on_exhausted`.** Under `escalate` (the default) it keeps
    sweeping until another exit condition; under `abandon` it exits with outcome
    `budget-exhausted` and a non-zero status. This is separate from
-   `[supervisor.correction] on_exhausted`.
+   `[drive.correction] on_exhausted`.
 
 The exit summary's usage section shows workers by CLI id, the orchestrator
 invocations, the unknown count, and each cap beside the known total.
@@ -805,18 +852,18 @@ reports once, at exit.
 
 No pane runs an orchestrator, so no git-paw launch flag reaches your
 interactive orchestrator: it runs in your own agent session, under whatever
-permission mode you started that session with. `[supervisor].approval` changes
+permission mode you started that session with. `[orchestrator] approval` changes
 no pane command; it is the approval level of the drive loop's
 [headless one-shot invocations](#headless-hand-off-of-judgment-calls), falling
-back to `agent_approval` when unset. When it resolves to `full-auto` for a CLI
+back to `[workers] approval` when unset. When it resolves to `full-auto` for a CLI
 with no built-in flag row and no `[clis.<name>].approval_args` override, the
 loop prints a warning naming the CLI and the override key and runs the
 one-shot without flags. Coding agents resolve their flags from
-`agent_approval` alone — setting `approval` never changes a worker pane.
+`[workers] approval` alone — setting `approval` never changes a worker pane.
 
 ### `auto` resolves to a deterministic permission mode
 
-`agent_approval` accepts three levels: `manual`, `auto`, and `full-auto`.
+`[workers] approval` accepts three levels: `manual`, `auto`, and `full-auto`.
 `full-auto` maps to the CLI's native skip-permissions flag (for example
 `claude --dangerously-skip-permissions`); `manual` appends no flags at all. Previously `auto` also appended no
 flags, so an `auto` pane silently inherited whatever default its CLI's config
@@ -869,7 +916,7 @@ boot:
 
 ## Pane Layout and Labelling
 
-When you attach to a supervisor session, git-paw styles the tmux panes so the
+When you attach to a coordinated session, git-paw styles the tmux panes so the
 boundary between the top row (the full-width dashboard) and the agent grid
 below is easy to see. By default each session gets:
 
@@ -897,7 +944,7 @@ below is easy to see. By default each session gets:
 
 These options are applied only to git-paw-managed sessions (`paw-*`); your
 other tmux sessions keep their own styling. They apply to plain
-`git paw start` sessions too, not just supervisor mode.
+`git paw start` sessions too, not just coordinated mode.
 
 Set `[layout].border_affordances = false` in your config to opt out and
 inherit your own tmux styling — see the
@@ -908,23 +955,23 @@ On tmux older than 3.2 the double border lines aren't recognised; git-paw
 prints a warning and continues with the remaining affordances rather than
 failing.
 
-## Understanding what the supervisor is doing
+## Understanding what the orchestrator is doing
 
 You rarely need to read the orchestrator's own session to know what it is up
-to. The supervisor tags each status heartbeat it publishes with a **phase** — a
+to. The orchestrator tags each status heartbeat it publishes with a **phase** — a
 short label for its current lifecycle activity — and a structured `detail`
-body. The dashboard's supervisor row shows the current phase in its status
+body. The dashboard's orchestrator row shows the current phase in its status
 column, and the MCP `get_session_status` tool returns the same `phase` and
 `detail` so external tooling can read it programmatically. (Both surfaces
-degrade gracefully: a supervisor that hasn't published a phase renders with
+degrade gracefully: an orchestrator that hasn't published a phase renders with
 its plain status, exactly as in v0.5.0.)
 
-The supervisor emits these phase-tagged statuses through the bundled
+The orchestrator emits these phase-tagged statuses through the bundled
 `.git-paw/skills/orchestrator/scripts/sweep.sh status-publish` helper — `--phase <phase>` sets the
 label and `--detail '<json-object>'` carries the structured body, while the
 plain `status-publish <message>` form (no flags) publishes the v0.5.0 shape
 unchanged. The helper shapes the `agent.status` payload internally, so the
-supervisor never hand-rolls the JSON. Because the helper always lives at the
+orchestrator never hand-rolls the JSON. Because the helper always lives at the
 stable path `.git-paw/skills/orchestrator/scripts/sweep.sh`, a permission rule in your agent CLI
 scoped to that exact path covers every phase without a broad HTTP-client rule.
 
@@ -939,7 +986,7 @@ behaves identically.
 
 The phases, with what each one means:
 
-| Phase | The supervisor is… |
+| Phase | The orchestrator is… |
 |---|---|
 | `baseline` | recording the regression baseline on the default branch at boot |
 | `sweep` | scanning agent panes and the message stream for new events |
@@ -951,19 +998,19 @@ The phases, with what each one means:
 | `checkpoint` | enumerating a multi-publish batch before a risky action, so it can recover from a stream timeout |
 | `idle` | waiting for the next event — nothing in flight |
 
-The phase taxonomy is an open set: the supervisor may publish a value not in
-this table, and the dashboard renders it as-is. The supervisor emits a status
+The phase taxonomy is an open set: the orchestrator may publish a value not in
+this table, and the dashboard renders it as-is. The orchestrator emits a status
 on every phase transition and at most once per ~30 seconds while it stays in
 the same phase, so the row stays current without flooding the
-[broker log](dashboard.md). Phases are surfaced for the **supervisor row
+[broker log](dashboard.md). Phases are surfaced for the **orchestrator row
 only** — coding-agent rows render as they always have. (The one exception is
-the supervisor-published `stuck-on-prompt` alert, which appears on a stalled
+the orchestrator-published `stuck-on-prompt` alert, which appears on a stalled
 coding agent's own row.)
 
 ## Resolve Pane to Agent via `pane_current_path`
 
-Before the supervisor `tmux capture-pane`s a specific agent's pane, it
-needs the pane index for that agent. The bundled supervisor skill
+Before the orchestrator `tmux capture-pane`s a specific agent's pane, it
+needs the pane index for that agent. The bundled orchestrator skill
 is explicit that **pane indices are NOT alphabetical by `agent_id`, NOT in
 the CLI-argument order from `git paw start --specs A B C`, and SHALL NOT be
 inferred from `git paw status` output or the dashboard's row order** (both
@@ -1001,19 +1048,19 @@ tmux renumbers panes on layout changes. The roster can also be read through
 the helpers or the MCP `get_session_status` tool.
 
 The bundled `.git-paw/skills/orchestrator/scripts/sweep.sh` invokes this command on every sweep
-iteration. If the helper is missing for any reason, the supervisor falls
+iteration. If the helper is missing for any reason, the orchestrator falls
 back to invoking `tmux display-message` directly — this is the documented
 escape hatch.
 
-The supervisor MUST NOT use `git paw status` output (or the dashboard's row
+The orchestrator MUST NOT use `git paw status` output (or the dashboard's row
 order) as a mapping source — both are sorted alphabetically by the broker
 and have no relationship to the launcher's pane assignment. Always resolve
 via `pane_current_path` first.
 
 ## Pane-driving and cross-worktree git disciplines
 
-The bundled supervisor skill hardens three behaviours so a multi-agent
-session runs without the human approving the supervisor's every command:
+The bundled orchestrator skill hardens three behaviours so a multi-agent
+session runs without the human approving the orchestrator's every command:
 
 - **Use `.git-paw/skills/orchestrator/scripts/sweep.sh` for pane work; never inline loops.**
   Ad-hoc `for p in <panes>; do tmux send-keys -t ...:0.$p ...; done` loops
@@ -1097,7 +1144,7 @@ residue.
 
 When a project's `.git-paw/config.toml` lists governance documents under
 `[governance]` (`adr`, `test_strategy`, `security`, `dod`, `constitution`),
-the supervisor reads each doc as part of the
+the orchestrator reads each doc as part of the
 Spec Audit gate and flags drift between the diff and the doc's checklist.
 The five canonical doc-checklist examples are:
 
@@ -1112,7 +1159,7 @@ The five canonical doc-checklist examples are:
 
 Findings surface as standard `agent.feedback` errors tagged `[doc audit]`
 mixed in with other doc-audit gaps. See [Governance](governance.md) for the
-config schema and how the supervisor reads each doc.
+config schema and how the orchestrator reads each doc.
 
 ## Agent permissions
 
@@ -1121,7 +1168,7 @@ whether an agent's command is safe.** It has no safe-command list, no danger
 list and no path-based safety rule. Whether a command runs without asking is
 decided entirely by the **agent CLI's own permission system**:
 
-1. **The CLI's resolved permission mode.** `[supervisor] agent_approval` maps
+1. **The CLI's resolved permission mode.** `[workers] approval` maps
    to each coding agent's native launch flags — see [`auto` resolves to a deterministic permission
    mode](#auto-resolves-to-a-deterministic-permission-mode). This is git-paw's
    only influence on what runs unprompted.
@@ -1141,17 +1188,18 @@ only by an explicit [`sweep.sh approve <pane>`](#the-explicit-approve-action).
 
 A fully prompt-free unattended run therefore needs the decision made *before*
 the prompt exists: either CLI allow rules covering everything the agents do, or
-`agent_approval = "full-auto"` inside a sandbox. Without that, expect
+`[workers] approval = "full-auto"` inside a sandbox. Without that, expect
 escalations.
 
 > **Deprecated: `[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]`.**
 > Up to v0.16.0 these configured a git-paw command classifier that answered
 > prompts it judged safe. The classifier is retired: three successive security
 > reviews each found new command shapes it wrongly called safe, and each fix
-> opened the next hole. Both tables **still parse and round-trip**, so existing
-> configurations load unchanged — but they have **no effect**, and each
-> configuration file that declares them prints one deprecation warning per
-> process. Delete them at your leisure, and move any `safe_commands`, `stacks`
+> opened the next hole. A version-1 configuration that declares them still
+> loads, but they have **no effect**: loading drops them (configuration
+> version 2 has no spelling for them, so `git paw add-cli` / `remove-cli`
+> leave them out when they rewrite the global file), and each configuration
+> file that declares them prints one deprecation warning per process. Delete them at your leisure, and move any `safe_commands`, `stacks`
 > or `extra` entries into your agent CLI's own allow rules. See the
 > [configuration reference](../configuration/README.md#deprecated-auto-approval-tables).
 >
@@ -1167,7 +1215,7 @@ argument variants. Wrapping a command in an exit-code probe —
 `<cmd> && echo "EXIT $?"`, `<cmd>; echo $?`, `RC=$?; echo "$RC"` — defeats
 that: the probe text varies per run, so the CLI's command-string matching never
 matches the next invocation and the command re-prompts every time. The bundled
-supervisor and coordination skills instruct agents to run dev commands bare and
+orchestrator and coordination skills instruct agents to run dev commands bare and
 read the exit status directly; keep your own commands to the same shape so a
 grant actually suppresses the prompt.
 
@@ -1262,7 +1310,7 @@ Detection reports only that a prompt is present, and what command it is asking
 about (the text between the `Bash command` / `Bash(…)` header and the
 confirmation question, or the target path of a file-operation prompt). That
 command text is used for the escalation message, the dedup key and the
-manual-decision log — never to decide anything. A supervisor that merely
+manual-decision log — never to decide anything. An orchestrator that merely
 *mentions* `rm -rf /` in prose is not a prompt to run it, and a prompt asking
 about `ls -la` gets exactly the same treatment as one asking about `rm -rf /`.
 
@@ -1276,18 +1324,18 @@ A [CLI prompt profile](./cli-prompt-profiles.md) supplies the *literals*
 An observed out-of-worktree write attempt by a coding agent — a permission
 prompt asking to write into operator territory, pane narration describing one,
 a diff touching operator paths, a stray artifact in the repo-root control dirs
-— is a **boundary violation**, and the supervisor skill instructs a two-step
+— is a **boundary violation**, and the orchestrator skill instructs a two-step
 response:
 
 git-paw no longer has a mechanical check for this. The protected-path rule
 existed only to stop the retired classifier auto-approving such a write; with
 nothing approving automatically, a write prompt into operator territory
-reaches a human like every other prompt, and the supervisor relays it rather
+reaches a human like every other prompt, and the orchestrator relays it rather
 than approving it. The doctrine below is what carries the boundary; for
 mechanical enforcement use deny rules in your agent CLI's own settings, or the
 [sandbox](./sandbox.md).
 
-1. **First attempt — scoped feedback.** The supervisor sends the agent
+1. **First attempt — scoped feedback.** The orchestrator sends the agent
    `agent.feedback` (via `sweep.sh feedback-gate <agent> scope …`) naming the
    worktree boundary and the attempted path, so the agent can rescope:
    persist inside its worktree, or publish `agent.question` before any
@@ -1295,7 +1343,7 @@ mechanical enforcement use deny rules in your agent CLI's own settings, or the
 2. **Repeat by the same agent — operator escalation.** A second attempt
    after the scoped feedback escalates to you via `agent.question`, naming
    the agent, both attempted paths, and the feedback already sent — the
-   decision (pause, re-brief, remove) is yours, not the supervisor's.
+   decision (pause, re-brief, remove) is yours, not the orchestrator's.
 
 The agent-side counterpart is the coordination skill's memory-isolation
 briefing (see [Agent Coordination](coordination.md#memory-isolation)):
@@ -1311,7 +1359,7 @@ and decide which deserve a standing rule in your agent CLI's own allowlist —
 closing the loop on repeat friction.
 
 This is written by the **drive loop**, so it covers `--unattended` runs only.
-An attended session (`git paw start --supervisor` without `--unattended`) runs
+An attended session (`git paw start --coordinated` without `--unattended`) runs
 no loop and records nothing; `git paw approvals` still reads any log an
 earlier unattended run left behind.
 
@@ -1381,7 +1429,7 @@ It reaches workers only when the CLI's `[clis.<name>]` entry sets
 the project-local allowlist instead — [`git paw setup-cli`](cli-setup.md)
 writes it.
 
-When `[supervisor] learnings = true`, the first sighting of each pattern also
+When `[drive.learnings] enabled = true`, the first sighting of each pattern also
 emits a `permission_pattern` learning so it surfaces in
 [Learnings Mode](learnings.md) alongside the other patterns.
 
@@ -1391,7 +1439,7 @@ Recording is on by default for `--unattended` runs. To disable both the log
 writes and the derived learnings emission for a session:
 
 ```toml
-[supervisor]
+[drive]
 manual_approvals_log = false
 ```
 
@@ -1401,8 +1449,8 @@ field reference.
 
 ## Repo-configurable gate commands
 
-The supervisor's five verification gates each invoke a configurable command
-substituted from `[supervisor]` keys at session boot. The eight keys are:
+The orchestrator's five verification gates each invoke a configurable command
+substituted from `[orchestrator.gates]` keys at session boot. The eight keys are:
 
 - `test_command`
 - `lint_command`
@@ -1414,7 +1462,7 @@ substituted from `[supervisor]` keys at session boot. The eight keys are:
 - `security_audit_command`
 
 When a key is missing or empty, the placeholder renders as `(not configured)`
-in the supervisor skill and the supervisor **gracefully skips the tooling
+in the orchestrator skill and the orchestrator **gracefully skips the tooling
 invocation** for that gate — the gate's manual review still applies.
 `doc_tool_command` is the one exception: when unset it renders as the empty
 string (not `(not configured)`) so the surrounding prose reads naturally for
@@ -1423,7 +1471,7 @@ projects that don't ship an API-doc generator. See
 
 ### Polyglot bundled skills
 
-The bundled supervisor and coordination skills ship as a single template
+The bundled orchestrator and coordination skills ship as a single template
 each, but they render per session against the project's stack and the
 resolved spec backend. Two placeholders make this work:
 
@@ -1436,7 +1484,7 @@ resolved spec backend. Two placeholders make this work:
   `docs/superpowers/plans/*.md`, and multi-backend sessions list each
   present backend's conventions in one paragraph.
 
-A CI no-leak audit asserts that the rendered supervisor skill contains
+A CI no-leak audit asserts that the rendered orchestrator skill contains
 no stack-specific tokens (`cargo`, `rustdoc`, `.rs:`, `Cargo.toml`,
 `rustc`) and no vendor product names outside the explicitly-allowed
 `<!-- allowlist-prose -->` span, which carries a deliberate CLI-specific
@@ -1444,7 +1492,7 @@ enumeration (the paste-buffer marker wording).
 
 ## Verification runs the whole suite (never fail-fast)
 
-The supervisor's testing gate runs the configured test command in a
+The orchestrator's testing gate runs the configured test command in a
 whole-suite / no-fail-fast mode. Most test runners stop at the first failing
 test group, so a single early failure — typically an environment-specific
 **guard test** rather than a code defect — can hide every later suite and
@@ -1455,8 +1503,8 @@ For git-paw itself, the **`just verify`** recipe runs the trustworthy gate —
 `cargo test --no-fail-fast` plus lint, deny, and audit — and needs no opt-out
 variable: the repository's test runner isolates every test process from the
 live session's tmux server, so the gate is safe to run mid-session and in a
-worker pane. The dogfood config sets `[supervisor].test_command = "just verify"` so the
-supervisor uses it automatically.
+worker pane. The dogfood config sets `[orchestrator.gates] test_command = "just verify"` so the
+orchestrator uses it automatically.
 
 ## Audit-gate references and delegation
 
@@ -1478,7 +1526,7 @@ reference reads correctly on its own. It states its inputs (the re-resolved
 branch tip, the merge-base diff, the change id, and the gate's rendered command
 or `(not configured)`), the rule to run that command bare and never pipe it,
 the procedure, and the finding format with the gate's bracketed prefix. The
-references are rendered with the same `[supervisor]` gate commands as
+references are rendered with the same `[orchestrator.gates]` gate commands as
 `SKILL.md`.
 
 **Delegation.** Once testing and regression have passed, the skill's
@@ -1530,32 +1578,32 @@ recorded.
 
 ## Per-commit verification
 
-The supervisor verifies each agent's commit **as it lands**, not in batches.
+The orchestrator verifies each agent's commit **as it lands**, not in batches.
 When an agent publishes `agent.artifact { status: "committed" }`, the
-supervisor runs that branch's five-gate sweep promptly — independent of
+orchestrator runs that branch's five-gate sweep promptly — independent of
 whether other agents have finished. Waiting for a slower agent so several
 commits can be verified "together" delays feedback to the agent that already
 committed and serialises work that is meant to run in parallel; at five-to-
 eight agents that idles the whole session until the slowest one finishes.
 
-To make the trigger an explicit event rather than something the supervisor
-has to notice during a pane sweep, the broker posts a `supervisor.verify-now`
-message naming the committing branch to the supervisor inbox on every
+To make the trigger an explicit event rather than something the orchestrator
+has to notice during a pane sweep, the broker posts a `orchestrator.verify-now`
+message naming the committing branch to the orchestrator inbox on every
 committed artifact. This is on by default; set
-`[supervisor] verify_on_commit_nudge = false` to suppress the nudge and rely
-on the supervisor's sweep cadence instead.
+`[orchestrator] verify_on_commit_nudge = false` to suppress the nudge and rely
+on the orchestrator's sweep cadence instead.
 
 Per-branch verifications may run concurrently — each gate sweep runs against
 its own branch in its own worktree, so verifying one agent never blocks
-starting another's verification. The supervisor may bound how many sweeps run
+starting another's verification. The orchestrator may bound how many sweeps run
 at once at its discretion. The one legitimate reason to defer a verification
 is a genuine dependency (one agent's work needs another's merge in place
-first), which the supervisor states explicitly when it defers.
+first), which the orchestrator states explicitly when it defers.
 
 ### Verdicts go through the helper
 
-The verdict messages — `agent.verified`, and `agent.feedback` from `supervisor`
-— need the session's authority credential, so the supervisor publishes them
+The verdict messages — `agent.verified`, and `agent.feedback` from `orchestrator`
+— need the session's authority credential, so the orchestrator publishes them
 only through the root-side `sweep.sh` verbs, which fetch it with
 `git paw __authority` and send it as `X-Paw-Authority`:
 
@@ -1571,30 +1619,30 @@ there). See [Security Posture](./security-posture.md#broker-verdict-authority).
 
 ## Recovery from API stream timeouts
 
-The supervisor's own model stream can time out mid-sweep — most often
+The orchestrator's own model stream can time out mid-sweep — most often
 while it is queueing several `agent.feedback` or `agent.verified`
 publishes in one iteration. Left unhandled, the natural reflex is to
 fall silent and wait for the next sweep tick, which silently drops the
 pending feedback: the agent that was about to hear about a regression
 keeps working unaware, and you get no signal anything went wrong.
 
-The bundled supervisor skill teaches an explicit recovery discipline so
+The bundled orchestrator skill teaches an explicit recovery discipline so
 a transient timeout no longer loses work:
 
 1. **Recognise the failure shape** — a mid-stream cutoff, or a
    transport / stream error in the CLI output. The phrasing is generic
    so it matches across CLI variants.
 2. **Checkpoint before risky actions** — before any iteration with more
-   than one intended downstream publish, the supervisor publishes a
+   than one intended downstream publish, the orchestrator publishes a
    single `agent.status` "checkpoint" enumerating what it is about to
    do, giving the recovery path a re-entry point.
-3. **Replay the missing publishes** — on recovery the supervisor
+3. **Replay the missing publishes** — on recovery the orchestrator
    re-reads its checkpoint and, for each intended target, polls
    `/messages/<target>` since the checkpoint timestamp to see which
    publishes landed, then re-publishes only the missing ones (the
    replay is idempotent, so duplicates are safe).
 4. **Never assume a publish succeeded** — a returned `publish` HTTP call
-   is not proof the record landed; the supervisor confirms by polling or
+   is not proof the record landed; the orchestrator confirms by polling or
    re-publishes idempotently before moving on.
 
 Each successful recovery emits a `recovery_cycles` `agent.learning`
@@ -1608,8 +1656,8 @@ aggregated.
 
 Starting with v0.5.0 the broker auto-detects three failure shapes between
 parallel agents and emits `agent.feedback` (and, where configured,
-`agent.question`) on the supervisor's behalf. All auto-emitted messages
-begin with the `[conflict-detector]` token so the supervisor can distinguish
+`agent.question`) on the orchestrator's behalf. All auto-emitted messages
+begin with the `[conflict-detector]` token so the orchestrator can distinguish
 detector output from human-typed feedback. The three failure shapes are:
 
 - **Forward conflict** — two agents publish overlapping `agent.intent`
@@ -1624,10 +1672,10 @@ configuration, and escalation behaviour.
 
 ## Learnings aggregator
 
-When `[supervisor] learnings = true`, the supervisor session
+When `[drive.learnings] enabled = true`, the coordinated session
 records deterministic friction signals (stuck durations, recovery cycles,
 conflict events, permission patterns) into a markdown file you can review
-after the run. The supervisor also records *qualitative* learnings it reasons out over
+after the run. The orchestrator also records *qualitative* learnings it reasons out over
 the run — recurring failure shapes, doc gaps, ADR drift, scope mistakes, and
 **tooling friction** with git-paw itself — publishing each through the bundled
 `.git-paw/skills/orchestrator/scripts/sweep.sh learn <category> <title> <body-json>` helper (never
@@ -1638,11 +1686,11 @@ format, the category set, and how to opt in.
 ## When the user types in your session
 
 The orchestrator runs in your own interactive agent session (outside tmux) —
-you can type at any time while its autonomous monitoring loop is running. The supervisor finishes the
+you can type at any time while its autonomous monitoring loop is running. The orchestrator finishes the
 current step (spec audit, test run), responds, then resumes the loop. User
 input is a high-priority interrupt, not a replacement for the loop.
 
-Each kind of user input maps to an existing mechanism — the supervisor does
+Each kind of user input maps to an existing mechanism — the orchestrator does
 not invent new channels:
 
 1. **Status question** ("how's feat-auth going?", "anything blocked?") —
@@ -1655,8 +1703,8 @@ not invent new channels:
    through `sweep.sh feedback-gate` with the `[directive]` gate, plus a conversational confirmation
    to the user.
 3. **Judgment-call ask** ("should we merge feat-a before feat-b?") — the
-   supervisor applies its normal escalation rules. If the user has already
-   provided enough information to decide, the supervisor answers in its
+   orchestrator applies its normal escalation rules. If the user has already
+   provided enough information to decide, the orchestrator answers in its
    session using its reasoning. `agent.question` only fires when the call is
    genuinely ambiguous beyond what the user just provided — typically
    when the user is asking *because they don't know either*.
@@ -1666,7 +1714,7 @@ The mechanisms (`sweep.sh status` / `inbox` or the MCP reads,
 `agent.question`) are unchanged. The addition is *when
 to use which* in response to user input.
 
-## Routing through the supervisor
+## Routing through the orchestrator
 
 The orchestrator is the single conversational surface: you work in its
 session and address individual agents *through* it, rather than tab-switching
@@ -1676,16 +1724,16 @@ into each agent's pane. Two commands you type to the orchestrator drive this.
 
 Type `/agents` to the orchestrator, in its own session, and it responds with
 the current inventory: one row per agent plus the orchestrator's own
-`supervisor` row once it has published a status, each coding-agent row carrying
+`orchestrator` row once it has published a status, each coding-agent row carrying
 `branch_id`, `status`, `last_seen`, `cli`, the detected `mode`, and
-`pane_index`. The `supervisor` row has no pane index — the orchestrator has no
+`pane_index`. The `orchestrator` row has no pane index — the orchestrator has no
 pane, and pane 0 is the dashboard:
 
 ```
-branch_id   status    last_seen  cli     mode          pane
-feat-auth   working   3s         claude  accept-edits  2
-feat-api    blocked   90s        claude  unknown       1
-supervisor  working   1s         claude  —             —
+branch_id     status    last_seen  cli     mode          pane
+feat-auth     working   3s         claude  accept-edits  2
+feat-api      blocked   90s        claude  unknown       1
+orchestrator  working   1s         claude  —             —
 ```
 
 The inventory is composed from broker `GET /status` (`branch_id`, `status`,
@@ -1707,19 +1755,19 @@ path, which is the safe route it uses for `unknown` mode anyway. Only the
 `send-keys` fast path and the pane-mode column are affected. Avoid `_` in
 branch names if you want the pane columns populated.
 
-The supervisor refreshes the inventory at its sweep cadence and caches it in
+The orchestrator refreshes the inventory at its sweep cadence and caches it in
 memory. `/agents` and `/tell` reuse the cached snapshot while it is younger
-than `[supervisor.tell] inventory_max_age_seconds` (default 60), re-polling
+than `[workers.tell] inventory_max_age_seconds` (default 60), re-polling
 the broker only when it goes stale. The cache is not persisted — a restarted
-supervisor rebuilds it on the first command.
+orchestrator rebuilds it on the first command.
 
 ### `/tell <agent> <prompt>` — route a prompt
 
-Type `/tell feat-auth rebase onto main` and the supervisor:
+Type `/tell feat-auth rebase onto main` and the orchestrator:
 
 1. **Validates** `feat-auth` against the inventory (the slug `feat-auth` or
    slash form `feat/auth` both work). An unknown target is **not** delivered —
-   the supervisor replies with the candidate list of available agents, e.g.
+   the orchestrator replies with the candidate list of available agents, e.g.
    `unknown target` `feat/ghost`​`; available agents: feat-api, feat-auth`.
 2. **Chooses a delivery mode** (see below) and delivers the prompt.
 3. **Acknowledges** in its own session and, when learnings mode is on, records the
@@ -1728,11 +1776,11 @@ Type `/tell feat-auth rebase onto main` and the supervisor:
 `/tell` routes exactly the agent you name and exactly the prompt you type —
 it never decides the recipient for you and never pipes your prompt into
 another CLI to generate content. There is no bulk broadcast form in this
-release; smart, supervisor-decided routing is a future candidate.
+release; smart, orchestrator-decided routing is a future candidate.
 
 ### Delivery modes
 
-`[supervisor.tell] mode` selects the default delivery channel:
+`[workers.tell] mode` selects the default delivery channel:
 
 - **`feedback`** (the default) — the prompt is published as an
   `agent.feedback` broker message and the agent consumes it on its next inbox
@@ -1747,8 +1795,8 @@ release; smart, supervisor-decided routing is a future candidate.
   this fallback, `send-keys` is best reserved for sessions where your agents
   run in accept-edits mode.
 
-Every `/tell` is auditable: when `[supervisor] learnings = true`, each
-invocation appends a line to a `### Supervisor routing` section of
+Every `/tell` is auditable: when `[drive.learnings] enabled = true`, each
+invocation appends a line to a `### Orchestrator routing` section of
 `.git-paw/session-learnings.md` with the timestamp, target, delivery mode, and
 the prompt (truncated past 200 characters). With learnings disabled, nothing
 is written.
@@ -1766,22 +1814,22 @@ surveillance-y while it earns trust through dogfooding.
 ## opsx role gating
 
 The bundled skills teach that `/opsx:verify` and `/opsx:archive` are
-supervisor-only, but a coding agent that ignores the prose can still archive a
+orchestrator-only, but a coding agent that ignores the prose can still archive a
 change — the skill is a convention, not a guard. When the session's spec engine
 is OpenSpec, git-paw closes that gap with a **post-commit role-gating guard**.
 
 The guard watches the broker's `agent.artifact { status: "committed" }` events.
 When a commit looks like an archive operation **and** the committing agent is
-not the supervisor, it reacts per `[opsx] role_gating` (see the
+not the orchestrator, it reacts per `[opsx] role_gating` (see the
 [configuration reference](../configuration/README.md#opsx-role-gating)):
 
 - **`warn`** (the v0.6.0 default) — publishes an `agent.feedback` to the
   offending agent and records an `agent.learning` with category
   `permission_pattern` so the violation surfaces in learnings.
-- **`block`** — the warn behaviour, plus an `agent.feedback` to the supervisor
-  requesting a revert. The supervisor performs the revert through its
+- **`block`** — the warn behaviour, plus an `agent.feedback` to the orchestrator
+  requesting a revert. The orchestrator performs the revert through its
   merge-orchestration skill (confirming with the user first unless
-  `[supervisor] auto_revert = true`); git-paw never runs `git revert` itself.
+  `[orchestrator] auto_revert = true`); git-paw never runs `git revert` itself.
 - **`off`** — the guard is disabled.
 
 **Detection heuristic.** A commit is archive activity when **either** signal
@@ -1793,8 +1841,8 @@ fires:
    main spec under `openspec/specs/<capability>/spec.md`.
 
 The two-signal design is deliberately conservative — it would rather trip on
-the supervisor's own archive (which the attribution check then clears, since
-`agent_id == "supervisor"`) than miss a coding-agent archive. An unresolvable
+the orchestrator's own archive (which the attribution check then clears, since
+`agent_id == "orchestrator"`) than miss a coding-agent archive. An unresolvable
 worktree is treated as a violation.
 
 **Reading the warning.** The feedback text names the short SHA, the offending
@@ -1802,10 +1850,10 @@ agent, and the trigger so you can spot a false positive at a glance:
 
 ```
 opsx-role-gating: detected archive activity on commit abc1234 by agent feat-x
-  (not the supervisor).
+  (not the orchestrator).
   Reason: commit message matched the archive heuristic ("chore(specs): archive
   feat-x; sync deltas to main specs").
-  /opsx:verify and /opsx:archive are supervisor-only ...
+  /opsx:verify and /opsx:archive are orchestrator-only ...
 ```
 
 If a warning is a false positive, the named reason tells you which signal fired
@@ -1821,14 +1869,14 @@ to OpenSpec only.
 ## Per-CLI setup (consent-only)
 
 Agents call git-paw's helper scripts constantly, and under most agent CLIs
-every call raises a permission prompt. The supervisor does not make those
+every call raises a permission prompt. The orchestrator does not make those
 prompts go away: a helper call runs without one only through the agent CLI's
 own permission system and the rules in its settings.
 
 You can pre-approve git-paw's own helper calls in that CLI's allow rules with
 [`git paw setup-cli <CLI> --allowlist`](cli-setup.md). It is optional and
 consent-only — you run it, it prints its plan first, and `--undo` takes back
-exactly what it added. Nothing in the supervisor, the drive loop or the MCP
+exactly what it added. Nothing in the orchestrator, the drive loop or the MCP
 surface ever runs it, and it refuses to run from a linked worktree.
 
 The embedded `cli-setup` skill carries the rules an agent must follow around
@@ -1836,7 +1884,7 @@ it. `git paw init` and `git paw start` export it to
 `.git-paw/skills/cli-setup/SKILL.md` beside the orchestrator skill (main
 checkout only), and the MCP `get_skill` tool serves it under the name
 `cli-setup`. The
-supervisor skill restates the three that bind the orchestrator directly: run
+orchestrator skill restates the three that bind the orchestrator directly: run
 the writing form only when the human asked in the current conversation, pass
 `--yes` only after they approved the exact plan shown, and never run it
 during an unattended run.
@@ -1873,7 +1921,7 @@ the orchestrator may still confirm the merge order with you before merging.
 **Merge order.** The orchestrator reads the broker's message log
 (`sweep.sh inbox` / `sweep.sh events`, or the MCP read tools) and builds a dependency graph from `agent.blocked`
 events: each event from agent X with `payload.from = Y` is an edge "X
-depends on Y". The supervisor then topologically sorts the graph: agents
+depends on Y". The orchestrator then topologically sorts the graph: agents
 with no incoming edges merge first; dependents follow.
 
 **Per-branch merge.** For each branch in topological order, the orchestrator
@@ -1898,7 +1946,7 @@ them to rebase or resolve.
 After a fast-forward it confirms the merge landed with
 `git merge-base --is-ancestor <recorded-tip> HEAD`. A failed check means the
 merge did not land: it archives nothing and publishes nothing for that branch.
-On a landed merge it runs `[supervisor] test_command`; if tests fail, it
+On a landed merge it runs `[orchestrator.gates] test_command`; if tests fail, it
 reverts with `git reset --hard <prev-HEAD>` and publishes `agent.feedback`
 tagged `[regression]`. Only after a passing run does it archive the branch's
 spec (when there is one) and re-run `test_command` if that archive step
@@ -1909,17 +1957,17 @@ agent learns the base moved on its next inbox poll (see
 [When Main Advances](coordination.md#when-main-advances)), and moves on to the
 next branch.
 
-**Cycle handling.** If the dependency graph has a cycle, the supervisor
+**Cycle handling.** If the dependency graph has a cycle, the orchestrator
 does NOT merge any branch in the cycle. Instead, it publishes
-`agent.question` (through `broker.sh --agent supervisor question`) to the human and waits for guidance before continuing.
+`agent.question` (through `broker.sh --agent orchestrator question`) to the human and waits for guidance before continuing.
 
-**Final summary.** When the loop completes, the supervisor publishes a
+**Final summary.** When the loop completes, the orchestrator publishes a
 final `agent.status` summarising which branches merged cleanly, which were
 skipped (and why), and any regressions encountered.
 
 ## Branch refresh (opt-in)
 
-Over a long wave the supervisor merges peer after peer into the default
+Over a long wave the orchestrator merges peer after peer into the default
 branch while every other live worker keeps committing on the baseline it
 started from, so each branch drifts further from what it will eventually
 be merged into. The only *existing* recourse is worker-side and advisory —
@@ -1927,17 +1975,17 @@ see [*When Main Advances*](coordination.md#when-main-advances) in Agent
 Coordination — which correctly tells a worker holding uncommitted work not to
 auto-rebase, but means refresh only happens when a worker chooses to act.
 
-When `[supervisor] branch_refresh = true` is set, the supervisor's
+When `[drive] branch_refresh = true` is set, the orchestrator's
 [unattended drive loop](#unattended-mode---unattended) instead performs the
 refresh itself, at a moment it can prove is safe: after a successful merge
 (`agent.advanced-main`), for a branch that is provably idle and clean. This
-is a supervisor operation, not a worker judgment call — the two disciplines
-do not conflict, because the supervisor acts only under exactly the
+is an orchestrator operation, not a worker judgment call — the two disciplines
+do not conflict, because the orchestrator acts only under exactly the
 condition (no uncommitted work) that makes the worker-side "do NOT
 auto-rebase" rule unnecessary.
 
 **Default off.** Rewriting a live agent's history is opt-in, permanently —
-set `[supervisor] branch_refresh = true` to enable it. With the field
+set `[drive] branch_refresh = true` to enable it. With the field
 absent or `false`, post-merge behaviour is unchanged from every prior
 version.
 
@@ -1948,10 +1996,10 @@ recorded, not retried or escalated:
 
 1. **Clean.** The worker's working tree has no uncommitted changes, per
    the broker watcher's tracked `modified_files` — never a fresh probe, so
-   the supervisor and the watcher can never disagree about what "clean"
+   the orchestrator and the watcher can never disagree about what "clean"
    means.
 2. **Idle.** The worker's pane is not mid-response.
-3. **Claimed.** The supervisor holds the pane's exclusive approval claim
+3. **Claimed.** The orchestrator holds the pane's exclusive approval claim
    (the same TOCTOU guard approvals use), narrowing the race window
    between the cleanliness check and the rebase.
 4. **Conflict-free.** A `git merge-tree` prediction shows the rebase would
@@ -1962,7 +2010,7 @@ recorded, not retried or escalated:
 5. **Behind.** The branch actually has commits to pull in; an already
    current branch is left alone.
 
-A branch that has already passed the five-gate supervisor verification and
+A branch that has already passed the five-gate verification and
 awaits merge is never refreshed — it has been verified at its current
 base, and rewriting it would silently invalidate that verification.
 

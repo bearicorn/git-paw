@@ -18,7 +18,7 @@
   - [Session Logging](user-guide/session-logging.md)
   - [AGENTS.md Injection](user-guide/agents-md.md)
   - [Agent Coordination](user-guide/coordination.md)
-  - [Supervisor](user-guide/supervisor.md)
+  - [Coordinated mode](user-guide/supervisor.md)
   - [Tiered-Model Workflow](user-guide/tiered-model-workflow.md)
   - [Agent Profiles](user-guide/agent-profiles.md)
   - [Customising Workers](user-guide/customising-workers.md)

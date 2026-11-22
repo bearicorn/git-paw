@@ -66,7 +66,7 @@ fn fixture() -> Fixture {
 }
 
 fn config(toml: &str) -> PawConfig {
-    crate::config::wire::test_support::from_toml(toml).expect("valid config")
+    crate::config::wire::test_support::parse_config(toml).expect("valid config")
 }
 
 /// `[clis.agent]` on the stub with `headless_args = "--batch"` plus

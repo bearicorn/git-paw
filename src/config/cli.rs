@@ -166,18 +166,55 @@ pub struct Preset {
     pub cli: String,
 }
 
-/// Adds a custom CLI to the global config.
+/// The one-line notice for a rewrite of `config_path` that changes its
+/// layout: `None` unless the file uses version-1 `[supervisor]` paths, which
+/// the rewrite saves under their version-2 names, dropping the deprecated
+/// auto-approval tables.
+fn version1_rewrite_notice(config_path: &Path) -> Option<String> {
+    use super::migrate::{self, KeyTarget};
+    let raw = std::fs::read_to_string(config_path).ok()?;
+    let doc = toml::Value::Table(toml::from_str::<toml::Table>(&raw).ok()?);
+    if migrate::declared_version(&doc).ok()? != 1 {
+        return None;
+    }
+    let paths = migrate::v1_paths_in(&doc);
+    if paths.is_empty() {
+        return None;
+    }
+    let dropped: Vec<String> = paths
+        .iter()
+        .filter(|m| m.to == KeyTarget::Dropped)
+        .map(|m| m.from.to_string())
+        .collect();
+    let dropped = if dropped.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; dropped {} (deprecated 0.17.0, no effect)",
+            dropped.join(", ")
+        )
+    };
+    let notice = format!(
+        "Rewrote {} with the version-2 configuration names{dropped}",
+        config_path.display()
+    );
+    Some(notice)
+}
+
+/// Adds a custom CLI to the global config. Returns the rewrite notice to
+/// print when the file used version-1 paths.
 ///
 /// If `command` is not an absolute path, it is resolved via PATH using `which`.
 pub fn add_custom_cli(
     name: &str,
     command: &str,
     display_name: Option<&str>,
-) -> Result<(), PawError> {
+) -> Result<Option<String>, PawError> {
     add_custom_cli_to(&global_config_path()?, name, command, display_name)
 }
 
-/// Adds a custom CLI to the config at the given path.
+/// Adds a custom CLI to the config at the given path. Returns the rewrite
+/// notice to print when the file used version-1 paths.
 ///
 /// If `command` is not an absolute path, it is resolved via PATH using `which`.
 pub fn add_custom_cli_to(
@@ -185,7 +222,7 @@ pub fn add_custom_cli_to(
     name: &str,
     command: &str,
     display_name: Option<&str>,
-) -> Result<(), PawError> {
+) -> Result<Option<String>, PawError> {
     let resolved_command = if Path::new(command).is_absolute() {
         command.to_string()
     } else {
@@ -218,27 +255,33 @@ pub fn add_custom_cli_to(
         },
     );
 
-    save_config_to(config_path, &config)
+    let notice = version1_rewrite_notice(config_path);
+    save_config_to(config_path, &config)?;
+    Ok(notice)
 }
 
-/// Removes a custom CLI from the global config.
+/// Removes a custom CLI from the global config. Returns the rewrite notice
+/// to print when the file used version-1 paths.
 ///
 /// Returns `PawError::CliNotFound` if the name is not present in the config.
-pub fn remove_custom_cli(name: &str) -> Result<(), PawError> {
+pub fn remove_custom_cli(name: &str) -> Result<Option<String>, PawError> {
     remove_custom_cli_from(&global_config_path()?, name)
 }
 
-/// Removes a custom CLI from the config at the given path.
+/// Removes a custom CLI from the config at the given path. Returns the
+/// rewrite notice to print when the file used version-1 paths.
 ///
 /// Returns `PawError::CliNotFound` if the name is not present in the config.
-pub fn remove_custom_cli_from(config_path: &Path, name: &str) -> Result<(), PawError> {
+pub fn remove_custom_cli_from(config_path: &Path, name: &str) -> Result<Option<String>, PawError> {
     let mut config = load_config_file(config_path)?.unwrap_or_default();
 
     if config.clis.remove(name).is_none() {
         return Err(PawError::CliNotFound(name.to_string()));
     }
 
-    save_config_to(config_path, &config)
+    let notice = version1_rewrite_notice(config_path);
+    save_config_to(config_path, &config)?;
+    Ok(notice)
 }
 
 /// Characters a shell leaves alone, so a command built only from these needs

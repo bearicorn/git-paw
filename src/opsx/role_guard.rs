@@ -36,7 +36,7 @@ use crate::static_regex::static_regex;
 /// Re-exported from [`crate::surface`], which owns the single definition of
 /// the supervisor's broker wire identity. This comparison identifies a
 /// *committing agent id*, not the role of a session surface.
-pub use crate::surface::SUPERVISOR_AGENT_ID;
+pub use crate::surface::ROOT_AGENT_ID;
 
 /// The `from` / sender label stamped on guard-published messages so the user
 /// (and the offending agent's LLM) can see the warning came from the guard.
@@ -104,7 +104,7 @@ impl AgentAttribution {
 ///
 /// Built at broker start from the resolved spec engine, the configured mode,
 /// and the session's worktree roster (each coding agent's
-/// `agent_id -> worktree_path`, plus `("supervisor", repo_root)`).
+/// `agent_id -> worktree_path`, plus `(ROOT_AGENT_ID, repo_root)`).
 #[derive(Debug, Clone)]
 pub struct RoleGatingContext {
     /// The configured enforcement mode.
@@ -220,7 +220,7 @@ pub fn classify_commit(commit_message: &str, diff: &CommitDiff) -> Classificatio
 pub fn resolve_agent_id(worktree: &Path, roster: &[(String, PathBuf)]) -> AgentAttribution {
     for (agent_id, path) in roster {
         if paths_match(worktree, path) {
-            return if agent_id == SUPERVISOR_AGENT_ID {
+            return if agent_id == ROOT_AGENT_ID {
                 AgentAttribution::Supervisor
             } else {
                 AgentAttribution::Coding(agent_id.clone())
@@ -246,19 +246,19 @@ fn paths_match(a: &Path, b: &Path) -> bool {
 pub fn warning_text(short_sha: &str, agent_id: &str, reason: &str) -> String {
     format!(
         "opsx-role-gating: detected archive activity on commit {short_sha} by agent {agent_id} \
-         (not the supervisor).\n  Reason: {reason}.\n  `/opsx:verify` and `/opsx:archive` are \
-         supervisor-only — the supervisor verifies and archives changes after merge. Do not run \
+         (not the orchestrator).\n  Reason: {reason}.\n  `/opsx:verify` and `/opsx:archive` are \
+         orchestrator-only — the orchestrator verifies and archives changes after merge. Do not run \
          them (or `openspec archive`) from a coding-agent worktree."
     )
 }
 
-/// Builds the revert-request text published to the supervisor in `block` mode.
+/// Builds the revert-request text published to the orchestrator in `block` mode.
 #[must_use]
 pub fn revert_request_text(short_sha: &str, agent_id: &str, reason: &str) -> String {
     format!(
         "opsx-role-gating (block mode): coding agent {agent_id} committed an OpenSpec archive \
-         ({short_sha}) — this is supervisor-only. Per your merge-orchestration revert flow, \
-         confirm with the user (unless `[supervisor] auto_revert = true`), then run \
+         ({short_sha}) — this is orchestrator-only. Per your merge-orchestration revert flow, \
+         confirm with the user (unless `[orchestrator] auto_revert = true`), then run \
          `git revert {short_sha}` and send the agent an `agent.feedback` explaining the revert. \
          Trigger: {reason}."
     )
@@ -320,7 +320,7 @@ pub fn run_guard(
         delivery::publish_message(
             state,
             &BrokerMessage::Feedback {
-                agent_id: SUPERVISOR_AGENT_ID.to_string(),
+                agent_id: ROOT_AGENT_ID.to_string(),
                 payload: FeedbackPayload {
                     from: ROLE_GUARD_SENDER.to_string(),
                     errors: vec![revert],
@@ -547,7 +547,7 @@ mod tests {
 
     fn roster() -> Vec<(String, PathBuf)> {
         vec![
-            ("supervisor".to_string(), PathBuf::from("/repo")),
+            (ROOT_AGENT_ID.to_string(), PathBuf::from("/repo")),
             (
                 "feat-x".to_string(),
                 PathBuf::from("/repo/.worktrees/feat-x"),
@@ -612,7 +612,7 @@ mod tests {
             "diff moved files into openspec/changes/archive/ (x)",
         );
         assert!(text.contains("git revert abc1234"));
-        assert!(text.contains("auto_revert"));
+        assert!(text.contains("[orchestrator] auto_revert = true"));
         assert!(text.contains("feat-x"));
     }
 

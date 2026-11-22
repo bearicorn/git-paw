@@ -32,33 +32,54 @@ The system SHALL also accept the hidden internal subcommands `__broker`, which h
 
 ### Requirement: Start subcommand with optional flags
 
-The `start` subcommand SHALL be extended to accept a `--supervisor` flag (boolean, defaults to `false`). The flag MAY be combined with any other `start` flags.
+The `start` subcommand SHALL accept a `--coordinated` flag (boolean, defaults to `false`). The flag MAY be combined with any other `start` flag except `--bare`.
 
-When `--supervisor` is passed, the parsed `StartArgs` struct SHALL have `supervisor: bool` set to `true`.
+When `--coordinated` is passed, the parsed `StartArgs` struct SHALL have `coordinated: bool` set to `true`.
 
 The `start` subcommand SHALL also accept a `--no-rebase` flag (boolean, defaults to `false`). When `--no-rebase` is passed, the parsed `StartArgs` struct SHALL have `no_rebase: bool` set to `true`. The dispatch SHALL invoke `create_worktree` with `rebase_onto_main = !args.no_rebase` for every worktree creation in the launch. When `--no-rebase` is omitted (i.e. `no_rebase == false`), agent branches SHALL be rebased onto the repository's default branch before their worktrees are opened. When `--no-rebase` is present, agent branches SHALL NOT be rebased, matching the post-`worktree-resume-fix` v0.5.0 behaviour.
 
-The `--no-rebase` flag MAY be combined with any other `start` flags including `--supervisor`, `--from-specs`, `--cli`, and `--branches`.
+The `--no-rebase` flag MAY be combined with any other `start` flags including `--coordinated`, `--from-all-specs`, `--cli`, and `--branches`.
+
+#### Scenario: Start with --coordinated flag
+
+- **GIVEN** `start --coordinated`
+- **WHEN** the CLI is parsed
+- **THEN** `coordinated` SHALL be `true`
+
+#### Scenario: Start with --coordinated combined with other flags
+
+- **GIVEN** `start --coordinated --cli claude --branches feat/a,feat/b`
+- **WHEN** the CLI is parsed
+- **THEN** `coordinated` SHALL be `true`
+- **AND** `cli` SHALL be `Some("claude")`
+- **AND** `branches` SHALL be `["feat/a", "feat/b"]`
+
+#### Scenario: Start without --coordinated defaults to false
+
+- **GIVEN** `start --cli claude`
+- **WHEN** the CLI is parsed
+- **THEN** `coordinated` SHALL be `false`
 
 #### Scenario: Start with --supervisor flag
 
-- **GIVEN** `start --supervisor`
+- **GIVEN** `start --supervisor` (the deprecated alias of `--coordinated`)
 - **WHEN** the CLI is parsed
-- **THEN** `supervisor` SHALL be `true`
+- **THEN** `coordinated` SHALL be `true`
 
 #### Scenario: Start with --supervisor combined with other flags
 
 - **GIVEN** `start --supervisor --cli claude --branches feat/a,feat/b`
 - **WHEN** the CLI is parsed
-- **THEN** `supervisor` SHALL be `true`
+- **THEN** `coordinated` SHALL be `true`
 - **AND** `cli` SHALL be `Some("claude")`
 - **AND** `branches` SHALL be `["feat/a", "feat/b"]`
 
 #### Scenario: Start without --supervisor defaults to false
 
-- **GIVEN** `start --cli claude`
+- **GIVEN** `start --cli claude`, with neither `--coordinated` nor its alias `--supervisor`
 - **WHEN** the CLI is parsed
-- **THEN** `supervisor` SHALL be `false`
+- **THEN** `coordinated` SHALL be `false`
+- **AND** `StartArgs` SHALL have no separate `supervisor` field
 
 #### Scenario: Start with --no-rebase flag
 
@@ -74,11 +95,11 @@ The `--no-rebase` flag MAY be combined with any other `start` flags including `-
 
 #### Scenario: Start with --no-rebase combined with other flags
 
-- **GIVEN** `start --no-rebase --supervisor --from-specs`
+- **GIVEN** `start --no-rebase --coordinated --from-all-specs`
 - **WHEN** the CLI is parsed
 - **THEN** `no_rebase` SHALL be `true`
-- **AND** `supervisor` SHALL be `true`
-- **AND** `from_specs` SHALL be `true`
+- **AND** `coordinated` SHALL be `true`
+- **AND** `from_all_specs` SHALL be `true`
 
 #### Scenario: --no-rebase propagates to create_worktree as rebase_onto_main = false
 
@@ -586,45 +607,30 @@ The system SHALL reject any invocation that combines `--from-all-specs` (or its 
 - **THEN** parsing SHALL fail with an error mentioning both flags
 - **AND** the alias SHALL enforce the same mutual-exclusion rule as the canonical name
 
-### Requirement: --no-supervisor flag
+### Requirement: --coordinated and --bare are mutually exclusive
 
-The `start` subcommand SHALL accept a `--no-supervisor` flag (boolean, default `false`). When passed, the parsed `StartArgs` SHALL have `no_supervisor: bool` set to `true`. The flag SHALL appear in `git paw start --help` output with a description that names the use case (overriding `[supervisor] enabled = true` for a single session).
-
-#### Scenario: --no-supervisor sets the flag
-
-- **GIVEN** the user invokes `git paw start --no-supervisor`
-- **WHEN** the CLI is parsed
-- **THEN** the parsed `StartArgs.no_supervisor` SHALL be `true`
-- **AND** `StartArgs.supervisor` SHALL be `false`
-
-#### Scenario: --no-supervisor absent leaves flag false
-
-- **GIVEN** the user invokes `git paw start` with neither `--supervisor` nor `--no-supervisor`
-- **WHEN** the CLI is parsed
-- **THEN** `StartArgs.no_supervisor` SHALL be `false`
-- **AND** `StartArgs.supervisor` SHALL be `false`
-
-#### Scenario: --no-supervisor appears in help output
-
-- **WHEN** `git paw start --help` is run
-- **THEN** the output contains `--no-supervisor`
-- **AND** the output describes the flag as disabling supervisor for the session and overriding any `[supervisor] enabled = true` config setting
-
-### Requirement: --supervisor and --no-supervisor are mutually exclusive
-
-The system SHALL reject any invocation that combines `--supervisor` and `--no-supervisor` on the same `start` command. clap's parse step SHALL produce an error before the command runs. The error message SHALL clearly state that the two flags express opposing intents and SHALL list both.
+The system SHALL reject any invocation that combines `--coordinated` and `--bare` on the same `start` command, under any spelling of either flag. clap's parse step SHALL produce an error before the command runs. The error message SHALL clearly state that the two flags express opposing intents and SHALL list both.
 
 #### Scenario: Both flags together are rejected
 
-- **GIVEN** `start --supervisor --no-supervisor`
+- **GIVEN** `start --coordinated --bare`
 - **WHEN** the CLI is parsed
-- **THEN** parsing SHALL fail with an error mentioning both `--supervisor` and `--no-supervisor`
+- **THEN** parsing SHALL fail with an error mentioning both `--coordinated` and `--bare`
+
+#### Scenario: --bare combines with other flags
+
+- **GIVEN** `start --bare --cli claude --branches feat/a,feat/b`
+- **WHEN** the CLI is parsed
+- **THEN** `bare` SHALL be `true`
+- **AND** `cli` SHALL be `Some("claude")`
+- **AND** `branches` SHALL contain `feat/a` and `feat/b`
+- **AND** parsing SHALL succeed
 
 #### Scenario: --no-supervisor combines with other flags
 
-- **GIVEN** `start --no-supervisor --cli claude --branches feat/a,feat/b`
+- **GIVEN** `start --no-supervisor --cli claude --branches feat/a,feat/b` (the deprecated alias of `--bare`)
 - **WHEN** the CLI is parsed
-- **THEN** `no_supervisor` SHALL be `true`
+- **THEN** `bare` SHALL be `true`
 - **AND** `cli` SHALL be `Some("claude")`
 - **AND** `branches` SHALL contain `feat/a` and `feat/b`
 - **AND** parsing SHALL succeed
@@ -803,11 +809,11 @@ Init invocations SHALL be idempotent: running `git paw init` a second time on a 
 
 The `start` subcommand SHALL accept an `--unattended` flag (boolean, default `false`). When passed, the parsed `StartArgs` SHALL have `unattended: bool` set to `true`. When omitted, `unattended` SHALL be `false`.
 
-The flag SHALL appear in `git paw start --help` output with a description naming the use case: drive a supervisor wave to completion in-process (escalate every permission prompt for a human decision without blocking the rest of the wave, detect completion, exit with a summary). The help text SHALL NOT claim that the flag approves prompts, and its long help SHALL state that prompt-free unattended runs need the agent CLI's own allow rules or the `full-auto` approval level inside a sandbox.
+The flag SHALL appear in `git paw start --help` output with a description naming the use case: drive a coordinated wave to completion in-process (escalate every permission prompt for a human decision without blocking the rest of the wave, detect completion, exit with a summary). The help text SHALL NOT claim that the flag approves prompts, and its long help SHALL state that prompt-free unattended runs need the agent CLI's own allow rules or the `full-auto` approval level inside a sandbox.
 
-`--unattended` engages supervisor mode: when `--unattended` is passed, the supervisor-mode resolution chain SHALL resolve supervisor mode active (equivalent to `--supervisor`) so the dispatch routes to the supervisor launch path. `--unattended` MAY be combined with `--supervisor`, `--from-all-specs` (and its alias `--from-specs`), `--specs`, `--cli`, and `--branches`.
+`--unattended` engages coordinated mode: when `--unattended` is passed, the start-mode resolution chain SHALL resolve coordinated mode (equivalent to `--coordinated`) so the dispatch routes to the coordinated launch path. `--unattended` MAY be combined with `--coordinated`, `--from-all-specs`, `--specs`, `--cli`, and `--branches`.
 
-`--unattended` SHALL NOT be combined with `--no-supervisor`; the system SHALL reject any invocation that combines `--unattended` with `--no-supervisor` with a parse error naming both flags, because they express opposing intents.
+`--unattended` SHALL NOT be combined with `--bare`; the system SHALL reject any invocation that combines `--unattended` with `--bare`, under any spelling, with a parse error naming both flags, because they express opposing intents.
 
 #### Scenario: --unattended sets the flag
 
@@ -823,7 +829,7 @@ The flag SHALL appear in `git paw start --help` output with a description naming
 
 #### Scenario: --unattended combines with other flags
 
-- **GIVEN** `start --unattended --from-specs --cli claude`
+- **GIVEN** `start --unattended --from-all-specs --cli claude`
 - **WHEN** the CLI is parsed
 - **THEN** `unattended` SHALL be `true`
 - **AND** the spec-mode launch-all state SHALL be set
@@ -837,18 +843,32 @@ The flag SHALL appear in `git paw start --help` output with a description naming
 - **AND** the output SHALL describe the flag as driving the wave to completion and escalating permission prompts
 - **AND** the output SHALL NOT describe the flag as auto-approving prompts
 
-#### Scenario: --unattended engages supervisor mode
+#### Scenario: --unattended engages coordinated mode
 
 - **GIVEN** `git paw start --unattended --branches feat/a,feat/b` is invoked
-- **WHEN** the dispatch resolves the supervisor-mode resolution chain
-- **THEN** supervisor mode SHALL resolve active
-- **AND** the dispatch SHALL route to the supervisor launch path (`cmd_supervisor`)
+- **WHEN** the dispatch resolves the start-mode resolution chain
+- **THEN** coordinated mode SHALL resolve active
+- **AND** the dispatch SHALL route to the coordinated launch path
+
+#### Scenario: --unattended with --bare is rejected
+
+- **GIVEN** `start --unattended --bare`
+- **WHEN** the CLI is parsed
+- **THEN** parsing SHALL fail with an error mentioning both `--unattended` and `--bare`
+
+#### Scenario: --unattended engages supervisor mode
+
+The title keeps the pre-v0.21 name for coordinated mode.
+
+- **GIVEN** `git paw start --unattended` is invoked with `default_mode = "bare"` (or a version-1 `[supervisor] enabled = false`) and no `--coordinated`
+- **WHEN** the dispatch resolves the start-mode resolution chain
+- **THEN** coordinated mode SHALL resolve active and the dispatch SHALL route to the coordinated launch path (`cmd_supervisor`)
 
 #### Scenario: --unattended with --no-supervisor is rejected
 
-- **GIVEN** `start --unattended --no-supervisor`
+- **GIVEN** `start --unattended --no-supervisor` (the deprecated alias of `--bare`)
 - **WHEN** the CLI is parsed
-- **THEN** parsing SHALL fail with an error mentioning both `--unattended` and `--no-supervisor`
+- **THEN** parsing SHALL fail with an error naming `--unattended` and the conflicting flag
 
 ### Requirement: Force flag definition
 
@@ -1196,3 +1216,55 @@ The `add` subcommand SHALL accept an optional `--dry-run` flag, combinable with 
 - **GIVEN** `add --from-spec add-export --dry-run` is passed
 - **WHEN** the CLI is parsed
 - **THEN** the command SHALL be `Command::Add` with `from_spec` `add-export` and `dry_run` true
+
+### Requirement: --bare flag
+
+The `start` subcommand SHALL accept a `--bare` flag (boolean, default `false`). When passed, the parsed `StartArgs` SHALL have `bare: bool` set to `true`, and the session SHALL run in bare mode whatever `default_mode` says. The flag SHALL appear in `git paw start --help` output with a description that names the use case (running one session without coordination, overriding `default_mode = "coordinated"`).
+
+#### Scenario: --bare sets the flag
+
+- **GIVEN** the user invokes `git paw start --bare`
+- **WHEN** the CLI is parsed
+- **THEN** the parsed `StartArgs.bare` SHALL be `true`
+- **AND** `StartArgs.coordinated` SHALL be `false`
+
+#### Scenario: --bare absent leaves flag false
+
+- **GIVEN** the user invokes `git paw start` with neither `--coordinated` nor `--bare`
+- **WHEN** the CLI is parsed
+- **THEN** `StartArgs.bare` SHALL be `false`
+- **AND** `StartArgs.coordinated` SHALL be `false`
+
+#### Scenario: --bare appears in help output
+
+- **WHEN** `git paw start --help` is run
+- **THEN** the output contains `--bare` and `--coordinated`
+- **AND** the output describes `--bare` as running the session without coordination and overriding `default_mode = "coordinated"`
+- **AND** the output SHALL NOT contain the substring `supervisor`
+
+### Requirement: --supervisor and --no-supervisor are deprecated aliases
+
+Until v1.0.0 the `start` subcommand SHALL accept `--supervisor` as a hidden alias of `--coordinated` and `--no-supervisor` as a hidden alias of `--bare`. Each alias SHALL parse to exactly the `StartArgs` its canonical flag produces and SHALL be subject to the same conflict rules. Each use SHALL print one deprecation warning through the shared deprecation helper naming the alias, its deprecating release, its removal in v1.0.0 and its canonical flag; the warning SHALL NOT change stdout or the exit code. Neither alias SHALL appear in `git paw start --help` or in any generated shell completion script. Requirements that name `--supervisor`, `--no-supervisor`, "supervisor mode" or "supervised session" SHALL be read as naming `--coordinated`, `--bare` and coordinated mode.
+
+#### Scenario: Aliases parse like their canonical flags
+
+- **GIVEN** the pairs `start --supervisor` / `start --coordinated` and `start --no-supervisor` / `start --bare`
+- **WHEN** each is parsed
+- **THEN** the two members of each pair SHALL produce equal `StartArgs`
+
+#### Scenario: An alias warns and still works
+
+- **GIVEN** a repository with two agent branches
+- **WHEN** `git paw start --no-supervisor --dry-run --branches feat/a,feat/b` runs
+- **THEN** stderr SHALL contain one warning naming `--no-supervisor`, v1.0.0 and `--bare`
+- **AND** stdout and the exit status SHALL equal those of the same command with `--bare`
+
+#### Scenario: Aliases keep the conflict rules
+
+- **WHEN** `start --supervisor --no-supervisor` and `start --unattended --no-supervisor` are parsed
+- **THEN** both SHALL fail to parse
+
+#### Scenario: Aliases are not advertised
+
+- **WHEN** `git paw start --help` is run and `git paw completions bash`, `zsh` and `fish` are generated
+- **THEN** none of the outputs SHALL contain `--supervisor` or `--no-supervisor`

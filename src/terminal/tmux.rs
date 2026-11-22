@@ -91,7 +91,7 @@ impl<R: CommandRunner> TmuxBackend<R> {
     /// Builds the tmux session `plan` describes, without executing it.
     fn build_session(plan: &SessionPlan) -> Result<substrate::TmuxSession, PawError> {
         match plan.mode {
-            SessionMode::Supervisor => {
+            SessionMode::Coordinated => {
                 let dashboard = plan.dashboard.as_ref().ok_or_else(|| {
                     PawError::TmuxError("a supervised session needs a dashboard".to_string())
                 })?;

@@ -74,8 +74,8 @@ fn absent_optional_config_resolves_to_defaults() {
                  [supervisor.conflict]\n\
                  window_seconds = 60\n",
             |c| {
-                let supervisor = c.supervisor.as_ref().unwrap();
-                assert!(supervisor.common_dev_allowlist.is_none());
+                assert!(c.supervisor.is_some());
+                assert!(!c.to_toml().unwrap().contains("common_dev_allowlist"));
             },
         ),
         (
@@ -513,6 +513,7 @@ fn config_survives_save_and_load() {
     let original = PawConfig {
         default_cli: Some("claude".into()),
         default_spec_cli: None,
+        default_mode: Some(crate::config::DefaultMode::Coordinated),
         default_profile: None,
         branch_prefix: None,
         mouse: Some(true),
@@ -811,7 +812,7 @@ fn generated_default_config_is_valid_toml() {
         .collect::<Vec<&str>>()
         .join("\n");
 
-    let parsed: Result<PawConfig, _> = crate::config::wire::test_support::from_toml(&stripped);
+    let parsed: Result<PawConfig, _> = crate::config::wire::test_support::parse_config(&stripped);
     assert!(
         parsed.is_ok(),
         "generated config with comments stripped should be valid TOML, got: {:?}",
@@ -866,7 +867,7 @@ fn generated_default_config_contains_child_worktree_placement() {
     );
     // The line must be active (not commented) so it actually takes effect.
     let parsed: PawConfig =
-        crate::config::wire::test_support::from_toml(&output).expect("generated config parses");
+        crate::config::wire::test_support::parse_config(&output).expect("generated config parses");
     assert_eq!(
         parsed.worktree_placement(),
         WorktreePlacement::Child,
@@ -926,7 +927,7 @@ fn generated_template_documents_the_added_sections() {
         "# [mcp]",
         "# [layout]",
         "# [broker.watcher]",
-        "# [supervisor.learnings_config]",
+        "# [drive.learnings]",
         "# [governance]",
     ] {
         assert!(
@@ -963,8 +964,9 @@ fn generated_template_covers_every_documented_config_section() {
     // be removed, while the template must not seed a table that would then
     // warn on every load. Documenting a deprecation is the opposite of
     // offering it as a setting.
-    const DEPRECATED_SECTIONS: &[&str] =
-        &["supervisor.auto_approve", "supervisor.common_dev_allowlist"];
+    // Version-1 tables, documented in the migration section and read
+    // through migration, never written by the template.
+    const DEPRECATED_SECTIONS: &[&str] = &["supervisor"];
     let reference = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/src/configuration/README.md"),
     )
@@ -990,7 +992,11 @@ fn generated_template_covers_every_documented_config_section() {
     let template = template_section_families();
     let missing: Vec<_> = documented
         .difference(&template)
-        .filter(|s| !DEPRECATED_SECTIONS.contains(&s.as_str()))
+        .filter(|s| {
+            !DEPRECATED_SECTIONS
+                .iter()
+                .any(|d| s == d || s.starts_with(&format!("{d}.")))
+        })
         .cloned()
         .collect();
     assert!(
@@ -1006,10 +1012,10 @@ fn untouched_generated_template_resolves_to_unchanged_defaults() {
     // must yield exactly the same effective config as its sole active
     // line (worktree_placement) on its own — no new behavior is activated.
     let generated: PawConfig =
-        crate::config::wire::test_support::from_toml(&generate_default_config())
+        crate::config::wire::test_support::parse_config(&generate_default_config())
             .expect("generated template parses");
     let baseline: PawConfig =
-        crate::config::wire::test_support::from_toml("worktree_placement = \"child\"\n")
+        crate::config::wire::test_support::parse_config("worktree_placement = \"child\"\n")
             .expect("baseline parses");
     assert_eq!(
         generated, baseline,
@@ -1032,26 +1038,6 @@ fn struct_defaults_match_spec() {
     assert_eq!(conflict.window_seconds, 120, "conflict window");
     assert!(conflict.warn_on_intent_overlap, "conflict warn default");
     assert!(conflict.escalate_on_violation, "conflict escalate default");
-
-    // AutoApproveConfig: enabled, no extra safe commands, 30s stall, Safe preset.
-    let auto_approve = AutoApproveConfig::default();
-    assert!(
-        auto_approve.enabled,
-        "auto_approve enabled defaults to true"
-    );
-    assert!(
-        auto_approve.safe_commands.is_empty(),
-        "auto_approve safe_commands defaults to empty"
-    );
-    assert_eq!(
-        auto_approve.stall_threshold_seconds, 30,
-        "auto_approve stall threshold"
-    );
-    assert_eq!(
-        auto_approve.approval_level,
-        ApprovalLevelPreset::Safe,
-        "auto_approve approval level"
-    );
 
     // DashboardConfig: message log hidden; broker_log carries BrokerLogConfig defaults.
     let dashboard = DashboardConfig::default();
@@ -1183,17 +1169,8 @@ fn absent_section_resolves_to_none_or_default() {
         ("opsx", "default_cli = \"claude\"\n", |c: &PawConfig| {
             c.opsx.is_none() && c.role_gating_mode() == RoleGatingMode::Warn
         }),
-        (
-            "supervisor.auto_approve",
-            "[supervisor]\nenabled = true\n",
-            |c: &PawConfig| {
-                c.supervisor
-                    .as_ref()
-                    .is_some_and(|s| s.auto_approve.is_none())
-            },
-        ),
     ] {
-        let config: PawConfig = crate::config::wire::test_support::from_toml(fixture)
+        let config: PawConfig = crate::config::wire::test_support::parse_config(fixture)
             .unwrap_or_else(|e| panic!("[{section}] fixture must parse: {e}"));
         assert!(
             check(&config),
@@ -1218,8 +1195,8 @@ fn parses_full_supervisor_section() {
     );
 
     let config = load_config_file(&path).unwrap().unwrap();
+    assert!(config.coordinated_by_default());
     let supervisor = config.supervisor.unwrap();
-    assert!(supervisor.enabled);
     assert_eq!(supervisor.cli.as_deref(), Some("claude"));
     assert_eq!(supervisor.test_command.as_deref(), Some("just check"));
     assert_eq!(supervisor.agent_approval, ApprovalLevel::FullAuto);
@@ -1232,8 +1209,8 @@ fn parses_partial_supervisor_section() {
     write_file(&path, "[supervisor]\nenabled = true\n");
 
     let config = load_config_file(&path).unwrap().unwrap();
+    assert!(config.coordinated_by_default());
     let supervisor = config.supervisor.unwrap();
-    assert!(supervisor.enabled);
     assert_eq!(supervisor.cli, None);
     assert_eq!(supervisor.test_command, None);
     assert_eq!(supervisor.agent_approval, ApprovalLevel::Auto);
@@ -1345,10 +1322,14 @@ fn rejects_invalid_supervisor_approval_value() {
 #[test]
 fn unset_supervisor_approval_omitted_on_round_trip() {
     let supervisor = SupervisorConfig {
-        enabled: true,
         ..Default::default()
     };
-    let serialized = crate::config::wire::test_support::to_toml_pretty(&supervisor).unwrap();
+    let serialized = PawConfig {
+        supervisor: Some(supervisor),
+        ..PawConfig::default()
+    }
+    .to_toml()
+    .unwrap();
     assert!(
         !serialized
             .lines()
@@ -1364,7 +1345,6 @@ fn supervisor_round_trips_through_save_and_load() {
 
     let original = PawConfig {
         supervisor: Some(SupervisorConfig {
-            enabled: true,
             cli: Some("claude".into()),
             test_command: Some("just check".into()),
             lint_command: None,
@@ -1376,11 +1356,9 @@ fn supervisor_round_trips_through_save_and_load() {
             security_audit_command: None,
             agent_approval: ApprovalLevel::FullAuto,
             approval: Some(ApprovalLevel::FullAuto),
-            auto_approve: None,
             conflict: ConflictConfig::default(),
             learnings: false,
             learnings_config: LearningsConfig::default(),
-            common_dev_allowlist: None,
             verify_on_commit_nudge: None,
             strict_branch_guard: None,
             auto_revert: None,
@@ -1502,7 +1480,6 @@ fn gate_command_fields_round_trip() {
 
     let original = PawConfig {
         supervisor: Some(SupervisorConfig {
-            enabled: true,
             cli: Some("claude".into()),
             test_command: Some("just check".into()),
             lint_command: Some("cargo clippy -- -D warnings".into()),
@@ -1525,7 +1502,6 @@ fn gate_command_fields_round_trip() {
 #[test]
 fn gate_command_fields_omit_from_toml_when_none() {
     let supervisor = SupervisorConfig {
-        enabled: true,
         test_command: None,
         lint_command: None,
         build_command: None,
@@ -1536,7 +1512,12 @@ fn gate_command_fields_omit_from_toml_when_none() {
         security_audit_command: None,
         ..Default::default()
     };
-    let serialized = crate::config::wire::test_support::to_toml_pretty(&supervisor).unwrap();
+    let serialized = PawConfig {
+        supervisor: Some(supervisor),
+        ..PawConfig::default()
+    }
+    .to_toml()
+    .unwrap();
     for key in [
         "test_command",
         "lint_command",
@@ -1576,7 +1557,6 @@ fn stuck_detection_fields_round_trip() {
 
     let original = PawConfig {
         supervisor: Some(SupervisorConfig {
-            enabled: true,
             no_progress_window_seconds: Some(1800),
             context_bloat_threshold_k: Some(300),
             blocked_on_supervisor_window_seconds: Some(600),
@@ -1597,13 +1577,17 @@ fn stuck_detection_fields_round_trip() {
 #[test]
 fn stuck_detection_fields_omit_from_toml_when_none() {
     let supervisor = SupervisorConfig {
-        enabled: true,
         no_progress_window_seconds: None,
         context_bloat_threshold_k: None,
         blocked_on_supervisor_window_seconds: None,
         ..Default::default()
     };
-    let serialized = crate::config::wire::test_support::to_toml_pretty(&supervisor).unwrap();
+    let serialized = PawConfig {
+        supervisor: Some(supervisor),
+        ..PawConfig::default()
+    }
+    .to_toml()
+    .unwrap();
     for key in [
         "no_progress_window_seconds",
         "context_bloat_threshold_k",
@@ -1782,7 +1766,6 @@ fn learnings_round_trips_through_save_and_load() {
 
     let original = PawConfig {
         supervisor: Some(SupervisorConfig {
-            enabled: true,
             learnings: true,
             learnings_config: LearningsConfig {
                 flush_interval_seconds: 90,
@@ -1802,16 +1785,24 @@ fn learnings_round_trips_through_save_and_load() {
 }
 
 #[test]
-fn generated_default_config_contains_commented_supervisor_section() {
+fn generated_default_config_contains_commented_coordination_tables() {
     let output = generate_default_config();
-    assert!(output.contains("[supervisor]"));
-    assert!(output.contains("enabled"));
+    assert!(!output.contains("[supervisor"));
+    assert!(output.lines().any(|l| l == "version = 2"));
+    for header in [
+        "# [orchestrator]",
+        "# [orchestrator.gates]",
+        "# [workers]",
+        "# [drive]",
+    ] {
+        assert!(output.lines().any(|l| l == header), "missing {header}");
+    }
+    assert!(output.contains("# default_mode = "));
     assert!(output.contains("test_command"));
-    assert!(output.contains("agent_approval"));
     // Stuck/bloat detection thresholds are listed with example values.
     assert!(output.contains("no_progress_window_seconds = 1500"));
     assert!(output.contains("context_bloat_threshold_k = 250"));
-    assert!(output.contains("blocked_on_supervisor_window_seconds = 900"));
+    assert!(output.contains("blocked_on_orchestrator_window_seconds = 900"));
 }
 
 // --- DashboardConfig ---
@@ -2218,8 +2209,8 @@ fn supervisor_merge_repo_wins() {
     );
 
     let config = load_config_from(&global_path, &repo_root).unwrap();
+    assert!(config.coordinated_by_default());
     let supervisor = config.supervisor.unwrap();
-    assert!(supervisor.enabled);
     assert_eq!(supervisor.agent_approval, ApprovalLevel::FullAuto);
 }
 
@@ -2245,245 +2236,135 @@ fn broker_config_round_trip() {
     assert_eq!(loaded.broker.bind, original.broker.bind);
 }
 
-// --- AutoApproveConfig (auto-approve-patterns / approval-configuration) ---
+// --- Deprecated auto-approval tables (dropped by the version-2 migration) ---
 
-// The two tables below are DEPRECATED: they parse for compatibility and have
-// no effect. The tests here pin exactly that — that an old configuration
-// still loads and round-trips, that a file declaring either is warned about
-// once, and that a file declaring neither is left alone.
+const BOTH_TABLES: &str = "[supervisor.auto_approve]\n\
+    enabled = true\n\
+    safe_commands = [\"ls\"]\n\
+    stall_threshold_seconds = 0\n\
+    approval_level = \"conservative\"\n\
+    approve_worktree_writes = false\n\
+    [supervisor.common_dev_allowlist]\n\
+    stacks = [\"rust\"]\n\
+    extra = [\"just lint\"]\n";
+
+fn warnings_for(raw: &str) -> Vec<String> {
+    crate::config::version1_warnings(Path::new("/repo/.git-paw/config.toml"), raw)
+}
 
 /// Spec scenario "An old configuration with both tables loads with one
-/// warning" (`supervisor-config`), warning-text half: the pure helper names
-/// BOTH tables when both are declared.
+/// warning": one line naming both tables, ending with the no-effect advice,
+/// and no family line for them.
 #[test]
-fn deprecated_table_warning_names_both_declared_tables() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(
-        &path,
-        "[supervisor]\nenabled = true\n\
-         [supervisor.auto_approve]\nenabled = true\n\
-         [supervisor.common_dev_allowlist]\nstacks = [\"rust\"]\n",
-    );
-    let config = load_config_file(&path).unwrap().unwrap();
-    let warning = crate::config::deprecated_table_warning(&config)
-        .expect("a config declaring both tables must warn");
-    assert!(warning.contains("[supervisor.auto_approve]"), "{warning}");
+fn both_deprecated_tables_load_with_one_no_effect_warning() {
+    let config: PawConfig = BOTH_TABLES.parse().expect("old tables still load");
+    assert_eq!(config.supervisor, Some(SupervisorConfig::default()));
+
+    let warnings = warnings_for(BOTH_TABLES);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let line = &warnings[0];
+    assert!(line.contains("/repo/.git-paw/config.toml"), "{line}");
+    assert!(line.contains("[supervisor.auto_approve]"), "{line}");
+    assert!(line.contains("[supervisor.common_dev_allowlist]"), "{line}");
+    assert!(line.contains("0.17.0"), "{line}");
     assert!(
-        warning.contains("[supervisor.common_dev_allowlist]"),
-        "{warning}"
+        line.ends_with("it has no effect and can be removed"),
+        "{line}"
     );
+}
+
+/// Spec scenario "The warning names only the declared table".
+#[test]
+fn the_warning_names_only_the_declared_table() {
+    let warnings = warnings_for("[supervisor.auto_approve]\nenabled = true\n");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("[supervisor.auto_approve]"));
+    assert!(!warnings[0].contains("common_dev_allowlist"));
+}
+
+/// Spec scenario "A configuration without the tables produces no warning
+/// about them".
+#[test]
+fn a_configuration_without_the_tables_produces_no_warning_about_them() {
+    for raw in [
+        "version = 2\n[orchestrator]\ncli = \"claude\"\n",
+        "[orchestrator]\ncli = \"claude\"\n",
+        "[supervisor]\ncli = \"claude\"\n",
+    ] {
+        let _: PawConfig = raw.parse().expect("loads");
+        assert!(
+            warnings_for(raw)
+                .iter()
+                .all(|w| !w.contains("auto_approve") && !w.contains("common_dev_allowlist")),
+            "{raw}"
+        );
+    }
+}
+
+/// Spec scenario "The deprecated auto-approval tables are dropped, not
+/// moved".
+#[test]
+fn the_deprecated_tables_are_dropped_not_moved() {
+    let base = "[supervisor]\ntest_command = \"just check\"\n";
+    let with_tables: PawConfig = format!("{base}{BOTH_TABLES}").parse().unwrap();
+    let without: PawConfig = base.parse().unwrap();
+    assert_eq!(with_tables, without);
+
+    let saved = with_tables.to_toml().unwrap();
+    assert!(!saved.contains("auto_approve"), "{saved}");
+    assert!(!saved.contains("common_dev_allowlist"), "{saved}");
+}
+
+/// Spec scenarios "A rewrite drops the tables" and "An undeclared table is
+/// not written on save": a save writes only the version-2 layout.
+#[test]
+fn a_save_never_writes_the_deprecated_tables() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("config.toml");
+    for raw in [
+        BOTH_TABLES.to_string(),
+        "[supervisor]\nenabled = true\n[supervisor.conflict]\nwindow_seconds = 5\n".to_string(),
+    ] {
+        write_file(&path, &raw);
+        let config = load_config_file(&path).unwrap().unwrap();
+        save_config_to(&path, &config).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("[supervisor"), "{saved}");
+        assert!(!saved.contains("auto_approve"), "{saved}");
+        assert!(!saved.contains("common_dev_allowlist"), "{saved}");
+        assert!(saved.contains("version = 2"), "{saved}");
+    }
+}
+
+/// A value that once triggered a clamp warning has no effect any more; a
+/// value of the wrong type still fails loading, as it always did.
+#[test]
+fn deprecated_tables_are_still_type_checked_but_never_clamped() {
+    let _: PawConfig = "[supervisor.auto_approve]\nstall_threshold_seconds = 0\n"
+        .parse()
+        .expect("zero threshold loads");
+    let err = "[supervisor.auto_approve]\nenabled = \"yes\"\n"
+        .parse::<PawConfig>()
+        .expect_err("a non-boolean enabled is refused");
     assert!(
-        warning.contains("no effect"),
-        "the warning must say the tables do nothing: {warning}"
+        err.to_string().contains("[supervisor.auto_approve]"),
+        "{err}"
     );
 }
 
-/// Spec scenario "The warning names only the declared table": a config
-/// declaring just one must not name the other, or the user goes looking for
-/// a table they never wrote.
-#[test]
-fn deprecated_table_warning_names_only_the_declared_table() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(
-        &path,
-        "[supervisor]\nenabled = true\n[supervisor.auto_approve]\nenabled = true\n",
-    );
-    let config = load_config_file(&path).unwrap().unwrap();
-    let warning = crate::config::deprecated_table_warning(&config).expect("must warn");
-    assert!(warning.contains("[supervisor.auto_approve]"), "{warning}");
-    assert!(
-        !warning.contains("[supervisor.common_dev_allowlist]"),
-        "an undeclared table must not be named: {warning}"
-    );
-}
-
-/// Spec scenario "A configuration without the tables produces no warning".
-#[test]
-fn deprecated_table_warning_is_none_without_the_tables() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(&path, "[supervisor]\nenabled = true\ncli = \"claude\"\n");
-    let config = load_config_file(&path).unwrap().unwrap();
-    assert!(crate::config::deprecated_table_warning(&config).is_none());
-    // And a configuration with no [supervisor] section at all.
-    let path2 = tmp.path().join("bare.toml");
-    write_file(&path2, "default_cli = \"claude\"\n");
-    let bare = load_config_file(&path2).unwrap().unwrap();
-    assert!(crate::config::deprecated_table_warning(&bare).is_none());
-}
-
-/// Spec scenario "Declared tables round-trip": every field of both tables
-/// survives a load → save → load cycle with its value intact, so a user who
-/// has not yet deleted them loses nothing.
-#[test]
-fn declared_deprecated_tables_round_trip_with_values_preserved() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(
-        &path,
-        "[supervisor]\nenabled = true\n\
-         [supervisor.auto_approve]\n\
-         enabled = false\n\
-         safe_commands = [\"just smoke\"]\n\
-         stall_threshold_seconds = 60\n\
-         approval_level = \"conservative\"\n\
-         approve_worktree_writes = false\n\
-         [supervisor.common_dev_allowlist]\n\
-         enabled = false\n\
-         stacks = [\"rust\", \"node\"]\n\
-         extra = [\"pnpm test\"]\n",
-    );
-    let loaded = load_config_file(&path).unwrap().unwrap();
-
-    let saved = tmp.path().join("saved.toml");
-    write_file(
-        &saved,
-        &crate::config::wire::test_support::to_toml_pretty(&loaded).unwrap(),
-    );
-    let reloaded = load_config_file(&saved).unwrap().unwrap();
-
-    let sup = reloaded.supervisor.as_ref().unwrap();
-    let aa = sup.auto_approve.as_ref().expect("auto_approve round-trips");
-    assert!(!aa.enabled);
-    assert_eq!(aa.safe_commands, vec!["just smoke".to_string()]);
-    assert_eq!(aa.stall_threshold_seconds, 60);
-    assert_eq!(aa.approval_level, ApprovalLevelPreset::Conservative);
-    assert_eq!(aa.approve_worktree_writes, Some(false));
-
-    let dev = sup
-        .common_dev_allowlist
-        .as_ref()
-        .expect("common_dev_allowlist round-trips");
-    assert!(!dev.enabled);
-    assert_eq!(dev.stacks, vec!["rust".to_string(), "node".to_string()]);
-    assert_eq!(dev.extra, vec!["pnpm test".to_string()]);
-}
-
-/// Spec scenario "An undeclared table is not written on save": before this
-/// change `common_dev_allowlist` was a defaulted struct, so saving ANY
-/// `[supervisor]` config emitted an empty `[supervisor.common_dev_allowlist]`
-/// — which would then warn forever about a table the user never wrote.
-#[test]
-fn undeclared_dev_allowlist_table_is_not_written_on_save() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(&path, "[supervisor]\nenabled = true\ncli = \"claude\"\n");
-    let loaded = load_config_file(&path).unwrap().unwrap();
-
-    let serialised = crate::config::wire::test_support::to_toml_pretty(&loaded).unwrap();
-    assert!(
-        !serialised.contains("[supervisor.common_dev_allowlist]"),
-        "a save must not add a table the user did not declare:\n{serialised}"
-    );
-    assert!(
-        !serialised.contains("[supervisor.auto_approve]"),
-        "nor the other one:\n{serialised}"
-    );
-
-    // And re-loading the saved file still warns about nothing.
-    let saved = tmp.path().join("saved.toml");
-    write_file(&saved, &serialised);
-    let reloaded = load_config_file(&saved).unwrap().unwrap();
-    assert!(crate::config::deprecated_table_warning(&reloaded).is_none());
-}
-
-/// The clamp is gone with the approver it protected: a zero threshold is now
-/// just an inert number, and warning about it would be noise about a field
-/// that does nothing.
-#[test]
-fn zero_stall_threshold_is_accepted_without_a_clamp_warning() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(
-        &path,
-        "[supervisor]\nenabled = true\n\
-         [supervisor.auto_approve]\nstall_threshold_seconds = 0\n",
-    );
-    let config = load_config_file(&path).unwrap().unwrap();
-    let aa = config.supervisor.unwrap().auto_approve.unwrap();
-    assert_eq!(
-        aa.stall_threshold_seconds, 0,
-        "the value is parsed verbatim, not clamped"
-    );
-}
-
-/// A pre-v0.5 configuration — no supervisor sub-tables at all — still loads.
 #[test]
 fn pre_v0_5_config_without_supervisor_tables_loads() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(
-        &path,
-        "default_cli = \"claude\"\n[broker]\nenabled = true\nport = 9119\n",
-    );
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config: PawConfig = "default_cli = \"claude\"\n".parse().unwrap();
     assert!(config.supervisor.is_none());
-    assert!(crate::config::deprecated_table_warning(&config).is_none());
+    assert!(warnings_for("default_cli = \"claude\"\n").is_empty());
 }
 
-/// Spec scenario "Template omits the deprecated auto-approval tables"
-/// (`core-init`): `git paw init`'s default template must not seed either
-/// table, and a config generated from it must load silently.
 #[test]
 fn default_template_omits_the_deprecated_auto_approval_tables() {
-    let template = generate_default_config();
-    assert!(
-        !template.contains("[supervisor.auto_approve]"),
-        "the template must not seed the deprecated auto-approve table"
-    );
-    assert!(
-        !template.contains("[supervisor.common_dev_allowlist]"),
-        "the template must not seed the deprecated dev-allowlist table"
-    );
-
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(&path, &template);
-    let config = load_config_file(&path).unwrap().unwrap();
-    assert!(
-        crate::config::deprecated_table_warning(&config).is_none(),
-        "a freshly generated config must produce no deprecation warning"
-    );
+    let template = crate::config::generate_default_config();
+    assert!(!template.contains("auto_approve"));
+    assert!(!template.contains("common_dev_allowlist"));
 }
-
-#[test]
-fn auto_approve_section_parses_full_body() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(
-        &path,
-        "[supervisor]\n\
-             enabled = true\n\
-             [supervisor.auto_approve]\n\
-             enabled = false\n\
-             safe_commands = [\"just smoke\"]\n\
-             stall_threshold_seconds = 60\n\
-             approval_level = \"conservative\"\n",
-    );
-    let config = load_config_file(&path).unwrap().unwrap();
-    let aa = config.supervisor.unwrap().auto_approve.unwrap();
-    assert!(!aa.enabled);
-    assert_eq!(aa.safe_commands, vec!["just smoke".to_string()]);
-    assert_eq!(aa.stall_threshold_seconds, 60);
-    assert_eq!(aa.approval_level, ApprovalLevelPreset::Conservative);
-}
-
-#[test]
-fn auto_approve_enabled_defaults_to_true_when_omitted() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("config.toml");
-    write_file(
-        &path,
-        "[supervisor]\n[supervisor.auto_approve]\nstall_threshold_seconds = 30\n",
-    );
-    let config = load_config_file(&path).unwrap().unwrap();
-    let aa = config.supervisor.unwrap().auto_approve.unwrap();
-    assert!(aa.enabled, "enabled should default to true");
-}
-
-// --- Bug 8: [broker.watcher] republish_working_ttl_seconds ---
 
 #[test]
 fn watcher_ttl_defaults_to_sixty_when_absent() {
@@ -2662,8 +2543,8 @@ fn pre_v05_config_without_conflict_section_loads() {
              agent_approval = \"auto\"\n",
     );
     let config = load_config_file(&path).unwrap().unwrap();
+    assert!(config.coordinated_by_default());
     let supervisor = config.supervisor.unwrap();
-    assert!(supervisor.enabled);
     // The conflict sub-table defaults to ConflictConfig::default().
     assert_eq!(supervisor.conflict, ConflictConfig::default());
 }
@@ -2674,7 +2555,6 @@ fn conflict_config_round_trips_through_save_and_load() {
     let config_path = tmp.path().join("config.toml");
     let original = PawConfig {
         supervisor: Some(SupervisorConfig {
-            enabled: true,
             conflict: ConflictConfig {
                 window_seconds: 90,
                 warn_on_intent_overlap: false,
@@ -3150,7 +3030,7 @@ fn load_config_override_does_not_affect_repo_resolution() {
 fn governance_config_rejects_gates_field() {
     let toml_input = "[governance]\ndod = \"docs/dod.md\"\n[governance.gates]\ndod = true\n";
     let cfg: PawConfig =
-        crate::config::wire::test_support::from_toml(toml_input).expect("toml parse");
+        crate::config::wire::test_support::parse_config(toml_input).expect("toml parse");
     let gov = cfg.governance;
     assert_eq!(gov.dod.as_deref(), Some(Path::new("docs/dod.md")));
 
@@ -3174,8 +3054,9 @@ fn governance_config_rejects_gates_field() {
 /// section resolves to `true`.
 #[test]
 fn border_affordances_defaults_to_true_when_layout_absent() {
-    let cfg: PawConfig = crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n")
-        .expect("toml parse");
+    let cfg: PawConfig =
+        crate::config::wire::test_support::parse_config("default_cli = \"claude\"\n")
+            .expect("toml parse");
     assert!(
         cfg.layout.is_none(),
         "no [layout] section should parse as None"
@@ -3191,7 +3072,7 @@ fn border_affordances_defaults_to_true_when_layout_absent() {
 #[test]
 fn border_affordances_defaults_to_true_when_field_unset() {
     let cfg: PawConfig =
-        crate::config::wire::test_support::from_toml("[layout]\n").expect("toml parse");
+        crate::config::wire::test_support::parse_config("[layout]\n").expect("toml parse");
     assert!(
         cfg.border_affordances_enabled(),
         "border affordances default to on when the field is unset"
@@ -3202,7 +3083,7 @@ fn border_affordances_defaults_to_true_when_field_unset() {
 #[test]
 fn border_affordances_explicit_false_resolves_off() {
     let cfg: PawConfig =
-        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = false\n")
+        crate::config::wire::test_support::parse_config("[layout]\nborder_affordances = false\n")
             .expect("toml parse");
     assert_eq!(cfg.layout.as_ref().unwrap().border_affordances, Some(false));
     assert!(
@@ -3215,7 +3096,7 @@ fn border_affordances_explicit_false_resolves_off() {
 #[test]
 fn border_affordances_explicit_true_resolves_on() {
     let cfg: PawConfig =
-        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = true\n")
+        crate::config::wire::test_support::parse_config("[layout]\nborder_affordances = true\n")
             .expect("toml parse");
     assert!(cfg.border_affordances_enabled());
 }
@@ -3224,10 +3105,10 @@ fn border_affordances_explicit_true_resolves_on() {
 #[test]
 fn layout_overlay_wins_in_merge() {
     let base: PawConfig =
-        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = true\n")
+        crate::config::wire::test_support::parse_config("[layout]\nborder_affordances = true\n")
             .expect("base");
     let overlay: PawConfig =
-        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = false\n")
+        crate::config::wire::test_support::parse_config("[layout]\nborder_affordances = false\n")
             .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert!(
@@ -3240,10 +3121,10 @@ fn layout_overlay_wins_in_merge() {
 #[test]
 fn layout_base_preserved_when_overlay_absent() {
     let base: PawConfig =
-        crate::config::wire::test_support::from_toml("[layout]\nborder_affordances = false\n")
+        crate::config::wire::test_support::parse_config("[layout]\nborder_affordances = false\n")
             .expect("base");
     let overlay: PawConfig =
-        crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n")
+        crate::config::wire::test_support::parse_config("default_cli = \"claude\"\n")
             .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert!(
@@ -3257,7 +3138,7 @@ fn layout_base_preserved_when_overlay_absent() {
 #[test]
 fn role_gating_section_present_but_field_absent_resolves_warn() {
     let config: PawConfig =
-        crate::config::wire::test_support::from_toml("[opsx]\n").expect("parses");
+        crate::config::wire::test_support::parse_config("[opsx]\n").expect("parses");
     assert_eq!(config.role_gating_mode(), RoleGatingMode::Warn);
 }
 
@@ -3269,7 +3150,7 @@ fn role_gating_parses_each_variant() {
         ("block", RoleGatingMode::Block),
         ("off", RoleGatingMode::Off),
     ] {
-        let config: PawConfig = crate::config::wire::test_support::from_toml(&format!(
+        let config: PawConfig = crate::config::wire::test_support::parse_config(&format!(
             "[opsx]\nrole_gating = \"{value}\"\n"
         ))
         .unwrap_or_else(|e| panic!("role_gating = {value:?} must parse: {e}"));
@@ -3307,17 +3188,17 @@ fn role_gating_mode_round_trips_through_toml() {
         "got: {serialized}"
     );
     let reparsed: PawConfig =
-        crate::config::wire::test_support::from_toml(&serialized).expect("re-parses");
+        crate::config::wire::test_support::parse_config(&serialized).expect("re-parses");
     assert_eq!(reparsed.role_gating_mode(), RoleGatingMode::Block);
 }
 
 #[test]
 fn opsx_section_merges_with_overlay_winning() {
     let base: PawConfig =
-        crate::config::wire::test_support::from_toml("[opsx]\nrole_gating = \"warn\"\n")
+        crate::config::wire::test_support::parse_config("[opsx]\nrole_gating = \"warn\"\n")
             .expect("base parses");
     let overlay: PawConfig =
-        crate::config::wire::test_support::from_toml("[opsx]\nrole_gating = \"block\"\n")
+        crate::config::wire::test_support::parse_config("[opsx]\nrole_gating = \"block\"\n")
             .expect("overlay parses");
     let merged = base.merged_with(&overlay);
     assert_eq!(merged.role_gating_mode(), RoleGatingMode::Block);
@@ -3326,10 +3207,10 @@ fn opsx_section_merges_with_overlay_winning() {
 #[test]
 fn opsx_section_base_preserved_when_overlay_absent() {
     let base: PawConfig =
-        crate::config::wire::test_support::from_toml("[opsx]\nrole_gating = \"off\"\n")
+        crate::config::wire::test_support::parse_config("[opsx]\nrole_gating = \"off\"\n")
             .expect("base parses");
     let overlay: PawConfig =
-        crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n")
+        crate::config::wire::test_support::parse_config("default_cli = \"claude\"\n")
             .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert_eq!(merged.role_gating_mode(), RoleGatingMode::Off);
@@ -3338,7 +3219,7 @@ fn opsx_section_base_preserved_when_overlay_absent() {
 #[test]
 fn supervisor_auto_revert_defaults_false() {
     let config: PawConfig =
-        crate::config::wire::test_support::from_toml("[supervisor]\nenabled = true\n")
+        crate::config::wire::test_support::parse_config("[supervisor]\nenabled = true\n")
             .expect("parses");
     let sup = config.supervisor.expect("supervisor present");
     assert!(!sup.auto_revert(), "auto_revert defaults to false");
@@ -3346,7 +3227,7 @@ fn supervisor_auto_revert_defaults_false() {
 
 #[test]
 fn supervisor_auto_revert_explicit_true() {
-    let config: PawConfig = crate::config::wire::test_support::from_toml(
+    let config: PawConfig = crate::config::wire::test_support::parse_config(
         "[supervisor]\nenabled = true\nauto_revert = true\n",
     )
     .expect("parses");
@@ -3361,7 +3242,7 @@ fn tell_config_defaults_when_table_absent() {
     // A v0.5.0 `[supervisor]` with no `[supervisor.tell]` table loads the
     // documented defaults: feedback mode, 60s inventory max age.
     let config: PawConfig =
-        crate::config::wire::test_support::from_toml("[supervisor]\nenabled = true\n")
+        crate::config::wire::test_support::parse_config("[supervisor]\nenabled = true\n")
             .expect("parses");
     let sup = config.supervisor.expect("supervisor present");
     assert_eq!(sup.tell.mode, TellMode::Feedback);
@@ -3389,7 +3270,7 @@ fn tell_config_parses_each_mode() {
             false,
         ),
     ] {
-        let config: PawConfig = crate::config::wire::test_support::from_toml(fixture)
+        let config: PawConfig = crate::config::wire::test_support::parse_config(fixture)
             .unwrap_or_else(|e| panic!("{fixture:?} must parse: {e}"));
         let tell = config.supervisor.expect("supervisor present").tell;
         assert_eq!(tell.mode, expected_mode, "mode for {fixture:?}");
@@ -3407,7 +3288,7 @@ fn tell_config_parses_each_mode() {
 
 #[test]
 fn tell_config_rejects_unknown_mode() {
-    let err = crate::config::wire::test_support::from_toml::<PawConfig>(
+    let err = crate::config::wire::test_support::parse_config(
         "[supervisor]\nenabled = true\n[supervisor.tell]\nmode = \"shout\"\n",
     )
     .unwrap_err();
@@ -3422,7 +3303,6 @@ fn tell_config_all_default_table_round_trips_without_emitting_tell() {
     // An all-default tell table is skipped on serialize so v0.5.0 configs
     // stay byte-stable.
     let sup = SupervisorConfig {
-        enabled: true,
         ..SupervisorConfig::default()
     };
     let config = PawConfig {
@@ -3436,7 +3316,7 @@ fn tell_config_all_default_table_round_trips_without_emitting_tell() {
         "all-default tell table must be omitted; got:\n{serialized}"
     );
     let reparsed: PawConfig =
-        crate::config::wire::test_support::from_toml(&serialized).expect("re-parses");
+        crate::config::wire::test_support::parse_config(&serialized).expect("re-parses");
     assert_eq!(config, reparsed);
 }
 
@@ -3446,7 +3326,7 @@ fn tell_config_all_default_table_round_trips_without_emitting_tell() {
 #[test]
 fn mcp_name_parses_to_some() {
     let config: PawConfig =
-        crate::config::wire::test_support::from_toml("[mcp]\nname = \"my-project\"\n")
+        crate::config::wire::test_support::parse_config("[mcp]\nname = \"my-project\"\n")
             .expect("parses");
     assert_eq!(config.mcp.name, Some("my-project".to_string()));
     assert_eq!(config.mcp_server_name(), "my-project");
@@ -3457,8 +3337,8 @@ fn mcp_name_parses_to_some() {
 #[test]
 fn pre_existing_config_without_mcp_loads() {
     let prior = "default_cli = \"claude\"\nmouse = true\n\n[broker]\nenabled = true\nport = 9119\n\n[supervisor]\nenabled = true\n";
-    let config: PawConfig =
-        crate::config::wire::test_support::from_toml(prior).expect("prior config must still parse");
+    let config: PawConfig = crate::config::wire::test_support::parse_config(prior)
+        .expect("prior config must still parse");
     assert_eq!(config.mcp, McpConfig::default());
 }
 
@@ -3475,7 +3355,7 @@ fn mcp_config_round_trips_through_toml() {
     };
     let serialized = crate::config::wire::test_support::to_toml(&config).expect("serializes");
     let reparsed: PawConfig =
-        crate::config::wire::test_support::from_toml(&serialized).expect("re-parses");
+        crate::config::wire::test_support::parse_config(&serialized).expect("re-parses");
     assert_eq!(reparsed.mcp, config.mcp);
 }
 
@@ -3491,7 +3371,7 @@ fn mcp_default_omits_name_on_serialize() {
         "default [mcp] must not emit a name; got:\n{serialized}"
     );
     let reparsed: PawConfig =
-        crate::config::wire::test_support::from_toml(&serialized).expect("re-parses");
+        crate::config::wire::test_support::parse_config(&serialized).expect("re-parses");
     assert_eq!(config, reparsed);
 }
 
@@ -3499,10 +3379,10 @@ fn mcp_default_omits_name_on_serialize() {
 #[test]
 fn mcp_overlay_name_wins_in_merge() {
     let base: PawConfig =
-        crate::config::wire::test_support::from_toml("[mcp]\nname = \"global-name\"\n")
+        crate::config::wire::test_support::parse_config("[mcp]\nname = \"global-name\"\n")
             .expect("base");
     let overlay: PawConfig =
-        crate::config::wire::test_support::from_toml("[mcp]\nname = \"repo-name\"\n")
+        crate::config::wire::test_support::parse_config("[mcp]\nname = \"repo-name\"\n")
             .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert_eq!(merged.mcp.name, Some("repo-name".to_string()));
@@ -3512,10 +3392,10 @@ fn mcp_overlay_name_wins_in_merge() {
 #[test]
 fn mcp_base_name_preserved_when_overlay_absent() {
     let base: PawConfig =
-        crate::config::wire::test_support::from_toml("[mcp]\nname = \"global-name\"\n")
+        crate::config::wire::test_support::parse_config("[mcp]\nname = \"global-name\"\n")
             .expect("base");
     let overlay: PawConfig =
-        crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n")
+        crate::config::wire::test_support::parse_config("default_cli = \"claude\"\n")
             .expect("overlay");
     let merged = base.merged_with(&overlay);
     assert_eq!(merged.mcp.name, Some("global-name".to_string()));
@@ -3539,7 +3419,8 @@ fn mcp_allow_repo_writes_parses_from_the_repository_config() {
 #[test]
 fn mcp_allow_repo_writes_defaults_to_false() {
     let config: PawConfig =
-        crate::config::wire::test_support::from_toml("default_cli = \"claude\"\n").expect("parses");
+        crate::config::wire::test_support::parse_config("default_cli = \"claude\"\n")
+            .expect("parses");
     assert_eq!(config.mcp, McpConfig::default());
     assert!(!config.mcp.allow_repo_writes);
     assert!(config.mcp.name.is_none());
@@ -3583,7 +3464,7 @@ fn generated_template_documents_allow_repo_writes_commented_out() {
     let template = generate_default_config();
     assert!(template.contains("# allow_repo_writes = false"));
     let config: PawConfig =
-        crate::config::wire::test_support::from_toml(&template).expect("template parses");
+        crate::config::wire::test_support::parse_config(&template).expect("template parses");
     assert!(!config.mcp.allow_repo_writes);
 }
 
@@ -3610,7 +3491,7 @@ fn worktree_placement_parses_and_resolves() {
             WorktreePlacement::Sibling,
         ),
     ] {
-        let cfg: PawConfig = crate::config::wire::test_support::from_toml(fixture)
+        let cfg: PawConfig = crate::config::wire::test_support::parse_config(fixture)
             .unwrap_or_else(|e| panic!("{fixture:?} must parse: {e}"));
         assert_eq!(
             cfg.worktree_placement, expected_field,
@@ -3649,7 +3530,7 @@ fn worktree_placement_survives_round_trip() {
     };
     let serialized = crate::config::wire::test_support::to_toml_pretty(&cfg).expect("serialize");
     let reparsed: PawConfig =
-        crate::config::wire::test_support::from_toml(&serialized).expect("reparse");
+        crate::config::wire::test_support::parse_config(&serialized).expect("reparse");
     assert_eq!(reparsed.worktree_placement(), WorktreePlacement::Child);
 }
 
@@ -3719,7 +3600,7 @@ fn config_without_worktree_tables_loads_with_provisioning_inert() {
 
 #[test]
 fn worktree_hooks_table_parses_both_commands() {
-    let config: PawConfig = crate::config::wire::test_support::from_toml(
+    let config: PawConfig = crate::config::wire::test_support::parse_config(
         "[worktree.hooks]\n\
          on_create = \"scripts/branch-db.sh {worktree_id}\"\n\
          on_remove = \"scripts/drop-db.sh {worktree_id}\"\n",
@@ -3743,7 +3624,7 @@ fn worktree_hooks_table_parses_both_commands() {
 #[test]
 fn worktree_hooks_table_accepts_one_command_alone() {
     // Declaring only a teardown hook must not require a create hook.
-    let config: PawConfig = crate::config::wire::test_support::from_toml(
+    let config: PawConfig = crate::config::wire::test_support::parse_config(
         "[worktree.hooks]\non_remove = \"scripts/drop-db.sh {worktree_id}\"\n",
     )
     .expect("parse");
@@ -3759,7 +3640,7 @@ fn worktree_hooks_table_accepts_one_command_alone() {
 fn absent_worktree_hooks_table_declares_no_hooks() {
     // "Absent hooks configuration runs nothing" — env/port provisioning alone
     // leaves both hooks unset, so nothing can be executed.
-    let config: PawConfig = crate::config::wire::test_support::from_toml(
+    let config: PawConfig = crate::config::wire::test_support::parse_config(
         "[worktree.ports]\nbase = 3000\nvars = [\"PORT\"]\n",
     )
     .expect("parse");
@@ -3796,7 +3677,7 @@ fn absent_worktree_hooks_skipped_on_serialize() {
 fn worktree_ports_with_empty_vars_assigns_nothing() {
     // "No implicit defaults" — an empty vars list means git-paw supplies no
     // port variables of its own.
-    let config: PawConfig = crate::config::wire::test_support::from_toml(
+    let config: PawConfig = crate::config::wire::test_support::parse_config(
         "[worktree.ports]\nbase = 3000\nstride = 10\n",
     )
     .expect("parse");
@@ -3807,7 +3688,7 @@ fn worktree_ports_with_empty_vars_assigns_nothing() {
 
 #[test]
 fn worktree_ports_stride_below_var_count_warns_and_clamps() {
-    let config: PawConfig = crate::config::wire::test_support::from_toml(
+    let config: PawConfig = crate::config::wire::test_support::parse_config(
         "[worktree.ports]\nbase = 3000\nstride = 1\nvars = [\"A\", \"B\", \"C\"]\n",
     )
     .expect("parse");
@@ -3849,7 +3730,7 @@ fn worktree_runtime_survives_round_trip() {
     };
     let serialized = crate::config::wire::test_support::to_toml_pretty(&cfg).expect("serialize");
     let reparsed: PawConfig =
-        crate::config::wire::test_support::from_toml(&serialized).expect("reparse");
+        crate::config::wire::test_support::parse_config(&serialized).expect("reparse");
     assert_eq!(reparsed, cfg);
 }
 
@@ -4145,7 +4026,7 @@ fn a_config_without_mcp_loads_unchanged() {
 #[test]
 fn custom_cli_family_and_args_round_trip_and_are_skipped_when_unset() {
     let src = "[clis.claude-oss]\ncommand = \"claude\"\nmcp = true\n";
-    let parsed: PawConfig = crate::config::wire::test_support::from_toml(src).unwrap();
+    let parsed: PawConfig = crate::config::wire::test_support::parse_config(src).unwrap();
     let text = crate::config::wire::test_support::to_toml(&parsed).unwrap();
     assert!(!text.contains("family"), "{text}");
     assert!(!text.contains("args"), "{text}");
@@ -4276,7 +4157,7 @@ fn native_and_wrapper_sandboxes_with_resolvable_arguments_load() {
 #[test]
 fn escalation_absent_section_yields_defaults() {
     let config: PawConfig =
-        crate::config::wire::test_support::from_toml("[supervisor]\nenabled = true\n").unwrap();
+        crate::config::wire::test_support::parse_config("[supervisor]\nenabled = true\n").unwrap();
     let escalation = config.supervisor.unwrap().escalation;
     assert!(escalation.enabled);
     assert_eq!(escalation.timeout_seconds, 1800);
@@ -4305,7 +4186,7 @@ fn escalation_section_round_trips_through_save_and_load() {
 #[test]
 fn escalation_default_table_is_not_serialized() {
     let config: PawConfig =
-        crate::config::wire::test_support::from_toml("[supervisor]\nenabled = true\n").unwrap();
+        crate::config::wire::test_support::parse_config("[supervisor]\nenabled = true\n").unwrap();
     let serialized = crate::config::wire::test_support::to_toml(&config).unwrap();
     assert!(
         !serialized.contains("escalation"),
@@ -4346,7 +4227,7 @@ fn headless_args_built_in_rows_for_claude_and_codex() {
 /// Spec scenario "Override wins over the built-in row".
 #[test]
 fn headless_args_override_wins_over_built_in_row() {
-    let config: PawConfig = crate::config::wire::test_support::from_toml(
+    let config: PawConfig = crate::config::wire::test_support::parse_config(
         "[clis.claude]\ncommand = \"claude\"\nheadless_args = \"-p --output-format text\"\n",
     )
     .unwrap();
@@ -4383,7 +4264,7 @@ fn headless_args_empty_override_is_rejected_naming_the_key() {
 /// `agent_approval`.
 #[test]
 fn orchestrator_approval_falls_back_to_agent_approval() {
-    let inherit: PawConfig = crate::config::wire::test_support::from_toml(
+    let inherit: PawConfig = crate::config::wire::test_support::parse_config(
         "[supervisor]\nagent_approval = \"full-auto\"\n",
     )
     .unwrap();
@@ -4391,7 +4272,7 @@ fn orchestrator_approval_falls_back_to_agent_approval() {
         inherit.supervisor.unwrap().orchestrator_approval(),
         ApprovalLevel::FullAuto
     );
-    let own: PawConfig = crate::config::wire::test_support::from_toml(
+    let own: PawConfig = crate::config::wire::test_support::parse_config(
         "[supervisor]\nagent_approval = \"auto\"\napproval = \"manual\"\n",
     )
     .unwrap();

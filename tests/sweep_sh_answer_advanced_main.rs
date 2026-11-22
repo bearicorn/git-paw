@@ -203,7 +203,7 @@ fn answer_publishes_an_agent_answer_to_the_recipient() {
     let v: serde_json::Value = serde_json::from_str(&bodies[0]).expect("json");
     assert_eq!(v["type"], "agent.answer");
     assert_eq!(v["agent_id"], "feat-a", "agent_id is the recipient");
-    assert_eq!(v["payload"]["from"], "supervisor");
+    assert_eq!(v["payload"]["from"], "orchestrator");
     assert_eq!(v["payload"]["answer"], "use RS256");
     assert_eq!(v["payload"]["re"], "q-auth");
 
@@ -255,7 +255,7 @@ fn advanced_main_resolves_base_and_sha_itself() {
     assert_eq!(bodies.len(), 1, "expected one publish: {bodies:?}");
     let v: serde_json::Value = serde_json::from_str(&bodies[0]).expect("json");
     assert_eq!(v["type"], "agent.advanced-main");
-    assert_eq!(v["from"], "supervisor");
+    assert_eq!(v["from"], "orchestrator");
     assert_eq!(v["merged_branch"], "feat/auth");
     assert_eq!(v["base"], "trunk");
     assert_eq!(v["new_main_sha"], expected_sha.as_str());

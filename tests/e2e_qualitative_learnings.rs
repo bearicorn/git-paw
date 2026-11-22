@@ -66,7 +66,7 @@ fn learning(id: &str, category: &str, title: &str, body: serde_json::Value) -> B
     BrokerMessage::Learning {
         payload: LearningPayload {
             id: id.to_string(),
-            agent_id: "supervisor".to_string(),
+            agent_id: "orchestrator".to_string(),
             branch_id: None,
             category: category.to_string(),
             title: title.to_string(),
@@ -167,7 +167,7 @@ fn broker_on_routes_four_categories_to_four_sections() {
 
     // The broker received all four records; cross-cutting learnings (no
     // branch_id) land in the supervisor inbox.
-    let (msgs, _) = poll_messages(&handle.state, "supervisor", 0);
+    let (msgs, _) = poll_messages(&handle.state, "orchestrator", 0);
     let learning_count = msgs
         .iter()
         .filter(|m| matches!(m, BrokerMessage::Learning { .. }))

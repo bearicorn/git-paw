@@ -53,7 +53,7 @@ fn the_reference_names_the_protocol_schema_version_and_eleven_types() {
         "agent.intent",
         "agent.advanced-main",
         "agent.learning",
-        "supervisor.verify-now",
+        "orchestrator.verify-now",
     ] {
         assert!(types.contains(&format!("`{ty}`")), "{ty}");
     }

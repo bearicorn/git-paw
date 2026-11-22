@@ -3,6 +3,9 @@ PawConfig {
         "claude",
     ),
     default_spec_cli: None,
+    default_mode: Some(
+        Coordinated,
+    ),
     default_profile: None,
     branch_prefix: None,
     mouse: Some(
@@ -70,7 +73,6 @@ PawConfig {
     },
     supervisor: Some(
         SupervisorConfig {
-            enabled: true,
             cli: None,
             test_command: None,
             lint_command: None,
@@ -82,7 +84,6 @@ PawConfig {
             security_audit_command: None,
             agent_approval: Auto,
             approval: None,
-            auto_approve: None,
             conflict: ConflictConfig {
                 window_seconds: 120,
                 warn_on_intent_overlap: true,
@@ -93,7 +94,6 @@ PawConfig {
                 flush_interval_seconds: 60,
                 broker_publish: Auto,
             },
-            common_dev_allowlist: None,
             verify_on_commit_nudge: None,
             strict_branch_guard: None,
             auto_revert: None,

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::config::profiles::{ProfileKind, ProfileName};
 use crate::config::{
-    ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, OnExhausted, RoleGatingMode,
-    TellMode, WorktreePlacement,
+    ApprovalLevel, BrokerPublish, BudgetCost, OnExhausted, RoleGatingMode, TellMode,
+    WorktreePlacement,
 };
 
 /// The expected `(key_path, severity)` list of one case.
@@ -209,6 +209,7 @@ fn every_field() -> wire::ConfigFile {
         version: Some(1),
         default_cli: s(),
         default_spec_cli: s(),
+        default_mode: Some(crate::config::DefaultMode::Coordinated),
         default_profile: Some(name.clone()),
         branch_prefix: s(),
         mouse: Some(true),
@@ -292,52 +293,43 @@ fn every_field() -> wire::ConfigFile {
             },
             wave_stall_minutes: Some(1),
         },
-        supervisor: Some(wire::SupervisorConfig {
-            enabled: true,
+        orchestrator: Some(wire::OrchestratorTable {
             cli: s(),
-            test_command: s(),
-            lint_command: s(),
-            build_command: s(),
-            doc_build_command: s(),
-            doc_tool_command: s(),
-            spec_validate_command: s(),
-            fmt_check_command: s(),
-            security_audit_command: s(),
-            agent_approval: ApprovalLevel::Manual,
             approval: Some(ApprovalLevel::Manual),
-            auto_approve: Some(wire::AutoApproveConfig {
-                enabled: true,
-                safe_commands: vec!["x".into()],
-                stall_threshold_seconds: 1,
-                approval_level: ApprovalLevelPreset::Safe,
-                approve_worktree_writes: Some(true),
-            }),
-            conflict: wire::ConflictConfig {
-                window_seconds: 1,
-                warn_on_intent_overlap: true,
-                escalate_on_violation: true,
-            },
-            learnings: true,
-            learnings_config: wire::LearningsConfig {
-                flush_interval_seconds: 1,
-                broker_publish: BrokerPublish::default(),
-            },
-            common_dev_allowlist: Some(wire::CommonDevAllowlistConfig {
-                enabled: true,
-                stacks: vec!["x".into()],
-                extra: vec!["x".into()],
-            }),
             verify_on_commit_nudge: Some(true),
-            strict_branch_guard: Some(true),
             auto_revert: Some(true),
-            manual_approvals_log: Some(true),
-            no_progress_window_seconds: Some(1),
-            context_bloat_threshold_k: Some(1),
-            blocked_on_supervisor_window_seconds: Some(1),
+            gates: wire::GatesTable {
+                test_command: s(),
+                lint_command: s(),
+                build_command: s(),
+                doc_build_command: s(),
+                doc_tool_command: s(),
+                spec_validate_command: s(),
+                fmt_check_command: s(),
+                security_audit_command: s(),
+            },
+            escalation: wire::EscalationConfig {
+                enabled: true,
+                timeout_seconds: 7,
+            },
+        }),
+        workers: Some(wire::WorkersTable {
+            approval: ApprovalLevel::Manual,
+            strict_branch_guard: Some(true),
             tell: wire::TellConfig {
                 mode: TellMode::default(),
                 inventory_max_age_seconds: 1,
             },
+        }),
+        drive: Some(wire::DriveTable {
+            manual_approvals_log: Some(true),
+            branch_refresh: Some(true),
+            no_progress_window_seconds: Some(1),
+            context_bloat_threshold_k: Some(1),
+            blocked_on_orchestrator_window_seconds: Some(1),
+            budget_max_tokens: Some(1),
+            budget_max_cost: Some(BudgetCost::new(1.0).expect("positive")),
+            budget_on_exhausted: Some(OnExhausted::default()),
             correction: wire::CorrectionConfig {
                 auto_loopback: true,
                 max_cycles: 1,
@@ -345,14 +337,16 @@ fn every_field() -> wire::ConfigFile {
                 escalate_after_cycles: 1,
                 gate_tags: vec!["x".into()],
             },
-            branch_refresh: Some(true),
-            escalation: wire::EscalationConfig {
-                enabled: true,
-                timeout_seconds: 7,
+            conflict: wire::ConflictConfig {
+                window_seconds: 1,
+                warn_on_intent_overlap: true,
+                escalate_on_violation: true,
             },
-            budget_max_tokens: Some(1),
-            budget_max_cost: Some(BudgetCost::new(1.0).expect("positive")),
-            budget_on_exhausted: Some(OnExhausted::default()),
+            learnings: wire::DriveLearnings {
+                enabled: true,
+                flush_interval_seconds: 1,
+                broker_publish: BrokerPublish::default(),
+            },
         }),
         governance: wire::GovernanceConfig {
             adr: Some(PathBuf::from("x")),
@@ -414,18 +408,22 @@ fn key_paths(value: &toml::Value, prefix: &str, out: &mut Vec<String>) {
 #[test]
 fn every_wire_field_is_a_known_key() {
     let doc = toml::Value::try_from(every_field()).expect("fixture serializes");
-    let mut found = Vec::new();
-    walk(&ROOT, &doc, "", false, &mut found);
-    assert_eq!(found, [], "wire fields missing from the known-key tree");
+    let mut found: Vec<String> = Vec::new();
+    walk(&ROOT, &doc, "", &mut found);
+    assert!(
+        found.is_empty(),
+        "wire fields missing from the known-key tree: {found:?}"
+    );
 
     // The fixture really serialized every field: each table field it sets
     // appears, deprecated ones included.
     let mut paths = Vec::new();
     key_paths(&doc, "", &mut paths);
     for expected in [
-        "supervisor.auto_approve.approve_worktree_writes",
-        "supervisor.escalation.timeout_seconds",
-        "supervisor.tell.inventory_max_age_seconds",
+        "orchestrator.gates.security_audit_command",
+        "orchestrator.escalation.timeout_seconds",
+        "workers.tell.inventory_max_age_seconds",
+        "drive.learnings.broker_publish",
         "clis.c.inherit_operator_config",
         "clis.c.prompt_profile.menu_footer_markers",
         "worktree.hooks.on_remove",

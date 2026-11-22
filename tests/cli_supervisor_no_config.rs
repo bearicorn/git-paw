@@ -70,7 +70,7 @@ fn supervisor_without_section_uses_default_when_default_cli_present() {
          stdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("Supervisor session 'paw-"),
+        stdout.contains("Coordinated session 'paw-"),
         "stdout should announce the supervisor session name; got:\n{stdout}"
     );
     assert!(

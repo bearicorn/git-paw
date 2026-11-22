@@ -609,7 +609,7 @@ const REASON_INERT_SEED: &str = "an inert key that grants nothing in the current
      of git-paw";
 
 /// Why a grant on a keystroke or verdict subcommand is reported.
-const REASON_SELF_APPROVAL: &str = "lets an agent session approve its own permission prompts or publish a supervisor \
+const REASON_SELF_APPROVAL: &str = "lets an agent session approve its own permission prompts or publish an orchestrator \
      verdict without a prompt";
 
 /// Why a grant on the pass-through fetch subcommand is reported.

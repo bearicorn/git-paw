@@ -8,7 +8,7 @@ scenarios, and every scenario maps to at least one test.
 
 The eight **foundational capabilities** (the original v0.1–v0.2 surface) are
 reproduced in full below. The project has since grown to many more capabilities
-(broker, supervisor, dashboard, MCP, learnings, conflict detection, unattended
+(broker, coordinated mode, dashboard, MCP, learnings, conflict detection, unattended
 operation, agent-friendly docs, …); the **complete index** at the end of this
 page links to every capability spec in the repository.
 
@@ -89,6 +89,7 @@ have no user-guide chapter: the spec itself is their documentation.
 ### core-
 
 - [`core-configuration`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/core-configuration/spec.md) — parses and merges TOML config from global and per-repo files, with repo config overriding global.
+- [`core-deprecation`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/core-deprecation/spec.md) — records every deprecated git-paw surface (flags, configuration keys and values, skill names, wire values, output fields) in one registry, warns once per use on stderr without changing output or exit codes, and keeps deprecated items from outliving their scheduled removal.
 - [`core-init`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/core-init/spec.md) — bootstraps a repo for git-paw (`.git-paw/` scaffold, default config, `.gitignore` update), idempotently.
 - [`core-error-handling`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/core-error-handling/spec.md) — the central `PawError` type: every variant carries an actionable message and maps to a process exit code.
 - [`core-lang-agnostic`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/core-lang-agnostic/spec.md) — keeps bundled skills project-agnostic via config-sourced placeholder substitutions, an authored-in-assets rule for agent-facing prose, and a CI no-language-leak audit.
@@ -121,6 +122,7 @@ have no user-guide chapter: the spec itself is their documentation.
 - [`git-operations`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/git-operations/spec.md) — validates repos, lists branches, creates/removes worktrees, and derives worktree directory names — the git plumbing under parallel sessions.
 - [`git-hook-injection`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/git-hook-injection/spec.md) — installs a post-commit dispatcher, pre-push block, and per-worktree branch-guard hooks: committing publishes `agent.artifact`, pushes are blocked, and pre-existing user content is preserved.
 - [`git-add-remove-branch`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/git-add-remove-branch/spec.md) — `git paw add`/`remove` attach or detach a single agent worktree+pane on a live session, re-tiling the grid without a restart.
+- [`git-branch-finish`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/git-branch-finish/spec.md) — `git paw finish` integrates an agent branch into its target (fast-forward only unless a merge commit is asked for), refuses uncommitted or detached work, and tears the agent down safely.
 
 ### tmux-
 

@@ -20,8 +20,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::profiles::{self, ProfileKind, ProfileName};
 use super::{
-    ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, FinishStrategy, OnExhausted,
-    PawConfig, RoleGatingMode, TellMode, WorktreePlacement, migrate,
+    ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, DefaultMode, FinishStrategy,
+    OnExhausted, PawConfig, RoleGatingMode, TellMode, WorktreePlacement, migrate,
 };
 
 /// Model → wire conversion of one field value.
@@ -61,6 +61,7 @@ shared!(
     ApprovalLevel,
     ApprovalLevelPreset,
     BrokerPublish,
+    DefaultMode,
     BudgetCost,
     FinishStrategy,
     OnExhausted,
@@ -172,6 +173,8 @@ pub struct ConfigFile {
     pub default_cli: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_spec_cli: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mode: Option<DefaultMode>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -201,7 +204,11 @@ pub struct ConfigFile {
     #[serde(default)]
     pub broker: BrokerConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supervisor: Option<SupervisorConfig>,
+    pub orchestrator: Option<OrchestratorTable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<WorkersTable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<DriveTable>,
     #[serde(default)]
     pub governance: GovernanceConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,13 +235,21 @@ macro_rules! config_file_mapping {
     ($($field:ident),* $(,)?) => {
         impl From<ConfigFile> for PawConfig {
             fn from(w: ConfigFile) -> Self {
-                Self { $($field: w.$field.to_model()),* }
+                Self {
+                    supervisor: coordination_to_model(w.orchestrator, w.workers, w.drive),
+                    $($field: w.$field.to_model()),*
+                }
             }
         }
         impl From<&PawConfig> for ConfigFile {
             fn from(m: &PawConfig) -> Self {
+                let (orchestrator, workers, drive) =
+                    coordination_to_wire(m.supervisor.as_ref());
                 Self {
                     version: Some(migrate::CURRENT_CONFIG_VERSION),
+                    orchestrator,
+                    workers,
+                    drive,
                     $($field: m.$field.to_wire()),*
                 }
             }
@@ -253,6 +268,7 @@ macro_rules! config_file_mapping {
 config_file_mapping!(
     default_cli,
     default_spec_cli,
+    default_mode,
     default_profile,
     branch_prefix,
     mouse,
@@ -263,7 +279,6 @@ config_file_mapping!(
     logging,
     dashboard,
     broker,
-    supervisor,
     governance,
     layout,
     opsx,
@@ -496,13 +511,27 @@ pub struct WatcherConfig {
 
 mirror!(WatcherConfig <=> super::WatcherConfig { republish_working_ttl_seconds } default);
 
-/// `[supervisor]`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SupervisorConfig {
-    #[serde(default)]
-    pub enabled: bool,
+/// `[orchestrator]`: how git-paw invokes and nudges the orchestrator.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrchestratorTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_on_commit_nudge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_revert: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub gates: GatesTable,
+    #[serde(default, skip_serializing_if = "EscalationConfig::is_default")]
+    pub escalation: EscalationConfig,
+}
+
+/// `[orchestrator.gates]`: the verification gate commands.
+#[allow(clippy::struct_field_names)] // the keys are the file format
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GatesTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -519,42 +548,32 @@ pub struct SupervisorConfig {
     pub fmt_check_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security_audit_command: Option<String>,
+}
+
+/// `[workers]`: policy applied to worker panes and branches.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkersTable {
     #[serde(default)]
-    pub agent_approval: ApprovalLevel,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval: Option<ApprovalLevel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_approve: Option<AutoApproveConfig>,
-    #[serde(default)]
-    pub conflict: ConflictConfig,
-    #[serde(default)]
-    pub learnings: bool,
-    #[serde(default)]
-    pub learnings_config: LearningsConfig,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub common_dev_allowlist: Option<CommonDevAllowlistConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_on_commit_nudge: Option<bool>,
+    pub approval: ApprovalLevel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict_branch_guard: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_revert: Option<bool>,
+    #[serde(default, skip_serializing_if = "TellConfig::is_default")]
+    pub tell: TellConfig,
+}
+
+/// `[drive]`: git-paw's own coordination machinery.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DriveTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_approvals_log: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_refresh: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_progress_window_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_bloat_threshold_k: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocked_on_supervisor_window_seconds: Option<u64>,
-    #[serde(default, skip_serializing_if = "TellConfig::is_default")]
-    pub tell: TellConfig,
-    #[serde(default)]
-    pub correction: CorrectionConfig,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch_refresh: Option<bool>,
-    #[serde(default, skip_serializing_if = "EscalationConfig::is_default")]
-    pub escalation: EscalationConfig,
+    pub blocked_on_orchestrator_window_seconds: Option<u64>,
     #[serde(
         default,
         deserialize_with = "deserialize_budget_tokens",
@@ -565,19 +584,149 @@ pub struct SupervisorConfig {
     pub budget_max_cost: Option<BudgetCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_on_exhausted: Option<OnExhausted>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub correction: CorrectionConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub conflict: ConflictConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub learnings: DriveLearnings,
 }
 
-mirror!(SupervisorConfig <=> super::SupervisorConfig {
-    enabled, cli, test_command, lint_command, build_command, doc_build_command,
-    doc_tool_command, spec_validate_command, fmt_check_command, security_audit_command,
-    agent_approval, approval, auto_approve, conflict, learnings, learnings_config,
-    common_dev_allowlist, verify_on_commit_nudge, strict_branch_guard, auto_revert,
-    manual_approvals_log, no_progress_window_seconds, context_bloat_threshold_k,
-    blocked_on_supervisor_window_seconds, tell, correction, branch_refresh, escalation,
-    budget_max_tokens, budget_max_cost, budget_on_exhausted,
-} default);
+/// `[drive.learnings]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DriveLearnings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "LearningsConfig::default_flush_interval_seconds")]
+    pub flush_interval_seconds: u64,
+    #[serde(default)]
+    pub broker_publish: BrokerPublish,
+}
 
-/// `deserialize_with` shim for `[supervisor] budget_max_tokens`: rejects `0`,
+impl Default for DriveLearnings {
+    fn default() -> Self {
+        let tuning = LearningsConfig::default();
+        Self {
+            enabled: false,
+            flush_interval_seconds: tuning.flush_interval_seconds,
+            broker_publish: tuning.broker_publish,
+        }
+    }
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// The model's coordination group, built from the three version-2 tables.
+/// `None` when the file sets none of them, so the merge can treat them as
+/// one unit.
+fn coordination_to_model(
+    orchestrator: Option<OrchestratorTable>,
+    workers: Option<WorkersTable>,
+    drive: Option<DriveTable>,
+) -> Option<super::SupervisorConfig> {
+    if orchestrator.is_none() && workers.is_none() && drive.is_none() {
+        return None;
+    }
+    let o = orchestrator.unwrap_or_default();
+    let w = workers.unwrap_or_default();
+    let d = drive.unwrap_or_default();
+    Some(super::SupervisorConfig {
+        cli: o.cli,
+        approval: o.approval,
+        verify_on_commit_nudge: o.verify_on_commit_nudge,
+        auto_revert: o.auto_revert,
+        escalation: o.escalation.to_model(),
+        test_command: o.gates.test_command,
+        lint_command: o.gates.lint_command,
+        build_command: o.gates.build_command,
+        doc_build_command: o.gates.doc_build_command,
+        doc_tool_command: o.gates.doc_tool_command,
+        spec_validate_command: o.gates.spec_validate_command,
+        fmt_check_command: o.gates.fmt_check_command,
+        security_audit_command: o.gates.security_audit_command,
+        agent_approval: w.approval,
+        strict_branch_guard: w.strict_branch_guard,
+        tell: w.tell.to_model(),
+        manual_approvals_log: d.manual_approvals_log,
+        branch_refresh: d.branch_refresh,
+        no_progress_window_seconds: d.no_progress_window_seconds,
+        context_bloat_threshold_k: d.context_bloat_threshold_k,
+        blocked_on_supervisor_window_seconds: d.blocked_on_orchestrator_window_seconds,
+        budget_max_tokens: d.budget_max_tokens,
+        budget_max_cost: d.budget_max_cost,
+        budget_on_exhausted: d.budget_on_exhausted,
+        correction: d.correction.to_model(),
+        conflict: d.conflict.to_model(),
+        learnings: d.learnings.enabled,
+        learnings_config: super::LearningsConfig {
+            flush_interval_seconds: d.learnings.flush_interval_seconds,
+            broker_publish: d.learnings.broker_publish,
+        },
+    })
+}
+
+/// The three version-2 tables for the model's coordination group. A present
+/// group always writes `[orchestrator]`, so it reloads as present.
+#[allow(clippy::type_complexity)]
+fn coordination_to_wire(
+    group: Option<&super::SupervisorConfig>,
+) -> (
+    Option<OrchestratorTable>,
+    Option<WorkersTable>,
+    Option<DriveTable>,
+) {
+    let Some(m) = group else {
+        return (None, None, None);
+    };
+    let orchestrator = OrchestratorTable {
+        cli: m.cli.clone(),
+        approval: m.approval,
+        verify_on_commit_nudge: m.verify_on_commit_nudge,
+        auto_revert: m.auto_revert,
+        gates: GatesTable {
+            test_command: m.test_command.clone(),
+            lint_command: m.lint_command.clone(),
+            build_command: m.build_command.clone(),
+            doc_build_command: m.doc_build_command.clone(),
+            doc_tool_command: m.doc_tool_command.clone(),
+            spec_validate_command: m.spec_validate_command.clone(),
+            fmt_check_command: m.fmt_check_command.clone(),
+            security_audit_command: m.security_audit_command.clone(),
+        },
+        escalation: m.escalation.to_wire(),
+    };
+    let workers = WorkersTable {
+        approval: m.agent_approval,
+        strict_branch_guard: m.strict_branch_guard,
+        tell: m.tell.to_wire(),
+    };
+    let drive = DriveTable {
+        manual_approvals_log: m.manual_approvals_log,
+        branch_refresh: m.branch_refresh,
+        no_progress_window_seconds: m.no_progress_window_seconds,
+        context_bloat_threshold_k: m.context_bloat_threshold_k,
+        blocked_on_orchestrator_window_seconds: m.blocked_on_supervisor_window_seconds,
+        budget_max_tokens: m.budget_max_tokens,
+        budget_max_cost: m.budget_max_cost,
+        budget_on_exhausted: m.budget_on_exhausted,
+        correction: m.correction.to_wire(),
+        conflict: m.conflict.to_wire(),
+        learnings: DriveLearnings {
+            enabled: m.learnings,
+            flush_interval_seconds: m.learnings_config.flush_interval_seconds,
+            broker_publish: m.learnings_config.broker_publish,
+        },
+    };
+    (
+        Some(orchestrator),
+        (!is_default(&workers)).then_some(workers),
+        (!is_default(&drive)).then_some(drive),
+    )
+}
+
+/// `deserialize_with` shim for `[drive] budget_max_tokens`: rejects `0`,
 /// naming the field.
 fn deserialize_budget_tokens<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
@@ -590,12 +739,12 @@ where
         .map(Some)
         .ok_or_else(|| {
             serde::de::Error::custom(format!(
-                "[supervisor] budget_max_tokens must be a positive integer, got {value}"
+                "[drive] budget_max_tokens must be a positive integer, got {value}"
             ))
         })
 }
 
-/// `[supervisor.escalation]`.
+/// `[orchestrator.escalation]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct EscalationConfig {
@@ -612,7 +761,7 @@ impl EscalationConfig {
 
 mirror!(EscalationConfig <=> super::EscalationConfig { enabled, timeout_seconds } default);
 
-/// `deserialize_with` shim for `[supervisor.escalation] timeout_seconds`:
+/// `deserialize_with` shim for `[orchestrator.escalation] timeout_seconds`:
 /// rejects `0`, which would kill every invocation before it could act.
 fn deserialize_timeout_seconds<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
@@ -621,14 +770,14 @@ where
     let value = u64::deserialize(deserializer)?;
     if value == 0 {
         return Err(serde::de::Error::custom(
-            "[supervisor.escalation] timeout_seconds must be a positive integer (1 or greater), \
+            "[orchestrator.escalation] timeout_seconds must be a positive integer (1 or greater), \
              got 0; to turn the headless hand-off off set enabled = false",
         ));
     }
     Ok(value)
 }
 
-/// `[supervisor.correction]`.
+/// `[drive.correction]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CorrectionConfig {
@@ -655,7 +804,7 @@ where
     let value = u32::deserialize(deserializer)?;
     if value == 0 {
         return Err(serde::de::Error::custom(format!(
-            "[supervisor.correction] {field} must be a positive integer (1 or greater), got 0; \
+            "[drive.correction] {field} must be a positive integer (1 or greater), got 0; \
              {remedy}"
         )));
     }
@@ -693,7 +842,7 @@ where
     let tags = Vec::<String>::deserialize(deserializer)?;
     if tags.is_empty() {
         return Err(serde::de::Error::custom(
-            "[supervisor.correction] gate_tags must not be empty; it would silently disable the \
+            "[drive.correction] gate_tags must not be empty; it would silently disable the \
              correction loop even with auto_loopback = true; to turn the loop off set \
              auto_loopback = false instead",
         ));
@@ -701,7 +850,7 @@ where
     Ok(tags)
 }
 
-/// `[supervisor.tell]`.
+/// `[workers.tell]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TellConfig {
     #[serde(default)]
@@ -721,7 +870,9 @@ impl TellConfig {
 
 mirror!(TellConfig <=> super::TellConfig { mode, inventory_max_age_seconds } default);
 
-/// `[supervisor.common_dev_allowlist]` (deprecated, parsed for compatibility).
+/// Version-1 `[supervisor.common_dev_allowlist]` (deprecated 0.17.0, no
+/// effect): parsed only to type-check a version-1 file before the migration
+/// drops it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CommonDevAllowlistConfig {
     #[serde(default = "CommonDevAllowlistConfig::default_enabled")]
@@ -734,15 +885,11 @@ pub struct CommonDevAllowlistConfig {
 
 impl CommonDevAllowlistConfig {
     fn default_enabled() -> bool {
-        Self::default().enabled
+        true
     }
 }
 
-mirror!(CommonDevAllowlistConfig <=> super::CommonDevAllowlistConfig {
-    enabled, stacks, extra,
-} default);
-
-/// `[supervisor.learnings_config]`.
+/// The aggregator tuning half of `[drive.learnings]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LearningsConfig {
     #[serde(default = "LearningsConfig::default_flush_interval_seconds")]
@@ -761,7 +908,7 @@ mirror!(LearningsConfig <=> super::LearningsConfig {
     flush_interval_seconds, broker_publish,
 } default);
 
-/// `[supervisor.conflict]`.
+/// `[drive.conflict]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConflictConfig {
     #[serde(default = "ConflictConfig::default_window_seconds")]
@@ -785,7 +932,8 @@ mirror!(ConflictConfig <=> super::ConflictConfig {
     window_seconds, warn_on_intent_overlap, escalate_on_violation,
 } default);
 
-/// `[supervisor.auto_approve]` (deprecated, parsed for compatibility).
+/// Version-1 `[supervisor.auto_approve]` (deprecated 0.17.0, no effect):
+/// parsed only to type-check a version-1 file before the migration drops it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AutoApproveConfig {
     #[serde(default = "AutoApproveConfig::default_enabled")]
@@ -802,16 +950,12 @@ pub struct AutoApproveConfig {
 
 impl AutoApproveConfig {
     fn default_enabled() -> bool {
-        Self::default().enabled
+        true
     }
     fn default_stall_threshold_seconds() -> u64 {
-        Self::default().stall_threshold_seconds
+        30
     }
 }
-
-mirror!(AutoApproveConfig <=> super::AutoApproveConfig {
-    enabled, safe_commands, stall_threshold_seconds, approval_level, approve_worktree_writes,
-} default);
 
 /// `[governance]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -935,6 +1079,14 @@ pub(crate) mod test_support {
         M::Wire: DeserializeOwned + ToModel<Model = M>,
     {
         toml::from_str::<M::Wire>(text).map(ToModel::to_model)
+    }
+
+    /// Parses config text through the whole load pipeline, migration
+    /// included, as loading a file does.
+    pub(crate) fn parse_config(
+        text: &str,
+    ) -> Result<crate::config::PawConfig, crate::error::PawError> {
+        text.parse()
     }
 
     pub(crate) fn to_toml<M: ToWire>(model: &M) -> Result<String, toml::ser::Error>

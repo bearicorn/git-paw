@@ -270,4 +270,41 @@ mod tests {
             assert_eq!(unsupported_version(&doc).as_deref(), expected, "{doc}");
         }
     }
+
+    /// A session file with `mode` set to `mode`.
+    fn session_file(mode: &str) -> String {
+        include_str!("../../tests/fixtures/wire/session/dashboard-pane.json")
+            .replace("\"mode\": \"supervisor\"", &format!("\"mode\": \"{mode}\""))
+    }
+
+    /// Scenario "Both spellings load as coordinated".
+    #[test]
+    fn both_mode_spellings_load_as_coordinated() {
+        let old = decode(&session_file("supervisor")).expect("old spelling loads");
+        let new = decode(&session_file("coordinated")).expect("new spelling loads");
+        assert_eq!(old.mode, SessionMode::Coordinated);
+        assert_eq!(old, new);
+    }
+
+    /// Scenario "A coordinated session is written with the compatible
+    /// spelling".
+    #[test]
+    fn a_coordinated_session_is_written_as_supervisor() {
+        let session = decode(&session_file("coordinated")).unwrap();
+        let written = encode(&session).unwrap();
+        assert!(written.contains("\"mode\": \"supervisor\""), "{written}");
+        assert!(!written.contains("coordinated"), "{written}");
+    }
+
+    /// Scenario "Recovery is unaffected by the spelling": every layout fact
+    /// recovery rebuilds from is identical for both spellings.
+    #[test]
+    fn recovery_layout_is_unaffected_by_the_spelling() {
+        let old = decode(&session_file("supervisor")).unwrap();
+        let new = decode(&session_file("coordinated")).unwrap();
+        assert_eq!(
+            crate::surface::SessionLayout::of(&old),
+            crate::surface::SessionLayout::of(&new)
+        );
+    }
 }

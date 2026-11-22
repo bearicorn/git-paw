@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use super::messages::BrokerMessage;
 use super::{AgentRecord, AgentStatusEntry, BrokerState, BrokerStateInner};
+use crate::surface::ROOT_AGENT_ID;
 
 /// Returns the sender's `agent_id` for a message.
 ///
@@ -79,7 +80,13 @@ const STALL_ALERT_PHASE_PREFIX: &str = "stuck";
 /// The helper's remaining synthetic alert phases, which do not share the
 /// `stuck` prefix but are the same kind of message: a report *about* a
 /// wave that is not moving.
-const STALL_ALERT_PHASES: &[&str] = &["context-bloat", "no-progress", "blocked-on-supervisor"];
+/// `blocked-on-supervisor` is the phase a pre-rename helper still publishes.
+const STALL_ALERT_PHASES: &[&str] = &[
+    "context-bloat",
+    "no-progress",
+    "blocked-on-orchestrator",
+    "blocked-on-supervisor",
+];
 
 /// Whether `phase` is one of the stuck-detection helper's synthetic alerts
 /// rather than an agent's own lifecycle phase.
@@ -141,7 +148,7 @@ pub fn message_is_progress(inner: &BrokerStateInner, msg: &BrokerMessage) -> boo
             // finished is its own bookkeeping, not the wave moving: whatever
             // the one-shot changed reaches the broker as its own messages
             // (an artifact, a verdict, an advanced-main).
-            if agent_id == crate::surface::SUPERVISOR_AGENT_ID
+            if agent_id == crate::surface::ROOT_AGENT_ID
                 && payload.phase.as_deref() == Some(crate::supervisor::escalation::OUTCOME_PHASE)
             {
                 return false;
@@ -413,7 +420,7 @@ fn route_message(inner: &mut BrokerStateInner, msg: &BrokerMessage, seq: u64) {
             // still-resident question are dropped. A different question, or the
             // same text from a different agent, still enqueues; once the
             // supervisor drains this question a re-ask enqueues normally.
-            let inbox = inner.queues.entry("supervisor".to_string()).or_default();
+            let inbox = inner.queues.entry(ROOT_AGENT_ID.to_string()).or_default();
             let duplicate = inbox.iter().any(|(_, m)| {
                 matches!(
                     m,
@@ -429,7 +436,7 @@ fn route_message(inner: &mut BrokerStateInner, msg: &BrokerMessage, seq: u64) {
             // Route to the supervisor inbox, creating it if absent. A
             // broker-emitted supervisor-directed signal; each nudge is a
             // distinct event and is never deduplicated.
-            let inbox = inner.queues.entry("supervisor".to_string()).or_default();
+            let inbox = inner.queues.entry(ROOT_AGENT_ID.to_string()).or_default();
             inbox.push((seq, msg.clone()));
         }
         BrokerMessage::Learning { payload } => {
@@ -438,7 +445,7 @@ fn route_message(inner: &mut BrokerStateInner, msg: &BrokerMessage, seq: u64) {
             // (no `branch_id`) goes to the supervisor inbox. Either inbox is
             // created if absent. The record is always retained in the message
             // log (by the caller) regardless of routing.
-            let target = payload.branch_id.as_deref().unwrap_or("supervisor");
+            let target = payload.branch_id.as_deref().unwrap_or(ROOT_AGENT_ID);
             let inbox = inner.queues.entry(target.to_string()).or_default();
             inbox.push((seq, msg.clone()));
         }
@@ -857,17 +864,17 @@ mod tests {
             ),
             (
                 "a verdict",
-                make_verified("feat-a", "supervisor", None),
+                make_verified("feat-a", "orchestrator", None),
                 true,
             ),
             (
                 "feedback",
-                make_feedback("feat-a", "supervisor", &["fix the parser"]),
+                make_feedback("feat-a", "orchestrator", &["fix the parser"]),
                 true,
             ),
             (
                 "an advanced main",
-                make_advanced_main("supervisor", "feat-b"),
+                make_advanced_main("orchestrator", "feat-b"),
                 true,
             ),
             (
@@ -875,7 +882,7 @@ mod tests {
                 make_question("feat-a", "allow `cargo test`?"),
                 false,
             ),
-            ("a learning", make_learning("supervisor"), false),
+            ("a learning", make_learning("orchestrator"), false),
             (
                 "a blocked report",
                 make_blocked("feat-a", "peer review", "feat-b"),
@@ -888,7 +895,7 @@ mod tests {
             ),
             (
                 "an answer",
-                make_answer("feat-a", "supervisor", "ship it"),
+                make_answer("feat-a", "orchestrator", "ship it"),
                 false,
             ),
             (
@@ -937,12 +944,12 @@ mod tests {
         let state = fresh_state();
         publish_message(
             &state,
-            &make_status_with_phase("supervisor", "working", Some("audit")),
+            &make_status_with_phase("orchestrator", "working", Some("audit")),
         );
 
         assert!(message_is_progress(
             &state.read(),
-            &make_status("supervisor", "working")
+            &make_status("orchestrator", "working")
         ));
     }
 
@@ -995,17 +1002,17 @@ mod tests {
         let state = fresh_state();
         publish_message(
             &state,
-            &make_status_with_phase("supervisor", "working", Some("sweep")),
+            &make_status_with_phase("orchestrator", "working", Some("sweep")),
         );
         publish_message(
             &state,
-            &make_intent("supervisor", &["src/lib.rs"], "look at it", 900),
+            &make_intent("orchestrator", &["src/lib.rs"], "look at it", 900),
         );
 
         assert!(
             !message_is_progress(
                 &state.read(),
-                &make_status_with_phase("supervisor", "working", Some("sweep"))
+                &make_status_with_phase("orchestrator", "working", Some("sweep"))
             ),
             "the heartbeat repeats the agent's last status and phase"
         );
@@ -1021,6 +1028,7 @@ mod tests {
         "stuck-stream-timeout",
         "context-bloat",
         "no-progress",
+        "blocked-on-orchestrator",
         "blocked-on-supervisor",
     ];
 
@@ -1063,7 +1071,7 @@ mod tests {
         assert!(!is_stall_alert_phase(None));
 
         let state = fresh_state();
-        publish_message(&state, &make_status("supervisor", "working"));
+        publish_message(&state, &make_status("orchestrator", "working"));
         for phase in ["sweep", "audit", "merge", "feedback", "idle", "checkpoint"] {
             assert!(
                 !is_stall_alert_phase(Some(phase)),
@@ -1072,7 +1080,7 @@ mod tests {
             assert!(
                 message_is_progress(
                     &state.read(),
-                    &make_status_with_phase("supervisor", "working", Some(phase))
+                    &make_status_with_phase("orchestrator", "working", Some(phase))
                 ),
                 "`{phase}` is a real phase advance and must count as progress"
             );
@@ -1088,7 +1096,7 @@ mod tests {
         let state = fresh_state();
         publish_message(
             &state,
-            &make_status_with_phase("supervisor", "working", Some("sweep")),
+            &make_status_with_phase("orchestrator", "working", Some("sweep")),
         );
         state.set_last_progress_unix_secs(1_000);
 
@@ -1309,8 +1317,8 @@ mod tests {
 
         type Build = fn(&str) -> BrokerMessage;
         let blocked: Build = |target| make_blocked("feat-src", "error types", target);
-        let feedback: Build = |target| make_feedback(target, "supervisor", &["test failed"]);
-        let answer: Build = |target| make_answer(target, "supervisor", "use rs256");
+        let feedback: Build = |target| make_feedback(target, "orchestrator", &["test failed"]);
+        let answer: Build = |target| make_answer(target, "orchestrator", "use rs256");
 
         let cases: &[(&str, Scenario, Build)] = &[
             ("blocked", DeliveredToTarget, blocked),
@@ -1328,7 +1336,7 @@ mod tests {
                 DeliveredToTarget => {
                     let state = fresh_state();
                     publish_message(&state, &make_status(target, "working"));
-                    publish_message(&state, &make_status("supervisor", "working"));
+                    publish_message(&state, &make_status("orchestrator", "working"));
                     publish_message(&state, &build(target));
                     let (msgs, _) = poll_messages(&state, target, 0);
                     assert_eq!(
@@ -1344,7 +1352,7 @@ mod tests {
                 }
                 NotToOthers => {
                     let state = fresh_state();
-                    for a in [target, "feat-other", "supervisor"] {
+                    for a in [target, "feat-other", "orchestrator"] {
                         publish_message(&state, &make_status(a, "working"));
                     }
                     publish_message(&state, &build(target));
@@ -1378,14 +1386,14 @@ mod tests {
         // roster is now status-publisher-only, so the verifier's record keeps
         // its real status.
         let state = fresh_state();
-        publish_message(&state, &make_status("supervisor", "working"));
+        publish_message(&state, &make_status("orchestrator", "working"));
 
-        publish_message(&state, &make_verified("feat-errors", "supervisor", None));
+        publish_message(&state, &make_verified("feat-errors", "orchestrator", None));
 
         let inner = state.read();
         let record = inner
             .agents
-            .get("supervisor")
+            .get("orchestrator")
             .expect("supervisor record exists");
         assert_eq!(
             record.status, "working",
@@ -1400,17 +1408,17 @@ mod tests {
         // supervisor-originated feedback must not flip the supervisor's row to
         // "feedback".
         let state = fresh_state();
-        publish_message(&state, &make_status("supervisor", "working"));
+        publish_message(&state, &make_status("orchestrator", "working"));
 
         publish_message(
             &state,
-            &make_feedback("feat-errors", "supervisor", &["test failed"]),
+            &make_feedback("feat-errors", "orchestrator", &["test failed"]),
         );
 
         let inner = state.read();
         let record = inner
             .agents
-            .get("supervisor")
+            .get("orchestrator")
             .expect("supervisor record exists");
         assert_eq!(
             record.status, "working",
@@ -1425,7 +1433,7 @@ mod tests {
         // the real status publishers.
         let state = fresh_state();
         publish_message(&state, &make_status("feat-errors", "working"));
-        publish_message(&state, &make_status("supervisor", "working"));
+        publish_message(&state, &make_status("orchestrator", "working"));
 
         publish_message(
             &state,
@@ -1461,14 +1469,14 @@ mod tests {
             assert!(inner.agents.is_empty(), "a fresh broker has no roster rows");
         }
         publish_message(&state, &make_status("feat-a", "working"));
-        publish_message(&state, &make_status("supervisor", "working"));
+        publish_message(&state, &make_status("orchestrator", "working"));
         // Identity-bearing traffic that would have minted phantoms.
         publish_message(&state, &make_feedback("feat-a", "human", &["nudge"]));
 
         let inner = state.read();
         let mut ids: Vec<&str> = inner.agents.keys().map(String::as_str).collect();
         ids.sort_unstable();
-        assert_eq!(ids, ["feat-a", "supervisor"]);
+        assert_eq!(ids, ["feat-a", "orchestrator"]);
     }
 
     #[test]
@@ -1477,7 +1485,7 @@ mod tests {
         // messages never appear as roster rows unless they independently
         // publish agent.status.
         let state = fresh_state();
-        publish_message(&state, &make_status("supervisor", "working"));
+        publish_message(&state, &make_status("orchestrator", "working"));
 
         // A question/verified naming identities that never published status.
         publish_message(&state, &make_verified("feat-x", "reviewer-bot", None));
@@ -1501,9 +1509,9 @@ mod tests {
         // it neither mints a roster row for the target nor mutates the
         // sender's row.
         let state = fresh_state();
-        publish_message(&state, &make_status("supervisor", "working"));
+        publish_message(&state, &make_status("orchestrator", "working"));
 
-        publish_message(&state, &make_answer("feat-x", "supervisor", "use rs256"));
+        publish_message(&state, &make_answer("feat-x", "orchestrator", "use rs256"));
 
         let inner = state.read();
         assert!(
@@ -1512,7 +1520,7 @@ mod tests {
         );
         let record = inner
             .agents
-            .get("supervisor")
+            .get("orchestrator")
             .expect("supervisor record exists");
         assert_eq!(
             record.status, "working",
@@ -1535,7 +1543,7 @@ mod tests {
             &make_question("feat-config", "Should I skip tests?"),
         );
 
-        let (msgs, _) = poll_messages(&state, "supervisor", 0);
+        let (msgs, _) = poll_messages(&state, "orchestrator", 0);
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].agent_id(), "feat-config");
         assert_eq!(msgs[0].status_label(), "question");
@@ -1546,13 +1554,13 @@ mod tests {
         let state = fresh_state();
         {
             let inner = state.read();
-            assert!(!inner.queues.contains_key("supervisor"));
+            assert!(!inner.queues.contains_key("orchestrator"));
         }
 
         publish_message(&state, &make_question("feat-config", "anything?"));
 
         let inner = state.read();
-        assert!(inner.queues.contains_key("supervisor"));
+        assert!(inner.queues.contains_key("orchestrator"));
     }
 
     #[test]
@@ -1664,10 +1672,10 @@ mod tests {
         publish_message(&state, &make_question("feat-x", "anything?"));
         let inner = state.read();
         assert!(
-            inner.queues.contains_key("supervisor"),
+            inner.queues.contains_key("orchestrator"),
             "Question must create the supervisor inbox when it is missing"
         );
-        let (msgs, _) = poll_messages(&state, "supervisor", 0);
+        let (msgs, _) = poll_messages(&state, "orchestrator", 0);
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].status_label(), "question");
     }
@@ -1735,7 +1743,7 @@ mod tests {
         publish_message(&state, &make_question("feat-x", "Which error type?"));
 
         // Client poll #1: gets the question, advances its cursor.
-        let (msgs1, cursor1) = poll_messages(&state, "supervisor", 0);
+        let (msgs1, cursor1) = poll_messages(&state, "orchestrator", 0);
         assert!(
             msgs1
                 .iter()
@@ -1748,7 +1756,7 @@ mod tests {
 
         // Client poll #2 with the advanced cursor: surfaces the later artifact,
         // never the already-seen question.
-        let (msgs2, cursor2) = poll_messages(&state, "supervisor", cursor1);
+        let (msgs2, cursor2) = poll_messages(&state, "orchestrator", cursor1);
         assert!(
             msgs2
                 .iter()
@@ -1764,13 +1772,13 @@ mod tests {
         assert!(cursor2 > cursor1);
 
         // Fully drained: the cursor holds and nothing is re-served.
-        let (msgs3, cursor3) = poll_messages(&state, "supervisor", cursor2);
+        let (msgs3, cursor3) = poll_messages(&state, "orchestrator", cursor2);
         assert!(msgs3.is_empty());
         assert_eq!(cursor3, cursor2, "drained inbox holds cursor; no re-serve");
     }
 
     fn supervisor_question_count(state: &Arc<BrokerState>) -> usize {
-        let (msgs, _) = poll_messages(state, "supervisor", 0);
+        let (msgs, _) = poll_messages(state, "orchestrator", 0);
         msgs.iter()
             .filter(|m| matches!(m, BrokerMessage::Question { .. }))
             .count()
@@ -1864,7 +1872,7 @@ mod tests {
     fn snapshot_carries_phase_from_most_recent_status_message() {
         let state = fresh_state();
         let msg = BrokerMessage::Status {
-            agent_id: "supervisor".to_string(),
+            agent_id: "orchestrator".to_string(),
             payload: StatusPayload {
                 status: "working".to_string(),
                 modified_files: vec![],
@@ -1878,7 +1886,7 @@ mod tests {
         publish_message(&state, &msg);
 
         let snap = agent_status_snapshot(&state);
-        let entry = snap.iter().find(|e| e.agent_id == "supervisor").unwrap();
+        let entry = snap.iter().find(|e| e.agent_id == "orchestrator").unwrap();
         assert_eq!(entry.phase.as_deref(), Some("merging"));
         assert_eq!(entry.cli, "claude");
     }
@@ -1886,14 +1894,14 @@ mod tests {
     #[test]
     fn snapshot_phase_is_none_when_last_message_is_not_status() {
         let state = fresh_state();
-        publish_message(&state, &make_status("supervisor", "working"));
+        publish_message(&state, &make_status("orchestrator", "working"));
         publish_message(
             &state,
-            &make_feedback("feat-x", "supervisor", &["bad test"]),
+            &make_feedback("feat-x", "orchestrator", &["bad test"]),
         );
 
         let snap = agent_status_snapshot(&state);
-        let entry = snap.iter().find(|e| e.agent_id == "supervisor").unwrap();
+        let entry = snap.iter().find(|e| e.agent_id == "orchestrator").unwrap();
         assert_eq!(
             entry.phase, None,
             "Feedback as last_message must not carry over a phase"
@@ -1904,7 +1912,7 @@ mod tests {
     fn supervisor_cli_lands_in_agent_clis_via_status_payload() {
         let state = fresh_state();
         let msg = BrokerMessage::Status {
-            agent_id: "supervisor".to_string(),
+            agent_id: "orchestrator".to_string(),
             payload: StatusPayload {
                 status: "working".to_string(),
                 modified_files: vec![],
@@ -1919,7 +1927,7 @@ mod tests {
 
         let inner = state.read();
         assert_eq!(
-            inner.agent_clis.get("supervisor").map(String::as_str),
+            inner.agent_clis.get("orchestrator").map(String::as_str),
             Some("claude"),
             "supervisor's cli must be upserted into agent_clis from the status payload",
         );
@@ -1959,22 +1967,22 @@ mod tests {
         // publisher-only rule) — a seeded-but-unpublished pane shows NO
         // phantom row. When it does publish, its row carries the
         // authoritatively-seeded CLI (not a self-reported value).
-        let state = Arc::new(BrokerState::new(None).with_seeded_cli("supervisor", "claude-oss"));
+        let state = Arc::new(BrokerState::new(None).with_seeded_cli("orchestrator", "claude-oss"));
 
         // Seeded but not yet published → no row.
         let snap = agent_status_snapshot(&state);
         assert!(
-            snap.iter().all(|e| e.agent_id != "supervisor"),
+            snap.iter().all(|e| e.agent_id != "orchestrator"),
             "a seeded-but-unpublished pane must not show a phantom row",
         );
 
         // After publishing (no cli in the payload), the row appears with the
         // seeded cli.
-        publish_message(&state, &make_status("supervisor", "working"));
+        publish_message(&state, &make_status("orchestrator", "working"));
         let snap = agent_status_snapshot(&state);
         let entry = snap
             .iter()
-            .find(|e| e.agent_id == "supervisor")
+            .find(|e| e.agent_id == "orchestrator")
             .expect("supervisor row appears once it publishes");
         assert_eq!(
             entry.cli, "claude-oss",
@@ -1987,9 +1995,9 @@ mod tests {
         // The launcher-authoritative seed (config/watch-target) must not be
         // clobbered by an agent's self-reported guess. The supervisor reported
         // `claude` while actually running `claude-oss`; the seeded value wins.
-        let state = Arc::new(BrokerState::new(None).with_seeded_cli("supervisor", "claude-oss"));
+        let state = Arc::new(BrokerState::new(None).with_seeded_cli("orchestrator", "claude-oss"));
         let msg = BrokerMessage::Status {
-            agent_id: "supervisor".to_string(),
+            agent_id: "orchestrator".to_string(),
             payload: StatusPayload {
                 status: "working".to_string(),
                 modified_files: vec![],
@@ -2003,7 +2011,7 @@ mod tests {
         publish_message(&state, &msg);
 
         let snap = agent_status_snapshot(&state);
-        let entry = snap.iter().find(|e| e.agent_id == "supervisor").unwrap();
+        let entry = snap.iter().find(|e| e.agent_id == "orchestrator").unwrap();
         assert_eq!(
             entry.cli, "claude-oss",
             "the authoritative seed must win over a wrong self-reported cli",
@@ -2014,10 +2022,10 @@ mod tests {
     fn with_seeded_cli_ignores_blank_value() {
         // A missing config value must never clobber the map or mint a blank
         // row.
-        let state = Arc::new(BrokerState::new(None).with_seeded_cli("supervisor", ""));
+        let state = Arc::new(BrokerState::new(None).with_seeded_cli("orchestrator", ""));
         let snap = agent_status_snapshot(&state);
         assert!(
-            snap.iter().all(|e| e.agent_id != "supervisor"),
+            snap.iter().all(|e| e.agent_id != "orchestrator"),
             "a blank seed must not create a supervisor row",
         );
     }
@@ -2197,8 +2205,8 @@ mod tests {
         publish_message(&state, &make_status("a", "working"));
         publish_message(&state, &make_artifact("b", "done", &[]));
         publish_message(&state, &make_blocked("c", "types", "b"));
-        publish_message(&state, &make_verified("d", "supervisor", None));
-        publish_message(&state, &make_feedback("e", "supervisor", &["error"]));
+        publish_message(&state, &make_verified("d", "orchestrator", None));
+        publish_message(&state, &make_feedback("e", "orchestrator", &["error"]));
         publish_message(&state, &make_question("f", "question?"));
 
         let messages = recent_messages(&state, 10);
@@ -2459,7 +2467,7 @@ mod tests {
         {
             let inner = state.read();
             assert!(
-                !inner.queues.contains_key("supervisor"),
+                !inner.queues.contains_key("orchestrator"),
                 "supervisor inbox must be absent before publishing the question"
             );
         }
@@ -2469,13 +2477,13 @@ mod tests {
         {
             let inner = state.read();
             assert!(
-                inner.queues.contains_key("supervisor"),
+                inner.queues.contains_key("orchestrator"),
                 "publishing an agent.question must create the supervisor inbox; got queues: {:?}",
                 inner.queues.keys().collect::<Vec<_>>()
             );
         }
 
-        let (messages, last_seq) = poll_messages(&state, "supervisor", 0);
+        let (messages, last_seq) = poll_messages(&state, "orchestrator", 0);
         assert_eq!(
             messages.len(),
             1,
@@ -2500,7 +2508,7 @@ mod tests {
     }
 
     fn supervisor_verify_now_branches(state: &Arc<BrokerState>) -> Vec<String> {
-        let (msgs, _) = poll_messages(state, "supervisor", 0);
+        let (msgs, _) = poll_messages(state, "orchestrator", 0);
         msgs.into_iter()
             .filter_map(|m| match m {
                 BrokerMessage::VerifyNow { branch_id } => Some(branch_id),

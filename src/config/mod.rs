@@ -46,9 +46,9 @@ pub use prompt_profile::{
 pub(crate) use prompt_profile::{default_compiled_prompt_profile, merge_prompt_profile};
 pub use specs::SpecsConfig;
 pub use supervisor::{
-    ApprovalLevel, ApprovalLevelPreset, AutoApproveConfig, BrokerPublish, BudgetCost,
-    CommonDevAllowlistConfig, ConflictConfig, CorrectionConfig, EscalationConfig, LearningsConfig,
-    OnExhausted, SESSION_ID_PLACEHOLDER, SupervisorConfig, TellConfig, TellMode, approval_flags,
+    ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, ConflictConfig,
+    CorrectionConfig, DefaultMode, EscalationConfig, LearningsConfig, OnExhausted,
+    SESSION_ID_PLACEHOLDER, SupervisorConfig, TellConfig, TellMode, approval_flags,
     resolve_approval_flags, resolve_resume_args, resolve_session_id_args,
 };
 
@@ -363,6 +363,9 @@ pub struct PawConfig {
     /// Default CLI for `--from-specs` (bypasses picker when set).
     pub default_spec_cli: Option<String>,
 
+    /// The start mode used when no mode flag is given; `None` prompts.
+    pub default_mode: Option<DefaultMode>,
+
     /// Default worker profile: pre-selected in the picker ahead of
     /// `default_cli`, and the session-wide fallback before `default_cli`.
     pub default_profile: Option<ProfileName>,
@@ -394,7 +397,9 @@ pub struct PawConfig {
     /// HTTP broker configuration.
     pub broker: BrokerConfig,
 
-    /// Supervisor mode configuration.
+    /// The coordination group: the `[orchestrator]`, `[workers]` and
+    /// `[drive]` tables, held as one unit so they merge as one. `None` when
+    /// the file sets none of them.
     pub supervisor: Option<SupervisorConfig>,
 
     /// Governance document path pointers.
@@ -502,6 +507,7 @@ impl PawConfig {
                 .default_spec_cli
                 .clone()
                 .or_else(|| self.default_spec_cli.clone()),
+            default_mode: overlay.default_mode.or(self.default_mode),
             default_profile: overlay
                 .default_profile
                 .clone()
@@ -698,49 +704,138 @@ pub fn repo_config_path(repo_root: &Path) -> PathBuf {
 pub(crate) fn load_config_file(path: &Path) -> Result<Option<PawConfig>, PawError> {
     match fs::read_to_string(path) {
         Ok(contents) => {
-            let (config, notes) = parse_config_str(&contents)
+            let parsed = parse_config_str(&contents)
                 .map_err(|e| PawError::ConfigError(format!("{}: {e}", path.display())))?;
-            for note in notes {
+            for note in parsed.notes {
                 eprintln!("note: {}: {note}", path.display());
             }
-            if let Some(rejection) = load_rejections(&config).into_iter().next() {
+            if let Some(rejection) = load_rejections(&parsed.config).into_iter().next() {
                 return Err(rejection.into_error(path));
             }
-            for warning in worktree_runtime_warnings(&config) {
+            for warning in worktree_runtime_warnings(&parsed.config) {
                 eprintln!("warning: {}: {warning}", path.display());
             }
-            if let Some(warning) = deprecated_table_warning(&config)
-                && warn_once_for(path)
-            {
-                eprintln!("warning: {}: {warning}", path.display());
-            }
-            Ok(Some(config))
+            warn_version1_paths(path, &parsed.version1_paths);
+            Ok(Some(parsed.config))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(PawError::ConfigError(format!("{}: {e}", path.display()))),
     }
 }
 
+/// Groups the registry entries of `version1_paths` into warning lines: one
+/// per version-2 family, in first-seen order, and one for the dropped
+/// auto-approval tables, which belong to no family.
+#[must_use]
+pub fn version1_warning_groups(
+    version1_paths: &[&'static migrate::KeyMove],
+) -> Vec<Vec<&'static crate::deprecation::Deprecation>> {
+    let mut groups: Vec<(Option<&str>, Vec<&'static crate::deprecation::Deprecation>)> = Vec::new();
+    for m in version1_paths {
+        let Some(dep) = crate::deprecation::lookup(&m.from.to_string()) else {
+            continue;
+        };
+        let family = m.family();
+        match groups.iter_mut().find(|(f, _)| *f == family) {
+            Some((_, deps)) => deps.push(dep),
+            None => groups.push((family, vec![dep])),
+        }
+    }
+    groups.into_iter().map(|(_, deps)| deps).collect()
+}
+
+/// The deprecation lines loading `raw` from `path` prints, in order. Pure:
+/// the once-per-process filter is applied by the printing.
+#[must_use]
+pub fn version1_warnings(path: &Path, raw: &str) -> Vec<String> {
+    let Ok(table) = toml::from_str::<toml::Table>(raw) else {
+        return Vec::new();
+    };
+    let doc = toml::Value::Table(table);
+    if migrate::declared_version(&doc) != Ok(1) {
+        return Vec::new();
+    }
+    let context = path.display().to_string();
+    version1_warning_groups(&migrate::v1_paths_in(&doc))
+        .iter()
+        .map(|deps| crate::deprecation::notice_for(deps, Some(&context)))
+        .collect()
+}
+
+/// Prints, once per file per process, one deprecation line per version-2
+/// family the file's version-1 paths fall in, and one line naming the
+/// dropped auto-approval tables it declares.
+fn warn_version1_paths(path: &Path, version1_paths: &[&'static migrate::KeyMove]) {
+    let context = path.display().to_string();
+    for deps in version1_warning_groups(version1_paths) {
+        crate::deprecation::warn_group(&deps, Some(&context));
+    }
+}
+
+/// A config document after the load pipeline.
+struct ParsedConfig {
+    config: PawConfig,
+    notes: Vec<migrate::MigrationNote>,
+    /// The version-1 locations the document set, in mapping order.
+    version1_paths: Vec<&'static migrate::KeyMove>,
+}
+
 /// Parses config text through the load pipeline: generic TOML document,
-/// declared version, in-memory migration to [`migrate::CURRENT_CONFIG_VERSION`],
-/// then the typed deserialize into [`wire::ConfigFile`] and the mapping to the
-/// model. Returns the model and any migration notes.
+/// declared version, layout checks, in-memory migration to
+/// [`migrate::CURRENT_CONFIG_VERSION`], then the typed deserialize into
+/// [`wire::ConfigFile`] and the mapping to the model.
 ///
-/// When no migration step ran the typed deserialize reads the original text,
-/// so parse errors keep their line and column.
-fn parse_config_str(contents: &str) -> Result<(PawConfig, Vec<migrate::MigrationNote>), String> {
+/// When the document has no `[supervisor]` table the typed deserialize reads
+/// the original text, so parse errors keep their line and column.
+fn parse_config_str(contents: &str) -> Result<ParsedConfig, String> {
     let doc =
         toml::Value::Table(toml::from_str::<toml::Table>(contents).map_err(|e| e.to_string())?);
     let from = migrate::declared_version(&doc).map_err(|e| e.to_string())?;
-    if from == migrate::CURRENT_CONFIG_VERSION {
-        let file = toml::from_str::<wire::ConfigFile>(contents).map_err(|e| e.to_string())?;
-        return Ok((file.into(), Vec::new()));
+    if let Some(error) = migrate::layout_errors(&doc, from).into_iter().next() {
+        return Err(error.to_string());
     }
+    let version1_paths = if from == 1 {
+        migrate::v1_paths_in(&doc)
+    } else {
+        Vec::new()
+    };
+    if doc.get("supervisor").is_none() {
+        let file = toml::from_str::<wire::ConfigFile>(contents).map_err(|e| e.to_string())?;
+        return Ok(ParsedConfig {
+            config: file.into(),
+            notes: Vec::new(),
+            version1_paths,
+        });
+    }
+    check_dropped_tables(&doc)?;
     let (doc, notes) = migrate::to_current(doc, from, migrate::STEPS);
     let file = doc
         .try_into::<wire::ConfigFile>()
         .map_err(|e| e.to_string())?;
-    Ok((file.into(), notes))
+    Ok(ParsedConfig {
+        config: file.into(),
+        notes,
+        version1_paths,
+    })
+}
+
+/// Type-checks the version-1 auto-approval tables the migration is about to
+/// drop, so a malformed one still fails loading as it did before.
+fn check_dropped_tables(doc: &toml::Value) -> Result<(), String> {
+    let supervisor = doc.get("supervisor");
+    if let Some(table) = supervisor.and_then(|s| s.get("auto_approve")) {
+        table
+            .clone()
+            .try_into::<wire::AutoApproveConfig>()
+            .map_err(|e| format!("[supervisor.auto_approve]: {e}"))?;
+    }
+    if let Some(table) = supervisor.and_then(|s| s.get("common_dev_allowlist")) {
+        table
+            .clone()
+            .try_into::<wire::CommonDevAllowlistConfig>()
+            .map_err(|e| format!("[supervisor.common_dev_allowlist]: {e}"))?;
+    }
+    Ok(())
 }
 
 impl std::str::FromStr for PawConfig {
@@ -751,68 +846,32 @@ impl std::str::FromStr for PawConfig {
     /// cross-field validation [`load_repo_config`] adds.
     fn from_str(contents: &str) -> Result<Self, Self::Err> {
         parse_config_str(contents)
-            .map(|(config, _)| config)
+            .map(|parsed| parsed.config)
             .map_err(PawError::ConfigError)
     }
 }
 
 impl PawConfig {
+    /// Whether the merged configuration starts in coordinated mode when no
+    /// mode flag is given (`default_mode = "coordinated"`).
+    #[must_use]
+    pub fn coordinated_by_default(&self) -> bool {
+        self.default_mode == Some(DefaultMode::Coordinated)
+    }
+
+    /// The coordination group when the configuration starts in coordinated
+    /// mode by default: the configured tables, or their defaults.
+    #[must_use]
+    pub fn coordination_when_coordinated(&self) -> Option<SupervisorConfig> {
+        self.coordinated_by_default()
+            .then(|| self.supervisor.clone().unwrap_or_default())
+    }
+
     /// Serializes this configuration in the `config.toml` format git-paw
     /// writes.
     pub fn to_toml(&self) -> Result<String, PawError> {
         toml::to_string_pretty(&wire::ConfigFile::from(self))
             .map_err(|e| PawError::ConfigError(e.to_string()))
-    }
-}
-
-/// Names the deprecated auto-approval tables a configuration declares, or
-/// `None` when it declares neither.
-///
-/// `[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]` still
-/// parse so an older configuration loads and round-trips unchanged, but
-/// nothing consumes them: git-paw approves no permission prompt. The warning
-/// says so and tells the user what to do instead.
-///
-/// Pure, and separate from the printing, so the wording is unit-testable
-/// without capturing stderr.
-#[must_use]
-pub fn deprecated_table_warning(config: &PawConfig) -> Option<String> {
-    let supervisor = config.supervisor.as_ref()?;
-    let mut declared: Vec<&str> = Vec::new();
-    if supervisor.auto_approve.is_some() {
-        declared.push("[supervisor.auto_approve]");
-    }
-    if supervisor.common_dev_allowlist.is_some() {
-        declared.push("[supervisor.common_dev_allowlist]");
-    }
-    if declared.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "{} {} deprecated and {} no effect (git-paw no longer approves \
-         permission prompts); remove {}. To stop routine commands prompting, \
-         use your agent CLI's own allow rules",
-        declared.join(", "),
-        if declared.len() == 1 { "is" } else { "are" },
-        if declared.len() == 1 { "has" } else { "have" },
-        if declared.len() == 1 { "it" } else { "them" },
-    ))
-}
-
-/// Returns whether the deprecation warning for `path` has not been printed
-/// yet in this process, recording it as printed.
-///
-/// Several subcommands load the same configuration more than once in a single
-/// run, so without this the user would see the same line two or three times
-/// for one file (design D7).
-fn warn_once_for(path: &Path) -> bool {
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
-        std::sync::OnceLock::new();
-    let seen = SEEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-    match seen.lock() {
-        Ok(mut set) => set.insert(path.to_path_buf()),
-        // A poisoned lock must not silence the warning.
-        Err(_) => true,
     }
 }
 
@@ -1224,7 +1283,7 @@ pub fn generate_default_config() -> String {
 
 # Schema version of this file's layout. git-paw reads older versions and
 # refuses newer ones; leave it as written.
-version = 1
+version = 2
 
 # Pre-select a CLI in the interactive picker (user can still change).
 # Omit to show the full picker with no default.
@@ -1357,21 +1416,27 @@ worktree_placement = "child"
 # [broker.watcher]
 # republish_working_ttl_seconds = 60
 
-# Supervisor mode — git-paw acts as a coordinating layer in front of the
-# agent CLI, enforcing approval policy and running configured gate
-# commands during the five-gate verification workflow.
+# Coordinated mode — the broker, agent boot prompts and the dashboard, with
+# your own agent session as the orchestrator. `default_mode` is the start mode
+# when neither --coordinated nor --bare is given; omit it to be asked.
+# default_mode = "coordinated"  # or "bare"
 #
-# Gate command templates feed the supervisor skill's five gates: gate 1
+# How git-paw invokes and nudges the orchestrator.
+# [orchestrator]
+# cli = "claude"
+# approval = "manual"  # level of the drive loop's headless orchestrator invocations (default: [workers] approval); changes no pane command
+# verify_on_commit_nudge = true  # broker nudges the orchestrator to verify each commit promptly (default true)
+# auto_revert = false            # revert an opsx role-gating violation without asking (default false)
+#
+# Gate command templates feed the orchestrator skill's five gates: gate 1
 # Testing (fmt_check / lint / build / test), gate 3 Spec audit
 # (spec_validate), gate 4 Doc audit (doc_build), gate 5 Security audit
 # (security_audit). When a key is omitted, the matching placeholder
-# renders as `(not configured)` in the supervisor skill and the agent
+# renders as `(not configured)` in the orchestrator skill and the agent
 # skips that tooling step (the gate's manual review still applies).
 # `{{CHANGE_ID}}` inside spec_validate_command is substituted by the
-# supervisor agent at verification time with the change name.
-# [supervisor]
-# enabled = true
-# cli = "claude"
+# orchestrator at verification time with the change name.
+# [orchestrator.gates]
 # test_command = "just check"                                  # or: "cargo test", "npm test", "pytest"
 # lint_command = "cargo clippy -- -D warnings"                 # or: "npm run lint", "ruff check .", "golangci-lint run"
 # build_command = "cargo build"                                # or: "npm run build", "mvn package", "go build ./..."
@@ -1380,25 +1445,22 @@ worktree_placement = "child"
 # doc_tool_command = "cargo doc --no-deps"                     # or: "sphinx-build -W docs docs/_build", "javadoc", "npx typedoc"
 # spec_validate_command = "openspec validate {{CHANGE_ID}} --strict"  # OpenSpec only
 # security_audit_command = "cargo audit"                       # or: "npm audit", "bandit -r ."
-# agent_approval = "auto"  # one of: "manual", "auto", "full-auto"
-# approval = "manual"  # level of the drive loop's headless orchestrator invocations (default: agent_approval); changes no pane command
-# verify_on_commit_nudge = true  # broker nudges the supervisor to verify each commit promptly (default true)
 #
-# Stuck/bloat detection thresholds, read by .git-paw/skills/orchestrator/scripts/sweep.sh. Each is
-# optional; omit to use the documented default shown.
-# no_progress_window_seconds = 1500           # flag no-progress after ~25 min with no checkbox/commit movement
-# context_bloat_threshold_k = 250             # flag context-bloat when the CLI hints at clearing >= this many k tokens
-# blocked_on_supervisor_window_seconds = 900  # flag a supervisor-targeted block unanswered past ~15 min
-#
-# Budget caps for the --unattended drive loop, over the usage of the sessions
-# git-paw launched (never your own session). On a breach the loop escalates
-# once and stops the work it starts itself (correction, hand-offs, branch refreshes); it
-# never stops a worker. The cost cap needs an agent CLI that reports cost.
-# Omit for no cap. Cache reads dominate real usage: one worker's task can read
-# tens of millions of cached tokens.
-# budget_max_tokens = 300000000  # input + output + cache-read + cache-write tokens
-# budget_max_cost = 25.0         # in the currency the agent CLI reports
-# budget_on_exhausted = "escalate"  # or "abandon": end the run on a breach
+# Headless orchestrator hand-off. The --unattended drive loop hands each
+# judgment call it cannot make (an ambiguous question, a merge decision, a
+# correction-exhausted branch) to a one-shot, non-interactive run of the
+# orchestrator CLI ([orchestrator] cli, else default_cli), at its `approval`
+# level. Permission prompts are never handed off. One run at a time; a run
+# still going after timeout_seconds is killed. Set enabled = false while you
+# drive the session by hand.
+# [orchestrator.escalation]
+# enabled = true
+# timeout_seconds = 1800
+
+# Policy applied to worker panes and branches.
+# [workers]
+# approval = "auto"            # one of: "manual", "auto", "full-auto"
+# strict_branch_guard = true   # the pre-commit hook refuses commits to another branch (default true)
 #
 # Routing through the orchestrator (the /tell and /agents commands). The user
 # types them in the orchestrator's own agent session and the orchestrator
@@ -1410,63 +1472,72 @@ worktree_placement = "child"
 #                           otherwise /tell falls back to feedback.
 # `inventory_max_age_seconds` is how stale the cached /agents inventory may be
 # before /tell or /agents re-polls the broker (default 60).
-# [supervisor.tell]
+# [workers.tell]
 # mode = "feedback"
 # inventory_max_age_seconds = 60
+
+# git-paw's own coordination machinery.
+# [drive]
+# manual_approvals_log = true   # record manual approvals for `git paw approvals` (default true)
+# branch_refresh = false        # rebase idle, clean worker branches after a merge (default false)
 #
-# Conflict detector tuning. Active only when supervisor mode is enabled.
-# [supervisor.conflict]
-# window_seconds = 120          # escalate unresolved in-flight conflicts after this many seconds
-# warn_on_intent_overlap = true # emit feedback when two agent.intent declarations overlap
-# escalate_on_violation = true  # also publish agent.question to supervisor on ownership violations
+# Stuck/bloat detection thresholds, read by .git-paw/skills/orchestrator/scripts/sweep.sh. Each is
+# optional; omit to use the documented default shown.
+# no_progress_window_seconds = 1500              # flag no-progress after ~25 min with no checkbox/commit movement
+# context_bloat_threshold_k = 250                # flag context-bloat when the CLI hints at clearing >= this many k tokens
+# blocked_on_orchestrator_window_seconds = 900   # flag an orchestrator-targeted block unanswered past ~15 min
 #
-# Learnings subsystem flush cadence. The master switch is the `learnings`
-# field on [supervisor] above; this sub-table only tunes the flush. Set
-# broker_publish = "force_off" to keep file-only output even when the broker
-# is running ("auto" follows [broker] enabled).
-# [supervisor.learnings_config]
-# flush_interval_seconds = 60
-# broker_publish = "auto"
+# Budget caps for the --unattended drive loop, over the usage of the sessions
+# git-paw launched (never your own session). On a breach the loop escalates
+# once and stops the work it starts itself (correction, hand-offs, branch refreshes); it
+# never stops a worker. The cost cap needs an agent CLI that reports cost.
+# Omit for no cap. Cache reads dominate real usage: one worker's task can read
+# tens of millions of cached tokens.
+# budget_max_tokens = 300000000  # input + output + cache-read + cache-write tokens
+# budget_max_cost = 25.0         # in the currency the agent CLI reports
+# budget_on_exhausted = "escalate"  # or "abandon": end the run on a breach
 #
-# Correction loop. When a supervisor gate fails, the --unattended drive loop
-# re-engages that worker's pane with the gate's feedback instead of parking it
-# in an inbox the blocked worker is not polling. Recommended for unattended
-# runs — but `auto_loopback` defaults to FALSE so an existing setup keeps its
+# Correction loop. When a gate fails, the --unattended drive loop re-engages
+# that worker's pane with the gate's feedback instead of parking it in an
+# inbox the blocked worker is not polling. Recommended for unattended runs —
+# but `auto_loopback` defaults to FALSE so an existing setup keeps its
 # behaviour after an upgrade; set it true to opt in. Cycles are bounded by
 # max_cycles, after which on_exhausted applies ("escalate" flags the branch as
 # unrecoverable, "abandon" marks it failed); escalate_after_cycles emits one
 # early heads-up before the budget is spent (no early flag when it is >=
 # max_cycles).
-# [supervisor.correction]
+# [drive.correction]
 # auto_loopback = true
 # max_cycles = 5
 # on_exhausted = "escalate"  # one of: "escalate", "abandon"
 # escalate_after_cycles = 3
 #
-# Headless orchestrator hand-off. The --unattended drive loop hands each
-# judgment call it cannot make (an ambiguous question, a merge decision, a
-# correction-exhausted branch) to a one-shot, non-interactive run of the
-# orchestrator CLI ([supervisor] cli, else default_cli), at its `approval`
-# level. Permission prompts are never handed off. One run at a time; a run
-# still going after timeout_seconds is killed. Set enabled = false while you
-# drive the session by hand.
-# [supervisor.escalation]
-# enabled = true
-# timeout_seconds = 1800
+# Conflict detector tuning. Active only in coordinated mode.
+# [drive.conflict]
+# window_seconds = 120          # escalate unresolved in-flight conflicts after this many seconds
+# warn_on_intent_overlap = true # emit feedback when two agent.intent declarations overlap
+# escalate_on_violation = true  # also publish agent.question to the orchestrator on ownership violations
+#
+# Learnings subsystem. Set broker_publish = "force_off" to keep file-only
+# output even when the broker is running ("auto" follows [broker] enabled).
+# [drive.learnings]
+# enabled = false
+# flush_interval_seconds = 60
+# broker_publish = "auto"
 
 # opsx (OpenSpec) role gating. When the session's spec engine is OpenSpec,
 # git-paw's post-commit guard detects archive activity (`/opsx:archive` /
-# `openspec archive`) by a non-supervisor agent and reacts per this mode:
+# `openspec archive`) by a worker and reacts per this mode:
 #   "warn"  (default) — feedback to the offending agent + a permission_pattern
 #                       learning the user sees in learnings.
-#   "block"           — warn behaviour PLUS a feedback to the supervisor
+#   "block"           — warn behaviour PLUS a feedback to the orchestrator
 #                       requesting it revert the offending commit.
 #   "off"             — guard disabled entirely.
 # The guard is inert under non-OpenSpec engines (speckit, markdown).
 # [opsx]
 # role_gating = "warn"
 
-# Pointers to your project's existing governance docs so the supervisor can
+# Pointers to your project's existing governance docs so the orchestrator can
 # read them as context. All fields optional — list only the docs you have.
 # [governance]
 # adr = "docs/adr"                                  # directory of ADR files

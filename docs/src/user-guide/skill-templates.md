@@ -34,7 +34,7 @@ names replaces the bundled skill:
 | Skill | What it carries |
 |---|---|
 | `coordination` | How an agent publishes status, intents and questions through the broker. |
-| `orchestrator` (alias `supervisor`) | The orchestrator's role: following the session, the five verification gates, merge orchestration. |
+| `orchestrator` (deprecated alias `supervisor`) | The orchestrator's role: following the session, the five verification gates, merge orchestration. |
 | `docs-fetch` | How to look things up through the bundled docs helper. |
 | `cli-setup` | The consent rules for [`git paw setup-cli`](cli-setup.md) — when an agent may and may not run the command that writes an agent CLI's own settings. |
 | `explorer` | Delegate role: a broad read-only sweep that returns a map of paths with a one-line role each, never file contents. |
@@ -93,8 +93,8 @@ never installed.
 
 **Where.** `git paw init` and every `git paw start` install every package at
 the repository root, rendered with the current branch, the configured broker
-URL and the `[supervisor]` gate commands. Every launch path that creates or
-re-attaches an agent worktree — bare, spec-driven and supervisor
+URL and the `[orchestrator.gates]` commands. Every launch path that creates or
+re-attaches an agent worktree — bare, spec-driven and coordinated
 `git paw start`, `git paw add` — installs exactly the packages selected for
 that worktree (`coordination` when the broker is enabled, `docs-fetch` when
 `docs_base_url` is set) into `<worktree>/.git-paw/skills/`, rendered with the
@@ -112,7 +112,7 @@ package registry.
 
 **Re-rendering.** Each install writes a file only when it is missing or
 differs from what the running binary renders from the config as it is now,
-so a `[supervisor]` gate command configured after `git paw init` reaches the
+so an `[orchestrator.gates]` command configured after `git paw init` reaches the
 root orchestrator skill on the next `git paw start`. `git paw doctor` reports
 a root `SKILL.md` that differs as ⚠ stale.
 
@@ -241,41 +241,42 @@ to get the same per-CLI text, or leave it out and write its own. The fragments
 themselves are not overridable; an override that wants different per-CLI
 prose writes it inline.
 
-### Supervisor gate-command placeholders
+### Orchestrator gate-command placeholders
 
-The embedded supervisor skill uses eight additional placeholders fed from
-`[supervisor].*_command` keys in `.git-paw/config.toml`. Each gate-command
-template renders verbatim into the skill prose where the supervisor agent
+The embedded orchestrator skill uses eight additional placeholders fed from
+`[orchestrator.gates]` `*_command` keys in `.git-paw/config.toml` (a version-1
+`[supervisor]` file's gate keys are read through the in-memory migration). Each gate-command
+template renders verbatim into the skill prose where the orchestrator agent
 reads it:
 
-- `{{TEST_COMMAND}}` ← `[supervisor].test_command` — gate 1 (Testing) test runner
-- `{{LINT_COMMAND}}` ← `[supervisor].lint_command` — gate 1 lint sub-step
-- `{{BUILD_COMMAND}}` ← `[supervisor].build_command` — gate 1 build sub-step
-- `{{FMT_CHECK_COMMAND}}` ← `[supervisor].fmt_check_command` — gate 1 formatter check
-- `{{DOC_BUILD_COMMAND}}` ← `[supervisor].doc_build_command` — gate 4 (Doc audit)
-- `{{DOC_TOOL_COMMAND}}` ← `[supervisor].doc_tool_command` — gate 4 API-doc generator (renders empty when unset, not `(not configured)`)
-- `{{SPEC_VALIDATE_COMMAND}}` ← `[supervisor].spec_validate_command` — gate 3 (Spec audit)
-- `{{SECURITY_AUDIT_COMMAND}}` ← `[supervisor].security_audit_command` — gate 5 (Security audit)
+- `{{TEST_COMMAND}}` ← `[orchestrator.gates] test_command` — gate 1 (Testing) test runner
+- `{{LINT_COMMAND}}` ← `[orchestrator.gates] lint_command` — gate 1 lint sub-step
+- `{{BUILD_COMMAND}}` ← `[orchestrator.gates] build_command` — gate 1 build sub-step
+- `{{FMT_CHECK_COMMAND}}` ← `[orchestrator.gates] fmt_check_command` — gate 1 formatter check
+- `{{DOC_BUILD_COMMAND}}` ← `[orchestrator.gates] doc_build_command` — gate 4 (Doc audit)
+- `{{DOC_TOOL_COMMAND}}` ← `[orchestrator.gates] doc_tool_command` — gate 4 API-doc generator (renders empty when unset, not `(not configured)`)
+- `{{SPEC_VALIDATE_COMMAND}}` ← `[orchestrator.gates] spec_validate_command` — gate 3 (Spec audit)
+- `{{SECURITY_AUDIT_COMMAND}}` ← `[orchestrator.gates] security_audit_command` — gate 5 (Security audit)
 
 **`(not configured)` graceful skip.** When a key is omitted from
-`[supervisor]`, the matching placeholder substitutes to the literal string
-`(not configured)` in the rendered skill. The supervisor agent treats that
+`[orchestrator.gates]`, the matching placeholder substitutes to the literal string
+`(not configured)` in the rendered skill. The orchestrator agent treats that
 sentinel as "skip the tooling invocation for this gate" and continues with
 the gate's manual review only (e.g. the OWASP-category diff scan still runs
 for the security gate, the spec scenario coverage check still runs for the
 spec gate). Pre-v0.5.x configs that only set `test_command` continue to
-render the remaining gates as `(not configured)` and the supervisor agent
+render the remaining gates as `(not configured)` and the orchestrator agent
 runs them as manual-only — no behavior change for those configs.
 
 The one exception is `{{DOC_TOOL_COMMAND}}`: when the underlying key is
 unset, the placeholder renders as the empty string rather than the
-`(not configured)` sentinel. The supervisor skill template is authored
+`(not configured)` sentinel. The orchestrator skill template is authored
 so the surrounding prose reads naturally without it for projects that
 don't ship an API-doc generator.
 
 ### Backend-aware and constant-driven placeholders
 
-Two more placeholders make the bundled supervisor skill polyglot:
+Two more placeholders make the bundled orchestrator skill polyglot:
 
 - `{{SPEC_PATH_DOCTRINE}}` — substitutes a per-backend paragraph that
   names where specs live and the matching workflow. The variants:
@@ -288,7 +289,7 @@ Two more placeholders make the bundled supervisor skill polyglot:
     `### Task N` step by step with `- [ ]` → `- [x]` checkboxes.
   - Multi-backend: one sentence per present backend, introduced by a
     "This session spans multiple spec backends" clause.
-  - No backend resolved: a sentinel sentence pointing the supervisor at
+  - No backend resolved: a sentinel sentence pointing the orchestrator at
     the project's documentation.
 - `{{CHANGE_ID}}` — see the per-invocation discussion below.
 
@@ -297,7 +298,7 @@ typically take a change name as argument (e.g. `openspec validate
 my-change-id --strict`). To support that, the `spec_validate_command`
 template MAY embed the literal substring `{{CHANGE_ID}}`. git-paw does
 **not** substitute `{{CHANGE_ID}}` at session boot — it passes through the
-render verbatim. The supervisor agent expands it at verification time using
+render verbatim. The orchestrator agent expands it at verification time using
 the change name it is currently auditing. This matches how `{{BRANCH_ID}}`
 behaves for coding agents (per-agent, not per-render).
 
@@ -398,8 +399,12 @@ invalid frontmatter — is a **hard error**: `git paw start`, `add` and the
 other launch paths fail naming it, rather than silently using a lower level.
 `git paw doctor` reports it under `skill sources`.
 
-`supervisor` is an alias of `orchestrator`: both names resolve to the same
-skill, and an override directory under either name applies to both. At one
+`supervisor` is a deprecated alias of `orchestrator` (until v1.0.0): both names
+resolve to the same skill, and an override directory under either name applies
+to both. Asking for the skill by the name `supervisor` (for example through
+the MCP `get_skill` tool) prints a deprecation warning on stderr, and so does
+an override found only under a `supervisor/` directory — rename it to
+`orchestrator/`. At one
 level, an `orchestrator/` directory wins over a `supervisor/` one, so an
 override written under the old name keeps working until you rename it; a
 higher level wins whichever of the two names it uses.
@@ -434,7 +439,7 @@ resolves from.
 that drives the session:
 
 - `.git-paw/skills/orchestrator/SKILL.md` — the orchestrator skill, rendered
-  with your `[supervisor]` gate commands and configured spec format. It holds
+  with your `[orchestrator.gates]` commands and configured spec format. It holds
   no session value (no broker URL, no session name); those live in the session
   context `.git-paw/AGENTS.local.md`.
 - `.git-paw/skills/cli-setup/SKILL.md` — the `cli-setup` skill, as embedded.
@@ -445,7 +450,7 @@ directory name, so a skill-aware agent CLI can load the directory directly.
 and the export renders from the same [resolution](#skill-resolution) as a
 launch: a repository or user override of `orchestrator` replaces the bundled
 text, while `cli-setup` is always the embedded copy. See
-[Supervisor → Driving the session from your own agent](supervisor.md#driving-the-session-from-your-own-agent).
+[Coordinated mode → Driving the session from your own agent](supervisor.md#driving-the-session-from-your-own-agent).
 
 ## Validation
 
@@ -508,4 +513,4 @@ Skill templates are only injected when the broker is enabled (`[broker] enabled 
 
 In addition to skill template injection, git-paw automatically injects a standardized boot instruction block into every agent's initial prompt. This ensures reliable agent self-reporting even if skill templates are not used or if agents don't read the AGENTS.md file thoroughly.
 
-The boot-prompt injection covers every essential coordination operation (register, done, blocked, question) with the agent's id pre-expanded, as calls to the bundled `.git-paw/skills/coordination/scripts/broker.sh` helper — or, for CLIs whose [provider family](../supported-clis.md#provider-families) speaks MCP (`claude`, `codex`, `cursor-agent`, `agy`), as MCP publish-tool calls — and is active in both supervisor and manual broker modes. Set [`[clis.<name>] mcp = true|false`](../configuration/README.md#custom-clis) to override the family default for a given CLI identity. See the [Coordination documentation](coordination.md#boot-prompt-injection) for details.
+The boot-prompt injection covers every essential coordination operation (register, done, blocked, question) with the agent's id pre-expanded, as calls to the bundled `.git-paw/skills/coordination/scripts/broker.sh` helper — or, for CLIs whose [provider family](../supported-clis.md#provider-families) speaks MCP (`claude`, `codex`, `cursor-agent`, `agy`), as MCP publish-tool calls — and is active in both coordinated and bare broker modes. Set [`[clis.<name>] mcp = true|false`](../configuration/README.md#custom-clis) to override the family default for a given CLI identity. See the [Coordination documentation](coordination.md#boot-prompt-injection) for details.

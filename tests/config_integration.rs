@@ -469,3 +469,38 @@ display_name = "Agent {i}"
 //
 // Those tests call `migrate_existing_config` directly against a temp config
 // and assert on the resulting file contents and parsed `PawConfig`.
+
+// --- The coordination tables merge across files as one unit ---
+
+fn merged(global: &str, repo_text: &str) -> git_paw::config::PawConfig {
+    let dir = TempDir::new().unwrap();
+    let global_path = dir.path().join("global.toml");
+    fs::write(&global_path, global).unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(repo.join(".git-paw")).unwrap();
+    fs::write(repo.join(".git-paw").join("config.toml"), repo_text).unwrap();
+    git_paw::config::load_config_from(&global_path, &repo).unwrap()
+}
+
+#[test]
+fn a_repository_table_hides_the_global_coordination_tables() {
+    let config = merged(
+        "[supervisor]\nagent_approval = \"full-auto\"\n",
+        "[supervisor]\ntest_command = \"just check\"\n",
+    );
+    let group = config.supervisor.expect("coordination tables");
+    assert_eq!(group.agent_approval, git_paw::config::ApprovalLevel::Auto);
+    assert_eq!(group.test_command.as_deref(), Some("just check"));
+}
+
+#[test]
+fn without_repository_tables_the_global_ones_apply() {
+    let config = merged(
+        "[workers]\napproval = \"manual\"\n",
+        "default_cli = \"claude\"\n",
+    );
+    assert_eq!(
+        config.supervisor.expect("global tables").agent_approval,
+        git_paw::config::ApprovalLevel::Manual
+    );
+}

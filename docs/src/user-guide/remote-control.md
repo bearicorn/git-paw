@@ -46,4 +46,4 @@ A CLI without native remote control can still drive git-paw locally. git-paw doe
 
 - [Quick Start: Orchestrator Mode](../quick-start-orchestrator.md): init, start, load the skill, follow, verify, merge.
 - [MCP Server](mcp.md): the read and write tools the driving session uses.
-- [Supervisor → Driving the session from your own agent](supervisor.md#driving-the-session-from-your-own-agent).
+- [Coordinated mode → Driving the session from your own agent](supervisor.md#driving-the-session-from-your-own-agent).

@@ -104,7 +104,7 @@ fn both_declared_tables_produce_exactly_one_warning_naming_both() {
 #[test]
 fn a_config_without_the_tables_produces_no_warning() {
     let repo = repo_with_config(
-        "default_cli = \"claude\"\n[supervisor]\nenabled = true\ncli = \"claude\"\n",
+        "default_cli = \"claude\"\ndefault_mode = \"coordinated\"\n[orchestrator]\ncli = \"claude\"\n",
     );
     let stderr = stderr_of_config_load(repo.path());
     assert!(

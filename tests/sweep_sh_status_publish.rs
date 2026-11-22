@@ -3,7 +3,7 @@
 //! 4.1–4.3). A localhost stub records every `POST /publish` body so the tests
 //! assert the shaped `agent.status` payload:
 //!
-//! - the plain form (no flags) publishes `agent_id="supervisor"`,
+//! - the plain form (no flags) publishes `agent_id="orchestrator"`,
 //!   `status="working"`, the message, `modified_files=[]`, and NO
 //!   `phase`/`detail` keys (v0.5.0 wire shape);
 //! - the rich form embeds a `phase` label and a structured `detail` object;
@@ -182,7 +182,7 @@ fn wait_for_bodies(fx: &Fixture, min: usize, timeout: Duration) {
 }
 
 /// Task 4.1: the plain `status-publish <msg>` form (no flags) produces an
-/// `agent.status` with `agent_id="supervisor"`, `status="working"`, the
+/// `agent.status` with `agent_id="orchestrator"`, `status="working"`, the
 /// message, `modified_files=[]`, and NO `phase`/`detail` keys.
 #[test]
 #[serial]
@@ -205,7 +205,7 @@ fn plain_form_publishes_working_status_without_phase_or_detail() {
     );
     let v: serde_json::Value = serde_json::from_str(&bodies[0]).expect("valid json");
     assert_eq!(v["type"], "agent.status");
-    assert_eq!(v["agent_id"], "supervisor");
+    assert_eq!(v["agent_id"], "orchestrator");
     assert_eq!(v["payload"]["status"], "working");
     assert_eq!(v["payload"]["message"], "merge orchestration complete");
     assert_eq!(v["payload"]["modified_files"], serde_json::json!([]));
@@ -254,7 +254,7 @@ fn rich_form_embeds_phase_and_structured_detail() {
     );
     let v: serde_json::Value = serde_json::from_str(&bodies[0]).expect("valid json");
     assert_eq!(v["type"], "agent.status");
-    assert_eq!(v["agent_id"], "supervisor");
+    assert_eq!(v["agent_id"], "orchestrator");
     assert_eq!(v["payload"]["status"], "working");
     assert_eq!(v["payload"]["message"], "auditing feat/auth");
     assert_eq!(v["payload"]["phase"], "audit");

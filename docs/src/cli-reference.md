@@ -25,16 +25,41 @@ Commands:
   remove-cli   Unregister a custom AI CLI
   setup-cli    Apply git-paw's setup items to one AI CLI's own settings
   init         Initialize .git-paw/ directory and configuration
+  delegate     Run a delegate profile once, headless, at the repository root
   replay       View captured session logs
-  approvals    Report manually-approved command patterns for a session
+  approvals    Report the permission prompts a session escalated for a human decision
   mcp          Run a Model Context Protocol (MCP) server over stdio
   doctor       Diagnose the environment, configuration, and repository state
+  config       Validate git-paw's configuration files
   completions  Print a shell completion script to stdout
   help         Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help     Print help
+  -h, --help     Print help (see more with '--help')
   -V, --version  Print version
+
+Quick Start:
+
+  # Launch interactive session (picks CLI and branches)
+  git paw
+
+  # Use Claude on specific branches
+  git paw start --cli claude --branches feat/auth,feat/api
+
+  # Check session status
+  git paw status
+
+  # Diagnose the environment before launching
+  git paw doctor
+
+  # Pause session (detaches client, stops broker, keeps CLIs alive)
+  git paw pause
+
+  # Stop session (kills CLIs, preserves worktrees for later)
+  git paw stop
+
+  # Remove everything
+  git paw purge
 ```
 
 ## `git paw init`
@@ -51,9 +76,12 @@ Options:
 Running `init` is idempotent — it's safe to run multiple times.
 
 When it writes a fresh `config.toml`, init asks which spec system the project
-uses (recorded in `[specs]`; git-paw never auto-detects it) and whether to
-enable supervisor mode by default. A non-interactive run writes a commented
-`[specs]` template and `[supervisor] enabled = false` instead. Re-running init
+uses (recorded in `[specs]`; git-paw never auto-detects it) and "Use
+coordinated mode by default?", writing `default_mode` (and, on yes, the test
+command as `[orchestrator.gates] test_command`). A non-interactive run writes a
+commented `[specs]` template and `default_mode = "bare"` instead. Init never
+stamps `version = 2` onto a file that still has a version-1 `[supervisor]`
+table; it prints one line pointing at `git paw config check` instead. Re-running init
 on an existing config is the upgrade path after a version bump — see
 [Upgrading an Existing Config](configuration/README.md#upgrading-an-existing-config).
 
@@ -63,7 +91,7 @@ on an existing config is the upgrade path after a version bump — see
 - `.git-paw/tmp/` — repo-local scratch for isolated verify worktrees and
   self-test sessions (added to `.gitignore`; preferred over OS temp because
   it is OS-independent)
-- `.git-paw/skills/orchestrator/scripts/sweep.sh` — bundled supervisor helper
+- `.git-paw/skills/orchestrator/scripts/sweep.sh` — bundled orchestrator helper
 - `.git-paw/skills/coordination/scripts/broker.sh` — bundled agent-broker helper (the agent side
   of `sweep.sh`); the agent boot block calls it to self-report to the broker.
   See [Coordination → Broker helper](user-guide/coordination.md#broker-helper)
@@ -82,7 +110,7 @@ on an existing config is the upgrade path after a version bump — see
   other value is ignored with a warning. Every session sets it for its panes,
   and the unattended drive loop sets it to the session's recorded broker
 - `.git-paw/skills/orchestrator/SKILL.md` — the orchestrator skill, rendered
-  with your `[supervisor]` gate commands and configured spec format, for the
+  with your `[orchestrator.gates]` commands and configured spec format, for the
   agent you drive the session with; `.git-paw/skills/cli-setup/SKILL.md` beside
   it. Every `git paw start` re-renders them from the current config. See
   [Quick Start: Orchestrator Mode](quick-start-orchestrator.md)
@@ -124,15 +152,15 @@ git paw init
 
 ## `git paw start`
 
-Smart start: reattaches if a session is active, recovers if stopped/crashed, or launches a new interactive session. Reattach is checked before anything else — including entering supervisor mode — so re-running `start` against a repository that already has a live session never forks a second, parallel one; see [Reattaching instead of forking](user-guide/session-lifecycle.md#reattaching-instead-of-forking).
+Smart start: reattaches if a session is active, recovers if stopped/crashed, or launches a new interactive session. Reattach is checked before anything else — including entering coordinated mode — so re-running `start` against a repository that already has a live session never forks a second, parallel one; see [Reattaching instead of forking](user-guide/session-lifecycle.md#reattaching-instead-of-forking).
 
 On an existing session, `start` prints a resume summary before it attaches (or before the `Attach with:` hint when it is not run from a terminal): one line per agent with its branch, its CLI, how it comes back (`resumes session <id>`, `starts fresh` or `running`), its uncommitted file count, its commits ahead of the default branch, and its files changed / insertions / deletions against the merge base. A missing worktree is flagged with a pointer to `git paw doctor`. A fresh launch prints no summary. See [The resume summary](user-guide/session-lifecycle.md#the-resume-summary).
 
 Before any agent pane is launched, every `start` — bare, spec-driven or
-supervised — installs the bundled skill packages at the repository root
+coordinated — installs the bundled skill packages at the repository root
 exactly as `git paw init` does, writing only files that are missing or differ
 from a fresh render of the current config. A fresh clone therefore gets its
-root helpers without `git paw init`, and a `[supervisor]` gate command added
+root helpers without `git paw init`, and an `[orchestrator.gates]` command added
 after `init` reaches `.git-paw/skills/orchestrator/SKILL.md` on the next start.
 It never writes the config, `.gitignore` or `AGENTS.md`. Each agent worktree
 receives the packages selected for it — `coordination` when the broker is
@@ -179,12 +207,12 @@ Options:
       --specs-format <SPECS_FORMAT>  Override spec format (openspec, markdown, speckit, superpowers) [possible values: openspec, markdown, speckit, superpowers]
       --dry-run                      Preview the session plan without executing; each worker's `runs:` line is its exact pane command
       --preset <PRESET>              Use a named preset from config
-      --supervisor                   Enable supervisor mode for this session
-      --no-supervisor                Disable supervisor for this session, overriding any [supervisor] enabled = true in config
+      --coordinated                  Start in coordinated mode: dashboard at pane 0, agents from pane 1; orchestrate from your own session via .git-paw/AGENTS.local.md
+      --bare                         Start in bare mode (worktrees and agent panes only), overriding default_mode in config
       --force                        Bypass uncommitted-spec validation warning
       --no-rebase                    Skip rebasing existing agent branches onto the default branch before opening worktrees
-      --unattended                   Drive the supervisor wave to completion unattended: escalate every permission prompt for a human decision without blocking the wave, detect completion, exit with a summary (approves nothing). On a repo with a live supervised session, binds a new drive loop to it instead of launching. With `[supervisor] budget_max_tokens` / `budget_max_cost` set, the loop stops starting work on a breach; `budget_on_exhausted = "abandon"` ends the run non-zero.
-  -h, --help                         Print help
+      --unattended                   Drive the coordinated wave to completion unattended: escalate every permission prompt for a human decision without blocking the wave, detect completion, exit with a summary (approves nothing). On a repo with a live coordinated session, binds a new drive loop to it instead of launching. With `[drive] budget_max_tokens` / `budget_max_cost` set, the loop stops starting work on a breach; `budget_on_exhausted = "abandon"` ends the run non-zero.
+  -h, --help                         Print help (see more with '--help')
 ```
 
 | Flag | Accepted values | Purpose |
@@ -197,33 +225,38 @@ Options:
 | `--specs-format` | `openspec`, `markdown`, `speckit`, `superpowers` | Select the spec system for this launch (overrides `[specs] type` in config). git-paw does not auto-detect the spec system from the filesystem. |
 | `--dry-run` | (flag) | Print the session plan; create no worktrees and run no tmux commands. Each worker's `runs:` line is the exact pane command (`command`, `args`, approval flags), and an ambiguous PATH shim fails the dry run as it would the launch. |
 | `--preset` | preset name from config | Use a named `[presets.<name>]` entry. |
-| `--supervisor` | (flag) | Force supervisor mode on. Mutually exclusive with `--no-supervisor`. |
-| `--no-supervisor` | (flag) | Force supervisor mode off (highest precedence in the resolution chain). Mutually exclusive with `--supervisor`. |
-| `--force` | (flag) | Bypass the uncommitted-spec validation warning when launching from specs. The check runs only for a spec-mode launch without supervisor mode, so `start --force` has no effect under supervisor mode. |
+| `--coordinated` | (flag) | Start in coordinated mode: the dashboard at pane 0 and one coding agent per pane from pane 1; you orchestrate from your own agent session via `.git-paw/AGENTS.local.md`. Overrides `default_mode = "bare"`. Mutually exclusive with `--bare`. Deprecated spelling: `--supervisor` (hidden; warns; removed in 1.0.0). |
+| `--bare` | (flag) | Start in bare mode — worktrees and agent panes only (highest precedence in the [resolution chain](#start-mode-resolution-chain)). Overrides `default_mode = "coordinated"`. Mutually exclusive with `--coordinated` and `--unattended`. Deprecated spelling: `--no-supervisor` (hidden; warns; removed in 1.0.0). |
+| `--force` | (flag) | Bypass the uncommitted-spec validation warning when launching from specs. The check runs only for a spec-mode launch in bare mode, so `start --force` has no effect in coordinated mode. |
 | `--no-rebase` | (flag) | Skip the default-on rebase of existing agent branches onto the repository's default branch. The rebase always runs inside the branch's own worktree, never in the main checkout: a branch with no worktree gets its worktree first and is rebased there. Without `--no-rebase`, a branch is still never rebased over uncommitted work: when its worktree has changes besides git-paw's own `.git-paw/` files, or its status cannot be read, `start` launches the branch on its current HEAD, leaves the changes untouched and prints one stderr notice, `notice: rebase skipped for '<branch>': <reason>. Pass --no-rebase to launch without a rebase.` With `--no-rebase` there is no check and no notice. |
-| `--unattended` | (flag) | Run the supervisor wave to completion with no human in the seat: engages supervisor mode and drives an in-process loop that escalates every live permission prompt for a human decision without blocking the wave, detects completion, and exits with a summary. It approves nothing. On a repository that already has a live supervised session, binds a new drive loop to it instead of launching. With `[supervisor] budget_max_tokens` / `budget_max_cost` set, the loop stops starting work on a breach; `budget_on_exhausted = "abandon"` ends the run non-zero. Mutually exclusive with `--no-supervisor`. |
+| `--unattended` | (flag) | Run the coordinated wave to completion with no human in the seat: engages coordinated mode and drives an in-process loop that escalates every live permission prompt for a human decision without blocking the wave, detects completion, and exits with a summary. It approves nothing. On a repository that already has a live coordinated session, binds a new drive loop to it instead of launching. With `[drive] budget_max_tokens` / `budget_max_cost` set, the loop stops starting work on a breach; `budget_on_exhausted = "abandon"` ends the run non-zero. Mutually exclusive with `--bare`. |
+
+`--supervisor` and `--no-supervisor` still parse until 1.0.0 as hidden aliases
+of `--coordinated` and `--bare`: each produces exactly the same launch, is
+subject to the same conflict rules, and prints one deprecation warning on
+stderr naming its replacement. Neither appears in `--help` or in the shell
+completion scripts.
 
 `--from-all-specs` and `--specs` are mutually exclusive — one launches every
 discovered spec, the other narrows to a subset or opens the picker.
 
-`--unattended` engages supervisor mode (equivalent to also passing
-`--supervisor`) and then drives the wave to completion in-process instead of
+`--unattended` engages coordinated mode (equivalent to also passing
+`--coordinated`) and then drives the wave to completion in-process instead of
 returning with an attach hint: it polls the panes on a ~15-second cadence,
-escalates **every** live permission prompt it finds — on a coding pane or the
-supervisor's own — for a human decision WITHOUT blocking the rest of the wave,
+escalates **every** live permission prompt it finds — on any coding pane — for a human decision WITHOUT blocking the rest of the wave,
 and exits with a summary on completion, a stuck signal, or a heartbeat after
 ~25 minutes without progress (no new commit on a coding branch and no agent
 phase advance). It is designed for detached operation and needs no attached
-terminal. It is mutually exclusive with `--no-supervisor`.
+terminal. It is mutually exclusive with `--bare`.
 
 **It approves nothing.** git-paw sends no approval keystroke on its own
 initiative; whether a command runs without a prompt is decided by the agent
 CLI's own permission system. For a run that truly does not stop, pre-approve
 the commands in that CLI's own allow rules, or use
-`[supervisor] agent_approval = "full-auto"` inside the documented sandbox. See
-[Supervisor → Unattended mode](user-guide/supervisor.md).
+`[workers] approval = "full-auto"` inside the documented sandbox. See
+[Coordinated mode → Unattended mode](user-guide/supervisor.md#unattended-mode---unattended).
 
-**On a repository that already has a live supervised session**, `--unattended`
+**On a repository that already has a live coordinated session**, `--unattended`
 binds a *new* drive loop to that session instead of launching or refusing: an
 active session is driven as it stands (no pane rebuilt, no worktree touched,
 nothing injected), a paused one is revived first, a stopped one recovered
@@ -231,7 +264,7 @@ first. The terminal is never attached. Launch-selection flags are not applied
 to a live session (a one-line notice says so), so re-running the command that launched a wave is what
 drives it again after its loop exits. The loop drives the session's own roster
 and reaches the broker at the endpoint recorded for that session, not the
-configured one. A session launched *without* supervisor mode is refused — it
+configured one. A session launched in bare mode is refused — it
 leaves its prompts for a human to submit. At most one drive loop may drive a
 session at a time; a second `--unattended` refuses, naming the holding process,
 before changing anything. See
@@ -245,13 +278,13 @@ broker review item, injecting nothing into any pane. The loop never waits on a
 reply. Nudges aimed at a *worker* pane stop once that worker has finished
 (`done`/`verified`) — but not while it is merely quiet at
 `blocked`/`committed`, where the correction loop must still reach it. See
-[the loop is a pump, the supervisor is the brain](user-guide/supervisor.md#the-loop-is-a-pump-the-supervisor-is-the-brain).
+[the loop is a pump, the orchestrator is the brain](user-guide/supervisor.md#the-loop-is-a-pump-the-orchestrator-is-the-brain).
 
-The selection flags compose with `--supervisor`: `git paw start --supervisor
---specs a,b` launches a supervisor session for **only** the named subset (`a`
-and `b`), exactly matching the non-supervisor `--specs` behaviour. `--supervisor
---from-all-specs` launches every discovered spec, and `--supervisor --specs`
-(bare) opens the multi-select picker.
+The selection flags compose with `--coordinated`: `git paw start --coordinated
+--specs a,b` launches a coordinated session for **only** the named subset (`a`
+and `b`), exactly matching the bare `--specs` behaviour. `--coordinated
+--from-all-specs` launches every discovered spec, and `--coordinated --specs`
+with no value opens the multi-select picker.
 
 **Examples:**
 ```bash
@@ -271,13 +304,13 @@ git paw start --from-all-specs --dry-run
 git paw start --specs add-auth,fix-session
 git paw start --specs   # interactive picker (requires a TTY)
 
-# Supervisor mode honours the same selection flags
-git paw start --supervisor --specs add-auth        # one agent, for add-auth only
-git paw start --supervisor --from-all-specs        # one agent per discovered spec
+# Coordinated mode honours the same selection flags
+git paw start --coordinated --specs add-auth        # one agent, for add-auth only
+git paw start --coordinated --from-all-specs        # one agent per discovered spec
 
-# Skip supervisor for this session even when `[supervisor] enabled = true` is set
-git paw start --no-supervisor
-git paw start --from-all-specs --no-supervisor
+# Start bare for this session even when `default_mode = "coordinated"` is set
+git paw start --bare
+git paw start --from-all-specs --bare
 
 # Run the whole wave to completion with no human in the seat (detached)
 git paw start --unattended --from-all-specs
@@ -290,25 +323,30 @@ git paw start --unattended --from-all-specs
 
 Every launch path refuses, before creating any worktree or pane, a session whose branches do not all derive distinct broker `agent_id`s. The id is the slugified branch name, so two different branches can map to one: `git paw start --branches feat/x,feat-x` fails naming both branches and the shared id `feat-x`, because the two agents would otherwise share an inbox and receive each other's feedback and verdicts. Rename one branch so the ids differ. (Only when the broker is enabled; with it off, nothing addresses agents by id and the launch proceeds as before.)
 
-### Supervisor mode resolution chain
+### Start-mode resolution chain
 
-git-paw decides whether to enter supervisor mode using this order (first match wins):
+git-paw decides whether a session runs in coordinated or bare mode using this order (first match wins):
 
-1. `--no-supervisor` flag present → supervisor disabled (no prompt, regardless of config).
-2. `--supervisor` flag present → supervisor enabled (no prompt).
-3. `[supervisor] enabled = true` in config → supervisor enabled (no prompt).
-4. `[supervisor] enabled = false` in config → supervisor disabled (no prompt).
-5. No `[supervisor]` section + `--dry-run` → supervisor disabled (skip prompt).
-6. No `[supervisor]` section + interactive TTY → prompt "Start in supervisor mode?".
-7. No `[supervisor]` section + non-TTY → supervisor disabled (fallback).
+1. `--bare` (or its deprecated spelling `--no-supervisor`) → bare (no prompt, regardless of config).
+2. `--coordinated` (or its deprecated spelling `--supervisor`) or `--unattended` → coordinated (no prompt).
+3. `default_mode = "coordinated"` in the merged config → coordinated (no prompt).
+4. `default_mode = "bare"` in the merged config → bare (no prompt).
+5. No `default_mode` + `--dry-run` → bare (skip prompt).
+6. No `default_mode` + interactive TTY → prompt "Start in coordinated mode?".
+7. No `default_mode` + non-TTY → bare (fallback).
 
-`--supervisor` and `--no-supervisor` are mutually exclusive at parse time; passing both is rejected by clap before any command runs.
+`default_mode` is read after migration, so a version-1 `[supervisor] enabled =
+true` resolves as coordinated and `enabled = false` (or a `[supervisor]` table
+without `enabled`) as bare — see
+[`default_mode`](configuration/README.md#default_mode).
+
+`--coordinated` and `--bare` are mutually exclusive at parse time, under any spelling of either; passing both is rejected by clap before any command runs. So are `--unattended` and `--bare`.
 
 See [Spec-Driven Launch](user-guide/spec-driven-launch.md) for details on spec formats and configuration.
 
 ## `git paw add`
 
-Hot-attaches a worktree and agent pane to a running session — bare, spec-driven or supervisor-mode — without a stop/purge/restart. The agent grid re-tiles to the layout a `start` of that many agents would produce, the new branch is registered in the session, and the agent boots with the same broker boot block + initial prompt a start-time agent receives. The orchestrator discovers it passively on its next broker poll, and an in-process drive loop picks it up on its next sweep — no restart.
+Hot-attaches a worktree and agent pane to a running session — bare, spec-driven or coordinated — without a stop/purge/restart. The agent grid re-tiles to the layout a `start` of that many agents would produce, the new branch is registered in the session, and the agent boots with the same broker boot block + initial prompt a start-time agent receives. The orchestrator discovers it passively on its next broker poll, and an in-process drive loop picks it up on its next sweep — no restart.
 
 Provide a branch name, or use `--from-spec` to derive the branch (and CLI) from a spec discovered in the configured spec system — OpenSpec, Markdown, Spec Kit, or Superpowers (same resolution as `start --specs NAME`). Adding past the 25-agent cap is rejected with the same "split into multiple sessions" message `start` uses. Adding to a paused session leaves the new pane paused until `git paw start`.
 
@@ -389,7 +427,11 @@ A branch whose broker `agent_id` is already taken by an agent in the session is 
 
 Detaches a single agent from any active session: closes its tmux pane, re-tiles the grid for the smaller agent count, removes its worktree (reusing `git paw purge`'s per-worktree teardown), and drops it from the session. The other agents are untouched; the orchestrator notices the departure on its next poll (the agent stops heartbeating) and a running drive loop stops driving it on its next sweep.
 
-Safe by default: `remove` refuses to delete a worktree with uncommitted changes — listing the changed files — unless `--force` is passed. `--keep-worktree` detaches the pane and session entry but leaves the worktree and branch on disk (and skips the uncommitted-work check, since nothing is deleted). `git paw remove supervisor` is refused with a pointer to `git paw stop`: the session has no supervisor pane to detach (the orchestrator runs outside it), so `git paw stop` is how you end the whole session.
+Safe by default: `remove` refuses to delete a worktree with uncommitted changes — listing the changed files — unless `--force` is passed. `--keep-worktree` detaches the pane and session entry but leaves the worktree and branch on disk (and skips the uncommitted-work check, since nothing is deleted). `git paw remove orchestrator` — and, until 1.0.0, its deprecated spelling `git paw remove supervisor` — is refused before any pane, worktree or session state is touched, with a pointer to `git paw stop`: the orchestrator is the repository-root session, not an agent pane (it runs outside tmux), so `git paw stop` is how you end the whole session. The refusal reads:
+
+```
+error: Session: refusing to remove the orchestrator (the repository-root session). To end the whole session, run `git paw stop` (or `git paw purge` to also remove worktrees).
+```
 
 ```
 Usage: git-paw remove [OPTIONS] <BRANCH>
@@ -694,7 +736,7 @@ currency when the CLI itself reports one, otherwise `null`.
 
 `usage_total` has the same fields, summed over the workers currently in the
 session whose usage is known, plus `tokens` — `input + output + cache-read +
-cache-write`, computed with the same formula as `[supervisor]
+cache-write`, computed with the same formula as `[drive]
 budget_max_tokens` but over the current workers only (the drive loop's cap also
 keeps the spend of removed workers and of its headless runs) — and
 `unknown_workers`: how many workers it does not cover. Its `cost` is `null`
@@ -1021,7 +1063,7 @@ worktree neither lists nor runs those. See the
 
 The server is client-spawned and one-shot: the MCP client owns the process
 lifecycle and the server exits when stdin is closed. It runs **standalone** — no
-tmux session, broker, or supervisor is required. When a data source is
+tmux session, broker, or orchestrator is required. When a data source is
 unavailable (no broker, no session, no governance config) tools return
 well-formed empty/null results rather than errors.
 
@@ -1079,7 +1121,11 @@ Options:
 ```
 
 Checks are grouped under **Environment**, **CLIs**, **Config**, **Spec system**,
-**Bundled scripts**, **Broker**, **Supervisor**, **Session**, and **Hygiene**.
+**Bundled scripts**, **Broker**, **Coordination**, **Session**, and **Hygiene**.
+The **Coordination** group (ids `coordination.*`) reports the default start
+mode and, when it is coordinated, whether each `[orchestrator.gates]` command
+resolves to a binary on `PATH`, whether `sweep.sh` is installed, and whether a
+`[drive] budget_max_cost` cap can ever fire.
 Each reports `✓` (pass), `⚠` (warning), `✗` (failure), or `○` (skipped: not
 evaluated), and every non-`✓` check prints an actionable remedy on its own `↳`
 line. When the configuration cannot be loaded, the groups that depend on it
@@ -1186,8 +1232,8 @@ Each finding names its file, the key it concerns, a severity and a remedy.
 
 | Severity | Findings |
 |----------|----------|
-| error | TOML syntax and type errors, with line and column; values git-paw rejects when loading (for example an unknown `approval_args` level); a config `version` this git-paw cannot read |
-| warning | keys git-paw does not recognise (an explicitly empty table or list is never flagged); deprecated tables, once per table (`[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]`, deprecated in 0.17.0, have no effect); a `default_cli` or `default_spec_cli` that is neither a built-in CLI nor defined under `[clis]` in the same file; `[worktree.ports]` stride problems |
+| error | TOML syntax and type errors, with line and column; values git-paw rejects when loading (for example an unknown `approval_args` level); a version-1 key set beside its version-2 spelling; a `[supervisor]` table in a file declaring `version = 2`; a config `version` this git-paw cannot read |
+| warning | keys git-paw does not recognise (an explicitly empty table or list is never flagged); each version-1 `[supervisor]` key, with its version-2 name (see [Migrating from `[supervisor]`](configuration/README.md#migrating-from-supervisor)); deprecated tables, once per table (`[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]`, deprecated in 0.17.0, have no effect); a `default_cli` or `default_spec_cli` that is neither a built-in CLI nor defined under `[clis]` in the same file; `[worktree.ports]` stride problems |
 
 A file that is not valid TOML gets only its syntax error; the other file is
 still validated. A missing file is reported as not present, not as a finding.
@@ -1428,6 +1474,61 @@ says why for `refused` and is `null` otherwise; `target_tip` is the target's
 full SHA after the branch was processed. A refusal (exit 3) still prints the
 document, with that branch's `outcome` `refused`; every other failure leaves
 stdout empty.
+
+## Deprecations
+
+Every deprecated spelling git-paw still accepts, from the deprecation registry
+the warnings themselves are printed from. Using one prints a single warning
+line on stderr per item (per file, for a configuration key family) and process;
+it never changes stdout or the exit code. An output field is published here
+only — it is never warned about. "Read through migration" means a version-1
+configuration file keeps loading for the life of config version 2: see
+[Migrating from `[supervisor]`](configuration/README.md#migrating-from-supervisor).
+
+| Item | Kind | Deprecated in | Use instead | Removed in |
+|---|---|---|---|---|
+| `supervisor` (broker root identity) | wire value | 0.21.0 | `orchestrator` | 1.0.0 |
+| `supervisor.verify-now` (broker message type) | wire value | 0.21.0 | `orchestrator.verify-now` | 1.0.0 |
+| `supervisor` (skill name) | skill name | 0.21.0 | `orchestrator` | 1.0.0 |
+| `supervisor/` (skill override directory) | skill name | 0.21.0 | `orchestrator/` | 1.0.0 |
+| `mode` (get_session_status output field) | output field | 0.21.0 | `session_mode` | 1.0.0 |
+| `--supervisor` | flag | 0.21.0 | `--coordinated` | 1.0.0 |
+| `--no-supervisor` | flag | 0.21.0 | `--bare` | 1.0.0 |
+| `[supervisor] enabled` | configuration key | 0.21.0 | `default_mode` | read through migration |
+| `[supervisor] cli` | configuration key | 0.21.0 | `[orchestrator] cli` | read through migration |
+| `[supervisor] approval` | configuration key | 0.21.0 | `[orchestrator] approval` | read through migration |
+| `[supervisor] verify_on_commit_nudge` | configuration key | 0.21.0 | `[orchestrator] verify_on_commit_nudge` | read through migration |
+| `[supervisor] auto_revert` | configuration key | 0.21.0 | `[orchestrator] auto_revert` | read through migration |
+| `[supervisor.escalation]` | configuration key | 0.21.0 | `[orchestrator.escalation]` | read through migration |
+| `[supervisor] test_command` | configuration key | 0.21.0 | `[orchestrator.gates] test_command` | read through migration |
+| `[supervisor] lint_command` | configuration key | 0.21.0 | `[orchestrator.gates] lint_command` | read through migration |
+| `[supervisor] build_command` | configuration key | 0.21.0 | `[orchestrator.gates] build_command` | read through migration |
+| `[supervisor] doc_build_command` | configuration key | 0.21.0 | `[orchestrator.gates] doc_build_command` | read through migration |
+| `[supervisor] doc_tool_command` | configuration key | 0.21.0 | `[orchestrator.gates] doc_tool_command` | read through migration |
+| `[supervisor] spec_validate_command` | configuration key | 0.21.0 | `[orchestrator.gates] spec_validate_command` | read through migration |
+| `[supervisor] fmt_check_command` | configuration key | 0.21.0 | `[orchestrator.gates] fmt_check_command` | read through migration |
+| `[supervisor] security_audit_command` | configuration key | 0.21.0 | `[orchestrator.gates] security_audit_command` | read through migration |
+| `[supervisor] agent_approval` | configuration key | 0.21.0 | `[workers] approval` | read through migration |
+| `[supervisor] strict_branch_guard` | configuration key | 0.21.0 | `[workers] strict_branch_guard` | read through migration |
+| `[supervisor.tell]` | configuration key | 0.21.0 | `[workers.tell]` | read through migration |
+| `[supervisor.auto_approve]` | configuration key | 0.17.0 | no effect | read through migration |
+| `[supervisor.common_dev_allowlist]` | configuration key | 0.17.0 | no effect | read through migration |
+| `[supervisor.correction]` | configuration key | 0.21.0 | `[drive.correction]` | read through migration |
+| `[supervisor.conflict]` | configuration key | 0.21.0 | `[drive.conflict]` | read through migration |
+| `[supervisor] learnings` | configuration key | 0.21.0 | `[drive.learnings] enabled` | read through migration |
+| `[supervisor.learnings_config] flush_interval_seconds` | configuration key | 0.21.0 | `[drive.learnings] flush_interval_seconds` | read through migration |
+| `[supervisor.learnings_config] broker_publish` | configuration key | 0.21.0 | `[drive.learnings] broker_publish` | read through migration |
+| `[supervisor] manual_approvals_log` | configuration key | 0.21.0 | `[drive] manual_approvals_log` | read through migration |
+| `[supervisor] branch_refresh` | configuration key | 0.21.0 | `[drive] branch_refresh` | read through migration |
+| `[supervisor] no_progress_window_seconds` | configuration key | 0.21.0 | `[drive] no_progress_window_seconds` | read through migration |
+| `[supervisor] context_bloat_threshold_k` | configuration key | 0.21.0 | `[drive] context_bloat_threshold_k` | read through migration |
+| `[supervisor] budget_max_tokens` | configuration key | 0.21.0 | `[drive] budget_max_tokens` | read through migration |
+| `[supervisor] budget_max_cost` | configuration key | 0.21.0 | `[drive] budget_max_cost` | read through migration |
+| `[supervisor] budget_on_exhausted` | configuration key | 0.21.0 | `[drive] budget_on_exhausted` | read through migration |
+| `[supervisor] blocked_on_supervisor_window_seconds` | configuration key | 0.21.0 | `[drive] blocked_on_orchestrator_window_seconds` | read through migration |
+
+`git paw config check` lists every deprecated configuration key in a file, with
+its replacement.
 
 ## Exit Codes
 

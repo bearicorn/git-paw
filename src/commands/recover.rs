@@ -138,16 +138,16 @@ pub(crate) fn recover_session_detached(
     // Detect supervisor mode: explicit marker on the saved session wins; if
     // missing AND config currently has supervisor enabled, this is a v0.4
     // session being recovered with v0.5 layout — warn and proceed.
-    let supervisor_enabled_in_config = config.supervisor.as_ref().is_some_and(|s| s.enabled);
-    let mode = if existing.mode == SessionMode::Supervisor {
-        SessionMode::Supervisor
+    let supervisor_enabled_in_config = config.coordinated_by_default();
+    let mode = if existing.mode == SessionMode::Coordinated {
+        SessionMode::Coordinated
     } else if supervisor_enabled_in_config {
         out.warn(&format!(
-            "warning: session '{}' was created with a v0.4 layout but [supervisor] is enabled \
+            "warning: session '{}' was created with a v0.4 layout but coordinated mode is the default \
              in current config — rebuilding with v0.5 supervisor-as-pane layout.",
             existing.session_name
         ));
-        SessionMode::Supervisor
+        SessionMode::Coordinated
     } else {
         SessionMode::Bare
     };
@@ -209,7 +209,7 @@ pub(crate) fn recover_session_detached(
         .agent_approval;
 
     let (plan, layout, resumes) = match mode {
-        SessionMode::Supervisor => recover_supervisor_session(
+        SessionMode::Coordinated => recover_supervisor_session(
             repo_root,
             existing,
             &config,
@@ -482,7 +482,7 @@ fn recover_supervisor_session(
 
     let plan = SessionPlan {
         name: existing.session_name.clone(),
-        mode: SessionMode::Supervisor,
+        mode: SessionMode::Coordinated,
         dashboard: Some(dashboard_pane),
         surfaces: agent_panes,
         env: env_vars,
@@ -492,7 +492,7 @@ fn recover_supervisor_session(
 
     Ok((
         plan,
-        SessionLayout::planned(SessionMode::Supervisor, broker_url.is_some()),
+        SessionLayout::planned(SessionMode::Coordinated, broker_url.is_some()),
         resumes,
     ))
 }
