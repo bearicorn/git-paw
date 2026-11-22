@@ -40,6 +40,7 @@ pub mod completions;
 pub mod config;
 pub mod delegate;
 pub mod entry_points;
+pub mod finish;
 pub mod helpers;
 pub mod launch;
 pub mod output;

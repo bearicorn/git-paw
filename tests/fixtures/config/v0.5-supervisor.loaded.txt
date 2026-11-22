@@ -127,5 +127,6 @@ PawConfig {
     },
     worktree_placement: None,
     docs_base_url: None,
+    finish: None,
     worktree: None,
 }

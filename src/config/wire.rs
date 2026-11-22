@@ -20,8 +20,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::profiles::{self, ProfileKind, ProfileName};
 use super::{
-    ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, OnExhausted, PawConfig,
-    RoleGatingMode, TellMode, WorktreePlacement, migrate,
+    ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, FinishStrategy, OnExhausted,
+    PawConfig, RoleGatingMode, TellMode, WorktreePlacement, migrate,
 };
 
 /// Model → wire conversion of one field value.
@@ -62,6 +62,7 @@ shared!(
     ApprovalLevelPreset,
     BrokerPublish,
     BudgetCost,
+    FinishStrategy,
     OnExhausted,
     ProfileKind,
     ProfileName,
@@ -213,6 +214,8 @@ pub struct ConfigFile {
     pub worktree_placement: Option<WorktreePlacement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<FinishConfig>,
     // Last, so the serializer emits this table after every scalar key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeConfig>,
@@ -267,6 +270,7 @@ config_file_mapping!(
     mcp,
     worktree_placement,
     docs_base_url,
+    finish,
     worktree,
 );
 
@@ -840,6 +844,15 @@ pub struct LayoutConfig {
 }
 
 mirror!(LayoutConfig <=> super::LayoutConfig { border_affordances } default);
+
+/// `[finish]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FinishConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<FinishStrategy>,
+}
+
+mirror!(FinishConfig <=> super::FinishConfig { strategy } default);
 
 /// `[opsx]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

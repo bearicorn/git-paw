@@ -1,4 +1,9 @@
-## ADDED Requirements
+# git-branch-finish Specification
+
+## Purpose
+TBD - created by archiving change finish-command. Update Purpose after archive.
+
+## Requirements
 
 ### Requirement: git paw finish subcommand
 

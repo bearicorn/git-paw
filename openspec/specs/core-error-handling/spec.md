@@ -1,7 +1,9 @@
 ## Purpose
 
 Define the central error type `PawError` used across all git-paw modules. Every variant carries an actionable, user-facing message and maps to a process exit code.
+
 ## Requirements
+
 ### Requirement: Actionable error messages for each variant
 
 Each `PawError` variant SHALL produce a user-facing message that explains the problem and suggests a remedy where appropriate.
@@ -78,7 +80,7 @@ Test: `error::tests::test_cli_not_found_includes_cli_name`
 
 ### Requirement: Exit codes distinguish cancellation from errors
 
-`UserCancelled` and `NotAttempted` SHALL exit with code 2; all other errors SHALL exit with code 1. `NotAttempted` reports that a command wrote nothing because a condition for proceeding was not met — a declined confirmation, a confirmation that could not be shown because standard input is not a terminal, or a requested item that is not supported or not enabled for its target. Its message SHALL state that condition and, where one exists, name the flag or command that proceeds, and SHALL NOT read only `Cancelled.`.
+`UserCancelled` and `NotAttempted` SHALL exit with code 2; `IntegrationRefused` — an integration that `git paw finish` declined under its merge policy (not fast-forwardable, or a conflicting merge) after changing nothing — SHALL exit with code 3; all other errors SHALL exit with code 1. `NotAttempted` reports that a command wrote nothing because a condition for proceeding was not met — a declined confirmation, a confirmation that could not be shown because standard input is not a terminal, or a requested item that is not supported or not enabled for its target. Its message SHALL state that condition and, where one exists, name the flag or command that proceeds, and SHALL NOT read only `Cancelled.`.
 
 #### Scenario: UserCancelled exit code
 - **GIVEN** `PawError::UserCancelled`
@@ -96,8 +98,13 @@ Test: `error::tests::test_user_cancelled_exit_code`
 
 Test: `error::tests::test_not_attempted_exit_code_and_message`
 
+#### Scenario: IntegrationRefused exit code
+- **GIVEN** `PawError::IntegrationRefused` with any message
+- **WHEN** `exit_code()` is called
+- **THEN** it SHALL return `3`
+
 #### Scenario: General errors exit code
-- **GIVEN** any error variant other than `UserCancelled` and `NotAttempted`
+- **GIVEN** any error variant other than `UserCancelled`, `NotAttempted` and `IntegrationRefused`
 - **WHEN** `exit_code()` is called
 - **THEN** it SHALL return `1`
 
@@ -239,4 +246,3 @@ string-wrapping variant SHALL render as `<Category>: <message>` (e.g. `Worktree:
 - **GIVEN** a variant whose message stands alone (e.g. the not-a-git-repository or cancelled messages)
 - **WHEN** its `Display` is rendered
 - **THEN** it SHALL be unchanged by this requirement
-

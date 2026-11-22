@@ -277,10 +277,10 @@ pub struct WorktreeCreation {
 /// Returns the path of the worktree (main repo or any sibling worktree) that
 /// currently has `branch` checked out, if any.
 ///
-/// Reached from [`rebase_branch_onto_default_with`] and from the creation-time
-/// uncommitted-work check, both of which pass a runner — so unlike the public
-/// entry points there is no no-runner wrapper.
-pub(crate) fn find_worktree_for_branch_with(
+/// Reached from [`rebase_branch_onto_default_with`], the creation-time
+/// uncommitted-work check and `git paw finish`, all of which pass a runner —
+/// so unlike the public entry points there is no no-runner wrapper.
+pub(crate) fn worktree_for_branch_with(
     runner: &dyn CommandRunner,
     repo_root: &Path,
     branch: &str,
@@ -385,7 +385,7 @@ pub(crate) fn rebase_branch_onto_default_with(
     let default = default_branch_with(runner, repo_root)?;
     let repo_cwd = repo_root.to_string_lossy();
 
-    let occupied_at = find_worktree_for_branch_with(runner, repo_root, branch)?;
+    let occupied_at = worktree_for_branch_with(runner, repo_root, branch)?;
     let (workdir, original_head): (PathBuf, Option<String>) = if let Some(wt) = occupied_at {
         (wt, None)
     } else {
@@ -1010,7 +1010,7 @@ fn rebase_skip_reason_with(
 ) -> Result<Option<String>, PawError> {
     // A branch held by the main checkout is refused by `create_worktree`
     // itself, so there is no skip to report for it here.
-    Ok(find_worktree_for_branch_with(runner, repo_root, branch)?
+    Ok(worktree_for_branch_with(runner, repo_root, branch)?
         .filter(|worktree| !same_path(worktree, repo_root))
         .and_then(|worktree| worktree_skip_reason(runner, &worktree)))
 }
@@ -1022,7 +1022,7 @@ fn rebase_skip_reason_with(
 /// Returns [`PawError::WorktreeError`] when the main checkout holds `branch`,
 /// or when `git worktree list` cannot run.
 pub(crate) fn refuse_main_checkout_branch(repo_root: &Path, branch: &str) -> Result<(), PawError> {
-    match find_worktree_for_branch_with(&RealCommandRunner, repo_root, branch)? {
+    match worktree_for_branch_with(&RealCommandRunner, repo_root, branch)? {
         Some(worktree) if same_path(&worktree, repo_root) => {
             Err(main_checkout_branch_error(branch))
         }
@@ -1170,7 +1170,7 @@ pub(crate) fn create_worktree_with(
             .run("git", &["-C", &cwd, "rev-parse", "--verify", &branch_ref])
             .is_ok_and(|o| o.success);
         if branch_exists {
-            match find_worktree_for_branch_with(runner, repo_root, branch)? {
+            match worktree_for_branch_with(runner, repo_root, branch)? {
                 Some(worktree) if same_path(&worktree, repo_root) => {
                     return Err(main_checkout_branch_error(branch));
                 }
@@ -1736,6 +1736,305 @@ pub(crate) fn merge_branch_with(
     }
 
     Ok(true)
+}
+
+/// Whether `ancestor` is an ancestor of (or equal to) `descendant` —
+/// `git merge-base --is-ancestor <ancestor> <descendant>`.
+///
+/// Both arguments are revisions as git reads them (a full ref or a SHA);
+/// callers pass `refs/heads/<name>` so a same-named tag cannot answer.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if `git merge-base` cannot be spawned,
+/// or exits with a code other than `0` or `1` (a bad revision).
+pub(crate) fn is_ancestor_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let output = runner
+        .run(
+            "git",
+            &[
+                "-C",
+                &cwd,
+                "merge-base",
+                "--is-ancestor",
+                ancestor,
+                descendant,
+            ],
+        )
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git merge-base: {e}")))?;
+    match output.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(PawError::WorktreeError(format!(
+            "git merge-base --is-ancestor could not compare {ancestor} against {descendant}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
+/// Moves `refs/heads/<branch>` to `new` only if it still points at `old` —
+/// `git update-ref refs/heads/<branch> <new> <old>`. With `old` set to the
+/// all-zero object name the ref must not exist yet.
+///
+/// # Errors
+/// Returns [`PawError::BranchError`] when git cannot be spawned or refuses the
+/// update, which includes the ref having moved away from `old`.
+pub(crate) fn update_ref_cas_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    branch: &str,
+    new: &str,
+    old: &str,
+) -> Result<(), PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let branch_ref = heads_ref(branch);
+    let output = runner
+        .run("git", &["-C", &cwd, "update-ref", &branch_ref, new, old])
+        .map_err(|e| PawError::BranchError(format!("failed to run git update-ref: {e}")))?;
+    if !output.success {
+        return Err(PawError::BranchError(format!(
+            "could not move {branch_ref} from {old} to {new} (did it move meanwhile?): {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `name` is a valid branch name — `git check-ref-format --branch`.
+///
+/// # Errors
+/// Returns [`PawError::BranchError`] only if git cannot be spawned.
+pub(crate) fn check_ref_format_branch_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    name: &str,
+) -> Result<bool, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let output = runner
+        .run("git", &["-C", &cwd, "check-ref-format", "--branch", name])
+        .map_err(|e| PawError::BranchError(format!("failed to run git check-ref-format: {e}")))?;
+    Ok(output.success)
+}
+
+/// What `git merge-tree --write-tree` found for merging two branches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MergeTree {
+    /// The merge is clean; the merged tree's object name.
+    Clean(String),
+    /// The merge conflicts in these paths.
+    Conflict(Vec<String>),
+}
+
+/// Merges `branch` into `target` in memory —
+/// `git merge-tree --write-tree --name-only --no-messages` — touching no
+/// checkout, index or ref.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if git cannot be spawned or fails for a
+/// reason other than a conflict.
+pub(crate) fn merge_tree_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    target: &str,
+    branch: &str,
+) -> Result<MergeTree, PawError> {
+    merge_tree_revs_with(runner, repo_root, &heads_ref(target), &heads_ref(branch))
+}
+
+/// [`merge_tree_with`] over two revisions as git reads them.
+fn merge_tree_revs_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    ours: &str,
+    theirs: &str,
+) -> Result<MergeTree, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let output = runner
+        .run(
+            "git",
+            &[
+                "-C",
+                &cwd,
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                ours,
+                theirs,
+            ],
+        )
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git merge-tree: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let tree = lines.next().unwrap_or_default().trim().to_string();
+    match output.code {
+        Some(0) if !tree.is_empty() => Ok(MergeTree::Clean(tree)),
+        Some(1) => {
+            let mut paths: Vec<String> = lines
+                .take_while(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            paths.dedup();
+            Ok(MergeTree::Conflict(paths))
+        }
+        _ => Err(PawError::WorktreeError(format!(
+            "git merge-tree could not merge {theirs} into {ours}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
+/// Tracked files with uncommitted changes in `worktree` —
+/// `git status --porcelain --untracked-files=no`. Untracked files are left
+/// out: a merge in that checkout cannot lose them (git refuses to overwrite
+/// one).
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if git cannot be spawned or fails.
+pub(crate) fn tracked_changes_with(
+    runner: &dyn CommandRunner,
+    worktree: &Path,
+) -> Result<Vec<String>, PawError> {
+    let cwd = worktree.to_string_lossy();
+    let output = runner
+        .run(
+            "git",
+            &[
+                "--no-optional-locks",
+                "-C",
+                &cwd,
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+            ],
+        )
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git status: {e}")))?;
+    if !output.success {
+        return Err(PawError::WorktreeError(format!(
+            "git status failed in {}: {}",
+            worktree.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|l| l.len() > 3)
+        .map(|l| l[3..].to_string())
+        .collect())
+}
+
+/// How [`merge_in_worktree_with`] integrates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorktreeMerge {
+    /// `git merge --ff-only`.
+    FastForward,
+    /// `git merge --no-ff --no-edit -m <message>`.
+    MergeCommit,
+}
+
+/// Merges `branch` into whatever `worktree` has checked out, inside that
+/// worktree, so its files follow the ref. A failed merge is aborted
+/// (`git merge --abort`) before the error is returned, so no merge state or
+/// conflict marker is left behind.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if git cannot be spawned or the merge
+/// fails.
+pub(crate) fn merge_in_worktree_with(
+    runner: &dyn CommandRunner,
+    worktree: &Path,
+    branch: &str,
+    how: WorktreeMerge,
+    message: &str,
+) -> Result<(), PawError> {
+    let cwd = worktree.to_string_lossy();
+    let branch_ref = heads_ref(branch);
+    let mut argv: Vec<&str> = vec!["-C", &cwd, "merge"];
+    match how {
+        WorktreeMerge::FastForward => argv.extend(["--ff-only", &branch_ref]),
+        WorktreeMerge::MergeCommit => {
+            argv.extend(["--no-ff", "--no-edit", "-m", message, &branch_ref]);
+        }
+    }
+    let output = runner
+        .run("git", &argv)
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git merge: {e}")))?;
+    if output.success {
+        return Ok(());
+    }
+    if how == WorktreeMerge::MergeCommit {
+        // Best effort: nothing to abort when the merge never started.
+        let _ = runner.run("git", &["-C", &cwd, "merge", "--abort"]);
+    }
+    Err(PawError::WorktreeError(format!(
+        "git merge of {branch} in {} failed: {}",
+        worktree.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    )))
+}
+
+/// Creates a merge commit of `branch` into `target` without a checkout:
+/// `git merge-tree --write-tree` → `git commit-tree <tree> -p <target_tip>
+/// -p <branch>` → a compare-and-swap `update-ref` of `target` from
+/// `target_tip`. Returns the new commit's object name.
+///
+/// # Errors
+/// Returns [`PawError::IntegrationRefused`] naming the paths when the merge
+/// conflicts (nothing is written), and [`PawError::WorktreeError`] /
+/// [`PawError::BranchError`] when git fails or the target moved away from
+/// `target_tip`.
+pub(crate) fn merge_commit_without_checkout_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    target: &str,
+    target_tip: &str,
+    branch: &str,
+    message: &str,
+) -> Result<String, PawError> {
+    // Merge against the observed tip, the commit the merge will name as its
+    // first parent, so the tree and the parents always agree.
+    let tree = match merge_tree_revs_with(runner, repo_root, target_tip, &heads_ref(branch))? {
+        MergeTree::Clean(tree) => tree,
+        MergeTree::Conflict(paths) => {
+            return Err(PawError::IntegrationRefused(format!(
+                "merging '{branch}' into '{target}' conflicts in: {}",
+                paths.join(", ")
+            )));
+        }
+    };
+    let cwd = repo_root.to_string_lossy();
+    let branch_ref = heads_ref(branch);
+    let output = runner
+        .run(
+            "git",
+            &[
+                "-C",
+                &cwd,
+                "commit-tree",
+                &tree,
+                "-p",
+                target_tip,
+                "-p",
+                &branch_ref,
+                "-m",
+                message,
+            ],
+        )
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git commit-tree: {e}")))?;
+    let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.success || commit.is_empty() {
+        return Err(PawError::WorktreeError(format!(
+            "git commit-tree failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    update_ref_cas_with(runner, repo_root, target, &commit, target_tip)?;
+    Ok(commit)
 }
 
 /// Deletes a branch.
@@ -2577,10 +2876,10 @@ mod tests {
                     }),
                 ),
                 (
-                    "find_worktree_for_branch",
+                    "worktree_for_branch",
                     vec!["-C", "/repo", "worktree", "list", "--porcelain"],
                     Box::new(|r| {
-                        let _ = super::super::find_worktree_for_branch_with(r, repo, "feat/x");
+                        let _ = super::super::worktree_for_branch_with(r, repo, "feat/x");
                     }),
                 ),
                 (
@@ -3997,5 +4296,245 @@ mod tests {
                 "reason: {reason}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod finish_helper_tests {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use tempfile::TempDir;
+
+    use super::{
+        MergeTree, WorktreeMerge, check_ref_format_branch_with, is_ancestor_with,
+        merge_commit_without_checkout_with, merge_in_worktree_with, merge_tree_with,
+        update_ref_cas_with, worktree_for_branch_with,
+    };
+    use crate::command_runner::RealCommandRunner;
+    use crate::error::PawError;
+
+    const R: RealCommandRunner = RealCommandRunner;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn commit_file(dir: &Path, name: &str, content: &str) -> String {
+        std::fs::write(dir.join(name), content).expect("write file");
+        git(dir, &["add", name]);
+        git(dir, &["commit", "-q", "-m", name]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// A repo on `main` with one commit and `feat/x` one commit ahead of it,
+    /// checked out nowhere.
+    fn repo() -> (TempDir, PathBuf) {
+        let sandbox = TempDir::new().expect("tempdir");
+        let repo = sandbox.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("mkdir");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.email", "t@example.com"]);
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        commit_file(&repo, "base.txt", "base\n");
+        git(&repo, &["branch", "feat/x"]);
+        git(&repo, &["checkout", "-q", "feat/x"]);
+        commit_file(&repo, "x.txt", "x\n");
+        git(&repo, &["checkout", "-q", "main"]);
+        (sandbox, repo)
+    }
+
+    fn tip(repo: &Path, branch: &str) -> String {
+        git(repo, &["rev-parse", &format!("refs/heads/{branch}")])
+    }
+
+    #[test]
+    fn is_ancestor_answers_both_directions_and_errors_on_a_bad_revision() {
+        let (_s, repo) = repo();
+        assert!(is_ancestor_with(&R, &repo, "refs/heads/main", "refs/heads/feat/x").unwrap());
+        assert!(!is_ancestor_with(&R, &repo, "refs/heads/feat/x", "refs/heads/main").unwrap());
+        assert!(is_ancestor_with(&R, &repo, "refs/heads/nope", "refs/heads/main").is_err());
+    }
+
+    #[test]
+    fn update_ref_cas_moves_the_ref_only_from_the_observed_tip() {
+        let (_s, repo) = repo();
+        let old = tip(&repo, "main");
+        let new = tip(&repo, "feat/x");
+
+        let stale = update_ref_cas_with(&R, &repo, "main", &new, &new);
+        assert!(matches!(stale, Err(PawError::BranchError(_))));
+        assert_eq!(
+            tip(&repo, "main"),
+            old,
+            "a lost compare-and-swap moves nothing"
+        );
+
+        update_ref_cas_with(&R, &repo, "main", &new, &old).unwrap();
+        assert_eq!(tip(&repo, "main"), new);
+    }
+
+    #[test]
+    fn check_ref_format_accepts_branch_names_and_rejects_invalid_ones() {
+        let (_s, repo) = repo();
+        let cases = [
+            ("pr/export", true),
+            ("release", true),
+            ("bad..name", false),
+            ("ends.lock", false),
+            ("has space", false),
+        ];
+        for (name, valid) in cases {
+            assert_eq!(
+                check_ref_format_branch_with(&R, &repo, name).unwrap(),
+                valid,
+                "for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn worktree_for_branch_finds_the_checkout_holding_the_branch() {
+        let (s, repo) = repo();
+        let wt = s.path().join("wt-x");
+        git(
+            &repo,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "feat/x"],
+        );
+
+        let found = worktree_for_branch_with(&R, &repo, "feat/x")
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.canonicalize().unwrap(), wt.canonicalize().unwrap());
+        let main = worktree_for_branch_with(&R, &repo, "main")
+            .unwrap()
+            .unwrap();
+        assert_eq!(main.canonicalize().unwrap(), repo.canonicalize().unwrap());
+        git(&repo, &["branch", "other", "main"]);
+        assert_eq!(worktree_for_branch_with(&R, &repo, "other").unwrap(), None);
+    }
+
+    #[test]
+    fn merge_tree_reports_a_clean_tree_or_the_conflicting_paths() {
+        let (_s, repo) = repo();
+        assert!(matches!(
+            merge_tree_with(&R, &repo, "main", "feat/x").unwrap(),
+            MergeTree::Clean(_)
+        ));
+
+        commit_file(&repo, "x.txt", "main's x\n");
+        assert_eq!(
+            merge_tree_with(&R, &repo, "main", "feat/x").unwrap(),
+            MergeTree::Conflict(vec!["x.txt".to_string()])
+        );
+    }
+
+    #[test]
+    fn merge_in_worktree_fast_forwards_the_checkout() {
+        let (_s, repo) = repo();
+        merge_in_worktree_with(&R, &repo, "feat/x", WorktreeMerge::FastForward, "unused").unwrap();
+        assert_eq!(tip(&repo, "main"), tip(&repo, "feat/x"));
+        assert!(repo.join("x.txt").exists(), "the checkout follows the ref");
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn merge_in_worktree_creates_a_merge_commit_with_both_parents() {
+        let (_s, repo) = repo();
+        let main_before = commit_file(&repo, "m.txt", "m\n");
+        merge_in_worktree_with(
+            &R,
+            &repo,
+            "feat/x",
+            WorktreeMerge::MergeCommit,
+            "Merge branch 'feat/x' into main",
+        )
+        .unwrap();
+        let parents = git(&repo, &["rev-list", "--parents", "-n", "1", "main"]);
+        let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+        assert_eq!(parents, vec![main_before.as_str(), &tip(&repo, "feat/x")]);
+    }
+
+    #[test]
+    fn a_failed_merge_in_worktree_leaves_no_merge_state() {
+        let (_s, repo) = repo();
+        let before = commit_file(&repo, "x.txt", "main's x\n");
+        let result = merge_in_worktree_with(
+            &R,
+            &repo,
+            "feat/x",
+            WorktreeMerge::MergeCommit,
+            "Merge branch 'feat/x' into main",
+        );
+        assert!(result.is_err());
+        assert_eq!(tip(&repo, "main"), before);
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+        let git_dir = git(&repo, &["rev-parse", "--absolute-git-dir"]);
+        assert!(!Path::new(&git_dir).join("MERGE_HEAD").exists());
+    }
+
+    #[test]
+    fn merge_commit_without_checkout_moves_only_the_target_ref() {
+        let (_s, repo) = repo();
+        git(&repo, &["branch", "release", "main"]);
+        git(&repo, &["checkout", "-q", "release"]);
+        let release_before = commit_file(&repo, "r.txt", "r\n");
+        git(&repo, &["checkout", "-q", "main"]);
+        let main_before = tip(&repo, "main");
+
+        let commit = merge_commit_without_checkout_with(
+            &R,
+            &repo,
+            "release",
+            &release_before,
+            "feat/x",
+            "Merge branch 'feat/x' into release",
+        )
+        .unwrap();
+
+        assert_eq!(tip(&repo, "release"), commit);
+        let parents = git(&repo, &["rev-list", "--parents", "-n", "1", &commit]);
+        let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+        assert_eq!(
+            parents,
+            vec![release_before.as_str(), &tip(&repo, "feat/x")]
+        );
+        assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+        assert_eq!(tip(&repo, "main"), main_before);
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_conflicting_merge_without_checkout_is_refused_and_writes_nothing() {
+        let (_s, repo) = repo();
+        git(&repo, &["branch", "release", "main"]);
+        git(&repo, &["checkout", "-q", "release"]);
+        let release_before = commit_file(&repo, "x.txt", "release's x\n");
+        git(&repo, &["checkout", "-q", "main"]);
+
+        let err = merge_commit_without_checkout_with(
+            &R,
+            &repo,
+            "release",
+            &release_before,
+            "feat/x",
+            "Merge branch 'feat/x' into release",
+        )
+        .unwrap_err();
+
+        assert!(matches!(&err, PawError::IntegrationRefused(m) if m.contains("x.txt")));
+        assert_eq!(tip(&repo, "release"), release_before);
     }
 }

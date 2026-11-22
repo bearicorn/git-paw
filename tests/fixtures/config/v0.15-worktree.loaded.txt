@@ -169,6 +169,7 @@ PawConfig {
     docs_base_url: Some(
         "https://example.invalid/docs",
     ),
+    finish: None,
     worktree: Some(
         WorktreeConfig {
             env: Some(

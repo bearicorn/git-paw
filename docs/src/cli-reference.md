@@ -420,6 +420,43 @@ uncommitted-work refusal still applies, and a refused or failed removal leaves s
 >
 > A live session started by an *earlier* git-paw with the whole-window tiled layout is the one exception: it is refused before any worktree, pane or session entry is touched, with an error naming the tiled layout. Stop the session and run `git paw start` to relaunch it in the grid layout, after which `add` and `remove` work normally.
 
+## `git paw finish`
+
+Closes the manual loop `init → start → work → finish`: checks that the branch's worktree is committed, integrates the branch into a target branch, then tears its agent down the way `git paw remove` does — closes its pane, runs `on_remove`, removes its worktree and drops it from the session. An agent of a stopped session is accepted too: there is no pane to close, and the rest of the teardown runs.
+
+- **Target.** `--into <target>` when given, otherwise the repository's default branch. A target that does not exist is created at the branch tip, so the work moves onto a fresh branch (for a pull request). `--into` must be a valid branch name and differ from the branch.
+- **Merge policy.** Fast-forward only by default. `[finish] strategy = "merge-commit"` or `--merge-commit` creates a merge commit when the target cannot be fast-forwarded; `--ff-only` overrides the config back. A branch the policy cannot integrate — the target has commits the branch lacks, or the merge conflicts — is refused with **exit code 3** and nothing changes: rebase the branch onto the target and retry.
+- **Preconditions.** Runs only from the repository's main working tree, never from an agent worktree. Refuses a worktree with uncommitted changes (git-paw's own managed files excepted, as in `remove`) or whose `HEAD` is not the branch, for example mid-rebase. There is no `--force`: finish never discards work.
+- **Other checkouts.** When the target is checked out (normally at the repository root) the merge runs in that checkout, which must have no uncommitted changes to tracked files, so its files follow the ref. Otherwise the ref moves by compare-and-swap; if it moved meanwhile, finish aborts with nothing changed. Finish never switches a checkout, never force-updates a ref and never pushes.
+- **Teardown.** Only worktrees recorded in the session are removed; a branch checked out in any other worktree is integrated and its worktree left in place with a note. The branch is deleted only when git-paw created it and the target now contains it. After closing the agent's pane, finish checks the worktree again: if the agent wrote anything after the first check, the worktree and its session entry are kept and the files are listed, so no late work is lost (the integration itself stands; run `git paw remove` once the changes are dealt with).
+- **Broker.** When the default branch moves and the session's broker answers, finish publishes one `agent.advanced-main`. No reachable broker is one warning line; the exit status is unaffected.
+
+```
+Usage: git-paw finish [OPTIONS] <BRANCH>
+
+Arguments:
+  <BRANCH>  Branch to integrate
+
+Options:
+      --into <TARGET>  Branch to integrate into (default: the repository's default branch); created at the branch tip when missing
+      --merge-commit   Create a merge commit when the target cannot be fast-forwarded (overrides [finish] strategy)
+      --ff-only        Integrate by fast-forward only (overrides [finish] strategy)
+      --json           Emit machine-readable JSON
+  -h, --help           Print help
+```
+
+**Examples:**
+```bash
+git paw finish feat/export
+git paw finish feat/export --into pr/export
+git paw finish feat/export --merge-commit
+git paw finish feat/export --json    # report the result as JSON
+```
+
+**Exit codes:** `0` integrated (or already integrated) and torn down; `1` a precondition or git failure, nothing changed; `2` a usage error (both policy flags); `3` refused by the merge policy, nothing changed.
+
+With `--json`, `finish` prints the [`finish` document](#git-paw-finish---json) — also on a refusal (exit 3). Any other failure leaves stdout empty.
+
 ## `git paw pause`
 
 Soft-stops the session: detaches the tmux client, stops the broker, and leaves every CLI pane running in the background. Preserves agent conversation state for instant resume via `git paw start`. RAM stays allocated (~300 MB per Claude pane).
@@ -1265,7 +1302,7 @@ incompatible change bumps `schema_version`. Consumers must ignore keys they do
 not recognise.
 
 The `--json` roster is `status`, `doctor`, `approvals`, `add`, `remove`,
-`list-clis`, and `config check`.
+`list-clis`, `config check`, and `finish`.
 
 ### `git paw status --json`
 
@@ -1373,6 +1410,25 @@ concerns — for a type error, the key whose value is wrong (`broker.port` for
 `port = "high"`) — and `null` only when no key can be named, as for a TOML
 syntax error. `severity` is `error` or `warning`.
 
+### `git paw finish --json`
+
+```json
+{"schema_version": 1, "target": "main", "target_created": false,
+ "strategy": "ff-only", "broker_notified": true,
+ "branches": [{"branch": "feat/x", "outcome": "integrated", "reason": null,
+   "target_tip": "4f1c2a9e0b7d3c5a8e6f1b2d4c7a9e0f3b5d8c1a",
+   "worktree_removed": true, "branch_deleted": true}]}
+```
+
+`target_created` is `true` when finish created the target. `strategy` is
+`ff-only` or `merge-commit`. `broker_notified` is `true` when an
+`agent.advanced-main` was published. `branches` holds one entry per finished
+branch: `outcome` is `integrated`, `already_integrated` or `refused`; `reason`
+says why for `refused` and is `null` otherwise; `target_tip` is the target's
+full SHA after the branch was processed. A refusal (exit 3) still prints the
+document, with that branch's `outcome` `refused`; every other failure leaves
+stdout empty.
+
 ## Exit Codes
 
 | Code | Meaning |
@@ -1380,6 +1436,7 @@ syntax error. `severity` is `error` or `warning`.
 | 0 | Success |
 | 1 | Error (git, tmux, config, or other failure) |
 | 2 | User cancelled (Ctrl+C or empty selection) |
+| 3 | `git paw finish` refused the integration under its merge policy; nothing changed |
 
 ## Internal subcommands
 

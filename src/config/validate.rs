@@ -494,6 +494,7 @@ const ROOT: Node = Table(&[
     ("mcp", Table(&[("name", Leaf), ("allow_repo_writes", Leaf)])),
     ("worktree_placement", Leaf),
     ("docs_base_url", Leaf),
+    ("finish", Table(&[("strategy", Leaf)])),
     (
         "worktree",
         Table(&[

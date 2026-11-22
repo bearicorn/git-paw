@@ -28,6 +28,7 @@ const ROSTER: &[&str] = &[
     "remove",
     "list-clis",
     "config check",
+    "finish",
 ];
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -225,6 +226,23 @@ const CONFIG_CHECK_FINDING_KEYS: &[(&str, Ty)] = &[
     ("severity", Ty::Str),
     ("message", Ty::Str),
     ("remedy", Ty::Str),
+];
+
+const FINISH_KEYS: &[(&str, Ty)] = &[
+    ("schema_version", Ty::Int),
+    ("target", Ty::Str),
+    ("target_created", Ty::Bool),
+    ("strategy", Ty::Str),
+    ("broker_notified", Ty::Bool),
+    ("branches", Ty::Arr),
+];
+const FINISH_BRANCH_KEYS: &[(&str, Ty)] = &[
+    ("branch", Ty::Str),
+    ("outcome", Ty::Str),
+    ("reason", Ty::StrOrNull),
+    ("target_tip", Ty::Str),
+    ("worktree_removed", Ty::Bool),
+    ("branch_deleted", Ty::Bool),
 ];
 
 fn sessions_dir(home: &Path) -> PathBuf {
@@ -923,4 +941,64 @@ fn a_live_session_reports_its_broker_and_adds_and_removes_agents_as_json() {
     assert!(add_z.status.success(), "{}", text(&add_z.stderr));
     let add_z = document(&add_z);
     assert_eq!(add_z["paused"], true, "{add_z}");
+}
+
+// ---------------------------------------------------------------------------
+// finish
+// ---------------------------------------------------------------------------
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+    text(&out.stdout).trim().to_string()
+}
+
+/// `finish --json` carries the golden keys whether the branch is integrated
+/// (exit 0) or refused (exit 3), and leaves stdout empty on a failure.
+#[test]
+fn finish_json_carries_the_golden_keys_on_success_and_refusal() {
+    let home = TempDir::new().expect("home");
+    for color in [false, true] {
+        let repo = setup_test_repo();
+        let root = repo.path();
+        git(root, &["branch", "feat/ff"]);
+        git(root, &["checkout", "-q", "feat/ff"]);
+        fs::write(root.join("ff.txt"), "ff\n").expect("write");
+        git(root, &["add", "ff.txt"]);
+        git(root, &["commit", "-q", "-m", "ff"]);
+        git(root, &["checkout", "-q", "main"]);
+
+        let mut cmd = git_paw(root, home.path());
+        if color {
+            cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1");
+        }
+        let out = cmd
+            .args(["finish", "feat/ff", "--json"])
+            .output()
+            .expect("run");
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let doc = document(&out);
+        assert_keys(&doc, FINISH_KEYS);
+        assert_keys(&doc["branches"][0], FINISH_BRANCH_KEYS);
+
+        // `main` now has a commit `feat/old` lacks: refused under ff-only.
+        git(root, &["checkout", "-q", "-b", "feat/old", "HEAD~1"]);
+        fs::write(root.join("old.txt"), "old\n").expect("write");
+        git(root, &["add", "old.txt"]);
+        git(root, &["commit", "-q", "-m", "old"]);
+        git(root, &["checkout", "-q", "main"]);
+        let out = run(root, home.path(), None, &["finish", "feat/old", "--json"]);
+        assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+        let doc = document(&out);
+        assert_keys(&doc, FINISH_KEYS);
+        assert_keys(&doc["branches"][0], FINISH_BRANCH_KEYS);
+
+        let out = run(root, home.path(), None, &["finish", "feat/ghost", "--json"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty(), "stdout: {}", text(&out.stdout));
+    }
 }

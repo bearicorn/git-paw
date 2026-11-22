@@ -442,6 +442,41 @@ What it does:
 agent passively: its heartbeat stops, and the supervisor drops it from
 its coordination scope on the next `/status` poll.
 
+### `git paw finish` — integrate and tear down
+
+Without an orchestrator, the manual loop is `init → start → work → finish`.
+When an agent's work is committed, `finish` lands it and ends the agent in
+one step, from the main working tree:
+
+```bash
+git paw finish feat/done-thing                    # fast-forward the default branch, then tear down
+git paw finish feat/done-thing --into pr/export   # move the work onto a fresh branch instead
+git paw finish feat/done-thing --merge-commit     # merge commit when a fast-forward is not possible
+```
+
+What it does:
+
+1. **Refuses unclean work:** the branch's worktree must be committed (git-paw's
+   own managed files excepted, as for `remove`) and on the branch — a
+   worktree mid-rebase is refused. There is no `--force`.
+2. **Integrates** into `--into` or the default branch. Fast-forward only by
+   default; a target with commits the branch lacks is refused with exit
+   code 3 and nothing changes — rebase the branch and run `finish` again, or
+   choose merge commits with `--merge-commit` or
+   [`[finish] strategy`](../configuration/README.md#finish). When the target is
+   checked out (usually at the repository root) the merge runs there, so
+   that checkout must have no uncommitted changes to tracked files; finish
+   never switches a checkout or pushes.
+3. **Tears the agent down** exactly as `remove` does — pane, `on_remove`,
+   worktree, session entry — deleting the branch only when git-paw created it
+   and the target now contains it. A stopped session's agent is accepted;
+   it simply has no pane to close.
+4. **Announces** a moved default branch with `agent.advanced-main` when the
+   session's broker is running, so other agents' branch refresh reacts.
+
+See [`git paw finish`](../cli-reference.md#git-paw-finish) for every rule and
+the `--json` document.
+
 ### Refilling an emptied session
 
 Removing the **last** agent leaves the session running: its dashboard and

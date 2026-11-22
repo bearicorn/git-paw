@@ -6,8 +6,10 @@ use crate::agents;
 use crate::error::PawError;
 use crate::git;
 use crate::output::{self, RemoveOutput};
-use crate::session;
+use std::path::Path;
+
 use crate::session::store::SessionStore;
+use crate::session::{self, Session, WorktreeEntry};
 use crate::surface::SessionLayout;
 use crate::terminal::tmux::TmuxBackend;
 use crate::terminal::{GridGeometry, TerminalBackend};
@@ -186,8 +188,58 @@ fn detach_agent(
     }
 
     tmux::ensure_tmux_installed()?;
+    close_agent_surface(&existing, &target, out)?;
 
-    let offset = agent_pane_offset(&existing);
+    // 5.7 Delegate to detach_worktree for removal, unless --keep-worktree. The
+    // helper runs the consumer's `on_remove` hook before deleting the directory;
+    // `--keep-worktree` skips both, since the worktree — and so whatever the
+    // hook would tear down — is deliberately being left in place.
+    let branch_fate = if keep_worktree {
+        if !json {
+            out.line(&format!(
+                "Keeping worktree on disk: {}",
+                target.worktree_path.display()
+            ));
+        }
+        None
+    } else {
+        let worktree_runtime = ctx.config_or_default().worktree_runtime();
+        let default_branch = git::default_branch(&repo_root).ok();
+        detach_worktree(
+            &repo_root,
+            &target,
+            worktree_runtime.on_remove_hook(),
+            default_branch.as_deref(),
+            out,
+        )
+    };
+
+    drop_session_entry(&repo_root, &existing, branch, out)?;
+
+    if !json {
+        out.line(&format!(
+            "Removed '{branch}' from session '{}'.",
+            existing.session_name
+        ));
+    }
+    Ok(RemoveOutcome {
+        session_name: existing.session_name,
+        branch: branch.to_string(),
+        branch_fate,
+        worktree_path: target.worktree_path,
+        worktree_kept: keep_worktree,
+    })
+}
+
+/// Closes `target`'s terminal surface when `existing`'s terminal session is
+/// running, and re-flows the remaining agents. A session with no running
+/// terminal (stopped) has no surface to close: nothing happens.
+pub(crate) fn close_agent_surface(
+    existing: &Session,
+    target: &WorktreeEntry,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
+    let offset = agent_pane_offset(existing);
     let backend = TmuxBackend::new();
     let session_alive = backend
         .session_alive(&existing.session_name)
@@ -208,12 +260,12 @@ fn detach_agent(
     }
 
     // 5.6 Recompute layout_for(N-1) and re-apply so the grid re-flows.
-    let remaining = existing.worktrees.len() - 1;
+    let remaining = existing.worktrees.len().saturating_sub(1);
     if session_alive && remaining > 0 {
         let grid = GridGeometry {
             first_agent: offset,
             agent_count: remaining,
-            has_top_row: SessionLayout::of(&existing).has_top_row(),
+            has_top_row: SessionLayout::of(existing).has_top_row(),
         };
         backend.reflow_rows(&existing.session_name, &grid)?;
         // Rebalance the re-flowed agent rows to equal width on the live window
@@ -225,24 +277,18 @@ fn detach_agent(
             ));
         }
     }
+    Ok(())
+}
 
-    // 5.7 Delegate to detach_worktree for removal, unless --keep-worktree. The
-    // helper runs the consumer's `on_remove` hook before deleting the directory;
-    // `--keep-worktree` skips both, since the worktree — and so whatever the
-    // hook would tear down — is deliberately being left in place.
-    let branch_fate = if keep_worktree {
-        if !json {
-            out.line(&format!(
-                "Keeping worktree on disk: {}",
-                target.worktree_path.display()
-            ));
-        }
-        None
-    } else {
-        let worktree_runtime = ctx.config_or_default().worktree_runtime();
-        detach_worktree(&repo_root, &target, worktree_runtime.on_remove_hook(), out)
-    };
-
+/// Drops `branch`'s entry from `existing`'s session file under the session
+/// lock and rewrites the repository's discovery file.
+pub(crate) fn drop_session_entry(
+    repo_root: &Path,
+    existing: &Session,
+    branch: &str,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
+    let offset = agent_pane_offset(existing);
     // 5.8 Drop the branch/pane entry from the session JSON. This also releases
     // the agent's runtime port block: the slot lives on the entry, and
     // `worktree_provision::allocate_slot` reads the live roster, so the next
@@ -262,7 +308,7 @@ fn detach_agent(
         },
         |saved| {
             write_repo_discovery_file(
-                &repo_root,
+                repo_root,
                 &saved.session_name,
                 &saved.worktrees,
                 offset,
@@ -270,18 +316,5 @@ fn detach_agent(
             );
         },
     )?;
-
-    if !json {
-        out.line(&format!(
-            "Removed '{branch}' from session '{}'.",
-            existing.session_name
-        ));
-    }
-    Ok(RemoveOutcome {
-        session_name: existing.session_name,
-        branch: branch.to_string(),
-        branch_fate,
-        worktree_path: target.worktree_path,
-        worktree_kept: keep_worktree,
-    })
+    Ok(())
 }

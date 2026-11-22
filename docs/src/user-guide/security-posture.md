@@ -105,6 +105,15 @@ their index.
 > any user-level equivalent) and delete grants you did not intend.** git-paw
 > never edits or deletes it.
 
+**`git paw finish` runs only from the main working tree.** `finish` integrates
+a branch into a target branch, so an agent that could run it would land its own
+unverified work. It refuses to run from a linked worktree, so even a
+human-approved `git paw finish` prompt in an agent pane changes nothing. Its git
+writes are local and never forced: a fast-forward or merge inside a clean
+checkout, or a compare-and-swap ref update. A durable `git paw finish` grant in
+the project's CLI settings is listed by `git paw doctor`'s
+[broad-grant advisory](doctor.md#the-per-cli-setup-checks).
+
 ## What the controls do — and do not — guarantee
 
 git-paw's controls are the ones below. None is a complete sandbox on its own;

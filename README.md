@@ -79,6 +79,7 @@ Walkthroughs: [same CLI](docs/src/quick-start-same-cli.md), [per-branch CLI](doc
 | `init` | Create `.git-paw/`, config and `.gitignore` entries; install every bundled skill package under `.git-paw/skills/` (the orchestrator and cli-setup skills, and every helper); add the orchestrator pointer to `AGENTS.md`. A re-run backfills new config fields. |
 | `start` | Launch, reattach or recover a session: interactive, `--cli`/`--profile`/`--branches`, `--preset` or spec-driven. |
 | `add` / `remove` | Attach or detach one branch and its agent pane in a live session (`add --profile` picks a worker profile). |
+| `finish` | Integrate a committed branch into the default branch (or `--into` a target), fast-forward only unless `--merge-commit`, then tear its agent down; exit 3 when the policy refuses. |
 | `delegate` | Run a delegate profile once, headless, at the repository root, and print its compact result. |
 | `pause` / `stop` | Pause keeps CLI panes for a fast resume; stop ends the session and keeps worktrees and state. |
 | `purge` | Remove the session, worktrees and state; delete only merged branches git-paw created. |

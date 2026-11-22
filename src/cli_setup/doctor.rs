@@ -362,6 +362,7 @@ const STATEFUL_GIT_PAW: &[&str] = &[
     "add-cli",
     "remove-cli",
     "setup-cli",
+    "finish",
 ];
 
 /// Commands whose prefix grant reaches well beyond one specific invocation.
@@ -1606,6 +1607,27 @@ mod tests {
             truncate_word(".git-paw/skills/docs-fetch/scripts/docs-fetch.sh"),
             ".git-paw/skills/docs-fetch/scripts/docs-fetch.sh"
         );
+    }
+
+    /// `preflight-diagnostics` scenario "A durable grant to finish a branch is
+    /// listed".
+    #[test]
+    fn a_durable_grant_to_finish_a_branch_is_listed() {
+        // The listing keeps two specifier words, so the three-word
+        // `git paw finish` form is printed abbreviated.
+        for (rule, listed) in [
+            ("Bash(git paw finish:*)", "Bash(git paw …)"),
+            ("Bash(git-paw finish:*)", "Bash(git-paw finish:*)"),
+        ] {
+            let c = only(&check_broad_grants(&grants(&[rule])), "project CLI grants");
+            assert_eq!(c.status, CheckStatus::Warn, "{rule}");
+            assert!(c.detail.contains(listed), "{rule}: {}", c.detail);
+        }
+        let read_only = only(
+            &check_broad_grants(&grants(&["Bash(git paw status:*)"])),
+            "project CLI grants",
+        );
+        assert_eq!(read_only.status, CheckStatus::Ok);
     }
 
     #[test]

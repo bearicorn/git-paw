@@ -463,6 +463,65 @@ pub enum Command {
         json: bool,
     },
 
+    /// Integrate a branch into a target branch, then tear its agent down
+    #[command(
+        about = "Integrate a branch into a target branch, then tear its agent down",
+        long_about = "Closes the manual loop `init → start → work → finish`: checks that the \
+                      branch's worktree is committed, integrates the branch into the target \
+                      branch, then tears the agent down the way `git paw remove` does (closes \
+                      its pane, runs on_remove, removes its worktree, drops it from the \
+                      session).\n\n\
+                      The target is --into when given, otherwise the repository's default \
+                      branch. A target that does not exist is created at the branch tip. \
+                      Integration is fast-forward only unless `[finish] strategy = \
+                      \"merge-commit\"` or --merge-commit asks for a merge commit; --ff-only \
+                      overrides the config back. A branch the policy cannot integrate is \
+                      refused with exit code 3 and nothing changes: rebase it and retry.\n\n\
+                      Safe by construction: runs only from the main working tree, refuses \
+                      uncommitted or detached work (there is no --force), never switches a \
+                      checkout, never force-updates a ref and never pushes. When the target is \
+                      checked out it is merged in that checkout, which must be clean. The \
+                      branch is deleted only when git-paw created it and the target now \
+                      contains it. A worktree git-paw does not manage is left in place.\n\n\
+                      Examples:\n  \
+                      git paw finish feat/export\n  \
+                      git paw finish feat/export --into pr/export\n  \
+                      git paw finish feat/export --merge-commit\n  \
+                      git paw finish feat/export --json    # report the result as JSON"
+    )]
+    Finish {
+        /// Branch to integrate.
+        #[arg(help = "Branch to integrate")]
+        branch: String,
+
+        /// Target branch; the default branch when absent.
+        #[arg(
+            long,
+            value_name = "TARGET",
+            help = "Branch to integrate into (default: the repository's default branch); created at the branch tip when missing"
+        )]
+        into: Option<String>,
+
+        /// Create a merge commit when the target cannot be fast-forwarded.
+        #[arg(
+            long,
+            conflicts_with = "ff_only",
+            help = "Create a merge commit when the target cannot be fast-forwarded (overrides [finish] strategy)"
+        )]
+        merge_commit: bool,
+
+        /// Integrate by fast-forward only.
+        #[arg(
+            long,
+            help = "Integrate by fast-forward only (overrides [finish] strategy)"
+        )]
+        ff_only: bool,
+
+        /// Emit machine-readable JSON instead of the human lines.
+        #[arg(long, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+
     /// Pause the session (detaches client, stops broker, leaves CLIs running)
     #[command(
         about = "Pause the session (detaches client, stops broker, leaves CLIs running)",
@@ -1826,6 +1885,70 @@ mod tests {
             result.is_err(),
             "branch and --from-spec are mutually exclusive"
         );
+    }
+
+    // -- Finish subcommand --
+
+    #[test]
+    fn finish_parses_branch_target_and_policy_flags() {
+        // (args, --into, --merge-commit, --ff-only, --json)
+        type Case<'a> = (&'a [&'a str], Option<&'a str>, bool, bool, bool);
+        let cases: &[Case] = &[
+            (&["finish", "feat/x"], None, false, false, false),
+            (
+                &["finish", "feat/x", "--into", "pr/x"],
+                Some("pr/x"),
+                false,
+                false,
+                false,
+            ),
+            (
+                &["finish", "feat/x", "--merge-commit"],
+                None,
+                true,
+                false,
+                false,
+            ),
+            (
+                &["finish", "feat/x", "--ff-only", "--json"],
+                None,
+                false,
+                true,
+                true,
+            ),
+        ];
+        for (args, want_into, want_merge, want_ff, want_json) in cases {
+            match parse(args).command.unwrap() {
+                Command::Finish {
+                    branch,
+                    into,
+                    merge_commit,
+                    ff_only,
+                    json,
+                } => {
+                    assert_eq!(branch, "feat/x");
+                    assert_eq!(into.as_deref(), *want_into, "{args:?}");
+                    assert_eq!(merge_commit, *want_merge, "{args:?}");
+                    assert_eq!(ff_only, *want_ff, "{args:?}");
+                    assert_eq!(json, *want_json, "{args:?}");
+                }
+                other => panic!("expected Finish, got {other:?}"),
+            }
+        }
+    }
+
+    /// `git-branch-finish` scenario "Conflicting policy flags are rejected".
+    #[test]
+    fn finish_rejects_both_policy_flags() {
+        let err =
+            Cli::try_parse_from(["git-paw", "finish", "feat/x", "--merge-commit", "--ff-only"])
+                .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn finish_requires_a_branch() {
+        assert!(Cli::try_parse_from(["git-paw", "finish"]).is_err());
     }
 
     // -- Remove subcommand --

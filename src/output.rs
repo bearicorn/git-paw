@@ -260,6 +260,40 @@ pub struct RemoveOutput {
     pub worktree_kept: bool,
 }
 
+/// `git paw finish --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FinishReport {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// The integration target.
+    pub target: String,
+    /// Whether finish created the target.
+    pub target_created: bool,
+    /// `"ff-only"` or `"merge-commit"`.
+    pub strategy: String,
+    /// Whether an `agent.advanced-main` was published.
+    pub broker_notified: bool,
+    /// One entry per finished branch.
+    pub branches: Vec<FinishBranchReport>,
+}
+
+/// One branch in a [`FinishReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FinishBranchReport {
+    /// The branch.
+    pub branch: String,
+    /// `"integrated"`, `"already_integrated"` or `"refused"`.
+    pub outcome: String,
+    /// Why it was refused; `null` otherwise.
+    pub reason: Option<String>,
+    /// The target's tip after the branch was processed.
+    pub target_tip: String,
+    /// Whether the branch's worktree was removed.
+    pub worktree_removed: bool,
+    /// Whether the branch was deleted.
+    pub branch_deleted: bool,
+}
+
 /// `git paw list-clis --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ClisOutput {
