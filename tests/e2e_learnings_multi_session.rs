@@ -46,7 +46,7 @@ fn pick_broker_port() -> u16 {
 fn broker_config() -> BrokerConfig {
     BrokerConfig {
         enabled: true,
-        port: pick_broker_port(),
+        port: Some(pick_broker_port()),
         bind: "127.0.0.1".to_string(),
         ..Default::default()
     }

@@ -26,7 +26,7 @@ fn spawn_test_broker() -> (broker::BrokerHandle, String) {
     loop {
         let config = BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };
@@ -203,7 +203,7 @@ fn second_broker_on_same_port_reattaches() {
 
     let config = BrokerConfig {
         enabled: true,
-        port,
+        port: Some(port),
         bind: "127.0.0.1".to_string(),
         ..Default::default()
     };

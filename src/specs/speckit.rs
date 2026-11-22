@@ -1,7 +1,7 @@
 //! Spec Kit format backend.
 //!
 //! Spec Kit projects place each feature in its own directory under
-//! `.specify/specs/`, containing `spec.md`, `plan.md`, `tasks.md`, and an
+//! `specs/` (legacy: `.specify/specs/`), containing `spec.md`, `plan.md`, `tasks.md`, and an
 //! optional `checklists/` subdirectory. Unlike the `OpenSpec` and `Markdown`
 //! backends (one input unit → one [`SpecEntry`]), Spec Kit decomposes a
 //! feature's current phase into one entry per `[P]`-marked task plus one
@@ -92,7 +92,7 @@ impl SpecBackend for SpecKitBackend {
     }
 
     fn default_dir(&self) -> &'static str {
-        ".specify/specs"
+        "specs"
     }
 
     fn path_doctrine(&self) -> &'static str {
@@ -554,17 +554,22 @@ fn your_task_section(kind: &EntryKind<'_>) -> String {
 
 /// Returns the path to a Spec Kit project's `constitution.md` if one exists.
 ///
-/// The probe examines `<specs_dir>/../memory/constitution.md` — the canonical
-/// location relative to a `.specify/specs/` configuration. Returns `None`
-/// when the file does not exist or `specs_dir` has no parent.
+/// The probe examines `<specs_dir>/../memory/constitution.md` — the location
+/// relative to a legacy `.specify/specs/` configuration — then
+/// `<specs_dir>/../.specify/memory/constitution.md`, where Spec Kit keeps it
+/// next to a root-level `specs/`. Returns `None` when neither file exists or
+/// `specs_dir` has no parent.
 pub fn detect_constitution(specs_dir: &Path) -> Option<PathBuf> {
     let parent = specs_dir.parent()?;
-    let candidate = parent.join("memory").join("constitution.md");
-    if candidate.is_file() {
-        Some(candidate)
-    } else {
-        None
-    }
+    [
+        parent.join("memory").join("constitution.md"),
+        parent
+            .join(".specify")
+            .join("memory")
+            .join("constitution.md"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
 }
 
 #[cfg(test)]
@@ -1223,6 +1228,19 @@ mod tests {
 
         let detected = detect_constitution(&specs).unwrap();
         assert_eq!(detected, cons);
+    }
+
+    #[test]
+    fn detect_constitution_next_to_a_root_level_specs_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let specs = tmp.path().join("specs");
+        let memory = tmp.path().join(".specify").join("memory");
+        fs::create_dir_all(&specs).unwrap();
+        fs::create_dir_all(&memory).unwrap();
+        let cons = memory.join("constitution.md");
+        fs::write(&cons, "Be excellent.").unwrap();
+
+        assert_eq!(detect_constitution(&specs), Some(cons));
     }
 
     #[test]

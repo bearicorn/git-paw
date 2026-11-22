@@ -1479,7 +1479,7 @@ resolved spec backend. Two placeholders make this work:
   above so doc-audit prose names the actual API-doc tool for your stack.
 - `{{SPEC_PATH_DOCTRINE}}` renders a per-backend path doctrine: OpenSpec
   sessions see `openspec/changes/<name>/...` references, Spec Kit sessions
-  see `.specify/specs/<feature>/...`, Markdown sessions see the flat
+  see `specs/<feature>/...`, Markdown sessions see the flat
   `paw_status: pending` shape, Superpowers sessions see
   `docs/superpowers/plans/*.md`, and multi-backend sessions list each
   present backend's conventions in one paragraph.

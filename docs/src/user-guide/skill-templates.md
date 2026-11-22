@@ -282,7 +282,7 @@ Two more placeholders make the bundled orchestrator skill polyglot:
   names where specs live and the matching workflow. The variants:
   - OpenSpec: `openspec/changes/<change>/{proposal,specs,tasks}.md` plus
     `openspec validate`.
-  - Spec Kit: `.specify/specs/<feature>/{spec,plan,tasks}.md` plus the
+  - Spec Kit: `specs/<feature>/{spec,plan,tasks}.md` plus the
     Spec Kit checklist convention.
   - Markdown: flat `.md` files with `paw_status: pending` frontmatter.
   - Superpowers: plan files under `docs/superpowers/plans/*.md`, worked

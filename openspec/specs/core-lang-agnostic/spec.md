@@ -65,8 +65,8 @@ commands presented as approvable.
 - **GIVEN** a supervisor session resolved to the Spec Kit backend
 - **WHEN** the supervisor skill is rendered
 - **THEN** `{{SPEC_PATH_DOCTRINE}}` SHALL be replaced with a
-  paragraph that references `.specify/specs/<feature>/...` paths
-  and Spec Kit's checklist convention
+  paragraph that references `specs/<feature>/...` paths (or the
+  configured `[specs] dir`) and Spec Kit's checklist convention
 
 #### Scenario: SPEC_PATH_DOCTRINE for Markdown backend
 

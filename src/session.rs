@@ -398,6 +398,71 @@ impl Session {
 // Public API
 // ---------------------------------------------------------------------------
 
+/// The broker address readers use, and how its port was chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveBroker {
+    /// Bind address.
+    pub bind: String,
+    /// Port.
+    pub port: u16,
+    /// How the port was chosen.
+    pub source: crate::config::PortSource,
+}
+
+impl EffectiveBroker {
+    /// `http://<bind>:<port>`.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!(
+            "http://{}:{}",
+            crate::config::client_host(&self.bind),
+            self.port
+        )
+    }
+}
+
+/// The broker address readers use for `repo_root`: a session's recorded
+/// address; for a session recorded without one (an older binary), the
+/// pinned port, else [`crate::config::BrokerConfig::LEGACY_PORT`]; with no
+/// session, the pinned port, else the per-repository default.
+#[must_use]
+pub fn effective_broker(config: &crate::config::BrokerConfig, repo_root: &Path) -> EffectiveBroker {
+    let session = find_session_for_repo(repo_root).ok().flatten();
+    effective_broker_of(config, repo_root, session.as_ref())
+}
+
+/// [`effective_broker`] for an already-looked-up `session`.
+#[must_use]
+pub fn effective_broker_of(
+    config: &crate::config::BrokerConfig,
+    repo_root: &Path,
+    session: Option<&Session>,
+) -> EffectiveBroker {
+    use crate::config::{BrokerConfig, PortSource};
+    let at = |bind: &str, port: u16, source: PortSource| EffectiveBroker {
+        bind: bind.to_string(),
+        port,
+        source,
+    };
+    if let Some(session) = session {
+        if let (Some(port), Some(bind)) = (session.broker_port, session.broker_bind.as_ref()) {
+            return at(bind, port, PortSource::Session);
+        }
+        return match config.port {
+            Some(port) => at(&config.bind, port, PortSource::Pinned),
+            None => at(&config.bind, BrokerConfig::LEGACY_PORT, PortSource::Session),
+        };
+    }
+    match config.port {
+        Some(port) => at(&config.bind, port, PortSource::Pinned),
+        None => at(
+            &config.bind,
+            config.effective_port(repo_root),
+            PortSource::Derived,
+        ),
+    }
+}
+
 /// Finds the session associated with a given repository path.
 ///
 /// Scans all `.json` files in the sessions directory and returns the first
@@ -1181,6 +1246,43 @@ fn civil_to_secs(year: u64, month: u64, day: u64, hour: u64, min: u64, sec: u64)
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// `broker-runtime` "Status finds a stepped broker" and "A session from
+    /// an older version keeps working": a recorded address wins; a receipt
+    /// without one means 9119 unless a port is pinned; no session means the
+    /// pinned or derived port.
+    #[test]
+    fn readers_use_the_recorded_broker_address() {
+        use crate::config::{BrokerConfig, PortSource};
+        let root = Path::new("/repos/example");
+        let unpinned = BrokerConfig::default();
+        let pinned = BrokerConfig {
+            port: Some(9200),
+            ..BrokerConfig::default()
+        };
+        let mut recorded = sample_session();
+        recorded.broker_port = Some(9307);
+        recorded.broker_bind = Some("127.0.0.1".to_string());
+        let mut legacy = sample_session();
+        legacy.broker_port = None;
+        legacy.broker_bind = None;
+
+        let cases = [
+            (&unpinned, Some(&recorded), 9307, PortSource::Session),
+            (&pinned, Some(&recorded), 9307, PortSource::Session),
+            (&unpinned, Some(&legacy), 9119, PortSource::Session),
+            (&pinned, Some(&legacy), 9200, PortSource::Pinned),
+            (&pinned, None, 9200, PortSource::Pinned),
+        ];
+        for (config, session, port, source) in cases {
+            let got = effective_broker_of(config, root, session);
+            assert_eq!((got.port, got.source), (port, source), "{session:?}");
+        }
+        let derived = effective_broker_of(&unpinned, root, None);
+        assert_eq!(derived.source, PortSource::Derived);
+        assert_eq!(derived.port, crate::config::derived_port(root));
+        assert_eq!(derived.url(), format!("http://127.0.0.1:{}", derived.port));
+    }
 
     /// Creates a sample session with 3 worktrees for testing.
     fn sample_session() -> Session {

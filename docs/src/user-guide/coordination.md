@@ -15,7 +15,7 @@ When you run `git paw start`, pane 0 becomes a dashboard instead of an agent pan
 
 ## How Agents Discover the Broker
 
-git-paw sets the `GIT_PAW_BROKER_URL` environment variable in every agent pane. Agents use this URL to send and receive messages. A typical value is `http://127.0.0.1:9119`.
+git-paw sets the `GIT_PAW_BROKER_URL` environment variable in every agent pane. Agents use this URL to send and receive messages. A typical value is `http://127.0.0.1:9306` — the session's recorded broker address.
 
 With the broker enabled, each agent's [boot block](#boot-prompt-injection) calls the bundled [broker helper](#broker-helper) (or, for an MCP-speaking CLI, the [MCP publish tools](#mcp-tool-form)), and the agent's `AGENTS.md` view carries the bundled coordination skill with the broker URL pre-expanded, so agents know how to use the broker without any manual setup.
 
@@ -84,8 +84,9 @@ shares the same approve claims, as one run at the root. `broker.sh` still
 takes its agent id from the current worktree's branch.
 
 The helper wraps every agent→broker `curl` an agent is allowed to make. It
-discovers the broker URL from `.git-paw/config.toml` `[broker]` (defaulting to
-`http://127.0.0.1:9119`) and shapes the JSON internally, so callers pass only
+discovers the broker URL from `GIT_PAW_BROKER_URL`, else a pinned
+`.git-paw/config.toml` `[broker] port`, else `git paw __broker-url` (the
+session's recorded address or the per-repository default), and shapes the JSON internally, so callers pass only
 simple arguments. The agent id comes from `--agent <id>` (the boot block
 passes the pre-expanded branch id) or, absent one, from slugifying the current
 worktree branch. Run `.git-paw/skills/coordination/scripts/broker.sh --help` for the full surface.
@@ -803,23 +804,11 @@ still learns that the wave has stalled.
 
 ## Multi-Repo Considerations
 
-Each git-paw session runs its own broker. If you have multiple repos running sessions simultaneously, each needs a unique port:
+Each git-paw session runs its own broker. With no `[broker] port`, each repository gets its own port in 9120–9919, derived from its main working tree's path, so sessions for several repositories run at once without configuration; `git paw start` steps past a derived port another service holds and records the port it bound. A pinned `[broker] port` is used verbatim.
 
-```toml
-# In repo-a/.git-paw/config.toml
-[broker]
-enabled = true
-port = 9119
+For a pinned port git-paw enforces uniqueness: a broker reports the repository it serves on `GET /status`, and a session that finds another repository's broker on its port is refused with an error naming that repository and telling you to set a distinct `[broker] port`. See [Multi-repo port assignment](../configuration/README.md#multi-repo-port-assignment).
 
-# In repo-b/.git-paw/config.toml
-[broker]
-enabled = true
-port = 9120
-```
-
-git-paw enforces this: a broker reports the repository it serves on `GET /status`, and a session that finds another repository's broker on its port is refused with an error naming that repository and telling you to set a distinct `[broker] port`. See [Multi-repo port assignment](../configuration/README.md#multi-repo-port-assignment).
-
-The default port is `9119`. The broker binds to `127.0.0.1` (localhost only) by default — the `[broker] bind` setting — and should never be exposed to the network.
+The default port is per repository (set `port = 9119` to keep the pre-0.21 default). The broker binds to `127.0.0.1` (localhost only) by default — the `[broker] bind` setting — and should never be exposed to the network.
 
 ## Automatic Conflict Detection (v0.5.0)
 
@@ -1070,7 +1059,7 @@ no inbox read, so the dual write applies to agents booted with the
 
 ## Spec Kit Consolidated Worktrees
 
-When git-paw drives a Spec Kit project (`.specify/specs/<feature>/`), each feature's *current phase* decomposes into multiple worktrees:
+When git-paw drives a Spec Kit project (`specs/<feature>/`), each feature's *current phase* decomposes into multiple worktrees:
 
 - One worktree per `[P]`-marked task (branch prefix `task/`). These are parallelisable.
 - One *consolidated* worktree per non-`[P]` task group (branch prefix `phase/`). Non-`[P]` tasks share files or context, so a single agent works through them sequentially.

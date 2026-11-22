@@ -26,7 +26,7 @@ fn broker_with_a_phased_agent() -> (BrokerHandle, String) {
     let port = free_port();
     let config = BrokerConfig {
         enabled: true,
-        port,
+        port: Some(port),
         bind: "127.0.0.1".to_string(),
         ..Default::default()
     };

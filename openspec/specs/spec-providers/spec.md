@@ -176,7 +176,7 @@ The spec system SHALL be resolved from EXPLICIT sources only, in this precedence
 1. the `--specs-format` CLI value;
 2. the `[specs]` section in `.git-paw/config.toml`.
 
-git-paw SHALL NOT probe the filesystem to infer the spec system. When neither an `[specs]` section nor `--specs-format` is provided, spec scanning SHALL fail with an actionable error naming both remedies (add a `[specs]` section, or pass `--specs-format`). When `--specs-format` names a format but no `dir` is configured, the format's conventional directory SHALL be supplied (`.specify/specs` for `speckit`, `docs/superpowers/plans` for `superpowers`).
+git-paw SHALL NOT probe the filesystem to infer the spec system. When neither an `[specs]` section nor `--specs-format` is provided, spec scanning SHALL fail with an actionable error naming both remedies (add a `[specs]` section, or pass `--specs-format`). When a format is chosen but no `dir` is configured, the format's conventional directory SHALL be supplied (`specs` for `speckit`, `docs/superpowers/plans` for `superpowers`). For `speckit` only, when `specs/` does not exist and the legacy `.specify/specs/` does, the legacy directory SHALL be used instead. A configured `dir` SHALL be used verbatim.
 
 #### Scenario: Unconfigured repo errors even when layouts exist on disk
 
@@ -193,9 +193,21 @@ git-paw SHALL NOT probe the filesystem to infer the spec system. When neither an
 
 #### Scenario: --specs-format supplies the format's conventional dir
 
-- **WHEN** `--specs-format speckit` is passed with no configured `dir`
-- **THEN** `specs.dir` SHALL default to `.specify/specs`
+- **WHEN** `--specs-format speckit` is passed with no configured `dir`, and `specs/` exists
+- **THEN** `specs.dir` SHALL default to `specs`
 - **AND** `--specs-format superpowers` SHALL likewise default `specs.dir` to `docs/superpowers/plans`
+
+#### Scenario: Spec Kit features under specs/ are found without a dir
+
+- **GIVEN** `[specs] type = "speckit"` with no `dir`, and a feature at `specs/001-auth/tasks.md`
+- **WHEN** spec scanning runs
+- **THEN** the `001-auth` feature SHALL be discovered
+
+#### Scenario: A legacy .specify/specs layout keeps scanning
+
+- **GIVEN** `[specs] type = "speckit"` with no `dir`, no `specs/` directory, and a feature at `.specify/specs/001-auth/tasks.md`
+- **WHEN** spec scanning runs
+- **THEN** the `001-auth` feature SHALL be discovered from `.specify/specs`
 
 ### Requirement: Scan changes directory for pending changes
 
@@ -687,13 +699,19 @@ Branch names SHALL contain only characters from the slug character set `[a-z0-9/
 
 ### Requirement: Constitution path probe
 
-The system SHALL provide a way for downstream consumers (e.g. governance configuration) to discover the path to a Spec Kit project's `constitution.md`. The probe SHALL examine `<dir>/../memory/constitution.md` (where `<dir>` is the configured `specs.dir`) and return `Some(path)` if the file exists, `None` otherwise.
+The system SHALL provide a way for downstream consumers (e.g. governance configuration) to discover the path to a Spec Kit project's `constitution.md`. The probe SHALL examine `<dir>/../memory/constitution.md`, then `<dir>/../.specify/memory/constitution.md` (where `<dir>` is the resolved specs directory, legacy fallback included), and return `Some(path)` for the first that exists, `None` otherwise.
 
 The probe SHALL NOT modify any state or write to any configuration; consumers decide whether and how to use the path.
 
 #### Scenario: Constitution detected when file exists
 
 - **GIVEN** a project layout with `.specify/memory/constitution.md` and `specs.dir = ".specify/specs"`
+- **WHEN** the constitution probe is called
+- **THEN** the result is `Some(".specify/memory/constitution.md")`
+
+#### Scenario: Constitution detected next to a root-level specs dir
+
+- **GIVEN** a project layout with `specs/` and `.specify/memory/constitution.md`, and `specs.dir = "specs"`
 - **WHEN** the constitution probe is called
 - **THEN** the result is `Some(".specify/memory/constitution.md")`
 

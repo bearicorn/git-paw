@@ -7,8 +7,8 @@
 #
 #   - session name from <repo>/.git-paw/sessions/*.json (most recently
 #     modified file's session_name field),
-#   - broker URL from <repo>/.git-paw/config.toml [broker] port (default
-#     9119) and bind (default 127.0.0.1),
+#   - broker URL from GIT_PAW_BROKER_URL, else <repo>/.git-paw/config.toml
+#     [broker] port and bind, else `git paw __broker-url`,
 #   - test command from <repo>/.git-paw/config.toml [orchestrator.gates] (version-1 [supervisor] fallback)
 #     test_command (commands that need it no-op with a message when unset).
 #

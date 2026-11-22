@@ -308,6 +308,26 @@ pub struct CliProbe {
     pub custom: bool,
 }
 
+/// One CLI id the configuration names, and whether it resolves here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredCliProbe {
+    /// The CLI id.
+    pub id: String,
+    /// Each key that names it, with the display path of the file that set it.
+    pub sources: Vec<ConfiguredCliSource>,
+    /// The resolved executable, or `None` when it does not resolve.
+    pub resolved: Option<String>,
+}
+
+/// One config key naming a CLI id, and the file that set it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredCliSource {
+    /// The key, e.g. `default_cli` or `[presets.review].cli`.
+    pub key: String,
+    /// Display path of the config file that set the key.
+    pub file: String,
+}
+
 /// One `[clis.<id>]` entry and whether a launch would refuse it as an
 /// ambiguous PATH shim.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -523,8 +543,10 @@ pub struct BrokerProbe {
     pub enabled: bool,
     /// The configured bind address.
     pub bind: String,
-    /// The configured port.
+    /// The port probed.
     pub port: u16,
+    /// How the port was chosen.
+    pub port_source: crate::config::PortSource,
     /// What holds the address. Meaningless (and not probed) when disabled.
     pub port_state: PortState,
 }
@@ -535,6 +557,7 @@ impl Default for BrokerProbe {
             enabled: false,
             bind: String::new(),
             port: 0,
+            port_source: crate::config::PortSource::Derived,
             port_state: PortState::Free,
         }
     }
@@ -619,6 +642,8 @@ pub struct Probes {
     pub clis: Vec<CliProbe>,
     /// Every `[clis.*]` entry's launch identity.
     pub cli_identities: Vec<CliIdentityProbe>,
+    /// Every CLI id the configuration names.
+    pub configured_clis: Vec<ConfiguredCliProbe>,
     /// Configuration facts.
     pub config: ConfigProbe,
     /// Spec-system facts.
@@ -939,6 +964,56 @@ pub fn check_clis(clis: &[CliProbe]) -> Vec<CheckResult> {
         )
         .with_id("clis.detected"),
     ]
+}
+
+/// One row per CLI id the configuration names: ✓ with the resolved path, or
+/// ⚠ naming the keys and files that set it, with a remedy.
+#[must_use]
+pub fn check_configured_clis(entries: &[ConfiguredCliProbe]) -> Vec<CheckResult> {
+    // Two ids can share a slug (`claude_oss`, `claude-oss`); a later one gets
+    // a numeric suffix so every row id stays unique.
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    entries
+        .iter()
+        .map(|entry| {
+            let slug = id_slug(&entry.id);
+            let count = seen.entry(slug.clone()).or_insert(0);
+            *count += 1;
+            let row_id = if *count == 1 {
+                format!("clis.configured-{slug}")
+            } else {
+                format!("clis.configured-{slug}-{count}")
+            };
+            if let Some(path) = &entry.resolved {
+                return CheckResult::ok(
+                    GROUP_CLIS,
+                    entry.id.clone(),
+                    format!("resolves to {path}"),
+                )
+                .with_id(&row_id);
+            }
+            let from = entry
+                .sources
+                .iter()
+                .map(|s| format!("{} in {}", s.key, s.file))
+                .collect::<Vec<_>>()
+                .join(", ");
+            CheckResult::warn(
+                GROUP_CLIS,
+                entry.id.clone(),
+                format!(
+                    "{} (from {from}) does not resolve on this machine",
+                    entry.id
+                ),
+                format!(
+                    "install it, set `[clis.{}] command` to where it lives here, \
+                     or pass `--cli`",
+                    entry.id
+                ),
+            )
+            .with_id(&row_id)
+        })
+        .collect()
 }
 
 /// One row per `[clis.*]` entry: ✗ when a launch would refuse it as an
@@ -1684,7 +1759,18 @@ pub fn check_broker(probe: &BrokerProbe) -> Vec<CheckResult> {
         ];
     }
 
-    let address = format!("{}:{}", probe.bind, probe.port);
+    let address = format!("{}:{} ({} port)", probe.bind, probe.port, probe.port_source);
+    // A held derived port does not refuse a start: it steps past it.
+    let derived = probe.port_source == crate::config::PortSource::Derived;
+    let held_remedy = |pinned: &str| {
+        if derived {
+            "nothing to fix: `git paw start` steps to the next free port in 9120\u{2013}9919; \
+             set `[broker] port` to choose one"
+                .to_string()
+        } else {
+            pinned.to_string()
+        }
+    };
     vec![match probe.port_state {
         PortState::Free => CheckResult::ok(
             GROUP_BROKER,
@@ -1702,14 +1788,16 @@ pub fn check_broker(probe: &BrokerProbe) -> Vec<CheckResult> {
             GROUP_BROKER,
             "broker",
             format!("enabled — {address} is held by another repository's git-paw broker"),
-            "set a distinct `[broker] port` in .git-paw/config.toml for one of the repositories",
+            held_remedy(
+                "set a distinct `[broker] port` in .git-paw/config.toml for one of the repositories",
+            ),
         )
         .with_id("broker.port"),
         PortState::Foreign => CheckResult::warn(
             GROUP_BROKER,
             "broker",
             format!("enabled — {address} is held by another service"),
-            "stop that service, or set a free `[broker] port` in .git-paw/config.toml",
+            held_remedy("stop that service, or set a free `[broker] port` in .git-paw/config.toml"),
         )
         .with_id("broker.port"),
         PortState::Unknown => CheckResult::warn(
@@ -2294,6 +2382,7 @@ pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
     checks.push(check_sandbox(&probes.sandbox));
     checks.extend(check_clis(&probes.clis));
     if loaded {
+        checks.extend(check_configured_clis(&probes.configured_clis));
         checks.extend(check_cli_identities(&probes.cli_identities));
         checks.extend(check_sandbox_mode(&probes.sandbox_mode));
     } else {
@@ -2584,6 +2673,7 @@ fn collect_probes(repo_root: &Path, environment: EnvironmentProbe) -> Probes {
         probes.sandbox_mode = probe_sandbox_mode(config, &spec_cli);
         probes.spec_cli = spec_cli;
         probes.cli_identities = probe_cli_identities(config);
+        probes.configured_clis = probe_configured_clis(config, repo_root, &config_path);
         probes.spec_system = probe_spec_system(config, repo_root);
         probes.broker = probe_broker(config, repo_root);
         probes.supervisor = probe_supervisor(config, repo_root);
@@ -2716,13 +2806,90 @@ fn probe_clis(config: &PawConfig) -> Vec<CliProbe> {
             display_name: cli.display_name.clone(),
         })
         .collect();
-    crate::detect::detect_clis(&custom)
+    crate::detect::detect(&custom)
+        .clis
         .into_iter()
         .map(|cli| CliProbe {
             name: cli.binary_name,
             custom: cli.source == crate::detect::CliSource::Custom,
         })
         .collect()
+}
+
+/// Every `(CLI id, key)` pair the configuration names: `default_cli`,
+/// `default_spec_cli`, `[orchestrator].cli`, each preset's and worker profile's
+/// CLI, and each `[clis.*]` entry.
+fn configured_cli_keys(config: &PawConfig) -> Vec<(String, String)> {
+    let first_word = |identity: &str| identity.split_whitespace().next().map(str::to_string);
+    let mut pairs = Vec::new();
+    let mut push = |identity: &str, key: String| {
+        if let Some(id) = first_word(identity) {
+            pairs.push((id, key));
+        }
+    };
+    if let Some(cli) = &config.default_cli {
+        push(cli, "default_cli".to_string());
+    }
+    if let Some(cli) = &config.default_spec_cli {
+        push(cli, "default_spec_cli".to_string());
+    }
+    if let Some(cli) = config.supervisor.as_ref().and_then(|s| s.cli.as_ref()) {
+        push(cli, "[orchestrator].cli".to_string());
+    }
+    let mut presets: Vec<_> = config.presets.iter().collect();
+    presets.sort_by_key(|(name, _)| *name);
+    for (name, preset) in presets {
+        push(&preset.cli, format!("[presets.{name}].cli"));
+    }
+    for (name, profile) in config.worker_profiles() {
+        push(&profile.cli, format!("[profiles.{name}].cli"));
+    }
+    let mut keys: Vec<&String> = config.clis.keys().collect();
+    keys.sort();
+    for id in keys {
+        push(id, format!("[clis.{id}]"));
+    }
+    pairs
+}
+
+/// Resolves each CLI id the configuration names on this machine, naming the
+/// file that set each key: the repo file when it sets that key to that id,
+/// else the global file.
+fn probe_configured_clis(
+    config: &PawConfig,
+    repo_root: &Path,
+    repo_config: &Path,
+) -> Vec<ConfiguredCliProbe> {
+    // Parsed directly, so the loader's notes are not printed a second time.
+    let repo_pairs = std::fs::read_to_string(repo_config)
+        .ok()
+        .and_then(|raw| raw.parse::<PawConfig>().ok())
+        .map(|c| configured_cli_keys(&c))
+        .unwrap_or_default();
+    let repo_file = display_relative(repo_root, repo_config);
+    let global_file = crate::config::global_config_path()
+        .map_or_else(|_| "global config".to_string(), |p| p.display().to_string());
+    let mut probes: std::collections::BTreeMap<String, ConfiguredCliProbe> =
+        std::collections::BTreeMap::new();
+    for (id, key) in configured_cli_keys(config) {
+        let file = if repo_pairs.iter().any(|(i, k)| *i == id && *k == key) {
+            repo_file.clone()
+        } else {
+            global_file.clone()
+        };
+        probes
+            .entry(id.clone())
+            .or_insert_with(|| ConfiguredCliProbe {
+                resolved: crate::agent_cli::CliProfile::resolve(&id, &config.clis)
+                    .executable()
+                    .map(|p| p.display().to_string()),
+                id,
+                sources: Vec::new(),
+            })
+            .sources
+            .push(ConfiguredCliSource { key, file });
+    }
+    probes.into_values().collect()
 }
 
 /// Sorted by key so the report is stable.
@@ -3154,11 +3321,12 @@ fn is_executable(path: &Path) -> bool {
 /// a disabled broker is reported without touching the network.
 fn probe_broker(config: &PawConfig, repo_root: &Path) -> BrokerProbe {
     let broker = &config.broker;
+    let effective = crate::session::effective_broker(broker, repo_root);
     let port_state = if broker.enabled {
         // Probe with this repository, so doctor distinguishes "our broker is
         // up" from "someone else's broker is squatting the port" — the
         // clash that would refuse the next `git paw start`.
-        match crate::broker::probe_broker_for_repo(&broker.url(), repo_root) {
+        match crate::broker::probe_broker_for_repo(&effective.url(), repo_root) {
             crate::broker::ProbeResult::NoListener => PortState::Free,
             crate::broker::ProbeResult::LiveBroker => PortState::LiveBroker,
             crate::broker::ProbeResult::OtherRepoBroker { .. } => PortState::OtherRepo,
@@ -3170,8 +3338,9 @@ fn probe_broker(config: &PawConfig, repo_root: &Path) -> BrokerProbe {
     };
     BrokerProbe {
         enabled: broker.enabled,
-        bind: broker.bind.clone(),
-        port: broker.port,
+        bind: effective.bind,
+        port: effective.port,
+        port_source: effective.source,
         port_state,
     }
 }
@@ -3327,7 +3496,7 @@ fn observe_broker(
         return BrokerObs::NotRecorded;
     };
     let bind = record.broker_bind.as_deref().unwrap_or("127.0.0.1");
-    let url = format!("http://{bind}:{port}");
+    let url = format!("http://{}:{port}", crate::config::client_host(bind));
     match crate::broker::probe_broker_for_repo(&url, repo_root) {
         crate::broker::ProbeResult::LiveBroker => BrokerObs::ThisRepo,
         // The reported root is whatever answered the probe: printable only

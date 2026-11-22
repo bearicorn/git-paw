@@ -397,7 +397,10 @@ pub fn resolve_cli_for_specs(
     // Priority 3: default_spec_cli (no prompt)
     if let Some(ref spec_cli) = config.default_spec_cli {
         if !cli_exists(spec_cli) {
-            return Err(PawError::CliNotFound(spec_cli.clone()));
+            return Err(crate::worker::absent_cli_error(
+                spec_cli,
+                "default_spec_cli",
+            ));
         }
         for spec in &remaining {
             mappings.push((spec.branch.clone(), WorkerChoice::cli(spec_cli)));
@@ -407,7 +410,14 @@ pub fn resolve_cli_for_specs(
 
     // Priority 4+5: prompt once (pre-selected on default_profile, else
     // default_cli)
-    let default = crate::worker::configured_default(config)?;
+    let (default, notice) = crate::worker::available_default(
+        config,
+        crate::worker::configured_default(config)?,
+        cli_exists,
+    );
+    if let Some(notice) = notice {
+        eprintln!("{notice}");
+    }
     let profiles = ProfileInfo::workers(config);
     let options = WorkerOptions {
         clis: available_clis,
@@ -1222,7 +1232,18 @@ mod tests {
         let specs = test_specs();
 
         let result = resolve_cli_specs(&specs, None, &config, &clis, &prompter);
-        assert!(matches!(result, Err(PawError::CliNotFound(ref name)) if name == "nonexistent"));
+        let Err(PawError::ConfigError(message)) = result else {
+            panic!("expected a refusal naming default_spec_cli, got {result:?}");
+        };
+        for part in [
+            "default_spec_cli",
+            "'nonexistent'",
+            "--cli",
+            "install",
+            "[clis.nonexistent] command",
+        ] {
+            assert!(message.contains(part), "{part} missing from {message}");
+        }
     }
 
     #[test]
@@ -1265,13 +1286,10 @@ mod tests {
         let mut config = default_config();
         config.default_cli = Some("nonexistent".to_string());
 
-        // Should not error — the default just doesn't pre-select
+        // Should not error — the picker opens without a pre-selection
         let result = resolve_cli_specs(&specs, None, &config, &clis, &prompter).unwrap();
         assert_eq!(result, vec![("spec/x".to_string(), "alpha".to_string())]);
-        assert_eq!(
-            prompter.last_select_cli_default.take(),
-            Some("nonexistent".to_string())
-        );
+        assert_eq!(prompter.last_select_cli_default.take(), None);
     }
 
     // -----------------------------------------------------------------------

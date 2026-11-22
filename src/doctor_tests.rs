@@ -177,6 +177,23 @@ fn broken_skill_sources() -> SkillSourcesProbe {
     }
 }
 
+/// A spec workflow whose only definition exists but is not committed.
+fn uncommitted_spec_workflow() -> SpecWorkflowProbe {
+    SpecWorkflowProbe {
+        resolved_format: Some("openspec".into()),
+        command: Some("/opsx:apply".into()),
+        placement: WorktreePlacement::Sibling,
+        clis: vec![WorkflowCliProbe {
+            cli: "claude".into(),
+            locations: vec![WorkflowDefinitionProbe {
+                path: ".claude/commands/opsx/apply.md".into(),
+                present: true,
+                committed: false,
+            }],
+        }],
+    }
+}
+
 #[test]
 fn every_non_ok_check_carries_a_remedy() {
     // The report contract: a ⚠ or ✗ is only actionable with a remedy line.
@@ -193,6 +210,7 @@ fn every_non_ok_check_carries_a_remedy() {
             id: "fast".into(),
             ambiguity: Some("[clis.fast] is ambiguous".into()),
         }],
+        configured_clis: Vec::new(),
         cli_setup: crate::cli_setup::doctor::SetupProbe::default(),
         broad_grants: crate::cli_setup::doctor::BroadGrantProbe::default(),
         grant_residue: crate::cli_setup::doctor::ResidueProbe {
@@ -218,25 +236,14 @@ fn every_non_ok_check_carries_a_remedy() {
             discovered_spec_count: 1,
             resolved_clis: vec!["claude".into()],
         },
-        spec_workflow: SpecWorkflowProbe {
-            resolved_format: Some("openspec".into()),
-            command: Some("/opsx:apply".into()),
-            placement: WorktreePlacement::Sibling,
-            clis: vec![WorkflowCliProbe {
-                cli: "claude".into(),
-                locations: vec![WorkflowDefinitionProbe {
-                    path: ".claude/commands/opsx/apply.md".into(),
-                    present: true,
-                    committed: false,
-                }],
-            }],
-        },
+        spec_workflow: uncommitted_spec_workflow(),
         bundled_scripts: failing_bundled_scripts(),
         skill_sources: broken_skill_sources(),
         broker: BrokerProbe {
             enabled: true,
             bind: "127.0.0.1".into(),
             port: 9119,
+            port_source: crate::config::PortSource::Pinned,
             port_state: PortState::Foreign,
         },
         supervisor: SupervisorProbe {
@@ -425,6 +432,110 @@ fn an_ambiguous_cli_entry_fails_and_an_unambiguous_one_passes() {
     assert!(remedy.contains("rename the [clis.fast] key"), "{remedy}");
     assert!(remedy.contains("full path"), "{remedy}");
     assert_eq!(named(&checks, "[clis.sonnet]").status, CheckStatus::Ok);
+}
+
+/// `preflight-diagnostics` "Configured CLIs are checked on this machine":
+/// a resolving CLI is ✓ with its path; an absent one is ⚠ naming the key, the
+/// file and the remedies.
+#[test]
+fn configured_cli_rows_report_the_path_or_the_key_and_file() {
+    let checks = check_configured_clis(&[
+        ConfiguredCliProbe {
+            id: "claude".into(),
+            sources: vec![ConfiguredCliSource {
+                key: "default_cli".into(),
+                file: ".git-paw/config.toml".into(),
+            }],
+            resolved: Some("/usr/local/bin/claude".into()),
+        },
+        ConfiguredCliProbe {
+            id: "claude-oss".into(),
+            sources: vec![
+                ConfiguredCliSource {
+                    key: "default_cli".into(),
+                    file: ".git-paw/config.toml".into(),
+                },
+                ConfiguredCliSource {
+                    key: "[clis.claude-oss]".into(),
+                    file: "/home/u/.config/git-paw/config.toml".into(),
+                },
+            ],
+            resolved: None,
+        },
+    ]);
+
+    let ok = named(&checks, "claude");
+    assert_eq!(ok.status, CheckStatus::Ok);
+    assert_eq!(ok.detail, "resolves to /usr/local/bin/claude");
+    assert_eq!(ok.id, "clis.configured-claude");
+
+    let absent = named(&checks, "claude-oss");
+    assert_eq!(absent.status, CheckStatus::Warn);
+    assert_eq!(
+        absent.detail,
+        "claude-oss (from default_cli in .git-paw/config.toml, [clis.claude-oss] in \
+         /home/u/.config/git-paw/config.toml) does not resolve on this machine"
+    );
+    let remedy = absent.remedy.as_deref().unwrap_or_default();
+    for part in ["install it", "[clis.claude-oss] command", "--cli"] {
+        assert!(remedy.contains(part), "{part} missing from {remedy}");
+    }
+}
+
+/// Ids that share a slug still get distinct row ids.
+#[test]
+fn configured_cli_ids_that_share_a_slug_get_distinct_row_ids() {
+    let row = |id: &str| ConfiguredCliProbe {
+        id: id.into(),
+        sources: Vec::new(),
+        resolved: Some("/bin/x".into()),
+    };
+    let checks = check_configured_clis(&[row("claude-oss"), row("claude_oss")]);
+    let ids: Vec<&str> = checks.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["clis.configured-claude-oss", "clis.configured-claude-oss-2"]
+    );
+}
+
+#[test]
+fn configured_cli_keys_cover_every_key_that_names_a_cli() {
+    let config: PawConfig = r#"
+version = 2
+default_mode = "coordinated"
+default_cli = "claude --model x"
+default_spec_cli = "codex"
+
+[orchestrator]
+cli = "agy"
+
+[presets.review]
+branches = ["a"]
+cli = "aider"
+
+[profiles.fast]
+kind = "worker"
+description = "fast worker"
+cli = "qwen"
+
+[clis.mine]
+command = "mine"
+"#
+    .parse()
+    .expect("config parses");
+
+    assert_eq!(
+        configured_cli_keys(&config),
+        [
+            ("claude", "default_cli"),
+            ("codex", "default_spec_cli"),
+            ("agy", "[orchestrator].cli"),
+            ("aider", "[presets.review].cli"),
+            ("qwen", "[profiles.fast].cli"),
+            ("mine", "[clis.mine]"),
+        ]
+        .map(|(id, key)| (id.to_string(), key.to_string()))
+    );
 }
 
 #[test]
@@ -1334,12 +1445,59 @@ fn broker_check_grades_each_port_state() {
             enabled: true,
             bind: "127.0.0.1".into(),
             port: 9119,
+            port_source: crate::config::PortSource::Pinned,
             port_state: state,
         });
         assert_eq!(
             named(&checks, "broker").status,
             expected,
             "state: {state:?}"
+        );
+    }
+}
+
+/// `preflight-diagnostics` "Broker check reports how the port was chosen":
+/// the row names the probed port and whether it is pinned, recorded by the
+/// session or derived.
+#[test]
+fn broker_check_names_the_port_and_its_source() {
+    use crate::config::PortSource;
+    for (source, word) in [
+        (PortSource::Pinned, "pinned"),
+        (PortSource::Session, "session"),
+        (PortSource::Derived, "derived"),
+    ] {
+        let checks = check_broker(&BrokerProbe {
+            enabled: true,
+            bind: "127.0.0.1".into(),
+            port: 9321,
+            port_source: source,
+            port_state: PortState::Free,
+        });
+        let detail = &named(&checks, "broker").detail;
+        assert!(
+            detail.contains(&format!("127.0.0.1:9321 ({word} port)")),
+            "{detail}"
+        );
+    }
+}
+
+/// A held derived port is not a clash that refuses `start`: the remedy says
+/// the launch steps past it.
+#[test]
+fn a_held_derived_port_says_start_steps_past_it() {
+    for state in [PortState::OtherRepo, PortState::Foreign] {
+        let checks = check_broker(&BrokerProbe {
+            enabled: true,
+            bind: "127.0.0.1".into(),
+            port: 9321,
+            port_source: crate::config::PortSource::Derived,
+            port_state: state,
+        });
+        let remedy = named(&checks, "broker").remedy.clone().unwrap_or_default();
+        assert!(
+            remedy.contains("steps to the next free port"),
+            "{state:?}: {remedy}"
         );
     }
 }
@@ -1351,6 +1509,7 @@ fn another_repositorys_broker_is_distinguished_from_a_foreign_service() {
             enabled: true,
             bind: "127.0.0.1".into(),
             port: 9119,
+            port_source: crate::config::PortSource::Pinned,
             port_state: state,
         })
     };

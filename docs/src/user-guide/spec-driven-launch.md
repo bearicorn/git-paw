@@ -50,7 +50,7 @@ Unknown names error out before any worktrees are created. The error message incl
 
 ## Spec Formats
 
-git-paw supports four spec formats: **OpenSpec** (directory-based), **Markdown** (file-based), **Spec Kit** (`.specify/`-based, [GitHub Spec Kit](https://github.com/github/spec-kit)), and **Superpowers** (`docs/superpowers/plans/`-based, [obra/superpowers](https://github.com/obra/superpowers)).
+git-paw supports four spec formats: **OpenSpec** (directory-based), **Markdown** (file-based), **Spec Kit** (`specs/<feature>/` with `.specify/` memory, [GitHub Spec Kit](https://github.com/github/spec-kit)), and **Superpowers** (`docs/superpowers/plans/`-based, [obra/superpowers](https://github.com/obra/superpowers)).
 
 ### OpenSpec Format (default)
 
@@ -157,26 +157,28 @@ Only files with `paw_status: pending` are picked up.
 
 ### Spec Kit Format
 
-Spec Kit projects place each feature in its own directory under `.specify/specs/<feature>/`, alongside an optional `.specify/memory/constitution.md` for project-level rules.
+Spec Kit projects place each feature in its own directory under `specs/<feature>/`, alongside an optional `.specify/memory/constitution.md` for project-level rules.
 
 ```
 .specify/
   memory/
     constitution.md            # Optional — project rules / governance
-  specs/
-    001-room-setup/
-      spec.md                  # Feature requirements
-      plan.md                  # Implementation plan
-      tasks.md                 # Required — task list with phases
-      checklists/              # Optional — advisory validation criteria
-        security.md
-    002-poker-voting/
-      spec.md
-      plan.md
-      tasks.md
+specs/
+  001-room-setup/
+    spec.md                    # Feature requirements
+    plan.md                    # Implementation plan
+    tasks.md                   # Required — task list with phases
+    checklists/                # Optional — advisory validation criteria
+      security.md
+  002-poker-voting/
+    spec.md
+    plan.md
+    tasks.md
 ```
 
-**Selecting Spec Kit.** git-paw does not auto-detect the spec system from the filesystem — you set it explicitly. Either configure `[specs] type = "speckit"` with `dir = ".specify/specs"` in `.git-paw/config.toml` (`git paw init` prompts you to choose the spec system and writes this section), or pass `--specs-format speckit` for a single launch.
+A project still laid out under `.specify/specs/` keeps scanning it when no `dir` is configured and `specs/` does not exist.
+
+**Selecting Spec Kit.** git-paw does not auto-detect the spec system from the filesystem — you set it explicitly. Either configure `[specs] type = "speckit"` with `dir = "specs"` in `.git-paw/config.toml` (`git paw init` prompts you to choose the spec system and writes this section), or pass `--specs-format speckit` for a single launch.
 
 Selecting a spec system for one launch with `--specs-format`:
 
@@ -218,7 +220,7 @@ In this example, one feature directory produces three worktrees and three branch
 
 **Task writeback.** Agents working in a `phase/...` worktree flip `- [ ]` to `- [x]` in the worktree's `tasks.md` as they complete each task. The writeback may be committed alongside the task's code change or as a separate commit. Per-line edits across worktrees are merged by git in the normal way. The [conflict detector](conflict-detection.md#ownership-violation) exempts writebacks to the shared `tasks.md` from ownership-violation detection; concurrent edits to it by two worktrees can still raise in-flight warnings.
 
-**Constitution wiring.** With `[specs] type = "speckit"` and no explicit `[governance] constitution` setting, git-paw probes `<specs dir>/../memory/constitution.md` (normally `.specify/memory/constitution.md`) and, when it exists, wires it in as the governance constitution automatically — so a project that already has a Spec Kit constitution gets it configured for free. An explicit `[governance] constitution` value always wins; see [Configuration → Spec Kit constitution auto-wiring](../configuration/README.md#spec-kit-constitution-auto-wiring).
+**Constitution wiring.** With `[specs] type = "speckit"` and no explicit `[governance] constitution` setting, git-paw probes `<specs dir>/../memory/constitution.md`, then `<specs dir>/../.specify/memory/constitution.md` (normally `.specify/memory/constitution.md`) and, when it exists, wires it in as the governance constitution automatically — so a project that already has a Spec Kit constitution gets it configured for free. An explicit `[governance] constitution` value always wins; see [Configuration → Spec Kit constitution auto-wiring](../configuration/README.md#spec-kit-constitution-auto-wiring).
 
 ### Superpowers Format
 
@@ -261,7 +263,7 @@ The interpretation of `dir` depends on the format:
 
 - **`openspec`** — directory of change subdirectories (`<dir>/<change>/tasks.md`).
 - **`markdown`** — directory of `.md` files (`<dir>/<spec>.md`).
-- **`speckit`** — directory of feature subdirectories (`<dir>/<feature>/tasks.md`); typically `.specify/specs`.
+- **`speckit`** — directory of feature subdirectories (`<dir>/<feature>/tasks.md`); typically `specs`. With no `dir`, a project that has only the legacy `.specify/specs/` keeps scanning it.
 - **`superpowers`** — directory of flat plan files (`<dir>/<plan>.md`); typically `docs/superpowers/plans`.
 
 ### Branch Naming
@@ -270,7 +272,7 @@ Branch names depend on the format:
 
 - **OpenSpec:** `<branch_prefix><id>` where ID is the subdirectory name. `specs/add-auth/` with prefix `spec/` becomes branch `spec/add-auth`.
 - **Markdown:** `<branch_prefix><id>` where ID is `paw_branch` (if set) or the filename stem. `specs/add-auth.md` with prefix `spec/` becomes branch `spec/add-auth`.
-- **Spec Kit:** branch prefix is `task/` or `phase/` depending on the entry kind; `branch_prefix` is **not** applied. Example: `.specify/specs/003-user-list/tasks.md` with task `- [ ] T009 [P] Add login form` produces branch `task/t009-add-login-form`.
+- **Spec Kit:** branch prefix is `task/` or `phase/` depending on the entry kind; `branch_prefix` is **not** applied. Example: `specs/003-user-list/tasks.md` with task `- [ ] T009 [P] Add login form` produces branch `task/t009-add-login-form`.
 - **Superpowers:** `plan/<slugified plan-file stem>`; `branch_prefix` is **not** applied. Example: `docs/superpowers/plans/2026-07-20-add-auth.md` produces branch `plan/2026-07-20-add-auth`.
 
 Spec Kit and Superpowers derive their branch name from spec text — a task

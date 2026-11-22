@@ -245,14 +245,16 @@ pub(crate) fn broker_url_from_session(session: &Session) -> Option<String> {
         return None;
     }
     let port = session.broker_port?;
-    let bind = session.broker_bind.as_deref().unwrap_or("127.0.0.1");
-    // 0.0.0.0 (listen-on-all) is not a connectable address from a client.
-    let host = if bind == "0.0.0.0" || bind.is_empty() {
-        "127.0.0.1"
-    } else {
-        bind
-    };
-    Some(format!("http://{host}:{port}"))
+    let bind = session
+        .broker_bind
+        .as_deref()
+        .filter(|b| !b.is_empty())
+        .unwrap_or("127.0.0.1");
+    // An unspecified bind is not a connectable address from a client.
+    Some(format!(
+        "http://{}:{port}",
+        crate::config::client_host(bind)
+    ))
 }
 
 /// Resolves the target repository root per design D3.
@@ -594,6 +596,47 @@ mod tests {
             {
                 f(&path, &contents);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod broker_url_from_session_tests {
+    use super::broker_url_from_session;
+    use crate::session::{Session, SessionMode, SessionStatus};
+
+    fn active(bind: &str) -> Session {
+        Session {
+            session_name: "paw-x".to_string(),
+            repo_path: std::path::PathBuf::from("/r"),
+            project_name: "x".to_string(),
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+            status: SessionStatus::Active,
+            worktrees: Vec::new(),
+            broker_port: Some(9300),
+            broker_bind: Some(bind.to_string()),
+            broker_log_path: None,
+            mode: SessionMode::Bare,
+            dashboard_pane: None,
+            layout: None,
+            broker_authority: None,
+        }
+    }
+
+    /// Unspecified and empty binds are addressed on loopback, IPv6 bracketed.
+    #[test]
+    fn unspecified_binds_map_to_a_connectable_loopback_url() {
+        for (bind, url) in [
+            ("0.0.0.0", "http://127.0.0.1:9300"),
+            ("::", "http://[::1]:9300"),
+            ("", "http://127.0.0.1:9300"),
+            ("127.0.0.1", "http://127.0.0.1:9300"),
+        ] {
+            assert_eq!(
+                broker_url_from_session(&active(bind)).as_deref(),
+                Some(url),
+                "bind {bind:?}"
+            );
         }
     }
 }

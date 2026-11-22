@@ -155,7 +155,7 @@ pub(crate) fn recover_session_detached(
     let broker_url = existing
         .broker_port
         .zip(existing.broker_bind.as_ref())
-        .map(|(port, bind)| format!("http://{bind}:{port}"));
+        .map(|(port, bind)| format!("http://{}:{port}", config::client_host(bind)));
 
     // Recovery rebuilds the agent panes with `GIT_PAW_BROKER_URL` built from
     // the SAVED broker fields, which can differ from the current config when
@@ -166,7 +166,7 @@ pub(crate) fn recover_session_detached(
     let recovery_broker_config = match (existing.broker_port, existing.broker_bind.as_ref()) {
         (Some(port), Some(bind)) => config::BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: bind.clone(),
             ..config.broker.clone()
         },

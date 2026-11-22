@@ -1225,3 +1225,84 @@ fn delegate_args_denylist_catches_every_known_bypass() {
         );
     }
 }
+
+/// A repository with an executable `scripts/agent-wrap`, a `sub` directory
+/// and an agent worktree at `wt`; returns the main working tree (canonical)
+/// and the worktree path.
+fn repo_with_wrapper_and_worktree(dir: &Path) -> (PathBuf, PathBuf) {
+    let main = dir.join("main");
+    fs::create_dir_all(main.join("scripts")).expect("create scripts");
+    fs::create_dir_all(main.join("sub")).expect("create sub");
+    let wrapper = main.join("scripts/agent-wrap");
+    fs::write(&wrapper, "#!/bin/sh\n").expect("write wrapper");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("chmod wrapper");
+    fs::write(main.join("sub/.keep"), "").expect("write keep");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&main)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.email=t@t", "-c", "user.name=t", "add", "."]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "-m",
+        "init",
+    ]);
+    let worktree = dir.join("wt");
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feat",
+        worktree.to_str().expect("utf-8"),
+    ]);
+    (main.canonicalize().expect("canonical main"), worktree)
+}
+
+/// `cli-resolution` "Relative command resolves against the main working
+/// tree": from a subdirectory and from an agent worktree, the launch runs the
+/// main working tree's absolute copy; an absolute path and a bare name are
+/// unchanged.
+#[test]
+fn a_relative_command_launches_the_main_working_trees_copy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (main, worktree) = repo_with_wrapper_and_worktree(dir.path());
+    let expected = main.join("scripts/agent-wrap");
+    let map = clis(&[
+        ("wrapped", entry("scripts/agent-wrap")),
+        ("dotted", entry("./scripts/agent-wrap")),
+    ]);
+
+    for cwd in [main.join("sub"), worktree.clone()] {
+        for id in ["wrapped", "dotted"] {
+            let profile = CliProfile::resolve_in(id, &map, Some(&cwd));
+            assert_eq!(
+                profile.command(),
+                expected.to_str().expect("utf-8"),
+                "{id} from {}",
+                cwd.display()
+            );
+            assert_eq!(profile.executable_in(None, &cwd), Some(expected.clone()));
+            assert!(
+                profile
+                    .launch_command(&ApprovalLevel::Manual, LaunchSession::None)
+                    .starts_with(expected.to_str().expect("utf-8")),
+                "{id} from {}",
+                cwd.display()
+            );
+        }
+    }
+
+    assert_eq!(anchor_command("my-agent", &worktree), "my-agent");
+    assert_eq!(anchor_command("/opt/agent", &worktree), "/opt/agent");
+}

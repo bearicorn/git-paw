@@ -441,7 +441,7 @@ mod tests {
         loop {
             let config = BrokerConfig {
                 enabled: true,
-                port,
+                port: Some(port),
                 bind: "127.0.0.1".to_string(),
                 ..Default::default()
             };
@@ -779,7 +779,7 @@ mod tests {
         for _ in 0..10 {
             let config = BrokerConfig {
                 enabled: true,
-                port: pick_broker_port(),
+                port: Some(pick_broker_port()),
                 bind: "127.0.0.1".to_string(),
                 ..Default::default()
             };

@@ -444,10 +444,10 @@ A `PawConfig` with v0.2.0 fields populated SHALL be identical after save and rel
 The system SHALL support an optional `[broker]` section with the following fields:
 
 - `enabled: bool` — defaults to `false` when the field or section is absent
-- `port: u16` — defaults to `9119` when absent
+- `port: u16` — when absent, the per-repository default port applies (see `broker-runtime` *Per-repository default broker port*); a set value is used verbatim. When the repo file's `[broker]` section does not set `port`, a `port` set in the global file is kept
 - `bind: String` — defaults to `"127.0.0.1"` when absent
 
-The `BrokerConfig` struct SHALL provide a `url(&self) -> String` method returning `http://<bind>:<port>`.
+The `BrokerConfig` struct SHALL provide a `url(&self) -> String` method returning the URL a client uses, `http://<host>:<port>`, where `<host>` is `bind` with an unspecified address mapped to loopback (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`).
 
 #### Scenario: Broker section with all fields
 - **GIVEN** a TOML file with `[broker]` containing `enabled = true`, `port = 9200`, `bind = "127.0.0.1"`
@@ -457,17 +457,27 @@ The `BrokerConfig` struct SHALL provide a `url(&self) -> String` method returnin
 #### Scenario: Broker section defaults
 - **GIVEN** a TOML file without a `[broker]` section
 - **WHEN** the file is loaded
-- **THEN** `broker` SHALL have `enabled = false`, `port = 9119`, `bind = "127.0.0.1"`
+- **THEN** `broker` SHALL have `enabled = false`, no pinned port, `bind = "127.0.0.1"`
 
 #### Scenario: Partial broker section
 - **GIVEN** a TOML file with `[broker]` containing only `enabled = true`
 - **WHEN** the file is loaded
-- **THEN** `broker.enabled` SHALL be `true`, `broker.port` SHALL be `9119`, `broker.bind` SHALL be `"127.0.0.1"`
+- **THEN** `broker.enabled` SHALL be `true`, `broker.port` SHALL be unpinned, `broker.bind` SHALL be `"127.0.0.1"`
 
 #### Scenario: BrokerConfig url method
 - **GIVEN** `BrokerConfig { enabled: true, port: 9200, bind: "127.0.0.1" }`
 - **WHEN** `url()` is called
 - **THEN** the result SHALL be `"http://127.0.0.1:9200"`
+
+#### Scenario: An unspecified bind is addressed on loopback
+- **GIVEN** `BrokerConfig { enabled: true, port: 9200, bind: "0.0.0.0" }`
+- **WHEN** `url()` is called
+- **THEN** the result SHALL be `"http://127.0.0.1:9200"`
+
+#### Scenario: A repo broker section keeps the global pinned port
+- **GIVEN** a global config with `[broker] port = 9300` and a repo config with `[broker] enabled = true` and no `port`
+- **WHEN** the configs are merged
+- **THEN** `broker.enabled` SHALL be `true` and `broker.port` SHALL be `9300`
 
 #### Scenario: Broker config round-trips through save and load
 - **GIVEN** a config with `[broker]` fully populated

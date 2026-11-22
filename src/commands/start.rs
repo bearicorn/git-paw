@@ -116,7 +116,7 @@ pub fn start(
     // otherwise be handed a GIT_PAW_BROKER_URL pointing into that other
     // repository's broker. A dry run creates nothing, so it never probes.
     if !dry_run {
-        broker::ensure_port_free_for_repo(&config.broker, &repo_root)?;
+        broker::resolve_start_port(&config.broker, &repo_root)?;
     }
 
     // Supervisor mode: when the supervisor section is enabled in config, hand
@@ -165,15 +165,36 @@ pub fn start(
     if detected.is_empty() {
         return Err(PawError::NoCLIsFound);
     }
+    let available = |cli: &str| detected.iter().any(|c| c.binary_name == cli);
+
+    // A preset's CLI launches without a prompt, so an absent one refuses.
+    if let (Some(preset_name), None, Some(cli)) = (preset, &profile_flag, &resolved_cli)
+        && let Some(id) = cli.split_whitespace().next()
+        && !available(id)
+    {
+        return Err(crate::worker::absent_cli_error(
+            id,
+            &format!("[presets.{preset_name}].cli"),
+        ));
+    }
 
     // The worker: --profile / --cli for every branch, else the preset's CLI,
     // else the picker starting on default_profile, else default_cli.
-    let start_worker = crate::worker::resolve_start_worker(
+    let start_worker = match crate::worker::resolve_start_worker(
         &config,
         profile_flag.as_deref(),
         resolved_cli.as_deref(),
         None,
-    )?;
+    )? {
+        crate::worker::StartWorker::Picker { default } => {
+            let (default, notice) = crate::worker::available_default(&config, default, available);
+            if let Some(notice) = notice {
+                out.warn(&notice);
+            }
+            crate::worker::StartWorker::Picker { default }
+        }
+        fixed @ crate::worker::StartWorker::Fixed(_) => fixed,
+    };
 
     // List branches
     let all_branches = git::list_branches(&repo_root)?;
@@ -196,6 +217,11 @@ pub fn start(
         },
         worker_flag,
         resolved_branches.as_deref(),
+    )?;
+    crate::worker::ensure_profile_clis_resolve(
+        &config,
+        selection.mappings.iter().map(|(_, choice)| choice),
+        available,
     )?;
     let worker_default_level = config.supervisor.clone().unwrap_or_default().agent_approval;
     let workers = selection
@@ -267,7 +293,9 @@ pub fn start(
     // Prune stale worktree registrations from previous sessions
     git::prune_worktrees(&repo_root)?;
 
-    let broker_config = config.broker.clone();
+    // The port the broker binds: pinned, or the per-repository default
+    // stepped past a port another service holds.
+    let broker_config = broker::resolve_start_port(&config.broker, &repo_root)?;
     // Warn before the session exists: the dashboard pane prints the same
     // warning but immediately switches to the alternate screen.
     warn_if_broker_is_exposed(&broker_config, out);
@@ -491,7 +519,7 @@ pub fn start(
     };
 
     if broker_config.enabled {
-        state.broker_port = Some(broker_config.port);
+        state.broker_port = Some(broker_config.url_port());
         state.broker_bind = Some(broker_config.bind.clone());
         state.broker_log_path = Some(session::broker_log_path(&state.session_name)?);
     }
@@ -714,6 +742,11 @@ pub fn start_with_specs(
         &interactive_clis,
         prompter,
     )?;
+    crate::worker::ensure_profile_clis_resolve(
+        &config,
+        choices.iter().map(|(_, choice)| choice),
+        |cli: &str| detected.iter().any(|c| c.binary_name == cli),
+    )?;
     let worker_default_level = config.supervisor.clone().unwrap_or_default().agent_approval;
     let mappings = choices
         .into_iter()
@@ -802,13 +835,12 @@ fn launch_spec_session(
     // Prune stale worktree registrations from previous sessions
     git::prune_worktrees(repo_root)?;
 
-    let broker_config = config.broker.clone();
+    // See `start`: the port is chosen, and a pinned port's clash caught,
+    // before any pane exists.
+    let broker_config = broker::resolve_start_port(&config.broker, repo_root)?;
     // Warn before the session exists: the dashboard pane prints the same
     // warning but immediately switches to the alternate screen.
     warn_if_broker_is_exposed(&broker_config, out);
-
-    // See `start`: the port clash has to be caught before any pane exists.
-    broker::ensure_port_free_for_repo(&broker_config, repo_root)?;
 
     // And, as in `start`, the agent cap before any worktree is created.
     crate::surface::layout_for(mappings.len(), broker_config.enabled)?;
@@ -1039,7 +1071,7 @@ fn launch_spec_session(
     };
 
     if broker_config.enabled {
-        state.broker_port = Some(broker_config.port);
+        state.broker_port = Some(broker_config.url_port());
         state.broker_bind = Some(broker_config.bind.clone());
         state.broker_log_path = Some(session::broker_log_path(&state.session_name)?);
     }
@@ -1421,7 +1453,7 @@ pub(crate) fn restart_from_pause_detached(
         // is the saved one, not necessarily the current config's.
         let recorded = config::BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: bind.clone(),
             ..config.broker.clone()
         };

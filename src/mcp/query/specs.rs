@@ -52,7 +52,7 @@ impl Discovery {
 fn discover(ctx: &RepoContext) -> Discovery {
     let repo_root = ctx.root.clone();
     let config = config::load_config(&repo_root, None).unwrap_or_default();
-    let dir = specs::resolve_specs_config(&config, None)
+    let dir = specs::resolve_specs_dir(&config, None, &repo_root)
         .ok()
         .flatten()
         .map_or_else(|| "specs".to_string(), |r| r.dir);

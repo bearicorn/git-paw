@@ -340,7 +340,7 @@ mod tests {
                 .port();
             let config = BrokerConfig {
                 enabled: true,
-                port,
+                port: Some(port),
                 ..Default::default()
             };
             if let Ok(handle) = start_broker(

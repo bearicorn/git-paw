@@ -479,8 +479,8 @@ mirror!(BrokerLogConfig <=> super::BrokerLogConfig {
 pub struct BrokerConfig {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "BrokerConfig::default_port")]
-    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     #[serde(default = "BrokerConfig::default_bind")]
     pub bind: String,
     #[serde(default)]
@@ -490,9 +490,6 @@ pub struct BrokerConfig {
 }
 
 impl BrokerConfig {
-    fn default_port() -> u16 {
-        Self::default().port
-    }
     fn default_bind() -> String {
         Self::default().bind
     }

@@ -56,7 +56,6 @@ default_mode = "coordinated"
 
 [broker]
 enabled = true
-port = 9119
 
 [specs]
 dir = "specs"

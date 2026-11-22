@@ -33,7 +33,7 @@ PawConfig {
     ),
     broker: BrokerConfig {
         enabled: false,
-        port: 9119,
+        port: None,
         bind: "127.0.0.1",
         watcher: WatcherConfig {
             republish_working_ttl_seconds: None,

@@ -216,7 +216,7 @@ constitution: false
 
 const SPECKIT: &str = r#"prose: Begin your assigned task. Read .git-paw/AGENTS.local.md first — it already carries the project rules and your full Spec Kit assignment (feature spec, implementation plan, and task phase) embedded inline; no other artifact directory is needed to start.
 entry_point: None
-doctrine: Spec Kit specs live under `.specify/specs/<feature>/{spec,plan,tasks}.md` and use the Spec Kit checklist convention; mark `- [ ]` tasks complete as each one lands.
+doctrine: Spec Kit specs live under `specs/<feature>/{spec,plan,tasks}.md` (or the configured `[specs] dir`) and use the Spec Kit checklist convention; mark `- [ ]` tasks complete as each one lands.
 list: 001-login-T002 speckit "Login feature" specs/001-login
 get_spec: speckit specs/001-login ["spec", "plan", "tasks", "checklist.md"]
 task: T001 1 false "init" true

@@ -181,7 +181,7 @@ and never profile-sourced.
 | `src/specs/resolve.rs` | Resolves `--specs NAME[,NAME...]` against the scanned entries: exact id match, then Spec Kit feature-name and numeric-prefix matches; an unknown or ambiguous name fails the whole resolution. |
 | `src/specs/openspec.rs` | OpenSpec backend: scans `<dir>/<change>/tasks.md` directories, skips `<dir>/archive/`. |
 | `src/specs/markdown.rs` | Markdown backend: scans flat `.md` files with YAML frontmatter; only `paw_status: pending` is picked up. |
-| `src/specs/speckit.rs` | Spec Kit backend: scans `.specify/specs/<feature>/`, decomposes the current phase into `[P]`-task worktrees plus one consolidated `phase/…` worktree; probes `<dir>/../memory/constitution.md` for the governance auto-wire. |
+| `src/specs/speckit.rs` | Spec Kit backend: scans `specs/<feature>/` (legacy `.specify/specs/` when only it exists), decomposes the current phase into `[P]`-task worktrees plus one consolidated `phase/…` worktree; probes `<dir>/../memory/constitution.md`, then `<dir>/../.specify/memory/constitution.md`, for the governance auto-wire. |
 | `src/specs/superpowers.rs` | Superpowers backend: scans `docs/superpowers/plans/*.md` plan files; each plan with incomplete steps becomes one entry (one worktree), never fanned out per task. |
 | `src/specs/backend_pin_tests.rs` | Test-only: pins every per-format output (task prompt, path doctrine, MCP spec payloads, task parsing, opsx gating, governance auto-wire) for one fixture spec of each format. |
 
@@ -398,7 +398,7 @@ When `[broker] enabled = true`, the broker runs in its own process, `git paw __b
 ```
 Broker host process (git paw __broker, window `broker`):
 ├── tokio runtime (background threads)
-│   ├── axum HTTP server on 127.0.0.1:9119 (default [broker] bind / port)
+│   ├── axum HTTP server on 127.0.0.1:<port> (pinned, or per repository in 9120–9919)
 │   │   ├── POST /publish
 │   │   ├── POST /watch   (register a worktree as a live watch target,
 │   │   │                  optionally with the agent's spec id)
@@ -454,7 +454,7 @@ per message
 
 ### Environment injection
 
-When the broker is enabled, git-paw sets `GIT_PAW_BROKER_URL=http://<bind>:<port>` (default `http://127.0.0.1:9119`) in the tmux environment for the session when it builds it. Each agent pane inherits this variable and can use it to communicate with the broker.
+When the broker is enabled, git-paw sets `GIT_PAW_BROKER_URL=http://<bind>:<port>` (the port it bound: pinned, or the per-repository default) in the tmux environment for the session when it builds it. Each agent pane inherits this variable and can use it to communicate with the broker.
 
 ## Coordinated Mode Layout
 
