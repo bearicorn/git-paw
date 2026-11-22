@@ -226,7 +226,7 @@ fn cli_override_speckit_routes_and_supplies_default_dir() {
 
     // Config has no [specs]. With filesystem auto-detection removed, the scan
     // needs an explicit source: `--specs-format speckit` selects the SpecKit
-    // backend and supplies its ".specify/specs" default dir.
+    // backend; with no `specs/`, its legacy ".specify/specs" dir is scanned.
     let config = PawConfig::default();
     let entries =
         scan_specs_with_override(&config, tmp.path(), Some(SpecBackendKind::SpecKit)).unwrap();

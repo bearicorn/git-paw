@@ -230,7 +230,7 @@ pub enum SpecBackendKind {
     OpenSpec,
     /// Produced by `MarkdownBackend` (flat `.md` files with frontmatter).
     Markdown,
-    /// Produced by `SpecKitBackend` (`.specify/specs/<feature>/` layout).
+    /// Produced by `SpecKitBackend` (`specs/<feature>/` layout).
     SpecKit,
     /// Produced by `SuperpowersBackend` (`docs/superpowers/plans/*.md` files).
     Superpowers,
@@ -469,6 +469,36 @@ pub struct ResolvedSpecs {
     pub dir: String,
 }
 
+/// The directory Spec Kit used before its conventional `specs/`.
+pub const LEGACY_SPECKIT_DIR: &str = ".specify/specs";
+
+/// [`resolve_specs_config`] against `repo_root`: a Spec Kit format with no
+/// configured `dir` uses the legacy `.specify/specs` when `specs/` does not
+/// exist and it does. A configured `dir` is used verbatim.
+///
+/// # Errors
+///
+/// As [`resolve_specs_config`].
+pub fn resolve_specs_dir(
+    config: &PawConfig,
+    format_override: Option<SpecBackendKind>,
+    repo_root: &Path,
+) -> Result<Option<ResolvedSpecs>, PawError> {
+    let configured = config.specs.as_ref().is_some_and(|s| s.dir.is_some());
+    Ok(
+        resolve_specs_config(config, format_override)?.map(|mut resolved| {
+            if resolved.kind == SpecBackendKind::SpecKit
+                && !configured
+                && !repo_root.join(&resolved.dir).exists()
+                && repo_root.join(LEGACY_SPECKIT_DIR).is_dir()
+            {
+                resolved.dir = LEGACY_SPECKIT_DIR.to_string();
+            }
+            resolved
+        }),
+    )
+}
+
 /// Resolves the configured spec type for display, or `None` when no
 /// `[specs]` section is configured.
 ///
@@ -539,7 +569,7 @@ pub fn scan_specs_with_override(
     repo_root: &Path,
     format_override: Option<SpecBackendKind>,
 ) -> Result<Vec<SpecEntry>, PawError> {
-    let resolved = resolve_specs_config(config, format_override)?.ok_or_else(|| {
+    let resolved = resolve_specs_dir(config, format_override, repo_root)?.ok_or_else(|| {
         PawError::SpecError(
             "no spec system configured: add a [specs] section to .git-paw/config.toml \
              (type = \"openspec\" | \"markdown\" | \"speckit\" | \"superpowers\") or pass \
@@ -1043,7 +1073,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(resolved.kind, SpecBackendKind::SpecKit);
-        assert_eq!(resolved.dir, ".specify/specs");
+        assert_eq!(resolved.dir, "specs");
     }
 
     #[test]
@@ -1064,6 +1094,58 @@ mod tests {
                 .unwrap();
             assert_eq!(resolved.dir, "specs", "{kind:?}");
         }
+    }
+
+    fn speckit_feature(root: &Path, dir: &str) {
+        let feat = root.join(dir).join("001-auth");
+        fs::create_dir_all(&feat).unwrap();
+        fs::write(
+            feat.join("tasks.md"),
+            "## Phase 1: Setup\n- [ ] T001 do thing\n",
+        )
+        .unwrap();
+    }
+
+    fn speckit_config(dir: Option<&str>) -> PawConfig {
+        PawConfig {
+            specs: Some(SpecsConfig {
+                dir: dir.map(String::from),
+                spec_type: Some("speckit".to_string()),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// `spec-providers` "Spec Kit features under specs/ are found without a
+    /// dir", "A legacy .specify/specs layout keeps scanning", and an explicit
+    /// `dir` used verbatim.
+    #[test]
+    fn speckit_scans_specs_then_the_legacy_dir_and_a_configured_dir_verbatim() {
+        let current = tempfile::tempdir().unwrap();
+        speckit_feature(current.path(), "specs");
+        let found = scan_specs(&speckit_config(None), current.path()).unwrap();
+        assert!(
+            found.iter().any(|e| e.id.starts_with("001-auth")),
+            "{found:?}"
+        );
+
+        let legacy = tempfile::tempdir().unwrap();
+        speckit_feature(legacy.path(), ".specify/specs");
+        let found = scan_specs(&speckit_config(None), legacy.path()).unwrap();
+        assert!(
+            found.iter().any(|e| e.id.starts_with("001-auth")),
+            "{found:?}"
+        );
+        let resolved = resolve_specs_dir(&speckit_config(None), None, legacy.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.dir, LEGACY_SPECKIT_DIR);
+
+        // A configured dir is verbatim: no fallback even when it is missing.
+        let resolved = resolve_specs_dir(&speckit_config(Some("specs")), None, legacy.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.dir, "specs");
     }
 
     #[test]

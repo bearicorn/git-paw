@@ -620,6 +620,18 @@ pub enum BrokerError {
         repo_root: Option<String>,
     },
 
+    /// Every port tried from the per-repository default was held by another
+    /// repository's broker or a foreign service.
+    #[error(
+        "broker ports {first}–{last} are all held by other services — set [broker] port in .git-paw/config.toml to a free port"
+    )]
+    NoFreeDerivedPort {
+        /// The per-repository default port, tried first.
+        first: u16,
+        /// The last port tried.
+        last: u16,
+    },
+
     /// A probe to an existing listener on the port timed out.
     #[error("broker probe timed out on port {port} — check for stuck processes on this port")]
     ProbeTimeout {
@@ -992,11 +1004,63 @@ pub fn ensure_port_free_for_repo(
         probe_broker_for_repo(&config.url(), repo_root)
     {
         return Err(BrokerError::PortHeldByOtherRepo {
-            port: config.port,
+            port: config.url_port(),
             repo_root: repo_root.as_deref().map(sanitize_reported_repo_root),
         });
     }
     Ok(())
+}
+
+/// How many ports a launch tries from the per-repository default before it
+/// refuses.
+pub const DERIVED_PORT_ATTEMPTS: u16 = 8;
+
+/// The broker config a fresh launch starts with, its port pinned.
+///
+/// A port a config file pins is used as given and keeps the
+/// [`ensure_port_free_for_repo`] refusal. Otherwise the per-repository
+/// default is probed: this repository's broker or a free port is taken; a
+/// port held by another repository's broker, a foreign service or a probe
+/// that times out is skipped for the next port in the range, wrapping, at most
+/// [`DERIVED_PORT_ATTEMPTS`] ports. A disabled broker is returned unchanged.
+///
+/// # Errors
+///
+/// [`BrokerError::PortHeldByOtherRepo`] for a pinned port another repository
+/// holds; [`BrokerError::NoFreeDerivedPort`] when every derived port tried is
+/// held.
+pub fn resolve_start_port(
+    config: &BrokerConfig,
+    repo_root: &std::path::Path,
+) -> Result<BrokerConfig, BrokerError> {
+    if !config.enabled {
+        return Ok(config.clone());
+    }
+    if config.port.is_some() {
+        ensure_port_free_for_repo(config, repo_root)?;
+        return Ok(config.clone());
+    }
+    let first = config.effective_port(repo_root);
+    step_from(config, first, |url| probe_broker_for_repo(url, repo_root))
+}
+
+/// [`resolve_start_port`]'s stepping over an injected probe.
+fn step_from(
+    config: &BrokerConfig,
+    first: u16,
+    mut probe: impl FnMut(&str) -> ProbeResult,
+) -> Result<BrokerConfig, BrokerError> {
+    let mut port = first;
+    for step in 0..DERIVED_PORT_ATTEMPTS {
+        port = BrokerConfig::derived_step(first, step);
+        match probe(&config.url_on(port)) {
+            ProbeResult::NoListener | ProbeResult::LiveBroker => return Ok(config.with_port(port)),
+            ProbeResult::OtherRepoBroker { .. }
+            | ProbeResult::ForeignServer
+            | ProbeResult::Timeout => {}
+        }
+    }
+    Err(BrokerError::NoFreeDerivedPort { first, last: port })
 }
 
 /// Starts the HTTP broker server.
@@ -1059,13 +1123,13 @@ pub fn start_broker_with(
         ProbeResult::LiveBroker => return Ok(BrokerHandle::reattached(url, state)),
         ProbeResult::OtherRepoBroker { repo_root } => {
             return Err(BrokerError::PortHeldByOtherRepo {
-                port: config.port,
+                port: config.url_port(),
                 repo_root: repo_root.as_deref().map(sanitize_reported_repo_root),
             });
         }
         ProbeResult::ForeignServer => {
             return Err(BrokerError::PortInUse {
-                port: config.port,
+                port: config.url_port(),
                 source: std::io::Error::new(
                     std::io::ErrorKind::AddrInUse,
                     "port occupied by non-broker process",
@@ -1073,7 +1137,9 @@ pub fn start_broker_with(
             });
         }
         ProbeResult::Timeout => {
-            return Err(BrokerError::ProbeTimeout { port: config.port });
+            return Err(BrokerError::ProbeTimeout {
+                port: config.url_port(),
+            });
         }
         ProbeResult::NoListener => {}
     }
@@ -1107,11 +1173,11 @@ pub fn start_broker_with(
         .build()
         .map_err(BrokerError::RuntimeFailed)?;
 
-    let addr: std::net::SocketAddr = format!("{}:{}", config.bind, config.port).parse().map_err(
-        |e: std::net::AddrParseError| {
+    let addr: std::net::SocketAddr = format!("{}:{}", config.bind, config.url_port())
+        .parse()
+        .map_err(|e: std::net::AddrParseError| {
             BrokerError::BindFailed(std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
-        },
-    )?;
+        })?;
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -1255,6 +1321,75 @@ fn publish_pending_learnings(state: &Arc<BrokerState>, aggregator: &learnings::S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `broker-runtime` "A second repository starts while the first is
+    /// live": a derived port held by another repository's broker or a foreign
+    /// service is stepped past; this repository's broker or a free port is
+    /// taken; eight held ports refuse naming `[broker] port`.
+    #[test]
+    fn a_held_derived_port_steps_to_the_next_and_eight_held_refuse() {
+        let config = BrokerConfig {
+            enabled: true,
+            ..BrokerConfig::default()
+        };
+        let held = |held: &'static [u16]| {
+            move |url: &str| {
+                let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+                if held.contains(&port) {
+                    ProbeResult::OtherRepoBroker { repo_root: None }
+                } else if port == 9919 {
+                    ProbeResult::LiveBroker
+                } else {
+                    ProbeResult::NoListener
+                }
+            }
+        };
+
+        let chosen = step_from(&config, 9200, held(&[9200, 9201])).expect("a free port");
+        assert_eq!(chosen.port, Some(9202));
+        let own = step_from(&config, 9918, held(&[9918])).expect("own broker");
+        assert_eq!(
+            own.port,
+            Some(9919),
+            "this repository's broker is reattached"
+        );
+        let timed_out = step_from(&config, 9400, |url: &str| {
+            if url.ends_with(":9400") {
+                ProbeResult::Timeout
+            } else {
+                ProbeResult::NoListener
+            }
+        })
+        .expect("next port");
+        assert_eq!(
+            timed_out.port,
+            Some(9401),
+            "a probe that times out is stepped past"
+        );
+        let foreign = step_from(&config, 9300, |url: &str| {
+            if url.ends_with(":9300") {
+                ProbeResult::ForeignServer
+            } else {
+                ProbeResult::NoListener
+            }
+        })
+        .expect("next port");
+        assert_eq!(foreign.port, Some(9301));
+
+        let err = step_from(&config, 9916, |_: &str| ProbeResult::ForeignServer)
+            .expect_err("all eight held");
+        assert!(
+            matches!(
+                err,
+                BrokerError::NoFreeDerivedPort {
+                    first: 9916,
+                    last: 9123
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("[broker] port"), "{err}");
+    }
 
     #[test]
     fn broker_state_new_is_empty() {
@@ -1460,7 +1595,7 @@ mod tests {
     fn config_on(port: u16) -> BrokerConfig {
         BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         }
@@ -1557,7 +1692,7 @@ mod tests {
             "error must name the holding repository: {message}"
         );
         assert!(
-            message.contains(&config.port.to_string()),
+            message.contains(&config.url_port().to_string()),
             "error must name the port: {message}"
         );
         assert!(
@@ -1953,7 +2088,7 @@ mod tests {
             enabled: true,
             // Use a high random port to avoid conflicts.
             #[allow(clippy::cast_possible_truncation)]
-            port: 19_000 + (std::process::id() as u16 % 1000),
+            port: Some(19_000 + (std::process::id() as u16 % 1000)),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };
@@ -1961,7 +2096,7 @@ mod tests {
         let handle = start_broker(&config, state, Vec::new());
         // If the port happens to be in use, the test is inconclusive — not a failure.
         if let Ok(h) = handle {
-            assert!(h.url.contains(&config.port.to_string()));
+            assert!(h.url.contains(&config.url_port().to_string()));
             drop(h);
         }
     }
@@ -1978,7 +2113,7 @@ mod tests {
         let port = squatter.local_addr().expect("squatter addr").port();
         let config = BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };
@@ -1995,7 +2130,7 @@ mod tests {
         let config = BrokerConfig {
             enabled: true,
             #[allow(clippy::cast_possible_truncation)]
-            port: 19_100 + (std::process::id() as u16 % 100),
+            port: Some(19_100 + (std::process::id() as u16 % 100)),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };
@@ -2013,7 +2148,7 @@ mod tests {
         let config = BrokerConfig {
             enabled: true,
             #[allow(clippy::cast_possible_truncation)]
-            port: 19_200 + (std::process::id() as u16 % 100),
+            port: Some(19_200 + (std::process::id() as u16 % 100)),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };

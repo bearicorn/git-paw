@@ -355,3 +355,72 @@ fn an_unavailable_profile_cli_is_refused_naming_both() {
         "{err}"
     );
 }
+
+type Case = (
+    Option<WorkerChoice>,
+    Option<WorkerChoice>,
+    Option<(&'static str, &'static str)>,
+);
+
+/// `cli-resolution` "Absent `default_cli` does not pre-select": a default whose
+/// CLI does not resolve is dropped with one notice naming the CLI and key; a
+/// resolving default is kept with no notice.
+#[test]
+fn available_default_drops_an_absent_default_with_one_notice() {
+    let cfg = config();
+    let only_alpha = |cli: &str| cli == "alpha";
+    let cases: [Case; 4] = [
+        (
+            Some(WorkerChoice::cli("claude-oss")),
+            None,
+            Some(("default_cli", "'claude-oss'")),
+        ),
+        (
+            Some(WorkerChoice::Profile(name("routine"))),
+            None,
+            Some(("default_profile", "'beta'")),
+        ),
+        (
+            Some(WorkerChoice::cli("alpha")),
+            Some(WorkerChoice::cli("alpha")),
+            None,
+        ),
+        (None, None, None),
+    ];
+    for (default, expected, notice) in cases {
+        let (kept, got) = available_default(&cfg, default.clone(), only_alpha);
+        assert_eq!(kept, expected, "default {default:?}");
+        match (notice, got) {
+            (None, None) => {}
+            (Some((key, cli)), Some(text)) => {
+                assert!(text.contains(key), "{text}");
+                assert!(text.contains(cli), "{text}");
+            }
+            (want, got) => panic!("default {default:?}: notice {want:?} vs {got:?}"),
+        }
+    }
+}
+
+/// A worker profile launches without a prompt, so its absent CLI refuses
+/// with the key and remedies; a plain CLI choice is not checked here.
+#[test]
+fn a_profile_whose_cli_is_absent_refuses() {
+    let cfg = config();
+    let choices = [
+        WorkerChoice::cli("anything"),
+        WorkerChoice::Profile(name("routine")),
+    ];
+    let err = ensure_profile_clis_resolve(&cfg, &choices, |cli| cli == "alpha")
+        .expect_err("beta does not resolve");
+    let message = err.to_string();
+    for part in [
+        "[profiles.routine].cli",
+        "'beta'",
+        "--cli",
+        "install",
+        "[clis.beta] command",
+    ] {
+        assert!(message.contains(part), "{part} missing from {message}");
+    }
+    ensure_profile_clis_resolve(&cfg, &choices, |cli| cli == "beta").expect("beta resolves");
+}

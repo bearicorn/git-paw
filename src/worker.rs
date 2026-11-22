@@ -129,6 +129,76 @@ pub fn spec_choice(config: &PawConfig, spec: &SpecEntry) -> Result<Option<Worker
     }
 }
 
+/// The refusal for a CLI that would launch without a prompt but does not
+/// resolve on this machine, naming the CLI, the key that set it and the
+/// remedies.
+#[must_use]
+pub fn absent_cli_error(cli: &str, key: &str) -> PawError {
+    PawError::ConfigError(format!(
+        "{key} names CLI '{cli}', which does not resolve on this machine; pass --cli <name>, \
+         install '{cli}', or set [clis.{cli}] command to where it lives here"
+    ))
+}
+
+/// The CLI id a profile choice launches, with the key that names it.
+fn profile_cli<'a>(config: &'a PawConfig, name: &ProfileName) -> Option<(&'a str, String)> {
+    let entry = config.profile(name.as_str())?;
+    let cli = entry.cli.split_whitespace().next()?;
+    Some((cli, format!("[profiles.{name}].cli")))
+}
+
+/// The picker's pre-selection: `default` unless its CLI is not `available`,
+/// in which case the picker opens without one and the returned notice names
+/// the CLI and the key (`default_cli` or `default_profile`).
+#[must_use]
+pub fn available_default(
+    config: &PawConfig,
+    default: Option<WorkerChoice>,
+    available: impl Fn(&str) -> bool,
+) -> (Option<WorkerChoice>, Option<String>) {
+    let absent = match &default {
+        Some(WorkerChoice::Cli(id)) => {
+            let cli = id.split_whitespace().next().unwrap_or(id);
+            (!available(cli)).then(|| (cli.to_string(), "default_cli".to_string()))
+        }
+        Some(WorkerChoice::Profile(name)) => profile_cli(config, name)
+            .filter(|(cli, _)| !available(cli))
+            .map(|(cli, _)| (cli.to_string(), "default_profile".to_string())),
+        None => None,
+    };
+    match absent {
+        Some((cli, key)) => (
+            None,
+            Some(format!(
+                "notice: {key} names CLI '{cli}', which does not resolve on this machine; \
+                 the picker opens without a pre-selection"
+            )),
+        ),
+        None => (default, None),
+    }
+}
+
+/// Refuses a launch when a worker-profile choice's CLI is not `available`,
+/// before any worktree is created.
+///
+/// # Errors
+///
+/// [`absent_cli_error`] naming the CLI and `[profiles.<name>].cli`.
+pub fn ensure_profile_clis_resolve<'a>(
+    config: &PawConfig,
+    choices: impl IntoIterator<Item = &'a WorkerChoice>,
+    available: impl Fn(&str) -> bool,
+) -> Result<(), PawError> {
+    for name in choices.into_iter().filter_map(WorkerChoice::profile_name) {
+        if let Some((cli, key)) = profile_cli(config, name)
+            && !available(cli)
+        {
+            return Err(absent_cli_error(cli, &key));
+        }
+    }
+    Ok(())
+}
+
 /// How a launch without specs chooses each branch's worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartWorker {

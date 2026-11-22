@@ -405,7 +405,16 @@ fn attach_new_agent(
     let AddOptions {
         no_rebase, json, ..
     } = *opts;
-    let broker_config = config.broker.clone();
+    // The session's recorded broker address: its agents were handed that URL.
+    let broker_config = match (existing.broker_port, existing.broker_bind.as_ref()) {
+        (Some(port), Some(bind)) => crate::config::BrokerConfig {
+            enabled: true,
+            port: Some(port),
+            bind: bind.clone(),
+            ..config.broker.clone()
+        },
+        _ => config.broker.clone(),
+    };
     let project = git::project_name(&repo_root);
     let default_sup = SupervisorConfig::default();
     let supervisor_cfg = config.supervisor.as_ref().unwrap_or(&default_sup);

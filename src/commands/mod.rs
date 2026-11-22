@@ -35,6 +35,7 @@ pub mod approvals;
 pub mod attach;
 pub mod authority;
 pub mod broker_host;
+pub mod broker_url;
 pub mod clis;
 pub mod completions;
 pub mod config;

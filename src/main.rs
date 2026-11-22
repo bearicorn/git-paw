@@ -294,8 +294,17 @@ fn run(command: Command) -> Result<(), PawError> {
             undo,
         }),
         Command::Dashboard => cmd_dashboard(),
-        Command::Broker { session, log_path } => {
-            commands::broker_host::cmd_broker_host(&session, &log_path)
+        Command::Broker {
+            session,
+            log_path,
+            port,
+        } => commands::broker_host::cmd_broker_host(&session, &log_path, port),
+        Command::BrokerUrl => {
+            let cwd = std::env::current_dir().map_err(|e| {
+                PawError::SessionError(format!("cannot read current directory: {e}"))
+            })?;
+            println!("{}", commands::broker_url::broker_url(&cwd)?);
+            Ok(())
         }
         Command::Authority => cmd_authority(),
         Command::PromptProfile { cli, field } => cmd_prompt_profile(cli.as_deref(), &field),
@@ -697,10 +706,13 @@ fn drive_fresh(repo_root: &Path, config: &PawConfig, state: &Session) -> Result<
         created_at,
         BindMode::Fresh,
     )?;
+    // The address the launch bound (it may have stepped past a held derived
+    // port), not the config's unpinned default.
+    let broker = commands::supervisor::session_broker_config(state, &config.broker);
     run_drive_loop(commands::supervisor::unattended_drive_run(
         repo_root,
         &supervisor_config(config),
-        &config.broker,
+        &broker,
         state,
         created_at,
         binding,
@@ -929,7 +941,7 @@ fn dashboard_broker_url(session: &Session) -> Option<String> {
     session
         .broker_port
         .zip(session.broker_bind.as_ref())
-        .map(|(port, bind)| format!("http://{bind}:{port}"))
+        .map(|(port, bind)| format!("http://{}:{port}", config::client_host(bind)))
 }
 
 // ---------------------------------------------------------------------------

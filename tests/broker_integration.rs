@@ -297,7 +297,7 @@ fn broker_config_defaults() {
 
     let config = BrokerConfig::default();
     assert!(!config.enabled);
-    assert_eq!(config.port, 9119);
+    assert_eq!(config.port, None);
     assert_eq!(config.bind, "127.0.0.1");
     assert_eq!(config.url(), "http://127.0.0.1:9119");
 }
@@ -314,9 +314,9 @@ bind = "0.0.0.0"
     let config: git_paw::config::PawConfig = toml_str.parse().unwrap();
     let broker = &config.broker;
     assert!(broker.enabled);
-    assert_eq!(broker.port, 8080);
+    assert_eq!(broker.port, Some(8080));
     assert_eq!(broker.bind, "0.0.0.0");
-    assert_eq!(broker.url(), "http://0.0.0.0:8080");
+    assert_eq!(broker.url(), "http://127.0.0.1:8080");
 }
 
 #[test]
@@ -325,7 +325,7 @@ fn missing_broker_section_defaults_to_disabled() {
     let toml_str = "default_cli = \"claude\"\n";
     let config: git_paw::config::PawConfig = toml_str.parse().unwrap();
     assert!(!config.broker.enabled);
-    assert_eq!(config.broker.port, 9119);
+    assert_eq!(config.broker.port, None);
 }
 
 // ===========================================================================
@@ -358,7 +358,7 @@ where
     loop {
         let config = git_paw::config::BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };
@@ -745,7 +745,7 @@ fn broker_log_flush_on_shutdown() {
     let (handle, url) = loop {
         let config = git_paw::config::BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };

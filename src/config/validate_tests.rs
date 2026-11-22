@@ -286,7 +286,7 @@ fn every_field() -> wire::ConfigFile {
         }),
         broker: wire::BrokerConfig {
             enabled: true,
-            port: 1,
+            port: Some(1),
             bind: "b".into(),
             watcher: wire::WatcherConfig {
                 republish_working_ttl_seconds: Some(1),

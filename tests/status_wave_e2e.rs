@@ -52,7 +52,7 @@ fn broker_idle_for(repo_root: &std::path::Path, idle: u64) -> Option<(BrokerHand
     let port = free_port();
     let config = BrokerConfig {
         enabled: true,
-        port,
+        port: Some(port),
         bind: "127.0.0.1".to_string(),
         wave_stall_minutes: Some(1),
         ..Default::default()
@@ -198,7 +198,7 @@ fn another_repositorys_broker_does_not_supply_this_sessions_wave() {
     let port = free_port();
     let config = BrokerConfig {
         enabled: true,
-        port,
+        port: Some(port),
         bind: "127.0.0.1".to_string(),
         wave_stall_minutes: Some(1),
         ..Default::default()

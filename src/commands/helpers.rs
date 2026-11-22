@@ -175,11 +175,16 @@ const PREVIOUS_HOST_RELEASE_BUDGET: std::time::Duration = std::time::Duration::f
 ///
 /// Every value is shell-quoted for the same reason as
 /// [`dashboard_command`]: the surface's shell parses the command.
-pub(crate) fn broker_host_command(session: &str, log_path: &std::path::Path) -> String {
+pub(crate) fn broker_host_command(
+    session: &str,
+    log_path: &std::path::Path,
+    port: Option<u16>,
+) -> String {
     broker_host_command_for(
         &std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("git-paw")),
         session,
         log_path,
+        port,
     )
 }
 
@@ -188,14 +193,20 @@ pub(crate) fn broker_host_command_for(
     exe: &std::path::Path,
     session: &str,
     log_path: &std::path::Path,
+    port: Option<u16>,
 ) -> String {
     use crate::domain::shell_quote;
-    format!(
+    let mut command = format!(
         "{} __broker --session {} --log-path {}",
         shell_quote(&exe.display().to_string()),
         shell_quote(session),
         shell_quote(&log_path.display().to_string()),
-    )
+    );
+    if let Some(port) = port {
+        command.push_str(" --port ");
+        command.push_str(&port.to_string());
+    }
+    command
 }
 
 /// Starts the broker host for `session` in its detached service surface and
@@ -286,7 +297,7 @@ fn spawn_broker_host(
             return Err(PawError::SessionError(format!(
                 "a broker for this repository already serves port {} outside this session; \
                  stop it (`git paw stop`) and run `git paw start` again",
-                broker.port
+                broker.url_port()
             )));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -304,12 +315,16 @@ fn spawn_broker_host(
     let handle = backend.spawn_service(
         session,
         BROKER_SERVICE,
-        &broker_host_command(session, log_path),
+        &broker_host_command(session, log_path, broker.port),
         repo_root,
     )?;
-    wait_for_broker_host(&broker.url(), broker.port, repo_root, ready_budget, || {
-        backend.service_alive(&handle).unwrap_or(true)
-    })
+    wait_for_broker_host(
+        &broker.url(),
+        broker.url_port(),
+        repo_root,
+        ready_budget,
+        || backend.service_alive(&handle).unwrap_or(true),
+    )
 }
 
 /// Polls `url` until it answers as `repo_root`'s broker, failing once
@@ -424,12 +439,21 @@ mod tests {
             std::path::Path::new("/Users/My User/bin/git-paw"),
             "paw-demo",
             std::path::Path::new("/state dir/paw-demo.broker.log"),
+            None,
         );
         assert_eq!(
             cmd,
             "'/Users/My User/bin/git-paw' __broker --session 'paw-demo' \
              --log-path '/state dir/paw-demo.broker.log'"
         );
+        // The port the launcher chose rides along for a fresh launch.
+        let with_port = broker_host_command_for(
+            std::path::Path::new("/bin/git-paw"),
+            "paw-demo",
+            std::path::Path::new("/s/x.log"),
+            Some(9321),
+        );
+        assert!(with_port.ends_with(" --port 9321"), "{with_port}");
     }
 
     /// A broker that is not answering fails the wait with the port named, and
@@ -845,7 +869,7 @@ mod tests {
             .port();
         crate::config::BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         }

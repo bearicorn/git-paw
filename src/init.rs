@@ -344,7 +344,8 @@ pub fn refresh_root_scripts(
 /// Renders every registered bundled package for the repository root, from
 /// session-independent inputs: the orchestrator's reserved agent id (never
 /// the current branch, so a branch switch leaves the root skills current),
-/// the configured broker URL, the project name, the
+/// the configured broker URL (pinned or per-repository default, never a
+/// session's recorded one), the project name, the
 /// `[supervisor]` gate commands and the configured spec format. Pure apart
 /// from resolving overrides: writes nothing, so
 /// `git paw doctor` can compare the installed root files with it.
@@ -367,7 +368,14 @@ pub fn render_root_packages(
         .into_iter()
         .collect();
     let supervisor = config.supervisor.clone().unwrap_or_default();
-    let broker_url = config.broker.url();
+    // Session-independent, like every other input here: the pinned port, else
+    // the per-repository default. A start that stepped past a held port does
+    // not change it, so doctor never sees the root skills churn; the helpers
+    // reach the session's recorded address through `GIT_PAW_BROKER_URL` or
+    // `git paw __broker-url`.
+    let broker_url = config
+        .broker
+        .url_on(config.broker.effective_port(repo_root));
     let project = git::project_name(repo_root);
     let inputs = crate::skills::RenderInputs {
         branch: crate::surface::ROOT_AGENT_ID,
@@ -1036,7 +1044,7 @@ fn spec_systems() -> [(&'static str, &'static str); 4] {
 const COMMENTED_SPECS_TEMPLATE: &str = "\n# Spec system (required to launch from specs). Uncomment and pick one:\n\
 # [specs]\n\
 # type = \"openspec\"   # \"openspec\", \"markdown\", \"speckit\", or \"superpowers\"\n\
-# dir = \"specs\"       # openspec/markdown: \"specs\"; speckit: \".specify/specs\"; superpowers: \"docs/superpowers/plans\"\n";
+# dir = \"specs\"       # openspec/markdown/speckit: \"specs\"; superpowers: \"docs/superpowers/plans\"\n";
 
 /// Prompts the user to choose the project's spec system and returns the
 /// matching TOML `[specs]` section. git-paw does NOT auto-detect the spec
@@ -1289,6 +1297,10 @@ mod tests {
             section.contains("# [specs]"),
             "non-interactive init writes a COMMENTED template; got: {section}"
         );
+        assert!(
+            !section.contains(".specify/specs"),
+            "Spec Kit's conventional dir is specs; got: {section}"
+        );
         for (name, _) in spec_systems() {
             assert!(
                 section.contains(name),
@@ -1320,7 +1332,7 @@ mod tests {
         );
         assert_eq!(
             specs_section_for(2),
-            "\n[specs]\ntype = \"speckit\"\ndir = \".specify/specs\"\n"
+            "\n[specs]\ntype = \"speckit\"\ndir = \"specs\"\n"
         );
         assert_eq!(
             specs_section_for(3),
@@ -1563,7 +1575,7 @@ cli = "echo"
             Some(crate::config::DefaultMode::Coordinated)
         );
         assert_eq!(supervisor.cli.as_deref(), Some("echo"));
-        assert_eq!(parsed.broker.port, 12345);
+        assert_eq!(parsed.broker.port, Some(12345));
     }
 
     /// Scenario "init stamps a layout-neutral file": with no start mode
@@ -1597,7 +1609,7 @@ cli = "echo"
             after.lines().find(|l| l.starts_with("version")),
             Some("version = 2")
         );
-        assert_eq!(parsed.broker.port, 9119);
+        assert_eq!(parsed.broker.port, Some(9119));
     }
 
     /// Running migrate twice must produce identical content — the second run
@@ -1788,7 +1800,7 @@ test_command = "just check"
         );
         // Existing settings untouched.
         assert_eq!(parsed.branch_prefix.as_deref(), Some("feat/"));
-        assert_eq!(parsed.broker.port, 9200);
+        assert_eq!(parsed.broker.port, Some(9200));
         assert_eq!(
             parsed.default_mode,
             Some(crate::config::DefaultMode::Coordinated)
@@ -2444,6 +2456,29 @@ test_command = "just check"
                 .unwrap();
             assert_eq!(mtime, old, "{rel} was rewritten");
         }
+    }
+
+    #[test]
+    fn root_packages_render_the_pinned_or_derived_broker_url() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let coordination = |config: &config::PawConfig| {
+            render_root_packages(root, config)
+                .unwrap()
+                .into_iter()
+                .find(|(p, _)| p.name == "coordination")
+                .map(|(_, files)| files[0].content.clone())
+                .unwrap()
+        };
+        let unpinned = config::PawConfig::default();
+        let derived = unpinned.broker.effective_port(root);
+        assert!(
+            coordination(&unpinned).contains(&format!("http://127.0.0.1:{derived}")),
+            "the root skill names the per-repository default, not a session's port"
+        );
+        let mut pinned = config::PawConfig::default();
+        pinned.broker.port = Some(9200);
+        assert!(coordination(&pinned).contains("http://127.0.0.1:9200"));
     }
 
     // The root packages render the orchestrator's reserved id, never the

@@ -10280,7 +10280,7 @@ mod tests {
             .port();
         let config = crate::config::BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };

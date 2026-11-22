@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(cli)* Version every json document and replace tmux_running with terminal_alive **BREAKING**: `git paw status --json` no longer carries `tmux_running`; read `terminal_alive`, which carries the same value
 - *(cli)* Add --json to add, remove and list-clis
 - *(doctor,init,start)* Name one upgrade command and flag tracked generated files: doctor reports a repository set up by an older release with the remedy `git paw init` and lists generated files still tracked in the index with the `git rm -r --cached` command, which `init` and `start` print too — see [Upgrading git-paw](https://bearicorn.github.io/git-paw/user-guide/doctor.html#upgrading-git-paw)
+- *(doctor,cli)* Check every configured CLI on this machine; an absent `default_spec_cli`, preset or profile CLI refuses before any worktree is created
+- *(cli)* Resolve a relative `[clis.*].command` against the main working tree
+- *(broker)* Give each repository its own default broker port **Behaviour change**: with no `[broker] port`, the broker no longer listens on 9119 but on a per-repository port in 9120–9919; pin `[broker] port = 9119` to keep the old address. A config saved by an older git-paw (which wrote `port = 9119`) stays pinned to 9119; delete that line to adopt the per-repository port
+- *(specs)* Use `specs/` as Spec Kit's conventional directory, falling back to `.specify/specs` when only it exists
 
 ### Bug Fixes
 

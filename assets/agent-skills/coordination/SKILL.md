@@ -10,8 +10,8 @@ compatibility: git-paw v0.5.0+
 You are running inside a git-paw worktree as agent `{{BRANCH_ID}}`. Every broker
 publish and every inbox read goes through the bundled helper
 `{{BROKER_HELPER}}` — it finds the broker, shapes the JSON and checks the
-broker's answer, so you only pass simple arguments. The broker listens at
-`{{GIT_PAW_BROKER_URL}}`, but never hand-roll an HTTP request to it: a permission
+broker's answer, so you only pass simple arguments. The broker listens by
+default at `{{GIT_PAW_BROKER_URL}}`, but never hand-roll an HTTP request to it: a permission
 rule scoped to the helper's path covers all of your broker traffic, and anything
 else raises a fresh approval prompt.
 

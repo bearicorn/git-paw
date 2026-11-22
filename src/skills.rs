@@ -2188,8 +2188,8 @@ mod tests {
         );
         assert_eq!(
             render_spec_path_doctrine(&[SpecBackendKind::SpecKit]),
-            "Spec Kit specs live under `.specify/specs/<feature>/{spec,plan,tasks}.md` \
-             and use the Spec Kit checklist convention; mark `- [ ]` tasks complete as each one lands."
+            "Spec Kit specs live under `specs/<feature>/{spec,plan,tasks}.md` \
+             (or the configured `[specs] dir`) and use the Spec Kit checklist convention; mark `- [ ]` tasks complete as each one lands."
         );
         assert_eq!(
             render_spec_path_doctrine(&[SpecBackendKind::Markdown]),
@@ -4784,12 +4784,12 @@ mod tests {
     }
 
     #[test]
-    fn spec_doctrine_speckit_references_specify_paths_and_checklist() {
+    fn spec_doctrine_speckit_references_specs_paths_and_checklist() {
         use crate::specs::SpecBackendKind;
         let out = render_spec_path_doctrine(&[SpecBackendKind::SpecKit]);
         assert!(
-            out.contains(".specify/specs/"),
-            "Spec Kit doctrine should name the .specify/specs/ path; got: {out}"
+            out.contains("`specs/<feature>/") && !out.contains(".specify/specs/"),
+            "Spec Kit doctrine should name the specs/ path; got: {out}"
         );
         assert!(
             out.to_lowercase().contains("checklist"),
@@ -4824,7 +4824,7 @@ mod tests {
             "multi-backend doctrine should mention OpenSpec; got:\n{out}"
         );
         assert!(
-            out.contains(".specify/specs/"),
+            out.contains("Spec Kit specs live under `specs/"),
             "multi-backend doctrine should mention Spec Kit; got:\n{out}"
         );
         assert!(
@@ -4946,7 +4946,7 @@ mod tests {
             &[SpecBackendKind::SpecKit],
             CliFamily::Generic,
         );
-        assert!(speckit_output.contains(".specify/specs/"));
+        assert!(speckit_output.contains("`specs/<feature>/"));
     }
 
     #[test]

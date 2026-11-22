@@ -1765,3 +1765,45 @@ fn a_config_syntax_error_reports_skipped_checks_in_json_with_a_fail_status() {
         );
     }
 }
+
+/// `preflight-diagnostics` "A committed default CLI is absent on this
+/// machine": the CLIs group carries a ⚠ row naming the key and file with a
+/// remedy, and detection prints nothing above the report.
+#[test]
+fn an_absent_configured_cli_is_a_warning_row_not_a_stderr_line() {
+    let sandbox = Sandbox::new();
+    sandbox.init();
+    std::fs::write(
+        sandbox.repo.join(".git-paw/config.toml"),
+        "default_cli = \"claude-oss\"\n\
+         \n\
+         [clis.claude-oss]\n\
+         command = \"claude-oss\"\n",
+    )
+    .expect("write config");
+
+    let out = sandbox.paw(&["doctor"]).output().expect("run doctor");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("custom CLI 'claude-oss' not found"),
+        "stderr: {stderr}"
+    );
+
+    let (_, document) = sandbox.doctor_json();
+    let row = checks(&document)
+        .iter()
+        .find(|c| c["id"] == "clis.configured-claude-oss")
+        .unwrap_or_else(|| panic!("no configured-CLI row: {document}"));
+    assert_eq!(row["group"], "CLIs", "row: {row}");
+    assert_eq!(row["status"], "warn", "row: {row}");
+    let detail = row["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("default_cli in .git-paw/config.toml"),
+        "detail: {detail}"
+    );
+    let remedy = row["remedy"].as_str().unwrap_or_default();
+    assert!(
+        remedy.contains("[clis.claude-oss] command"),
+        "remedy: {remedy}"
+    );
+}

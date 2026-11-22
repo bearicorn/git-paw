@@ -44,22 +44,46 @@ impl CliProfile {
     /// The family is never inferred from `command`: it is the declared
     /// `family`, else the known name's own, else `generic`. Config load
     /// rejects an unparseable `family` before it reaches here.
+    ///
+    /// A relative `command` containing `/` is anchored to the main working
+    /// tree of the repository holding the current directory
+    /// ([`anchor_command`]).
     #[must_use]
     pub fn resolve<S: BuildHasher>(identity: &str, clis: &HashMap<String, CustomCli, S>) -> Self {
+        Self::resolve_in(identity, clis, std::env::current_dir().ok().as_deref())
+    }
+
+    /// [`Self::resolve`] with a relative `command` anchored from `cwd`
+    /// instead of the current directory; `None` leaves it as configured.
+    #[must_use]
+    pub fn resolve_in<S: BuildHasher>(
+        identity: &str,
+        clis: &HashMap<String, CustomCli, S>,
+        cwd: Option<&Path>,
+    ) -> Self {
         let id = identity
             .split_whitespace()
             .next()
             .unwrap_or(identity)
             .to_string();
-        let entry = clis.get(&id).cloned();
+        let entry = clis.get(&id).cloned().map(|mut entry| {
+            if let Some(cwd) = cwd {
+                entry.command = anchor_command(&entry.command, cwd);
+            }
+            entry
+        });
         let family = entry
             .as_ref()
             .and_then(|e| e.family.as_deref())
             .and_then(|f| f.parse().ok())
             .or_else(|| CliFamily::of_known(&id))
             .unwrap_or(CliFamily::Generic);
+        let base_command = match &entry {
+            Some(entry) => launch_command(identity, &HashMap::from([(id.clone(), entry.clone())])),
+            None => launch_command(identity, clis),
+        };
         Self {
-            base_command: launch_command(identity, clis),
+            base_command,
             id,
             entry,
             family,
@@ -783,6 +807,27 @@ fn contains_words(haystack: &str, needle: &str) -> bool {
 /// Locates `command` the way a shell would: a path containing `/` is taken
 /// as-is when it exists, anything else is searched on `path`, with relative
 /// entries taken from `cwd`. Without a `cwd` only a `/` path can be found.
+/// A `command` that contains `/` but is not absolute, joined to the main
+/// working tree of the repository containing `cwd`, so every worktree and
+/// subdirectory runs the copy the config names. An absolute path or a bare
+/// name (looked up on `PATH`) is returned unchanged, as is a relative one
+/// outside a repository.
+#[must_use]
+pub fn anchor_command(command: &str, cwd: &Path) -> String {
+    let path = Path::new(command);
+    if path.is_absolute() || !command.contains('/') {
+        return command.to_string();
+    }
+    crate::git::main_worktree_root(cwd).map_or_else(
+        || command.to_string(),
+        |root| {
+            root.join(path.strip_prefix("./").unwrap_or(path))
+                .display()
+                .to_string()
+        },
+    )
+}
+
 pub(super) fn locate(command: &str, path: Option<&OsStr>, cwd: Option<&Path>) -> Option<PathBuf> {
     if command.contains('/') {
         let candidate = Path::new(command);

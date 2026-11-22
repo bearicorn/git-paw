@@ -430,7 +430,7 @@ pub fn supervisor(
     // it never probes; the reattach and recover paths returned above and do
     // their own checks.
     if !dry_run {
-        broker::ensure_port_free_for_repo(&config.broker, repo_root)?;
+        broker::resolve_start_port(&config.broker, repo_root)?;
     }
 
     // Fall back to a synthesized default when [supervisor] is absent.
@@ -503,7 +503,16 @@ pub fn supervisor(
         let picker_default = if worker_flag.is_some() {
             None
         } else {
-            crate::worker::configured_default(config)?
+            // An absent configured default only loses its pre-selection.
+            let (default, notice) = crate::worker::available_default(
+                config,
+                crate::worker::configured_default(config)?,
+                |cli: &str| detected.iter().any(|c| c.binary_name == cli),
+            );
+            if let Some(notice) = notice {
+                out.warn(&notice);
+            }
+            default
         };
         let (picked_branches, picked_clis) = interactive_branch_cli_selection(
             prompter,
@@ -575,6 +584,18 @@ pub fn supervisor(
     let agent_fallback =
         agent_fallback.unwrap_or_else(|| crate::worker::WorkerChoice::Cli(String::new()));
 
+    // A worker profile launches without a prompt: its absent CLI refuses
+    // before any worktree exists, as on `git paw start`.
+    let available = detect::detect(&config_to_custom_defs(config)).clis;
+    let fallback_used = branches.iter().any(|b| !spec_cli_overrides.contains_key(b));
+    crate::worker::ensure_profile_clis_resolve(
+        config,
+        spec_cli_overrides
+            .values()
+            .chain(fallback_used.then_some(&agent_fallback)),
+        |cli: &str| available.iter().any(|c| c.binary_name == cli),
+    )?;
+
     // Refuse before anything is touched when two of the session's branches
     // derive the same broker agent id — they would share one inbox, so a
     // verdict or feedback meant for one would reach the other. As early as
@@ -595,7 +616,15 @@ pub fn supervisor(
     let project = git::project_name(repo_root);
     let session_name = tmux::resolve_session_name(&project)?;
     let mouse = config.mouse.unwrap_or(true);
-    let broker_config = config.broker.clone();
+    // The port the broker binds: pinned, or the per-repository default
+    // stepped past a port another service holds. A dry run never probes.
+    let broker_config = if dry_run {
+        config
+            .broker
+            .with_port(config.broker.effective_port(repo_root))
+    } else {
+        broker::resolve_start_port(&config.broker, repo_root)?
+    };
     // Warn before the session exists: the dashboard pane prints the same
     // warning but immediately switches to the alternate screen.
     warn_if_broker_is_exposed(&broker_config, out);
@@ -902,7 +931,7 @@ pub fn supervisor(
         broker_authority: authority,
     };
     if broker_config.enabled {
-        state.broker_port = Some(broker_config.port);
+        state.broker_port = Some(broker_config.url_port());
         state.broker_bind = Some(broker_config.bind.clone());
         state.broker_log_path = Some(session::broker_log_path(&state.session_name)?);
     }
@@ -1056,6 +1085,30 @@ pub fn reattach_bind_mode(effective: &SessionStatus) -> BindMode {
     }
 }
 
+/// The broker a drive loop reaches for `state`: the session's recorded
+/// address, never the current config — a `[broker] port` edited since launch,
+/// or an unpinned port the launch stepped past, would otherwise point the
+/// loop at no broker or at another repository's. A session saved with no
+/// broker fields has no broker to reach.
+#[must_use]
+pub fn session_broker_config(
+    state: &Session,
+    config: &crate::config::BrokerConfig,
+) -> crate::config::BrokerConfig {
+    match (state.broker_port, state.broker_bind.as_ref()) {
+        (Some(port), Some(bind)) => crate::config::BrokerConfig {
+            enabled: true,
+            port: Some(port),
+            bind: bind.clone(),
+            ..config.clone()
+        },
+        _ => crate::config::BrokerConfig {
+            enabled: false,
+            ..config.clone()
+        },
+    }
+}
+
 /// Brings an existing supervised session up for an unattended re-attach, after
 /// the caller has taken the drive-loop binding, and returns the session as it
 /// now stands together with the broker config the loop must use.
@@ -1114,19 +1167,7 @@ pub fn revive_for_drive(
     // The broker endpoint comes from the SESSION, not the current config: a
     // `[broker] port` edited since launch would otherwise point the loop at
     // no broker at all, or at another repository's.
-    let broker_config = match (state.broker_port, state.broker_bind.as_ref()) {
-        (Some(port), Some(bind)) => crate::config::BrokerConfig {
-            enabled: true,
-            port,
-            bind: bind.clone(),
-            ..config.broker.clone()
-        },
-        // A session saved with no broker fields has no broker to reach.
-        _ => crate::config::BrokerConfig {
-            enabled: false,
-            ..config.broker.clone()
-        },
-    };
+    let broker_config = session_broker_config(&state, &config.broker);
 
     // A session first launched attended now has a drive loop: rewrite the
     // orchestrator's context so it carries the drive-loop directive.
@@ -1441,7 +1482,7 @@ mod supervisor_question_tests {
         loop {
             let cfg = BrokerConfig {
                 enabled: true,
-                port,
+                port: Some(port),
                 bind: "127.0.0.1".to_string(),
                 ..Default::default()
             };
@@ -1650,5 +1691,44 @@ mod orchestrator_context_tests {
                 out.lines
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod session_broker_config_tests {
+    use super::session_broker_config;
+    use crate::config::BrokerConfig;
+    use crate::session::Session;
+
+    fn session(port: Option<u16>) -> Session {
+        Session {
+            session_name: "paw-x".to_string(),
+            repo_path: std::path::PathBuf::from("/r"),
+            project_name: "x".to_string(),
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+            status: crate::session::SessionStatus::Active,
+            worktrees: Vec::new(),
+            broker_port: port,
+            broker_bind: port.map(|_| "127.0.0.1".to_string()),
+            broker_log_path: None,
+            mode: crate::session::SessionMode::Bare,
+            dashboard_pane: None,
+            layout: None,
+            broker_authority: None,
+        }
+    }
+
+    /// The fresh unattended drive loop reaches the port the launch bound,
+    /// not an unpinned config's 9119; no recorded broker means none.
+    #[test]
+    fn the_drive_loop_uses_the_recorded_broker_not_the_unpinned_default() {
+        let unpinned = BrokerConfig {
+            enabled: true,
+            ..BrokerConfig::default()
+        };
+        let bound = session_broker_config(&session(Some(9307)), &unpinned);
+        assert_eq!(bound.url(), "http://127.0.0.1:9307");
+        assert!(bound.enabled);
+        assert!(!session_broker_config(&session(None), &unpinned).enabled);
     }
 }

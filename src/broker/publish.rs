@@ -420,7 +420,7 @@ mod tests {
         let config = BrokerConfig {
             enabled: true,
             #[allow(clippy::cast_possible_truncation)]
-            port: 20_300 + (std::process::id() as u16 % 100),
+            port: Some(20_300 + (std::process::id() as u16 % 100)),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };

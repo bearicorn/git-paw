@@ -20,7 +20,7 @@
 #   MAIN_ROOT                                  the main working tree (session state)
 #   repo_root                                  git top-level, empty when none
 #   main_root                                  main working tree of the repository
-#   discover_broker_url                        [broker] bind + port
+#   discover_broker_url                        env, pinned [broker] port, git paw __broker-url
 #   discover_docs_base_url                     top-level docs_base_url
 #   discover_prompt_profile_field <f> <def> [cli]  resolved CLI prompt-shape profile field
 #   paw_publish <broker-url> <payload>         POST /publish, non-zero on rejection
@@ -84,27 +84,42 @@ fi
 # documented in `git paw init`'s config template and the Rust config accessor.
 DEFAULT_DOCS_BASE_URL="https://bearicorn.github.io/git-paw"
 
-# Parse [broker] port + bind from config.toml. Defaults to 127.0.0.1:9119.
+# The broker URL: GIT_PAW_BROKER_URL, else a pinned [broker] port + bind from
+# config.toml, else `git paw __broker-url`, else 127.0.0.1:9119.
 # GIT_PAW_BROKER_URL wins, so the drive loop reaches the session's recorded
 # broker even after a port edit. It is honoured only as a loopback
 # http://host:port: the session environment is writable from any pane, and the
 # verdict verbs send the authority credential to whatever this returns.
+_paw_is_loopback_url() {
+  [[ "$1" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}$ ]]
+}
+
 discover_broker_url() {
   if [[ -n "${GIT_PAW_BROKER_URL:-}" ]]; then
-    if [[ "${GIT_PAW_BROKER_URL}" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}$ ]]; then
+    if _paw_is_loopback_url "${GIT_PAW_BROKER_URL}"; then
       echo "${GIT_PAW_BROKER_URL}"
       return
     fi
     echo "${PAW_SCRIPT_NAME}: ignoring GIT_PAW_BROKER_URL (not a loopback http://host:port)" >&2
   fi
-  if [[ ! -f "${CONFIG_TOML}" ]]; then
-    echo "http://127.0.0.1:9119"
-    return
-  fi
-  "${PY}" -c "$(cat <<'PY'
+  # A pinned [broker] port (and bind) from the config; nothing when unpinned.
+  local pinned=""
+  if [[ -f "${CONFIG_TOML}" ]]; then
+    pinned=$("${PY}" -c "$(cat <<'PY'
 import sys
 
 path = sys.argv[1]
+
+
+def client_host(bind):
+    # An unspecified bind is reached on loopback, as the binary maps it.
+    if bind == "0.0.0.0":
+        return "127.0.0.1"
+    if bind in ("::", "[::]", "::1"):
+        return "[::1]"
+    return bind
+
+
 try:
     import tomllib  # py311+
     mode = "rb"
@@ -121,7 +136,7 @@ if tomllib is None:
     import re
     text = open(path).read()
     in_broker = False
-    port = 9119
+    port = None
     bind = "127.0.0.1"
     for line in text.splitlines():
         stripped = line.strip()
@@ -138,16 +153,42 @@ if tomllib is None:
         if m:
             bind = m.group(1)
             continue
-    print(f"http://{bind}:{port}")
+    if port is not None:
+        print(f"http://{client_host(bind)}:{port}")
 else:
     with open(path, mode) as f:
         data = tomllib.load(f)
     broker = data.get("broker", {})
-    port = broker.get("port", 9119)
+    port = broker.get("port")
     bind = broker.get("bind", "127.0.0.1")
-    print(f"http://{bind}:{port}")
+    if port is not None:
+        print(f"http://{client_host(bind)}:{port}")
 PY
-)" "${CONFIG_TOML}"
+)" "${CONFIG_TOML}")
+  fi
+  # Held to the same loopback rule: an unspecified bind maps to loopback
+  # (as the binary does), any other non-loopback address is ignored.
+  if _paw_is_loopback_url "${pinned}"; then
+    echo "${pinned}"
+    return
+  fi
+  if [[ -n "${pinned}" ]]; then
+    echo "${PAW_SCRIPT_NAME}: ignoring the pinned [broker] address ${pinned} (not loopback)" >&2
+  fi
+  # The effective URL for the main working tree's repository (the live
+  # session's recorded address, else the per-repository default). The derived
+  # port is never computed here. Held to the same loopback rule as
+  # GIT_PAW_BROKER_URL: the verdict verbs send the authority credential to it.
+  local effective
+  effective=$(git -C "${MAIN_ROOT}" paw __broker-url 2>/dev/null) || effective=""
+  if _paw_is_loopback_url "${effective}"; then
+    echo "${effective}"
+    return
+  fi
+  if [[ -n "${effective}" ]]; then
+    echo "${PAW_SCRIPT_NAME}: ignoring git paw __broker-url output (not a loopback http://host:port)" >&2
+  fi
+  echo "http://127.0.0.1:9119"
 }
 
 # Resolve the docs base URL: top-level `docs_base_url` from config.toml, else

@@ -13,7 +13,7 @@ use crate::specs::SpecBackendKind;
 /// Four formats are supported:
 /// - `openspec` — `openspec/changes/<name>/` directory layout.
 /// - `markdown` — single-file Markdown specs with YAML frontmatter.
-/// - `speckit` — GitHub Spec Kit `.specify/specs/<feature>/` layout.
+/// - `speckit` — GitHub Spec Kit `specs/<feature>/` layout.
 /// - `superpowers` — obra/superpowers `docs/superpowers/plans/*.md` documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 #[clap(rename_all = "lowercase")]
@@ -22,7 +22,7 @@ pub enum SpecsFormat {
     Openspec,
     /// Markdown format (one `.md` file per spec with frontmatter).
     Markdown,
-    /// Spec Kit format (`.specify/specs/<feature>/`).
+    /// Spec Kit format (`specs/<feature>/`).
     Speckit,
     /// Superpowers format (`docs/superpowers/plans/*.md` writing-plans docs).
     Superpowers,
@@ -838,7 +838,25 @@ pub enum Command {
         /// Path of the session's broker log.
         #[arg(long, value_name = "PATH", help = "Path of the session's broker log")]
         log_path: std::path::PathBuf,
+
+        /// Port the launcher chose, for a fresh launch whose receipt is not
+        /// saved yet; a saved receipt's address wins.
+        #[arg(long, value_name = "PORT", help = "Port the launcher chose")]
+        port: Option<u16>,
     },
+
+    /// Internal: print the effective broker URL for the current repository
+    #[command(
+        hide = true,
+        name = "__broker-url",
+        about = "Internal: print the effective broker URL",
+        long_about = "Internal subcommand used by the bundled helpers to discover the broker \
+                      URL when neither GIT_PAW_BROKER_URL nor a pinned [broker] port is set. \
+                      Prints one line: the live session's recorded broker URL, else the pinned \
+                      port, else the per-repository default port, for the repository holding \
+                      the CURRENT WORKING DIRECTORY. Not intended for direct invocation."
+    )]
+    BrokerUrl,
 
     /// Internal: print the root session's broker authority credential
     #[command(
@@ -2421,6 +2439,7 @@ mod tests {
         for hidden in [
             "__dashboard",
             "__broker",
+            "__broker-url",
             "__authority",
             "__prompt-profile",
             "__send",
@@ -2454,6 +2473,7 @@ mod tests {
                 "/tmp/x.broker.log",
             ],
             vec!["__prompt-profile", "--field", "approval_markers"],
+            vec!["__broker-url"],
             vec!["__authority"],
             vec!["__send", "--agent", "feat-x"],
         ] {
@@ -2634,7 +2654,12 @@ mod tests {
             "/state/paw-demo.broker.log",
         ]);
         match cli.command.unwrap() {
-            Command::Broker { session, log_path } => {
+            Command::Broker {
+                session,
+                log_path,
+                port,
+            } => {
+                assert_eq!(port, None);
                 assert_eq!(session, "paw-demo");
                 assert_eq!(
                     log_path,

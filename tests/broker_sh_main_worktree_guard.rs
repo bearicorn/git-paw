@@ -73,7 +73,7 @@ fn spawn_broker() -> (git_paw::broker::BrokerHandle, u16) {
         let port = pick_broker_port();
         let config = git_paw::config::BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         };

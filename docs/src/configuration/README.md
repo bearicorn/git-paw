@@ -90,6 +90,11 @@ display_name = "My Agent"
 command = "ollama-code"
 display_name = "Local LLM"
 
+# A wrapper committed to the repository: a relative path containing `/` is
+# resolved against the main working tree, from any subdirectory or worktree.
+[clis.wrapped]
+command = "scripts/agent-wrap"
+
 # A Claude Code variant pinned to one model: `family` gives it Claude's native
 # flags, session templates and MCP form; `args` is appended to every launch.
 [clis.sonnet]
@@ -139,7 +144,7 @@ cli = "codex"
 # Agent coordination broker
 # [broker]
 # enabled = false
-# port = 9119
+# port = 9200        # unset: a per-repository port in 9120-9919
 # bind = "127.0.0.1"
 # wave_stall_minutes = 30
 
@@ -631,6 +636,22 @@ The two hooks fail in deliberately opposite directions:
 
 Register custom AI CLIs that aren't in git-paw's built-in detection list.
 
+`command` is an absolute path, a bare name looked up on `PATH`, or a relative
+path containing `/` (such as `scripts/agent-wrap`). A relative path is resolved
+against the repository's **main working tree**, whatever directory or agent
+worktree git-paw runs from, and the pane launches that absolute path — so a
+committed wrapper works on every machine without a home-directory path. In the
+global config it is relative to whichever repository runs it.
+
+An entry whose `command` does not resolve on this machine is left out of the
+picker with one warning. `git paw doctor` reports it, and every other CLI the
+config names (`default_cli`, `default_spec_cli`, `[orchestrator].cli`, presets,
+worker profiles), as a row in its CLIs group instead. A `default_cli` or
+`default_profile` that does not resolve only loses its picker pre-selection;
+`default_spec_cli`, a preset's or a worker profile's CLI that does not resolve
+refuses the launch before any worktree is created, naming the CLI, the key and
+the remedies (`--cli`, install it, or `[clis.<name>] command`).
+
 A `[clis.<name>]` entry has two distinct names, and they are used for
 different things:
 
@@ -918,8 +939,8 @@ type = "openspec"     # "openspec" (OpenSpec changes), "markdown" (flat .md file
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `dir` | `"specs"` | Directory to scan for spec files |
-| `type` | `"openspec"` | Spec backend: `"openspec"` (directory-based OpenSpec changes), `"markdown"` (flat `.md` files with YAML frontmatter), `"speckit"` ([GitHub Spec Kit](https://github.com/github/spec-kit) `.specify/specs/<feature>/`), or `"superpowers"` ([obra/superpowers](https://github.com/obra/superpowers) `docs/superpowers/plans/*.md`) |
+| `dir` | `"specs"` | Directory to scan for spec files. Spec Kit keeps its features in `specs/<NNN-feature>/`; with `type = "speckit"` and no `dir`, the legacy `.specify/specs` is scanned only when `specs/` does not exist and it does |
+| `type` | `"openspec"` | Spec backend: `"openspec"` (directory-based OpenSpec changes), `"markdown"` (flat `.md` files with YAML frontmatter), `"speckit"` ([GitHub Spec Kit](https://github.com/github/spec-kit) `specs/<feature>/`), or `"superpowers"` ([obra/superpowers](https://github.com/obra/superpowers) `docs/superpowers/plans/*.md`) |
 
 git-paw does not auto-detect the spec system from the filesystem: the `[specs]`
 section is the source of truth. `git paw init` prompts you to choose the spec
@@ -951,7 +972,7 @@ Configure the HTTP broker for agent coordination. When enabled, git-paw starts a
 ```toml
 [broker]
 enabled = true
-port = 9119
+port = 9200
 bind = "127.0.0.1"
 wave_stall_minutes = 30
 ```
@@ -959,7 +980,7 @@ wave_stall_minutes = 30
 | Field | Default | Description |
 |-------|---------|-------------|
 | `enabled` | `false` | Whether to start the coordination broker |
-| `port` | `9119` | HTTP port for the broker server |
+| `port` | per repository | HTTP port for the broker server. Unset, it is `9120 + (FNV-1a 64 of the main working tree's path) mod 800`, the same from every worktree of the repository; a set value is used verbatim. Set `port = 9119` to keep the pre-0.21 default |
 | `bind` | `"127.0.0.1"` | Bind address -- never bind to `0.0.0.0` on shared machines |
 | `wave_stall_minutes` | `30` | Minutes without wave progress after which the broker reports the wave as stalled on `GET /status`, in `git paw status`, and on the dashboard status line. "Progress" is a wave phase advancing or a branch tip moving, and nothing else — see [Wave staleness](../user-guide/coordination.md#wave-staleness). `0` disables the `stalled` flag while still reporting `idle_seconds`. Omitted → the documented default |
 
@@ -1001,21 +1022,9 @@ Past the TTL window the agent is considered settled at `committed`; only an expl
 
 ### Multi-repo port assignment
 
-If you run git-paw sessions for multiple repositories at the same time, each session needs a different port. Set a unique `port` in each repo's `.git-paw/config.toml`:
+Repositories that leave `port` unset each get their own derived port, so sessions for several repositories run at once without configuration. When another repository's broker or another service already holds the derived port, `git paw start` steps to the next port in 9120–9919 (wrapping), trying at most 8, and records the port it bound in the session: `git paw status`, `git paw add`, the dashboard, `git paw doctor` and `GIT_PAW_BROKER_URL` all use that recorded address while the session exists. If all 8 are held, the start fails naming `[broker] port`.
 
-```toml
-# Repo A
-[broker]
-enabled = true
-port = 9119
-
-# Repo B (in its own .git-paw/config.toml)
-[broker]
-enabled = true
-port = 9120
-```
-
-This is required, not advisory. Before binding, git-paw probes the configured port and asks the listener which repository it serves (`GET /status` reports `repo_root`). A broker for *this* repository is reattached to; a broker for a *different* repository is refused:
+A pinned port never moves. Before binding, git-paw probes the configured port and asks the listener which repository it serves (`GET /status` reports `repo_root`). A broker for *this* repository is reattached to; a broker for a *different* repository is refused:
 
 ```
 port 9119 is held by a git-paw broker for another repository
@@ -1036,7 +1045,7 @@ Broker:  http://127.0.0.1:9119 (held by another repository's git-paw broker)
 ```
 
 ```
-⚠ broker          enabled — 127.0.0.1:9119 is held by another repository's git-paw broker
+⚠ broker          enabled — 127.0.0.1:9119 (pinned port) is held by another repository's git-paw broker
                   → set a distinct `[broker] port` in .git-paw/config.toml for one of the repositories
 ```
 
@@ -1637,7 +1646,7 @@ Paths are stored verbatim and resolved against the repository root at use time. 
 
 ### Spec Kit constitution auto-wiring
 
-When `governance.constitution` is unset AND `[specs] type = "speckit"`, git-paw probes for `<specs_dir>/../memory/constitution.md` and, if present, populates `governance.constitution` automatically. This means a typical Spec Kit project (with `.specify/specs/` and `.specify/memory/constitution.md`) gets the constitution wired up without any `[governance]` entry.
+When `governance.constitution` is unset AND `[specs] type = "speckit"`, git-paw probes for `<specs_dir>/../memory/constitution.md`, then `<specs_dir>/../.specify/memory/constitution.md`, and, if present, populates `governance.constitution` automatically. This means a typical Spec Kit project (with `specs/` and `.specify/memory/constitution.md`, or the legacy `.specify/specs/`) gets the constitution wired up without any `[governance]` entry.
 
 Explicit values always win. If `governance.constitution` is set to anything — including a path that does not exist or an empty string — auto-wiring is skipped:
 

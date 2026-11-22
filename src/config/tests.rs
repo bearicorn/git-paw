@@ -1030,7 +1030,7 @@ fn struct_defaults_match_spec() {
     // BrokerConfig: disabled, loopback host, canonical port.
     let broker = BrokerConfig::default();
     assert!(!broker.enabled, "broker disabled by default");
-    assert_eq!(broker.port, 9119, "broker default port");
+    assert_eq!(broker.port, None, "broker default port is unpinned");
     assert_eq!(broker.bind, "127.0.0.1", "broker default bind");
 
     // ConflictConfig: 120s window, both reactions on.
@@ -1085,11 +1085,12 @@ fn broker_config_url() {
 
     let custom = BrokerConfig {
         enabled: true,
-        port: 8080,
+        port: Some(8080),
         bind: "0.0.0.0".to_string(),
         ..Default::default()
     };
-    assert_eq!(custom.url(), "http://0.0.0.0:8080");
+    // A client addresses an unspecified bind on loopback.
+    assert_eq!(custom.url(), "http://127.0.0.1:8080");
 }
 
 #[test]
@@ -1100,7 +1101,7 @@ fn empty_config_gets_broker_defaults() {
 
     let config = load_config_file(&path).unwrap().unwrap();
     assert!(!config.broker.enabled);
-    assert_eq!(config.broker.port, 9119);
+    assert_eq!(config.broker.port, None);
     assert_eq!(config.broker.bind, "127.0.0.1");
 }
 
@@ -1115,7 +1116,7 @@ fn parses_full_broker_section() {
 
     let config = load_config_file(&path).unwrap().unwrap();
     assert!(config.broker.enabled);
-    assert_eq!(config.broker.port, 8080);
+    assert_eq!(config.broker.port, Some(8080));
     assert_eq!(config.broker.bind, "0.0.0.0");
 }
 
@@ -1127,7 +1128,7 @@ fn parses_partial_broker_section() {
 
     let config = load_config_file(&path).unwrap().unwrap();
     assert!(config.broker.enabled);
-    assert_eq!(config.broker.port, 9119);
+    assert_eq!(config.broker.port, None);
     assert_eq!(config.broker.bind, "127.0.0.1");
 }
 
@@ -2222,7 +2223,7 @@ fn broker_config_round_trip() {
     let original = PawConfig {
         broker: BrokerConfig {
             enabled: true,
-            port: 9200,
+            port: Some(9200),
             bind: "127.0.0.1".to_string(),
             ..Default::default()
         },
@@ -2463,7 +2464,7 @@ fn every_documented_broker_field_round_trips() {
     let broker = load_config_file(&path).unwrap().unwrap().broker;
 
     assert!(broker.enabled);
-    assert_eq!(broker.port, 9200);
+    assert_eq!(broker.port, Some(9200));
     assert_eq!(broker.bind, "127.0.0.1");
     assert_eq!(broker.wave_stall_minutes, Some(45));
     assert_eq!(broker.wave_stall_seconds(), 2700);
@@ -4380,4 +4381,55 @@ fn the_repo_finish_table_wins_over_the_global_one() {
         global.merged_with(&repo_with).finish_strategy(),
         FinishStrategy::FfOnly
     );
+}
+
+/// Spec Kit keeps features in `specs/` and its constitution in
+/// `.specify/memory/`: a config written by init (`dir = "specs"`) and a
+/// legacy one with no `dir` both auto-wire the constitution.
+#[test]
+fn speckit_constitution_auto_wires_for_specs_and_the_legacy_layout() {
+    for (toml, specs_dir) in [
+        ("[specs]\ntype = \"speckit\"\ndir = \"specs\"\n", "specs"),
+        ("[specs]\ntype = \"speckit\"\n", ".specify/specs"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let repo_root = tmp.path().join("repo");
+        std::fs::create_dir_all(repo_root.join(specs_dir)).unwrap();
+        write_file(
+            &repo_root.join(".specify/memory/constitution.md"),
+            "Be excellent.",
+        );
+        write_repo_config(&repo_root, toml);
+
+        let config = load_config_from(&missing_global(&tmp), &repo_root).unwrap();
+
+        let constitution = config
+            .governance
+            .constitution
+            .unwrap_or_else(|| panic!("no constitution wired for {toml:?}"));
+        assert!(
+            constitution.ends_with(".specify/memory/constitution.md"),
+            "{toml:?}: {}",
+            constitution.display()
+        );
+    }
+}
+
+/// A repo `[broker]` that does not pin a port keeps the global file's pin;
+/// a repo pin wins.
+#[test]
+fn broker_port_merges_field_wise_across_global_and_repo() {
+    let tmp = TempDir::new().unwrap();
+    let global = tmp.path().join("global.toml");
+    write_file(&global, "[broker]\nport = 9300\n");
+    let repo_root = tmp.path().join("repo");
+
+    write_repo_config(&repo_root, "[broker]\nenabled = true\n");
+    let merged = load_config_from(&global, &repo_root).unwrap();
+    assert!(merged.broker.enabled);
+    assert_eq!(merged.broker.port, Some(9300));
+
+    write_repo_config(&repo_root, "[broker]\nenabled = true\nport = 9400\n");
+    let merged = load_config_from(&global, &repo_root).unwrap();
+    assert_eq!(merged.broker.port, Some(9400));
 }

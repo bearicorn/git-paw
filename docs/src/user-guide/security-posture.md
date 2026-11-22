@@ -381,7 +381,7 @@ boundary; the [sandbox](./sandbox.md) is the boundary.
 ## Browser exposure — the broker's Host and Origin guard
 
 The coordination broker is an HTTP server on your loopback interface
-(`127.0.0.1:9119` by default) and it **authenticates nothing**: any client that
+(`127.0.0.1` on a per-repository port in 9120–9919 by default, or the pinned `[broker] port`) and it **authenticates nothing**: any client that
 reaches the port can read `GET /log` — the whole session's coordination traffic
 — and `POST /publish` any message, including an `agent.answer` or
 `agent.feedback` that coding agents read as authoritative guidance. Whatever

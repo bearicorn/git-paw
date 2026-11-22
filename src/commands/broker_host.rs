@@ -132,7 +132,11 @@ fn watch_targets_of(session: Option<&Session>) -> Vec<broker::WatchTarget> {
 /// broker cannot bind or probe its port — the host exits non-zero then
 /// instead of retrying.
 #[allow(clippy::too_many_lines)]
-pub fn cmd_broker_host(session_name: &str, log_path: &Path) -> Result<(), PawError> {
+pub fn cmd_broker_host(
+    session_name: &str,
+    log_path: &Path,
+    port: Option<u16>,
+) -> Result<(), PawError> {
     let cwd = std::env::current_dir()
         .map_err(|e| PawError::SessionError(format!("cannot read current directory: {e}")))?;
     let repo_root = git::validate_repo(&cwd)?;
@@ -189,11 +193,14 @@ pub fn cmd_broker_host(session_name: &str, log_path: &Path) -> Result<(), PawErr
     // agents were handed that URL, which can differ from the config when
     // `[broker] port` changed since the session was saved.
     let mut broker_config = config.broker.clone();
+    if let Some(port) = port {
+        broker_config.port = Some(port);
+    }
     if let Some(sess) = saved_session.as_ref()
         && let (Some(port), Some(bind)) = (sess.broker_port, sess.broker_bind.as_ref())
     {
         broker_config.enabled = true;
-        broker_config.port = port;
+        broker_config.port = Some(port);
         broker_config.bind.clone_from(bind);
     }
 
@@ -253,7 +260,7 @@ pub fn cmd_broker_host(session_name: &str, log_path: &Path) -> Result<(), PawErr
         Err(err) => {
             eprintln!(
                 "git-paw broker: failed to start on port {} ({err}); exiting",
-                broker_config.port
+                broker_config.url_port()
             );
             return Err(err.into());
         }
@@ -264,11 +271,11 @@ pub fn cmd_broker_host(session_name: &str, log_path: &Path) -> Result<(), PawErr
     if handle.is_reattached() {
         eprintln!(
             "git-paw broker: a broker for this repository already serves port {}; exiting",
-            broker_config.port
+            broker_config.url_port()
         );
         return Err(PawError::SessionError(format!(
             "a broker for this repository already serves port {}",
-            broker_config.port
+            broker_config.url_port()
         )));
     }
     eprintln!(

@@ -41,3 +41,9 @@ test = "tests/helpers/mod.rs::a_live_owners_tmux_server_is_left_alone"
 symptom = "another test binary's reaper pass acts on the fixture's shared socket dir mid-test; passes alone"
 first_seen = "2026-11-18"
 tracking = "W2-09, v0.21.0 dogfood"
+
+[[flake]]
+test = "src/commands/helpers.rs::a_spaced_binary_path_launches_the_dashboard_command_in_a_pane"
+symptom = "the probe pane's login shell is still starting when send-keys types the command, so the marker stays empty past the 5 s deadline; fails about one run in three even alone on a slow-starting shell"
+first_seen = "2026-11-18"
+tracking = "W3-09, v0.21.0 dogfood"

@@ -248,7 +248,7 @@ fn kill_server(env: &TmuxTestEnv) {
 fn live_broker(repo: &Path, port: u16) -> BrokerHandle {
     let config = BrokerConfig {
         enabled: true,
-        port,
+        port: Some(port),
         bind: "127.0.0.1".to_string(),
         ..Default::default()
     };

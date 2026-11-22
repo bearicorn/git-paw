@@ -28,7 +28,7 @@ pub(crate) mod wire;
 #[cfg(test)]
 mod tests;
 
-pub use broker::{BrokerConfig, WatcherConfig};
+pub use broker::{BrokerConfig, PortSource, WatcherConfig, client_host, derived_port};
 pub use cli::{
     CustomCli, Preset, add_custom_cli, add_custom_cli_to, launch_command, remove_custom_cli,
     remove_custom_cli_from, resolve_headless_args, resolve_submit_delay_ms,
@@ -523,10 +523,15 @@ impl PawConfig {
             specs: overlay.specs.clone().or_else(|| self.specs.clone()),
             logging: overlay.logging.clone().or_else(|| self.logging.clone()),
             dashboard: overlay.dashboard.clone().or_else(|| self.dashboard.clone()),
+            // Whole section, except `port`: a repo `[broker]` that does not pin
+            // one keeps the global file's pin.
             broker: if overlay.broker == BrokerConfig::default() {
                 self.broker.clone()
             } else {
-                overlay.broker.clone()
+                BrokerConfig {
+                    port: overlay.broker.port.or(self.broker.port),
+                    ..overlay.broker.clone()
+                }
             },
             supervisor: overlay
                 .supervisor
@@ -1191,8 +1196,10 @@ fn auto_wire_governance(config: &mut PawConfig, repo_root: &Path) {
     else {
         return;
     };
-    let dir = specs_cfg.dir.as_deref().unwrap_or("specs");
-    let specs_dir = repo_root.join(dir);
+    let Ok(Some(resolved)) = crate::specs::resolve_specs_dir(config, None, repo_root) else {
+        return;
+    };
+    let specs_dir = repo_root.join(&resolved.dir);
     if let Some(detected) = kind.backend().constitution(&specs_dir) {
         config.governance.constitution = Some(detected);
     }
@@ -1401,7 +1408,9 @@ worktree_placement = "child"
 # HTTP broker for agent coordination.
 # [broker]
 # enabled = true
-# port = 9119
+# Unset, each repository gets its own port in 9120-9919, derived from its
+# path; set it to pin one.
+# port = 9200
 # bind = "127.0.0.1"
 #
 # Minutes without wave progress — a branch tip moving or a wave phase

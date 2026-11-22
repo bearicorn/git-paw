@@ -9,8 +9,8 @@
 # simple positional arguments:
 #
 #   - project root via `git rev-parse --show-toplevel`,
-#   - broker URL from <repo>/.git-paw/config.toml [broker] port (default
-#     9119) and bind (default 127.0.0.1),
+#   - broker URL from GIT_PAW_BROKER_URL, else <repo>/.git-paw/config.toml
+#     [broker] port and bind, else `git paw __broker-url`,
 #   - the agent's own id from `--agent <id>` (the pre-expanded branch id
 #     the boot block passes) or, absent one, from slugifying the current
 #     worktree branch (mirrors sweep.sh's resolve_agent_for_path slug rules);

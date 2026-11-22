@@ -185,57 +185,118 @@ fn detect_known_clis_in(path: Option<&std::ffi::OsString>) -> Vec<CliInfo> {
         .collect()
 }
 
+/// A `[clis.*]` entry whose command does not resolve on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedCli {
+    /// The entry's key.
+    pub name: String,
+    /// The configured command.
+    pub command: String,
+}
+
+impl UnresolvedCli {
+    /// The one-line warning a launch or the picker prints for this entry.
+    #[must_use]
+    pub fn warning(&self) -> String {
+        format!(
+            "warning: custom CLI '{}' not found at '{}', skipping",
+            self.name, self.command
+        )
+    }
+}
+
+/// The CLIs available on this machine, plus the custom entries that did not
+/// resolve. Detection never prints; the caller decides whether to warn.
+#[derive(Debug, Clone)]
+pub struct Detection {
+    /// Detected and resolved custom CLIs, sorted by display name.
+    pub clis: Vec<CliInfo>,
+    /// Custom entries excluded because their command does not resolve.
+    pub unresolved: Vec<UnresolvedCli>,
+}
+
 /// Resolves custom CLI definitions to [`CliInfo`] entries.
 ///
 /// For each custom CLI, the command is resolved as follows:
 /// 1. If the command looks like an absolute path and the file exists, use it directly.
-/// 2. Otherwise, look it up on PATH via `which`.
+/// 2. If it contains `/` but is not absolute, resolve it against the main
+///    working tree of the repository holding the current directory.
+/// 3. Otherwise, look it up on PATH via `which`.
 ///
-/// CLIs whose binary cannot be found are excluded with a warning on stderr.
-pub fn resolve_custom_clis(custom: &[CustomCliDef]) -> Vec<CliInfo> {
-    resolve_custom_clis_in(custom, std::env::var_os("PATH").as_ref())
+/// CLIs whose binary cannot be found are returned as unresolved.
+pub fn resolve_custom_clis(custom: &[CustomCliDef]) -> (Vec<CliInfo>, Vec<UnresolvedCli>) {
+    resolve_custom_clis_in(
+        custom,
+        std::env::var_os("PATH").as_ref(),
+        std::env::current_dir().ok().as_deref(),
+    )
 }
 
+/// `cwd` anchors a relative `command` containing `/` to its repository's main
+/// working tree ([`crate::agent_cli::anchor_command`]); `None` leaves it as
+/// configured.
 fn resolve_custom_clis_in(
     custom: &[CustomCliDef],
     path: Option<&std::ffi::OsString>,
-) -> Vec<CliInfo> {
-    custom
-        .iter()
-        .filter_map(|def| {
-            if let Some(p) = resolve_command_in(&def.command, path) {
-                let display = def
-                    .display_name
-                    .clone()
-                    .unwrap_or_else(|| derive_display_name(&def.name));
-                Some(CliInfo {
-                    display_name: display,
-                    binary_name: def.name.clone(),
-                    path: p,
-                    source: CliSource::Custom,
-                })
-            } else {
-                eprintln!(
-                    "warning: custom CLI '{}' not found at '{}', skipping",
-                    def.name, def.command
-                );
-                None
-            }
-        })
-        .collect()
+    cwd: Option<&Path>,
+) -> (Vec<CliInfo>, Vec<UnresolvedCli>) {
+    let mut resolved = Vec::new();
+    let mut unresolved = Vec::new();
+    for def in custom {
+        let command = cwd.map_or_else(
+            || def.command.clone(),
+            |cwd| crate::agent_cli::anchor_command(&def.command, cwd),
+        );
+        if let Some(p) = resolve_command_in(&command, path) {
+            let display = def
+                .display_name
+                .clone()
+                .unwrap_or_else(|| derive_display_name(&def.name));
+            resolved.push(CliInfo {
+                display_name: display,
+                binary_name: def.name.clone(),
+                path: p,
+                source: CliSource::Custom,
+            });
+        } else {
+            unresolved.push(UnresolvedCli {
+                name: def.name.clone(),
+                command: def.command.clone(),
+            });
+        }
+    }
+    (resolved, unresolved)
+}
+
+/// Detects all available AI CLIs and prints one warning per custom entry that
+/// does not resolve — the launch and picker form of [`detect`].
+pub fn detect_clis(custom: &[CustomCliDef]) -> Vec<CliInfo> {
+    let detection = detect(custom);
+    for cli in &detection.unresolved {
+        eprintln!("{}", cli.warning());
+    }
+    detection.clis
 }
 
 /// Detects all available AI CLIs by combining auto-detected and custom CLIs.
 ///
 /// Custom CLIs override auto-detected ones when they share the same `binary_name`.
 /// The returned list is sorted by display name.
-pub fn detect_clis(custom: &[CustomCliDef]) -> Vec<CliInfo> {
-    detect_clis_in(custom, std::env::var_os("PATH").as_ref())
+pub fn detect(custom: &[CustomCliDef]) -> Detection {
+    detect_in(
+        custom,
+        std::env::var_os("PATH").as_ref(),
+        std::env::current_dir().ok().as_deref(),
+    )
 }
 
-fn detect_clis_in(custom: &[CustomCliDef], path: Option<&std::ffi::OsString>) -> Vec<CliInfo> {
+fn detect_in(
+    custom: &[CustomCliDef],
+    path: Option<&std::ffi::OsString>,
+    cwd: Option<&Path>,
+) -> Detection {
     let detected = detect_known_clis_in(path);
-    let custom_resolved = resolve_custom_clis_in(custom, path);
+    let (custom_resolved, unresolved) = resolve_custom_clis_in(custom, path, cwd);
 
     let mut by_name = std::collections::HashMap::new();
     for cli in detected {
@@ -251,7 +312,10 @@ fn detect_clis_in(custom: &[CustomCliDef], path: Option<&std::ffi::OsString>) ->
             .to_lowercase()
             .cmp(&b.display_name.to_lowercase())
     });
-    result
+    Detection {
+        clis: result,
+        unresolved,
+    }
 }
 
 #[cfg(test)]
@@ -334,7 +398,7 @@ mod tests {
             display_name: Some("My Agent".to_string()),
         }];
 
-        let result = detect_clis_in(&custom, Some(&path.as_os_str().to_os_string()));
+        let result = detect_in(&custom, Some(&path.as_os_str().to_os_string()), None).clis;
 
         assert_eq!(result.len(), 2);
         assert!(
@@ -360,9 +424,16 @@ mod tests {
             display_name: None,
         }];
 
-        let result = detect_clis_in(&custom, Some(&path.as_os_str().to_os_string()));
+        let detection = detect_in(&custom, Some(&path.as_os_str().to_os_string()), None);
 
-        assert!(result.is_empty());
+        assert!(detection.clis.is_empty());
+        assert_eq!(
+            detection.unresolved,
+            vec![UnresolvedCli {
+                name: "ghost-agent".to_string(),
+                command: "/nonexistent/ghost-agent".to_string(),
+            }]
+        );
     }
 
     // --- Acceptance: Deduplicates — custom wins over detected ---
@@ -376,7 +447,7 @@ mod tests {
             display_name: Some("My Custom Claude".to_string()),
         }];
 
-        let result = detect_clis_in(&custom, Some(&path.as_os_str().to_os_string()));
+        let result = detect_in(&custom, Some(&path.as_os_str().to_os_string()), None).clis;
 
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].binary_name, "claude");
@@ -509,7 +580,8 @@ mod tests {
             display_name: Some("My Tool".to_string()),
         }];
 
-        let result = resolve_custom_clis_in(&custom, Some(&path.as_os_str().to_os_string()));
+        let result =
+            resolve_custom_clis_in(&custom, Some(&path.as_os_str().to_os_string()), None).0;
 
         assert_eq!(result.len(), 1);
         let cli = &result[0];
@@ -531,10 +603,88 @@ mod tests {
             display_name: Some("My Agent".to_string()),
         }];
 
-        let result = resolve_custom_clis(&custom);
+        let (result, _) = resolve_custom_clis(&custom);
 
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].path, abs);
+    }
+
+    /// `cli-resolution` "Relative command resolves against the main working
+    /// tree": detection from an agent worktree finds the main working tree's
+    /// wrapper, and a bare name still goes through `PATH`.
+    #[test]
+    fn relative_custom_command_resolves_against_the_main_working_tree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let main = dir.path().join("main");
+        fs::create_dir_all(main.join("scripts")).expect("create scripts");
+        let wrapper = main.join("scripts/agent-wrap");
+        fs::write(&wrapper, "#!/bin/sh\n").expect("write wrapper");
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&main)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        let worktree = dir.path().join("wt");
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            worktree.to_str().expect("utf-8"),
+        ]);
+        let (_bins, path) = fake_path_with_binaries(&["my-agent"]);
+        let custom = vec![
+            CustomCliDef {
+                name: "wrapped".to_string(),
+                command: "scripts/agent-wrap".to_string(),
+                display_name: None,
+            },
+            CustomCliDef {
+                name: "bare".to_string(),
+                command: "my-agent".to_string(),
+                display_name: None,
+            },
+        ];
+
+        let (resolved, unresolved) = resolve_custom_clis_in(
+            &custom,
+            Some(&path.as_os_str().to_os_string()),
+            Some(&worktree),
+        );
+
+        assert!(unresolved.is_empty(), "{unresolved:?}");
+        let found = |name: &str| {
+            resolved
+                .iter()
+                .find(|c| c.binary_name == name)
+                .map(|c| c.path.clone())
+        };
+        assert_eq!(
+            found("wrapped"),
+            Some(
+                main.canonicalize()
+                    .expect("canonical")
+                    .join("scripts/agent-wrap")
+            )
+        );
+        assert_eq!(found("bare"), Some(path.join("my-agent")));
     }
 
     // --- Display name defaults to capitalised binary name ---
@@ -548,7 +698,8 @@ mod tests {
             display_name: None,
         }];
 
-        let result = resolve_custom_clis_in(&custom, Some(&path.as_os_str().to_os_string()));
+        let result =
+            resolve_custom_clis_in(&custom, Some(&path.as_os_str().to_os_string()), None).0;
 
         assert_eq!(result[0].display_name, "My-agent");
     }
@@ -564,7 +715,7 @@ mod tests {
             display_name: Some("Zebra".to_string()),
         }];
 
-        let result = detect_clis_in(&custom, Some(&path.as_os_str().to_os_string()));
+        let result = detect_in(&custom, Some(&path.as_os_str().to_os_string()), None).clis;
 
         let names: Vec<&str> = result.iter().map(|c| c.display_name.as_str()).collect();
         assert_eq!(names, vec!["Aider", "Qwen", "Zebra"]);

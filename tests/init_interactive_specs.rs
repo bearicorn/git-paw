@@ -81,7 +81,7 @@ fn interactive_init_records_chosen_spec_system_in_config() {
     );
     assert_eq!(
         specs.dir.as_deref(),
-        Some(".specify/specs"),
+        Some("specs"),
         "speckit's conventional dir must be recorded"
     );
 }

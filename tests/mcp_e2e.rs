@@ -664,7 +664,7 @@ fn active_broker_populates_intents_and_conflicts() {
     let tmp = tempfile::tempdir().unwrap();
     let config = BrokerConfig {
         enabled: true,
-        port: pick_broker_port(),
+        port: Some(pick_broker_port()),
         bind: "127.0.0.1".to_string(),
         ..Default::default()
     };
@@ -745,7 +745,7 @@ fn broker_and_ctx(stall_minutes: u64) -> Option<(git_paw::broker::BrokerHandle, 
     let tmp = tempfile::tempdir().ok()?;
     let config = BrokerConfig {
         enabled: true,
-        port: pick_broker_port(),
+        port: Some(pick_broker_port()),
         bind: "127.0.0.1".to_string(),
         wave_stall_minutes: Some(stall_minutes),
         ..Default::default()
@@ -877,7 +877,7 @@ fn get_session_status_reports_a_stalled_wave() {
 
     let config = BrokerConfig {
         enabled: true,
-        port: pick_broker_port(),
+        port: Some(pick_broker_port()),
         bind: "127.0.0.1".to_string(),
         wave_stall_minutes: Some(1),
         ..Default::default()

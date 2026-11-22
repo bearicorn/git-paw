@@ -10,24 +10,35 @@ Provides bundled shell helpers (`broker.sh` for agents, `sweep.sh` for the super
 The system SHALL provide a bundled agent-side broker helper,
 `assets/scripts/broker.sh`, that wraps every agent→broker `curl`
 interaction the agent is allowed to make. The helper SHALL discover the
-broker URL at runtime from `<repo>/.git-paw/config.toml` `[broker]`
-(port and bind, defaulting to `http://127.0.0.1:9119`), unless a loopback
-`GIT_PAW_BROKER_URL` is set, and SHALL shape all JSON payloads internally,
+broker URL at runtime, in this order: a loopback `GIT_PAW_BROKER_URL`; a
+`<repo>/.git-paw/config.toml` `[broker] port` (with `bind`, an unspecified
+bind mapped to loopback) when it is a loopback URL; the loopback output of
+`git paw __broker-url` run against the main working tree; then
+`http://127.0.0.1:9119`, and SHALL shape all JSON payloads internally,
 so callers pass only simple positional arguments. The helper SHALL be a
 shell script — NOT a `git paw` subcommand.
 
 #### Scenario: Helper discovers the broker URL from config
 
 - **WHEN** `broker.sh` runs in a repo whose `.git-paw/config.toml`
-  `[broker]` section sets a non-default `port`
+  `[broker]` section sets a `port`
 - **THEN** the helper SHALL target the configured `http://<bind>:<port>`
   broker URL rather than a hardcoded one
 
 #### Scenario: Helper defaults the broker URL when config is absent
 
-- **GIVEN** a repo with no `.git-paw/config.toml`
+- **GIVEN** a repo with no `.git-paw/config.toml`, no `GIT_PAW_BROKER_URL`,
+  and no `git paw` that answers
 - **WHEN** `broker.sh` runs
 - **THEN** it SHALL default the broker URL to `http://127.0.0.1:9119`
+
+#### Scenario: A non-loopback address is never used
+
+- **GIVEN** a pinned `[broker] bind = "192.168.1.5"`, or a `git paw __broker-url`
+  answer that is not a loopback `http://host:port`
+- **WHEN** a helper discovers the broker URL
+- **THEN** it SHALL ignore that address with a warning and fall back to the
+  next source
 
 #### Scenario: Helper is a script, not a subcommand
 

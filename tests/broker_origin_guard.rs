@@ -48,7 +48,7 @@ fn spawn_broker_on(bind: &str) -> (BrokerHandle, String, u16) {
         let port = pick_broker_port();
         let config = BrokerConfig {
             enabled: true,
-            port,
+            port: Some(port),
             bind: bind.to_string(),
             ..Default::default()
         };

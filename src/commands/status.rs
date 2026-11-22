@@ -217,6 +217,23 @@ fn uptime_human(seconds: u64) -> String {
     .idle_human()
 }
 
+/// The broker URL `status` queries for `existing`: its recorded address,
+/// else — when the config enables the broker — the address an older receipt
+/// without one implies (the pinned port, else 9119). `None` when the session
+/// recorded no broker and the config does not enable one.
+fn broker_endpoint(
+    existing: &session::Session,
+    broker: Option<&crate::config::BrokerConfig>,
+    repo_root: &std::path::Path,
+) -> Option<String> {
+    let recorded = existing.broker_port.is_some() && existing.broker_bind.is_some();
+    let enabled = broker.is_some_and(|b| b.enabled);
+    (recorded || enabled).then(|| {
+        let default = crate::config::BrokerConfig::default();
+        session::effective_broker_of(broker.unwrap_or(&default), repo_root, Some(existing)).url()
+    })
+}
+
 /// What the broker probe says about the session's broker.
 ///
 /// The broker is running only when the probe finds this repository's broker
@@ -412,11 +429,8 @@ pub fn status(
     // session — printing a stalled-wave line, or hiding one, on the strength
     // of an unrelated repository's agents. Probing once also keeps
     // `--json` from paying a second round-trip it never paid before.
-    let broker_endpoint = existing
-        .broker_bind
-        .as_ref()
-        .zip(existing.broker_port)
-        .map(|(bind, port)| format!("http://{bind}:{port}"));
+    let broker_config = ctx.config().map(|c| c.broker.clone()).ok();
+    let broker_endpoint = broker_endpoint(&existing, broker_config.as_ref(), ctx.repo_root());
     let broker_probe = broker_endpoint
         .as_deref()
         .map(|url| broker::probe_broker_for_repo(url, &existing.repo_path));
@@ -510,6 +524,32 @@ mod tests {
             cli_session_id: None,
             spec_id: None,
         }
+    }
+
+    /// `broker-runtime` "Status finds a stepped broker" and "A session from
+    /// an older version keeps working": the recorded address wins; a receipt
+    /// without one queries 9119 when the config enables an unpinned broker.
+    #[test]
+    fn status_queries_the_recorded_broker_else_the_legacy_port() {
+        let root = std::path::Path::new("/nonexistent/repo");
+        let enabled = crate::config::BrokerConfig {
+            enabled: true,
+            ..crate::config::BrokerConfig::default()
+        };
+        let mut stepped = session_with(Vec::new());
+        stepped.broker_port = Some(9307);
+        stepped.broker_bind = Some("127.0.0.1".to_string());
+        let legacy = session_with(Vec::new());
+
+        assert_eq!(
+            broker_endpoint(&stepped, Some(&enabled), root).as_deref(),
+            Some("http://127.0.0.1:9307")
+        );
+        assert_eq!(
+            broker_endpoint(&legacy, Some(&enabled), root).as_deref(),
+            Some("http://127.0.0.1:9119")
+        );
+        assert_eq!(broker_endpoint(&legacy, None, root), None);
     }
 
     fn session_with(worktrees: Vec<session::WorktreeEntry>) -> session::Session {
