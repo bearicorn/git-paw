@@ -148,6 +148,9 @@ PawConfig {
             budget_on_exhausted: Some(
                 Abandon,
             ),
+            resume_nudge: None,
+            resume_message: None,
+            wake_gap_seconds: None,
         },
     ),
     governance: GovernanceConfig {

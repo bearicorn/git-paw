@@ -638,6 +638,12 @@ fn attach_new_agent(
             &prompt,
             delay,
         );
+        super::launch::record_conversation_marker(
+            &updated.session_name,
+            &[branch.as_str()],
+            Some(true),
+            out,
+        );
         // A declared workflow entry point follows as its own composer line,
         // once this pane goes idle — the same rule the start paths apply.
         if let Some(entry_point) = entry_point {

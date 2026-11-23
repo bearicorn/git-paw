@@ -985,6 +985,12 @@ pub fn supervisor(
             &config.clis,
         )?;
         submit_prompt_to_pane(&backend, &session_name, pane_idx, prompt, agent_delay);
+        super::launch::record_conversation_marker(
+            &session_name,
+            &[branches[idx].as_str()],
+            Some(true),
+            out,
+        );
         if let Some(entry_point) = agent_entry_points[idx].clone() {
             pending_entry_points.push(PendingEntryPoint {
                 pane_index: pane_idx,
@@ -1406,6 +1412,10 @@ pub fn unattended_drive_run(
         ),
         handoff_timeout: std::time::Duration::from_secs(supervisor_cfg.escalation.timeout_seconds),
         budget: crate::supervisor::drive::BudgetCaps::from_config(supervisor_cfg),
+        wake_gap: supervisor_cfg.wake_gap(),
+        wake_message: supervisor_cfg
+            .resume_nudge_enabled()
+            .then(|| crate::supervisor::drive::WAKE_NUDGE.trim_end().to_string()),
     };
 
     UnattendedRun {

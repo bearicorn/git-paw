@@ -1,0 +1,36 @@
+{
+  "session_name": "paw-repo",
+  "repo_path": "/repo",
+  "project_name": "repo",
+  "created_at": "2025-11-17T09:30:00Z",
+  "status": "stopped",
+  "worktrees": [
+    {
+      "branch": "feat/a",
+      "worktree_path": "/repo/.git-paw/worktrees/feat-a",
+      "cli": "claude",
+      "branch_created": true,
+      "base_branch": "main",
+      "pending_boot_prompt": "boot",
+      "pending_entry_point": "/opsx:apply x",
+      "runtime_slot": 3,
+      "profile": "reviewer",
+      "cli_session_id": "0f6c1d2e-session",
+      "conversation_started": true,
+      "spec_id": "wire-format-dtos"
+    },
+    {
+      "branch": "feat/b",
+      "worktree_path": "/repo/.git-paw/worktrees/feat-b",
+      "cli": "claude",
+      "branch_created": false
+    }
+  ],
+  "broker_port": 9120,
+  "broker_bind": "127.0.0.1",
+  "broker_log_path": "/data/git-paw/sessions/paw-repo.broker.log",
+  "mode": "supervisor",
+  "dashboard_pane": 1,
+  "layout": "grid",
+  "broker_authority": "deadbeef"
+}

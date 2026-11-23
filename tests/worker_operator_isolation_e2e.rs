@@ -208,6 +208,19 @@ fn claude_settings_files(root: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// The Claude config directory the test runs point the CLI at, under `home`.
+fn claude_config_dir(home: &Path) -> PathBuf {
+    home.join("claude-config")
+}
+
+/// Records a Claude transcript for `SESSION_ID` under `home`'s test config,
+/// so recovery finds the conversation and resumes it.
+fn seed_transcript(home: &Path) {
+    let project = claude_config_dir(home).join("projects").join("recorded");
+    fs::create_dir_all(&project).expect("create transcript dir");
+    fs::write(project.join(format!("{SESSION_ID}.jsonl")), "").expect("write transcript");
+}
+
 /// Runs `git paw <args>` in `repo` with the stub on `PATH` and the operator's
 /// plugin directories and prompt-suggestion setting in the environment.
 fn paw(
@@ -222,6 +235,9 @@ fn paw(
     c.current_dir(repo)
         .env("HOME", home)
         .env("PATH", &st.path_env)
+        // The test's own Claude config, never the operator's: recovery asks
+        // it whether a recorded conversation exists.
+        .env("CLAUDE_CONFIG_DIR", claude_config_dir(home))
         .env("CLAUDE_CODE_PLUGIN_DIRS", OPERATOR_PLUGIN_DIRS)
         .env("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "true")
         .env_remove("XDG_DATA_HOME")
@@ -398,6 +414,7 @@ fn recovery_through_start_keeps_the_isolation() {
         serde_json::to_string_pretty(&receipt).expect("serialize receipt"),
     )
     .expect("write receipt");
+    seed_transcript(home.path());
 
     let out = paw(
         &repo,
@@ -539,6 +556,7 @@ fn an_opted_out_worker_keeps_auto_memory_off() {
         serde_json::to_string_pretty(&receipt).expect("serialize receipt"),
     )
     .expect("write receipt");
+    seed_transcript(home.path());
     let out = paw(
         &repo,
         home.path(),

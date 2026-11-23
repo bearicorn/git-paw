@@ -92,6 +92,7 @@ fn dead_panes_receipt(session_name: &str, repo_path: &Path) -> Session {
             pending_entry_point: None,
             runtime_slot: None,
             cli_session_id: None,
+            conversation_started: None,
             spec_id: None,
         }],
         broker_port: None,

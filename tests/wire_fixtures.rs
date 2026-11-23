@@ -340,6 +340,7 @@ fn worktree(branch: &str) -> WorktreeEntry {
         runtime_slot: None,
         profile: None,
         cli_session_id: None,
+        conversation_started: None,
         spec_id: None,
     }
 }
@@ -398,11 +399,15 @@ fn sessions() -> Vec<(&'static str, Session)> {
         },
     ];
 
+    let mut started = full.clone();
+    started.worktrees[0].conversation_started = Some(true);
+
     vec![
         ("v0.2.0-minimal.json", minimal),
         ("broker-fields.json", broker),
         ("dashboard-pane.json", dashboard),
         ("cli-session-id.json", full),
+        ("conversation-started.json", started),
     ]
 }
 

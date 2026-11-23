@@ -1,0 +1,1 @@
+git-paw restarted this session and resumed your conversation. Your previous turn may have been cut off before it finished. Re-read your assignment sidecar (`.git-paw/AGENTS.local.md`), check `git status` and your task list for where you stopped, then continue your work.

@@ -268,6 +268,14 @@ pub trait CliProvider: Sync {
         UsageReport::Unknown(usage::no_source_reason(query.cli_id))
     }
 
+    /// Whether the conversation of the query's session exists, as the
+    /// family's own records show it: `Some(true)` or `Some(false)`, or `None`
+    /// when the family has no source to tell (`cli-provider`, "A CLI family
+    /// may report whether a session's conversation exists"). Never fails.
+    fn conversation_exists(&self, _query: &UsageQuery<'_>) -> Option<bool> {
+        None
+    }
+
     /// Whether the family reports cost. Claude Code writes no cost figure, so
     /// no in-tree family overrides this.
     fn reports_cost(&self) -> bool {
@@ -471,6 +479,10 @@ impl CliProvider for ClaudeProvider {
     /// 2026-11-10 (`tests/fixtures/claude_usage/README.md`).
     fn usage(&self, query: &UsageQuery<'_>) -> UsageReport {
         usage::read_claude_usage(query)
+    }
+    /// The session's main transcript, the file `claude --resume` looks up.
+    fn conversation_exists(&self, query: &UsageQuery<'_>) -> Option<bool> {
+        usage::claude_conversation_exists(query)
     }
 }
 

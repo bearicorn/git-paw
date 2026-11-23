@@ -177,6 +177,20 @@ escalated prompt to the human, naming the agent and the command, and run
 can exit on its heartbeat while the session and its agents keep running. Re-run `git paw start --unattended` at the repository root:
 it re-attaches a drive loop to the live session without relaunching it.
 
+**Recovered workers carry on by themselves.** When `git paw start` (with or without
+`--unattended`) recovers a stopped session, git-paw sends each resumed worker a short
+message telling it to continue, and a worker it had to start fresh gets its launch
+prompt. Do not type "continue" into the panes after a recovery, unless
+`[workers] resume_nudge = false` turned the message off. A pane git-paw could
+not reach is named in a warning; deal with that pane only.
+
+**A host-wake escalation names workers to check.** After the computer sleeps, the drive
+loop relaunches exited workers and nudges idle ones itself. A worker that was busy is
+left alone and named, with the sleep length, in one escalation: a command the sleep
+hung looks the same as a long one. Capture each named pane; interrupt a command that is
+clearly hung (no output since before the sleep) and tell the worker to re-run it, and
+leave one that is still making progress.
+
 The other reads, for a point-in-time view:
 
 ```bash

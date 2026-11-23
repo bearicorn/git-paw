@@ -415,6 +415,16 @@ pub fn claude_config_dirs(
     dirs
 }
 
+/// Whether `session_id` is a plain id — non-empty, ASCII letters, digits and
+/// `-` only — and so safe as a file name and as a shell word.
+#[must_use]
+pub fn is_plain_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 /// The transcript files of `session_id` under `config_dir`: the main
 /// transcript, then its subagent transcripts. Empty when there is none.
 ///
@@ -424,11 +434,7 @@ pub fn claude_config_dirs(
 #[must_use]
 pub fn claude_transcripts(config_dir: &Path, worktree: &Path, session_id: &str) -> Vec<PathBuf> {
     // The id becomes a file name: anything but a plain id could leave `projects/`.
-    if session_id.is_empty()
-        || !session_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
+    if !is_plain_session_id(session_id) {
         return Vec::new();
     }
     let projects = config_dir.join("projects");
@@ -461,6 +467,38 @@ pub fn claude_transcripts(config_dir: &Path, worktree: &Path, session_id: &str) 
         .unwrap_or_default();
     subagents.sort();
     std::iter::once(main).chain(subagents).collect()
+}
+
+/// Whether a Claude-family session's conversation exists: its main
+/// transcript is in one of the config directories [`read_claude_usage`]
+/// searches.
+#[must_use]
+pub fn claude_conversation_exists(query: &UsageQuery<'_>) -> Option<bool> {
+    let dirs = claude_config_dirs(
+        query.config_dir,
+        std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+        crate::dirs::home_dir(),
+    );
+    claude_conversation_in(&dirs, query.worktree_path, query.session_id)
+}
+
+/// Whether `session_id`'s main transcript is under any of `config_dirs`:
+/// `None` when none of them has a `projects` directory at all, since then
+/// the transcript layout is not the one this reads.
+#[must_use]
+pub fn claude_conversation_in(
+    config_dirs: &[PathBuf],
+    worktree: &Path,
+    session_id: &str,
+) -> Option<bool> {
+    if !config_dirs.iter().any(|d| d.join("projects").is_dir()) {
+        return None;
+    }
+    Some(
+        config_dirs
+            .iter()
+            .any(|d| !claude_transcripts(d, worktree, session_id).is_empty()),
+    )
 }
 
 /// Reads a Claude-family session's usage from its transcripts, line by line,
@@ -713,6 +751,50 @@ mod tests {
         assert!(claude_transcripts(config.path(), Path::new("/x"), SID).is_empty());
         std::fs::create_dir_all(config.path().join("projects").join("p")).unwrap();
         assert!(claude_transcripts(config.path(), Path::new("/x"), SID).is_empty());
+    }
+
+    /// `cli-provider`, "A CLI family may report whether a session's
+    /// conversation exists": the Claude row answers from the main transcript.
+    #[test]
+    fn a_claude_conversation_exists_exactly_when_its_transcript_does() {
+        let worktree = Path::new("/repo/wt");
+        let present = tempfile::tempdir().unwrap();
+        write_session(
+            &present
+                .path()
+                .join("projects")
+                .join(claude_project_slug(worktree)),
+            SESSION,
+            None,
+        );
+        let absent = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(absent.path().join("projects").join("other")).unwrap();
+        let no_dir = tempfile::tempdir().unwrap();
+
+        for (dirs, expected, case) in [
+            (vec![present.path().to_path_buf()], Some(true), "present"),
+            (
+                vec![absent.path().to_path_buf(), present.path().to_path_buf()],
+                Some(true),
+                "present in a later dir",
+            ),
+            (vec![absent.path().to_path_buf()], Some(false), "absent"),
+            (vec![no_dir.path().to_path_buf()], None, "no projects dir"),
+            (Vec::new(), None, "no config dir"),
+        ] {
+            assert_eq!(
+                claude_conversation_in(&dirs, worktree, SID),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    /// A family without a transcript source cannot tell.
+    #[test]
+    fn a_family_without_a_source_answers_unknown() {
+        let profile = CliProfile::resolve("my-agent", &HashMap::<String, CustomCli>::new());
+        assert_eq!(profile.conversation_exists(SID, Path::new("/x")), None);
     }
 
     #[test]

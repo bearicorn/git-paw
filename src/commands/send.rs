@@ -393,6 +393,9 @@ mod tests {
         fn now(&self) -> Instant {
             Instant::now()
         }
+        fn wall_now(&self) -> std::time::SystemTime {
+            std::time::SystemTime::now()
+        }
         fn sleep(&self, _dur: Duration) {}
     }
 

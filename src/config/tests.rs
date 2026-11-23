@@ -1374,6 +1374,9 @@ fn supervisor_round_trips_through_save_and_load() {
             budget_max_tokens: None,
             budget_max_cost: None,
             budget_on_exhausted: None,
+            resume_nudge: Some(false),
+            resume_message: Some("carry on".to_string()),
+            wake_gap_seconds: Some(0),
         }),
         ..Default::default()
     };
@@ -1381,6 +1384,39 @@ fn supervisor_round_trips_through_save_and_load() {
     save_config_to(&config_path, &original).unwrap();
     let loaded = load_config_file(&config_path).unwrap().unwrap();
     assert_eq!(loaded.supervisor, original.supervisor);
+}
+
+// --- resume_nudge, resume_message, wake_gap_seconds (worker-resume-recovery) ---
+
+#[test]
+fn recovery_and_wake_keys_resolve_from_workers_and_drive() {
+    for (toml, nudge, message, gap) in [
+        ("[orchestrator]\n", true, None, Some(120)),
+        (
+            "[workers]\nresume_nudge = false\nresume_message = \"carry on\"\n",
+            false,
+            Some("carry on"),
+            Some(120),
+        ),
+        ("[drive]\nwake_gap_seconds = 300\n", true, None, Some(300)),
+        ("[drive]\nwake_gap_seconds = 0\n", true, None, None),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        write_file(&path, toml);
+        let sup = load_config_file(&path)
+            .unwrap()
+            .unwrap()
+            .supervisor
+            .unwrap();
+        assert_eq!(sup.resume_nudge_enabled(), nudge, "{toml}");
+        assert_eq!(sup.resume_message.as_deref(), message, "{toml}");
+        assert_eq!(
+            sup.wake_gap(),
+            gap.map(std::time::Duration::from_secs),
+            "{toml}"
+        );
+    }
 }
 
 // --- manual_approvals_log (approval-pattern-surfacing) ---

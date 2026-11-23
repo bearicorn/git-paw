@@ -540,10 +540,21 @@ fn stop_revokes_the_drive_loop_binding() {
         "the recovered session should relaunch the coding agent; starts:\n{}",
         read_log(&starts)
     );
+    // Recovery itself sends the relaunched worker one message — here its
+    // launch prompt, ending with the worktree rule (`session-state`, "A
+    // worker relaunched fresh receives its launch prompt"). Anything beyond
+    // that one message was typed by the loop.
+    let typed_text = read_log(&typed);
+    let from_loop = match typed_text.matches("## BOOT INSTRUCTIONS").count() {
+        0 => typed_text.as_str(),
+        1 => typed_text
+            .rsplit_once("(such as `../`).\n")
+            .map_or(typed_text.as_str(), |(_, rest)| rest),
+        _ => panic!("more than recovery's one launch prompt was typed:\n{typed_text:?}"),
+    };
     assert!(
-        read_log(&typed).is_empty(),
-        "the loop must send no keystroke to the recovered session; typed:\n{:?}",
-        read_log(&typed)
+        from_loop.is_empty(),
+        "the loop must send no keystroke to the recovered session; typed:\n{typed_text:?}"
     );
 }
 
