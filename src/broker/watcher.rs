@@ -169,7 +169,7 @@ pub async fn watch_worktree(
             // exists on disk, deregister it and stop this task. This is the
             // prune path for `git paw remove` — a later re-registration of the
             // same path spawns a fresh watcher.
-            if !target.worktree_path.exists() {
+            if !target.worktree_path.as_path().exists() {
                 state.forget_watch_target(&target.worktree_path);
                 break;
             }

@@ -45,6 +45,7 @@ use std::path::{Path, PathBuf};
 
 use crate::agent_cli::{CliFamily, CliProfile};
 use crate::config::CustomCli;
+use crate::domain::SessionName;
 
 /// One file of a bundled skill package, embedded at compile time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1318,10 +1319,12 @@ fn parse_standardized_metadata(
     Ok((Some(metadata), content_without_frontmatter))
 }
 
-/// Re-export of [`crate::broker::messages::slugify_branch`] to ensure skill
-/// template rendering uses the exact same slug algorithm as the broker.
+/// The broker agent id for `branch` ([`crate::domain::BranchName::agent_id`]),
+/// so skill template rendering uses the exact same slug algorithm as the broker.
 fn slugify_branch(branch: &str) -> String {
-    crate::broker::messages::slugify_branch(branch)
+    crate::domain::BranchName::new(branch)
+        .agent_id()
+        .into_string()
 }
 
 /// Returns whether the CLI *identity* `cli` speaks MCP, deciding which form of
@@ -2003,13 +2006,13 @@ fn drive_loop_directive_region(skill: &str) -> Option<String> {
 #[must_use]
 pub fn orchestrator_session_context(
     template: &SkillTemplate,
-    session_name: &str,
+    session_name: &SessionName,
     broker_url: &str,
     unattended: bool,
     governance: &crate::config::GovernanceConfig,
 ) -> String {
     let mut context = substitute_helper_paths(ORCHESTRATOR_SESSION_CONTEXT)
-        .replace("{{SESSION_NAME}}", session_name)
+        .replace("{{SESSION_NAME}}", session_name.as_str())
         .replace("{{GIT_PAW_BROKER_URL}}", broker_url);
     if unattended && let Some(directive) = drive_loop_directive_region(&template.content) {
         if !context.ends_with('\n') {
@@ -3630,7 +3633,7 @@ mod tests {
         let tmpl = resolve_embedded(ORCHESTRATOR_SKILL).unwrap();
         let ctx = orchestrator_session_context(
             &tmpl,
-            "paw-demo",
+            &crate::domain::SessionName::from_recorded("paw-demo".to_string()),
             "http://127.0.0.1:9311",
             false,
             &crate::config::GovernanceConfig::default(),
@@ -3652,7 +3655,7 @@ mod tests {
         let tmpl = resolve_embedded(ORCHESTRATOR_SKILL).unwrap();
         let ctx = orchestrator_session_context(
             &tmpl,
-            "paw-demo",
+            &crate::domain::SessionName::from_recorded("paw-demo".to_string()),
             "http://127.0.0.1:9311",
             true,
             &crate::config::GovernanceConfig {
@@ -9597,7 +9600,7 @@ Your role this session is escalation-driven, in this order each cycle:\n\
         let tmpl = resolve_embedded(ORCHESTRATOR_SKILL).unwrap();
         let context = orchestrator_session_context(
             &tmpl,
-            "paw-x",
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
             "http://127.0.0.1:9119",
             false,
             &crate::config::GovernanceConfig::default(),

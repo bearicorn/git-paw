@@ -573,7 +573,10 @@ impl Harness {
             .session_name
             .as_deref()
             .ok_or_else(|| step_failure(step::ROSTER_INITIAL, "no session name recorded"))?;
-        let path = repo_session_path(&self.repo, name);
+        let path = repo_session_path(
+            &self.repo,
+            &crate::domain::SessionName::from_recorded(name.to_string()),
+        );
         let raw = std::fs::read_to_string(&path).map_err(|e| {
             step_failure(
                 step::ROSTER_INITIAL,
@@ -666,7 +669,9 @@ fn remove_dir_all_with_retry(dir: &Path, budget: Duration) {
 
 /// Slugifies a branch name into the `branch_id` form the discovery file uses.
 fn slug(branch: &str) -> String {
-    crate::broker::messages::slugify_branch(branch)
+    crate::domain::BranchName::new(branch)
+        .agent_id()
+        .into_string()
 }
 
 /// Renders a roster (`branch_id`s) as a comma-separated list for progress

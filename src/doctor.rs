@@ -3533,7 +3533,7 @@ fn observe_worktree_dirs(repo_root: &Path) -> Vec<PathBuf> {
 /// `sessions_dir`, with their ages.
 fn observe_temp_files(
     sessions_dir: &Path,
-    name: &str,
+    name: &crate::domain::SessionName,
 ) -> Vec<crate::session::reconcile::TempFileObs> {
     let prefix = format!("{name}.json.");
     let now = std::time::SystemTime::now();
@@ -3615,15 +3615,15 @@ fn observe_session(
         .worktrees
         .iter()
         .filter_map(|w| {
-            let c = w.worktree_path.canonicalize().ok()?;
-            Some((w.worktree_path.clone(), c))
+            let c = w.worktree_path.as_path().canonicalize().ok()?;
+            Some((w.worktree_path.as_path().to_path_buf(), c))
         })
         .collect();
 
     let (existing_dirs, missing_dirs) = record
         .worktrees
         .iter()
-        .map(|w| w.worktree_path.clone())
+        .map(|w| w.worktree_path.as_path().to_path_buf())
         .partition(|p| p.exists());
 
     let registrations = crate::git::worktree_registrations(repo_root)
@@ -3688,7 +3688,7 @@ fn session_probe_of(lookup: &SessionLookup) -> SessionProbe {
             declared: *declared,
         },
         SessionLookup::Found(seen) => SessionProbe::Reconciled {
-            session: seen.record.session_name.clone(),
+            session: seen.record.session_name.to_string(),
             drifts: crate::session::reconcile::reconcile(
                 &seen.record,
                 seen.discovery.as_ref(),
@@ -3777,7 +3777,7 @@ fn apply_repairs(
     use crate::session::reconcile::{Repair, reconcile, repair_plan};
 
     let drifts = reconcile(&seen.record, seen.discovery.as_ref(), &seen.obs);
-    let name = seen.record.session_name.as_str();
+    let name = &seen.record.session_name;
     repair_plan(&seen.record, &drifts, &seen.obs)
         .into_iter()
         .map(|planned| {
@@ -3829,7 +3829,7 @@ fn apply_repair(
         s.reconcile_liveness(backend.liveness(&s.session_name, s.created_at, s.agent_pane_offset()))
             == crate::terminal::SessionLiveness::Stale
     };
-    let name = seen.record.session_name.as_str();
+    let name = &seen.record.session_name;
     match repair {
         Repair::MarkStopped => store.update(name, |s| {
             if !still_gone(s) {
@@ -3905,7 +3905,7 @@ fn rewrite_discovery(
     store: &crate::session::store::SessionStore,
     seen: &ObservedSession,
 ) -> Result<Result<String, String>, PawError> {
-    let name = seen.record.session_name.as_str();
+    let name = &seen.record.session_name;
     let _lock = store.lock(name)?;
     let Some(record) = crate::session::load_session_from(name, store.dir())? else {
         return Ok(Err("the session no longer exists".to_string()));
@@ -3927,8 +3927,10 @@ fn rewrite_discovery(
                 })
             });
             crate::session::RepoAgentEntry {
-                branch_id: crate::broker::messages::slugify_branch(&w.branch),
-                worktree_path: w.worktree_path.clone(),
+                branch_id: crate::domain::BranchName::new(&w.branch)
+                    .agent_id()
+                    .into_string(),
+                worktree_path: w.worktree_path.as_path().to_path_buf(),
                 cli: w.cli.clone(),
                 pane_index: owned.map_or(offset + idx, |s| s.position),
             }

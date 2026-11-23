@@ -746,3 +746,54 @@ Each format another process, a bundled script, or a future release reads SHALL b
 - **WHEN** the broker protocol reference is inspected
 - **THEN** it SHALL state that `broker.log` is a diagnostic log whose format is not a stable contract
 - **AND** it SHALL direct machine consumers to `GET /log`
+
+### Requirement: Branch-derived names come from one value object
+
+Every name git-paw derives from a branch SHALL be produced by one domain value object, `BranchName`, through a method named for its purpose: the broker agent id (`agent_id()`), the child-layout worktree directory slug (`worktree_slug()`), and the session log file stem (`log_file_stem()`, with the inverse `from_log_file_stem()`).
+
+#### Scenario: Each purpose has its own derivation
+
+- **GIVEN** the branch `feat/Auth#2`
+- **WHEN** its agent id, worktree slug and log file stem are derived
+- **THEN** each SHALL come from the `BranchName` method named for that purpose
+- **AND** the three outputs SHALL be `feat-auth-2`, `feat-Auth2` and `feat--Auth#2`, not one merged output
+
+### Requirement: Each branch derivation keeps the rule it replaces
+
+Each `BranchName` derivation SHALL be byte-identical to the rule it replaces: `agent_id()` to the agent-id rule of `slugify_branch`, `worktree_slug()` to the `BranchSlug` rule, and `log_file_stem()` to the reversible `/` → `--` log-stem rule. The three rules SHALL NOT be merged into one output.
+
+#### Scenario: Each derivation matches the rule it replaces
+
+- **GIVEN** the branch `feat/Auth#2`
+- **WHEN** its derivations are computed
+- **THEN** `agent_id()` SHALL be `feat-auth-2`, `worktree_slug()` SHALL be `feat-Auth2`, and `log_file_stem()` SHALL be `feat--Auth#2`
+- **AND** `from_log_file_stem("feat--Auth#2")` SHALL return `feat/Auth#2`
+
+### Requirement: The branch-name free functions delegate to the value object
+
+The existing free functions `slugify_branch`, `sanitize_branch_for_filename`, `unsanitize_branch_from_filename` and `git::branch_slug` SHALL delegate to `BranchName`. No other code SHALL re-implement the agent-id, worktree-slug or log-stem rule.
+
+#### Scenario: The existing rule tables pass against the value object
+
+- **GIVEN** the existing unit tables for `slugify_branch`, `branch_slug`, and the log-name sanitizer
+- **WHEN** they are run against both the value object's methods and the delegating free functions
+- **THEN** every row SHALL produce the same output through both
+
+### Requirement: Domain identifiers are typed at port and use-case boundaries
+
+Functions at the terminal backend port, the session store, the command library entry points, and the broker client publish identity SHALL take session names, agent ids, and worktree paths as `SessionName`, `AgentId`, and `WorktreePath` rather than raw strings or paths. Raw session-name strings SHALL remain only inside the tmux adapter's command building, and a standing source guard SHALL enforce this. Observable behavior, paths, and bytes SHALL be unchanged.
+
+#### Scenario: No public signature outside the adapter takes a raw session name
+
+- **WHEN** the standing guard scans public function signatures outside `src/tmux/` and the tmux terminal adapter
+- **THEN** none SHALL declare a `session_name: &str` parameter
+
+### Requirement: A recorded session name is accepted verbatim at the deserialization edge
+
+A session name read back from a session file SHALL be wrapped as a `SessionName` with a constructor that accepts the recorded value verbatim, without re-sanitizing it.
+
+#### Scenario: A recorded pre-hardening session name still recovers
+
+- **GIVEN** a session file whose recorded `session_name` was produced before project-name sanitisation
+- **WHEN** the session is loaded and recovered
+- **THEN** the recorded name SHALL be used verbatim as the session name

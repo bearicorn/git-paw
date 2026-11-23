@@ -110,7 +110,7 @@ pub fn recover(
 #[derive(Debug)]
 pub(crate) struct Recovered {
     /// The rebuilt tmux session.
-    pub(crate) session_name: String,
+    pub(crate) session_name: crate::domain::SessionName,
     /// How each recorded agent was relaunched, in receipt order.
     pub(crate) resumes: Vec<Resume>,
 }
@@ -370,7 +370,7 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
             Ok((
                 SurfaceSpec {
                     label: entry.branch.clone(),
-                    owner: entry.worktree_path.clone(),
+                    owner: entry.worktree_path.as_path().to_path_buf(),
                     launch_command,
                 },
                 resume,
@@ -464,7 +464,7 @@ fn recover_supervisor_session(
             Ok((
                 SurfaceSpec {
                     label: entry.branch.clone(),
-                    owner: entry.worktree_path.clone(),
+                    owner: entry.worktree_path.as_path().to_path_buf(),
                     launch_command,
                 },
                 resume,
@@ -523,7 +523,7 @@ mod tests {
     fn entry(cli: &str, cli_session_id: Option<&str>) -> WorktreeEntry {
         WorktreeEntry {
             branch: "feat/x".to_string(),
-            worktree_path: PathBuf::from("/tmp/wt-feat-x"),
+            worktree_path: crate::domain::WorktreePath::new(PathBuf::from("/tmp/wt-feat-x")),
             cli: cli.to_string(),
             profile: None,
             branch_created: false,
@@ -586,6 +586,56 @@ mod tests {
         .unwrap()
         .0;
         (command, out)
+    }
+
+    /// domain-value-objects (`code-architecture`, "A recorded session name is
+    /// accepted verbatim at the deserialization edge"): a session recorded as
+    /// `paw-my.app` before project-name sanitisation is rebuilt, and opened on
+    /// the terminal port, under that exact name, not the `paw-my-app` that
+    /// `SessionName::from_project` would build today.
+    #[test]
+    fn a_pre_hardening_session_is_rebuilt_under_its_recorded_name() {
+        use crate::terminal::TerminalBackend;
+        let recorded = crate::domain::SessionName::from_recorded("paw-my.app".to_string());
+        let existing = Session {
+            session_name: recorded.clone(),
+            repo_path: PathBuf::from("/repo/my.app"),
+            project_name: "my.app".to_string(),
+            created_at: std::time::UNIX_EPOCH,
+            status: crate::session::SessionStatus::Stopped,
+            worktrees: vec![entry("claude", None)],
+            broker_port: None,
+            broker_bind: None,
+            broker_log_path: None,
+            mode: SessionMode::Bare,
+            dashboard_pane: None,
+            layout: None,
+            broker_authority: None,
+        };
+
+        let (plan, _, _) = recover_bare_session(
+            Path::new("/repo/my.app"),
+            &existing,
+            None,
+            true,
+            false,
+            ApprovalLevel::Manual,
+            &HashMap::new(),
+            &std::collections::BTreeMap::new(),
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .unwrap();
+        let backend = crate::terminal::fake::FakeBackend::new();
+        backend.open_session(&plan).unwrap();
+
+        assert_eq!(plan.name, "paw-my.app");
+        assert!(backend.session_alive(&recorded).unwrap());
+        assert!(
+            !backend
+                .session_alive(&crate::domain::SessionName::from_project("my.app"))
+                .unwrap(),
+            "the recorded name must not be re-sanitised"
+        );
     }
 
     /// Spec scenario "A recovered worker keeps its profile's arguments".
@@ -763,12 +813,14 @@ mod tests {
 
         let mut a = entry("claude", None);
         a.branch = "feat/a".to_string();
-        a.worktree_path = PathBuf::from("/repo/.git-paw/worktrees/feat-a");
+        a.worktree_path =
+            crate::domain::WorktreePath::new(PathBuf::from("/repo/.git-paw/worktrees/feat-a"));
         let mut b = entry("codex", None);
         b.branch = "feat/b".to_string();
-        b.worktree_path = PathBuf::from("/repo/.git-paw/worktrees/feat-b");
+        b.worktree_path =
+            crate::domain::WorktreePath::new(PathBuf::from("/repo/.git-paw/worktrees/feat-b"));
         let existing = Session {
-            session_name: "paw-proj".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-proj".to_string()),
             repo_path: PathBuf::from("/repo"),
             project_name: "proj".to_string(),
             created_at: std::time::SystemTime::now(),
@@ -842,7 +894,9 @@ mod tests {
         );
         // Three surfaces now exist, owned as planned, in layout order.
         let owners: Vec<_> = fake
-            .list_surfaces("paw-proj")
+            .list_surfaces(&crate::domain::SessionName::from_recorded(
+                "paw-proj".to_string(),
+            ))
             .unwrap()
             .into_iter()
             .map(|s| (s.position, s.owner))

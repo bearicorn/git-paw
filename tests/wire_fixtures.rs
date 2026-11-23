@@ -328,10 +328,10 @@ fn created_at() -> SystemTime {
 fn worktree(branch: &str) -> WorktreeEntry {
     WorktreeEntry {
         branch: branch.into(),
-        worktree_path: PathBuf::from(format!(
+        worktree_path: git_paw::domain::WorktreePath::new(PathBuf::from(format!(
             "/repo/.git-paw/worktrees/{}",
             branch.replace('/', "-")
-        )),
+        ))),
         cli: "claude".into(),
         branch_created: true,
         base_branch: None,
@@ -346,7 +346,7 @@ fn worktree(branch: &str) -> WorktreeEntry {
 
 fn minimal_session() -> Session {
     Session {
-        session_name: "paw-repo".into(),
+        session_name: git_paw::domain::SessionName::from_recorded("paw-repo".into()),
         repo_path: PathBuf::from("/repo"),
         project_name: "repo".into(),
         created_at: created_at(),
@@ -417,9 +417,12 @@ fn every_session_era_matches_its_fixture_both_ways() {
 
         let load_dir = tempfile::tempdir().unwrap();
         std::fs::write(load_dir.path().join("paw-repo.json"), &golden).unwrap();
-        let loaded = git_paw::session::load_session_from("paw-repo", load_dir.path())
-            .unwrap()
-            .expect("fixture loads");
+        let loaded = git_paw::session::load_session_from(
+            &git_paw::domain::SessionName::from_recorded("paw-repo".to_string()),
+            load_dir.path(),
+        )
+        .unwrap()
+        .expect("fixture loads");
         assert_eq!(loaded, session, "decode {name}");
     }
 }
@@ -429,9 +432,12 @@ fn a_fully_populated_session_round_trips_through_save_and_load() {
     let (_, full) = sessions().pop().unwrap();
     let dir = tempfile::tempdir().unwrap();
     git_paw::session::save_session_in(&full, dir.path()).unwrap();
-    let loaded = git_paw::session::load_session_from("paw-repo", dir.path())
-        .unwrap()
-        .unwrap();
+    let loaded = git_paw::session::load_session_from(
+        &git_paw::domain::SessionName::from_recorded("paw-repo".to_string()),
+        dir.path(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(loaded, full);
 }
 
@@ -459,7 +465,8 @@ fn discovery_files() -> Vec<(&'static str, RepoSessionFile)> {
             "bare.json",
             RepoSessionFile {
                 schema_version: git_paw::session::REPO_SESSION_SCHEMA_VERSION,
-                session_name: "paw-repo".into(),
+                session_name: git_paw::domain::SessionName::from_recorded("paw-repo".into())
+                    .into_string(),
                 agents: agents.clone(),
                 orchestrator: None,
             },
@@ -468,7 +475,8 @@ fn discovery_files() -> Vec<(&'static str, RepoSessionFile)> {
             "with-orchestrator.json",
             RepoSessionFile {
                 schema_version: git_paw::session::REPO_SESSION_SCHEMA_VERSION,
-                session_name: "paw-repo".into(),
+                session_name: git_paw::domain::SessionName::from_recorded("paw-repo".into())
+                    .into_string(),
                 agents,
                 orchestrator: Some(RepoOrchestratorEntry {
                     cli: "claude".into(),
@@ -485,18 +493,26 @@ fn every_discovery_file_matches_its_fixture_both_ways() {
         let golden = fixture(&format!("discovery/{name}"));
         let repo = tempfile::tempdir().unwrap();
         git_paw::session::write_repo_session_file(repo.path(), &file).unwrap();
-        let written =
-            std::fs::read_to_string(git_paw::session::repo_session_path(repo.path(), "paw-repo"))
-                .unwrap();
+        let written = std::fs::read_to_string(git_paw::session::repo_session_path(
+            repo.path(),
+            &git_paw::domain::SessionName::from_recorded("paw-repo".to_string()),
+        ))
+        .unwrap();
         assert_eq!(strip_version_line(&written), golden, "encode {name}");
 
         let load_repo = tempfile::tempdir().unwrap();
-        let path = git_paw::session::repo_session_path(load_repo.path(), "paw-repo");
+        let path = git_paw::session::repo_session_path(
+            load_repo.path(),
+            &git_paw::domain::SessionName::from_recorded("paw-repo".to_string()),
+        );
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &golden).unwrap();
-        let loaded = git_paw::session::read_repo_session_file(load_repo.path(), "paw-repo")
-            .unwrap()
-            .expect("fixture loads");
+        let loaded = git_paw::session::read_repo_session_file(
+            load_repo.path(),
+            &git_paw::domain::SessionName::from_recorded("paw-repo".to_string()),
+        )
+        .unwrap()
+        .expect("fixture loads");
         assert_eq!(loaded, file, "decode {name}");
     }
 }

@@ -53,14 +53,14 @@ fn receipt(
     cli_session_id: Option<&str>,
 ) -> Session {
     Session {
-        session_name: session_name.to_string(),
+        session_name: git_paw::domain::SessionName::from_recorded(session_name.to_string()),
         repo_path: repo_path.to_path_buf(),
         project_name: "cli-session-id".to_string(),
         created_at: SystemTime::now(),
         status: SessionStatus::Active,
         worktrees: vec![WorktreeEntry {
             branch: "feat/x".to_string(),
-            worktree_path: worktree_path.to_path_buf(),
+            worktree_path: git_paw::domain::WorktreePath::new(worktree_path.to_path_buf()),
             cli: "claude".to_string(),
             profile: None,
             branch_created: false,

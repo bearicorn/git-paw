@@ -6,6 +6,7 @@ use crate::agent_cli::CliProfile;
 use crate::broker;
 use crate::config::SupervisorConfig;
 use crate::detect;
+use crate::domain::BranchName;
 use crate::error::PawError;
 use crate::git;
 use crate::output::{self, AddOutput};
@@ -107,9 +108,13 @@ pub fn add(
             schema_version: output::SCHEMA_VERSION,
             session: outcome.session_name.clone(),
             branch: outcome.branch.clone(),
-            agent_id: broker::messages::slugify_branch(&outcome.branch),
+            agent_id: BranchName::new(&outcome.branch).agent_id().into_string(),
             cli: outcome.cli.clone(),
-            worktree_path: outcome.worktree_path.to_string_lossy().into_owned(),
+            worktree_path: outcome
+                .worktree_path
+                .as_path()
+                .to_string_lossy()
+                .into_owned(),
             paused: outcome.paused,
             dry_run: outcome.dry_run,
             launch_command: outcome.launch_command.clone(),
@@ -180,7 +185,7 @@ fn preview_add(
         out,
     )?;
     let preview = AddPreview {
-        session_name: plan.session.session_name.clone(),
+        session_name: plan.session.session_name.to_string(),
         paused: plan.paused,
         branch: plan.branch.clone(),
         worker_label: worker_label(&plan.worker),
@@ -590,11 +595,11 @@ fn attach_new_agent(
     // An agent added `--from-spec` carries its spec id, so the learnings
     // aggregator classifies its conflicts intra- or cross-spec.
     if broker_config.enabled {
-        let agent_id = broker::messages::slugify_branch(&branch);
+        let agent_id = BranchName::new(&branch).agent_id();
         if let Err(e) = broker::publish::register_watch_target_http(
             &broker_config.url(),
             &agent_id,
-            &new_worktree_path,
+            new_worktree_path.as_path(),
             &agent_cli,
             spec_entry.as_ref().map(|s| s.id.as_str()),
         ) {
@@ -641,7 +646,7 @@ fn attach_new_agent(
                 &updated.session_name,
                 vec![PendingEntryPoint {
                     pane_index: new_pane_idx,
-                    agent_id: broker::messages::slugify_branch(&branch),
+                    agent_id: BranchName::new(&branch).agent_id().into_string(),
                     entry_point,
                     settle_delay_ms: delay,
                     prompt_profile: agent_profile.compiled_prompt_profile()?,
@@ -663,9 +668,10 @@ fn attach_new_agent(
     let reconcile_agents: Vec<(String, std::path::PathBuf)> = updated
         .worktrees
         .iter()
-        .map(|w| (w.branch.clone(), w.worktree_path.clone()))
+        .map(|w| (w.branch.clone(), w.worktree_path.as_path().to_path_buf()))
         .collect();
-    if let Ok(missing) = tmux::reconcile_agents_to_panes(&updated.session_name, &reconcile_agents)
+    if let Ok(missing) =
+        tmux::reconcile_agents_to_panes(updated.session_name.as_str(), &reconcile_agents)
         && !missing.is_empty()
     {
         out.warn(&format!(
@@ -678,11 +684,11 @@ fn attach_new_agent(
     }
 
     Ok(AddOutcome {
-        session_name: updated.session_name,
+        session_name: updated.session_name.into_string(),
         branch,
         pane_index: new_pane_idx,
         cli: agent_cli,
-        worktree_path: new_worktree_path,
+        worktree_path: new_worktree_path.into_path_buf(),
         paused,
         dry_run: false,
         launch_command: pane.launch_command,
@@ -705,7 +711,8 @@ mod tests {
     fn the_add_plan_shows_status_only_for_a_paused_session() {
         for paused in [false, true] {
             let preview = AddPreview {
-                session_name: "paw-proj".to_string(),
+                session_name: crate::domain::SessionName::from_recorded("paw-proj".to_string())
+                    .into_string(),
                 paused,
                 branch: "feat/x".to_string(),
                 worker_label: "routine [claude]".to_string(),

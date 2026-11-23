@@ -6,6 +6,8 @@
 //! the terminal: it returns a [`LaunchOutcome`] and the caller attaches,
 //! prints the detached hint, or reattaches-or-refuses.
 
+use crate::domain::BranchName;
+use crate::domain::SessionName;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -417,7 +419,7 @@ pub fn start(
         crate::agents::setup_worktree_agents_md(&repo_root, &wt.path, &assignment)?;
 
         if broker_config.enabled {
-            let agent_id = crate::broker::messages::slugify_branch(branch);
+            let agent_id = BranchName::new(branch).agent_id().into_string();
             let strict_guard = config
                 .supervisor
                 .as_ref()
@@ -439,7 +441,7 @@ pub fn start(
 
         worktree_entries.push(WorktreeEntry {
             branch: branch.clone(),
-            worktree_path: wt.path,
+            worktree_path: crate::domain::WorktreePath::new(wt.path),
             cli: cli.clone(),
             profile: worker.profile_str().map(str::to_string),
             branch_created: wt.branch_created,
@@ -574,8 +576,11 @@ pub fn start(
                 &config.clis,
             )?;
             let boot_block = crate::skills::build_boot_block(branch, &broker_config.url(), profile);
-            let prefill =
-                compose_launch_prompt(Some(&boot_block), None, &state.worktrees[idx].worktree_path);
+            let prefill = compose_launch_prompt(
+                Some(&boot_block),
+                None,
+                state.worktrees[idx].worktree_path.as_path(),
+            );
 
             let _ = backend.prefill_text(&backend.surface_at(&session_name, pane_idx), &prefill);
         }
@@ -593,7 +598,7 @@ pub fn start(
 /// environment when the broker is enabled, plus `NO_COLOR` when it is set at
 /// launch.
 fn bare_plan(
-    session_name: &str,
+    session_name: &SessionName,
     mouse: bool,
     show_labels: bool,
     broker_config: &config::BrokerConfig,
@@ -601,7 +606,7 @@ fn bare_plan(
 ) -> SessionPlan {
     let broker = broker_config.enabled;
     SessionPlan {
-        name: session_name.to_string(),
+        name: session_name.clone(),
         mode: SessionMode::Bare,
         dashboard: broker.then(|| SurfaceSpec {
             label: "dashboard".to_string(),
@@ -967,7 +972,7 @@ fn launch_spec_session(
         crate::agents::setup_worktree_agents_md(repo_root, &wt.path, &assignment)?;
 
         if broker_config.enabled {
-            let agent_id = crate::broker::messages::slugify_branch(branch);
+            let agent_id = BranchName::new(branch).agent_id().into_string();
             let strict_guard = config
                 .supervisor
                 .as_ref()
@@ -989,7 +994,7 @@ fn launch_spec_session(
 
         worktree_entries.push(WorktreeEntry {
             branch: branch.clone(),
-            worktree_path: wt.path,
+            worktree_path: crate::domain::WorktreePath::new(wt.path),
             cli: cli.clone(),
             profile: worker.profile_str().map(str::to_string),
             branch_created: wt.branch_created,
@@ -1125,14 +1130,14 @@ fn launch_spec_session(
         let prompt = compose_launch_prompt(
             boot_block.as_deref(),
             Some(&task_prompt.prose),
-            &state.worktrees[idx].worktree_path,
+            state.worktrees[idx].worktree_path.as_path(),
         );
         let delay = profile.submit_delay_ms();
         submit_prompt_to_pane(&backend, &session_name, pane_idx, &prompt, delay);
         if let Some(entry_point) = task_prompt.entry_point {
             pending_entry_points.push(PendingEntryPoint {
                 pane_index: pane_idx,
-                agent_id: crate::broker::messages::slugify_branch(branch),
+                agent_id: BranchName::new(branch).agent_id().into_string(),
                 entry_point,
                 settle_delay_ms: delay,
                 prompt_profile: profile.compiled_prompt_profile()?,
@@ -1267,7 +1272,7 @@ pub(crate) fn warn_if_recovering_stale(existing: &Session, out: &mut dyn Output)
     if existing.worktrees.is_empty() {
         return;
     }
-    let liveness = tmux::session_liveness(&existing.session_name);
+    let liveness = tmux::session_liveness(existing.session_name.as_str());
     if session::DisplayStatus::from_receipt(&existing.status, liveness)
         != session::DisplayStatus::Stale
     {
@@ -1286,7 +1291,7 @@ pub(crate) fn warn_if_recovering_stale(existing: &Session, out: &mut dyn Output)
 
 /// The one-line notice `start` prints when it revives a session that has
 /// agents and so does not apply the launch selection it was given.
-pub(crate) fn selection_ignored_notice(session_name: &str) -> String {
+pub(crate) fn selection_ignored_notice(session_name: &SessionName) -> String {
     format!(
         "notice: session '{session_name}' already has agents, so the launch selection was not \
          applied{ADD_AGENTS_CLI_HINT}"
@@ -1557,8 +1562,8 @@ fn save_resumed(
         .worktrees
         .iter()
         .filter_map(|wt| {
-            position_owned_by(backend, &updated.session_name, &wt.worktree_path)
-                .map(|idx| (wt.worktree_path.clone(), idx))
+            position_owned_by(backend, &updated.session_name, wt.worktree_path.as_path())
+                .map(|idx| (wt.worktree_path.as_path().to_path_buf(), idx))
         })
         .collect();
 
@@ -1583,12 +1588,12 @@ fn save_resumed(
                 .iter()
                 .enumerate()
                 .map(|(idx, wt)| session::RepoAgentEntry {
-                    branch_id: crate::broker::messages::slugify_branch(&wt.branch),
-                    worktree_path: wt.worktree_path.clone(),
+                    branch_id: BranchName::new(&wt.branch).agent_id().into_string(),
+                    worktree_path: wt.worktree_path.as_path().to_path_buf(),
                     cli: wt.cli.clone(),
                     pane_index: live_positions
                         .iter()
-                        .find(|(path, _)| *path == wt.worktree_path)
+                        .find(|(path, _)| wt.worktree_path == *path)
                         .map_or(offset + idx, |(_, pos)| *pos),
                 })
                 .collect();
@@ -1615,7 +1620,7 @@ fn held_prompt_branches(session: &Session) -> Vec<String> {
 /// surface is owned by it or the surfaces cannot be listed.
 fn position_owned_by(
     backend: &dyn TerminalBackend,
-    session: &str,
+    session: &SessionName,
     worktree: &Path,
 ) -> Option<usize> {
     let roster = [("", worktree)];
@@ -1700,7 +1705,8 @@ fn submit_held_boot_prompts(
         // pane that cannot be resolved keeps its prompt held and is reported,
         // never typed into at a guessed index where another agent's ready CLI
         // would take the prompt and its Enter.
-        let Some(pane_idx) = position_owned_by(backend, &session_name, &wt.worktree_path) else {
+        let Some(pane_idx) = position_owned_by(backend, &session_name, wt.worktree_path.as_path())
+        else {
             blocked.push(format!("  {}: pane not found", wt.branch));
             continue;
         };
@@ -1764,7 +1770,7 @@ fn submit_held_boot_prompts(
                         } else {
                             pending_entry_points.push(PendingEntryPoint {
                                 pane_index: pane_idx,
-                                agent_id: crate::broker::messages::slugify_branch(&wt.branch),
+                                agent_id: BranchName::new(&wt.branch).agent_id().into_string(),
                                 entry_point,
                                 settle_delay_ms: delay,
                                 prompt_profile: prompt_profile.clone(),

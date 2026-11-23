@@ -28,6 +28,7 @@ pub mod tmux;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::session::SessionMode;
 
@@ -113,7 +114,7 @@ pub struct SurfaceSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionPlan {
     /// The resolved session name.
-    pub name: String,
+    pub name: SessionName,
     /// Which layout family the session is built as.
     pub mode: SessionMode,
     /// The dashboard surface, when the session has one. A supervised session
@@ -207,47 +208,56 @@ pub trait TerminalBackend {
     ///
     /// # Errors
     /// Returns [`PawError`] when the backend cannot be asked.
-    fn session_alive(&self, session: &str) -> Result<bool, PawError>;
+    fn session_alive(&self, session: &SessionName) -> Result<bool, PawError>;
 
     /// Closes `session` and every surface in it.
     ///
     /// # Errors
     /// Returns [`PawError`] when the session cannot be closed.
-    fn close_session(&self, session: &str) -> Result<(), PawError>;
+    fn close_session(&self, session: &SessionName) -> Result<(), PawError>;
 
     /// Sets a session-scoped environment variable for surfaces created later.
     ///
     /// # Errors
     /// Returns [`PawError`] when the variable cannot be set.
-    fn set_session_env(&self, session: &str, key: &str, value: &str) -> Result<(), PawError>;
+    fn set_session_env(
+        &self,
+        session: &SessionName,
+        key: &str,
+        value: &str,
+    ) -> Result<(), PawError>;
 
     /// Probes `session`'s liveness, including whether any agent surface at
     /// or after `first_agent` still runs its CLI once the launch grace period
     /// since `created_at` has passed.
     fn liveness(
         &self,
-        session: &str,
+        session: &SessionName,
         created_at: SystemTime,
         first_agent: usize,
     ) -> SessionLiveness;
 
     /// The surface at `position` of `session`'s layout, as the session's
     /// layout record names it.
-    fn surface_at(&self, session: &str, position: usize) -> SurfaceId;
+    fn surface_at(&self, session: &SessionName, position: usize) -> SurfaceId;
 
     /// Every surface of `session` with its position and owning working tree.
     /// A session that no longer exists has no surfaces.
     ///
     /// # Errors
     /// Returns [`PawError`] when the backend cannot be asked.
-    fn list_surfaces(&self, session: &str) -> Result<Vec<SurfaceInfo>, PawError>;
+    fn list_surfaces(&self, session: &SessionName) -> Result<Vec<SurfaceInfo>, PawError>;
 
     /// The surface whose owning working tree is exactly `owner`, if one is
     /// live.
     ///
     /// # Errors
     /// Returns [`PawError`] when the backend cannot be asked.
-    fn surface_owned_by(&self, session: &str, owner: &Path) -> Result<Option<SurfaceId>, PawError>;
+    fn surface_owned_by(
+        &self,
+        session: &SessionName,
+        owner: &Path,
+    ) -> Result<Option<SurfaceId>, PawError>;
 
     /// Creates a surface from `spec` at `placement` and starts its launch
     /// command, returning its handle.
@@ -256,7 +266,7 @@ pub trait TerminalBackend {
     /// Returns [`PawError`] when the surface cannot be created.
     fn spawn_surface(
         &self,
-        session: &str,
+        session: &SessionName,
         spec: &SurfaceSpec,
         placement: &SurfacePlacement,
     ) -> Result<SurfaceId, PawError>;
@@ -344,7 +354,7 @@ pub trait TerminalBackend {
     ///
     /// # Errors
     /// Returns [`PawError`] when the backend cannot be asked.
-    fn layout(&self, session: &str, grid: &GridGeometry) -> Result<(), PawError>;
+    fn layout(&self, session: &SessionName, grid: &GridGeometry) -> Result<(), PawError>;
 
     /// Re-flows the agent grid's row heights after a surface left it, so the
     /// grid matches a launch of `grid.agent_count` agents. A no-op for a
@@ -352,19 +362,19 @@ pub trait TerminalBackend {
     ///
     /// # Errors
     /// Returns [`PawError`] when the grid cannot be re-flowed.
-    fn reflow_rows(&self, session: &str, grid: &GridGeometry) -> Result<(), PawError>;
+    fn reflow_rows(&self, session: &SessionName, grid: &GridGeometry) -> Result<(), PawError>;
 
     /// Attaches the current terminal to `session` as a client.
     ///
     /// # Errors
     /// Returns [`PawError`] when the attach fails.
-    fn attach(&self, session: &str) -> Result<(), PawError>;
+    fn attach(&self, session: &SessionName) -> Result<(), PawError>;
 
     /// Detaches every client attached to `session`, leaving it running.
     ///
     /// # Errors
     /// Returns [`PawError`] when the clients cannot be detached.
-    fn detach_clients(&self, session: &str) -> Result<(), PawError>;
+    fn detach_clients(&self, session: &SessionName) -> Result<(), PawError>;
 
     /// Runs `command` as a service named `name` inside `session`, started in
     /// `owner`: a process the human does not watch, which occupies no surface
@@ -375,7 +385,7 @@ pub trait TerminalBackend {
     /// Returns [`PawError`] when the service cannot be started.
     fn spawn_service(
         &self,
-        session: &str,
+        session: &SessionName,
         name: &str,
         command: &str,
         owner: &Path,
@@ -383,7 +393,7 @@ pub trait TerminalBackend {
 
     /// The handle of the service `name` of `session`, whether or not it is
     /// running — for a caller that did not spawn it (pause, status).
-    fn service(&self, session: &str, name: &str) -> ServiceHandle;
+    fn service(&self, session: &SessionName, name: &str) -> ServiceHandle;
 
     /// Stops a service, delivering it a hang-up. A service that is already
     /// gone — or whose session is gone — is not an error.

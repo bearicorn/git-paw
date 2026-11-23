@@ -12,6 +12,7 @@ use crate::broker::client::BrokerClient;
 use crate::broker::messages::{
     ArtifactPayload, BlockedPayload, BrokerMessage, QuestionPayload, StatusPayload,
 };
+use crate::domain::AgentId;
 use crate::error::PawError;
 
 /// Builds an `agent.status` broker message with the given fields.
@@ -31,13 +32,13 @@ use crate::error::PawError;
 /// construct the [`BrokerMessage::Status`] directly with a fully-populated
 /// [`StatusPayload`].
 pub fn build_status_message(
-    agent_id: &str,
+    agent_id: &AgentId,
     status: &str,
     message: Option<String>,
     cli: Option<&str>,
 ) -> BrokerMessage {
     BrokerMessage::Status {
-        agent_id: agent_id.to_string(),
+        agent_id: agent_id.as_str().to_owned(),
         payload: StatusPayload {
             status: status.to_string(),
             modified_files: Vec::new(),
@@ -54,12 +55,12 @@ pub fn build_status_message(
 /// artifact` shape exactly (`status` is always `"done"` — the code-less DONE
 /// fallback; the post-commit-hook path never goes through this helper).
 pub fn build_artifact_message(
-    agent_id: &str,
+    agent_id: &AgentId,
     exports: Vec<String>,
     modified_files: Vec<String>,
 ) -> BrokerMessage {
     BrokerMessage::Artifact {
-        agent_id: agent_id.to_string(),
+        agent_id: agent_id.as_str().to_owned(),
         payload: ArtifactPayload {
             status: "done".to_string(),
             exports,
@@ -70,9 +71,9 @@ pub fn build_artifact_message(
 
 /// Builds an `agent.blocked` broker message, matching the `broker.sh
 /// blocked <needs> <from>` shape exactly.
-pub fn build_blocked_message(agent_id: &str, needs: &str, from: &str) -> BrokerMessage {
+pub fn build_blocked_message(agent_id: &AgentId, needs: &str, from: &str) -> BrokerMessage {
     BrokerMessage::Blocked {
-        agent_id: agent_id.to_string(),
+        agent_id: agent_id.as_str().to_owned(),
         payload: BlockedPayload {
             needs: needs.to_string(),
             from: from.to_string(),
@@ -82,9 +83,9 @@ pub fn build_blocked_message(agent_id: &str, needs: &str, from: &str) -> BrokerM
 
 /// Builds an `agent.question` broker message, matching the `broker.sh
 /// question <text>` shape exactly.
-pub fn build_question_message(agent_id: &str, question: &str) -> BrokerMessage {
+pub fn build_question_message(agent_id: &AgentId, question: &str) -> BrokerMessage {
     BrokerMessage::Question {
-        agent_id: agent_id.to_string(),
+        agent_id: agent_id.as_str().to_owned(),
         payload: QuestionPayload {
             question: question.to_string(),
         },
@@ -120,7 +121,7 @@ pub fn publish_to_broker_http(broker_url: &str, msg: &BrokerMessage) -> Result<(
 /// self-register via its boot block, exactly as in v0.6.0.
 pub fn register_watch_target_http(
     broker_url: &str,
-    agent_id: &str,
+    agent_id: &AgentId,
     worktree_path: &std::path::Path,
     cli: &str,
     spec_id: Option<&str>,
@@ -292,7 +293,12 @@ mod tests {
             }
         });
 
-        let msg = build_status_message("feat-x", "working", None, None);
+        let msg = build_status_message(
+            &crate::domain::AgentId::from_wire("feat-x"),
+            "working",
+            None,
+            None,
+        );
         let result = publish_to_broker_http(&format!("http://{addr}"), &msg);
         assert!(
             result.is_err(),
@@ -375,7 +381,7 @@ mod tests {
     #[test]
     fn build_status_message_with_explicit_cli_populates_cli_field() {
         let msg = build_status_message(
-            "supervisor",
+            &crate::domain::AgentId::root(),
             "working",
             Some("Supervisor booting".to_string()),
             Some("claude"),
@@ -383,7 +389,7 @@ mod tests {
         let BrokerMessage::Status { agent_id, payload } = msg else {
             panic!("expected BrokerMessage::Status");
         };
-        assert_eq!(agent_id, "supervisor");
+        assert_eq!(agent_id, crate::surface::ROOT_AGENT_ID);
         assert_eq!(payload.status, "working");
         assert_eq!(payload.message.as_deref(), Some("Supervisor booting"));
         assert_eq!(payload.cli.as_deref(), Some("claude"));
@@ -436,8 +442,14 @@ mod tests {
         };
 
         // Register the hot-added worktree over HTTP via the new endpoint.
-        register_watch_target_http(&config.url(), "feat-hot", tmp.path(), "claude", None)
-            .expect("broker must accept the live watch registration");
+        register_watch_target_http(
+            &config.url(),
+            &crate::domain::AgentId::from_wire("feat-hot"),
+            tmp.path(),
+            "claude",
+            None,
+        )
+        .expect("broker must accept the live watch registration");
 
         // Dirty the worktree so the watcher has activity to surface.
         std::fs::write(tmp.path().join("hot.rs"), "fn hot() {}").unwrap();
@@ -459,7 +471,12 @@ mod tests {
 
     #[test]
     fn build_status_message_with_none_cli_omits_cli_key_from_json() {
-        let msg = build_status_message("feat-x", "working", None, None);
+        let msg = build_status_message(
+            &crate::domain::AgentId::from_wire("feat-x"),
+            "working",
+            None,
+            None,
+        );
         let BrokerMessage::Status { ref payload, .. } = msg else {
             panic!("expected BrokerMessage::Status");
         };
@@ -480,7 +497,7 @@ mod tests {
     #[test]
     fn build_artifact_message_matches_broker_sh_shape() {
         let msg = build_artifact_message(
-            "feat-x",
+            &crate::domain::AgentId::from_wire("feat-x"),
             vec!["foo".to_string()],
             vec!["src/lib.rs".to_string()],
         );
@@ -495,7 +512,11 @@ mod tests {
 
     #[test]
     fn build_blocked_message_matches_broker_sh_shape() {
-        let msg = build_blocked_message("feat-x", "peer review", "feat-y");
+        let msg = build_blocked_message(
+            &crate::domain::AgentId::from_wire("feat-x"),
+            "peer review",
+            "feat-y",
+        );
         let BrokerMessage::Blocked { agent_id, payload } = msg else {
             panic!("expected BrokerMessage::Blocked");
         };
@@ -506,7 +527,10 @@ mod tests {
 
     #[test]
     fn build_question_message_matches_broker_sh_shape() {
-        let msg = build_question_message("feat-x", "should I proceed?");
+        let msg = build_question_message(
+            &crate::domain::AgentId::from_wire("feat-x"),
+            "should I proceed?",
+        );
         let BrokerMessage::Question { agent_id, payload } = msg else {
             panic!("expected BrokerMessage::Question");
         };

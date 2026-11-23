@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::domain::SessionName;
 use crate::error::PawError;
 
 use super::{
@@ -201,6 +202,11 @@ pub struct FakeBackend {
 }
 
 impl FakeBackend {
+    /// The handle a surface at `position` of `session` gets.
+    fn surface_id(session: &str, position: usize) -> SurfaceId {
+        SurfaceId::new(format!("{session}#{position}"))
+    }
+
     /// The surface's next scripted screen: each read consumes one, and the
     /// last repeats.
     fn next_screen(&self, surface: &SurfaceId) -> Option<String> {
@@ -235,7 +241,7 @@ impl FakeBackend {
             .entry(session.to_string())
             .or_default()
             .push((position, owner.map(Path::to_path_buf)));
-        self.surface_at(session, position)
+        Self::surface_id(session, position)
     }
 
     /// Scripts the screens successive [`TerminalBackend::capture_tail`] reads
@@ -312,15 +318,16 @@ impl TerminalBackend for FakeBackend {
     fn open_session(&self, plan: &SessionPlan) -> Result<(), PawError> {
         self.record(Operation::OpenSession(plan.clone()));
         let mut state = self.state.borrow_mut();
-        state.alive.insert(plan.name.clone(), true);
-        let listed = state.surfaces.entry(plan.name.clone()).or_default();
+        state.alive.insert(plan.name.to_string(), true);
+        let listed = state.surfaces.entry(plan.name.to_string()).or_default();
         for (position, spec) in plan.dashboard.iter().chain(&plan.surfaces).enumerate() {
             listed.push((position, Some(spec.owner.clone())));
         }
         Ok(())
     }
 
-    fn session_alive(&self, session: &str) -> Result<bool, PawError> {
+    fn session_alive(&self, session: &SessionName) -> Result<bool, PawError> {
+        let session = session.as_str();
         Ok(self
             .state
             .borrow()
@@ -330,7 +337,8 @@ impl TerminalBackend for FakeBackend {
             .unwrap_or(false))
     }
 
-    fn close_session(&self, session: &str) -> Result<(), PawError> {
+    fn close_session(&self, session: &SessionName) -> Result<(), PawError> {
+        let session = session.as_str();
         self.record(Operation::CloseSession(session.to_string()));
         let mut state = self.state.borrow_mut();
         state.alive.insert(session.to_string(), false);
@@ -339,7 +347,13 @@ impl TerminalBackend for FakeBackend {
         Ok(())
     }
 
-    fn set_session_env(&self, session: &str, key: &str, value: &str) -> Result<(), PawError> {
+    fn set_session_env(
+        &self,
+        session: &SessionName,
+        key: &str,
+        value: &str,
+    ) -> Result<(), PawError> {
+        let session = session.as_str();
         self.record(Operation::SetSessionEnv {
             session: session.to_string(),
             key: key.to_string(),
@@ -350,10 +364,11 @@ impl TerminalBackend for FakeBackend {
 
     fn liveness(
         &self,
-        session: &str,
+        session: &SessionName,
         _created_at: SystemTime,
         _first_agent: usize,
     ) -> SessionLiveness {
+        let session = session.as_str();
         let mut state = self.state.borrow_mut();
         if let Some(readings) = state.liveness_readings.get_mut(session) {
             let reading = if readings.len() > 1 {
@@ -372,11 +387,12 @@ impl TerminalBackend for FakeBackend {
             .unwrap_or(SessionLiveness::Stale)
     }
 
-    fn surface_at(&self, session: &str, position: usize) -> SurfaceId {
-        SurfaceId::new(format!("{session}#{position}"))
+    fn surface_at(&self, session: &SessionName, position: usize) -> SurfaceId {
+        Self::surface_id(session.as_str(), position)
     }
 
-    fn list_surfaces(&self, session: &str) -> Result<Vec<SurfaceInfo>, PawError> {
+    fn list_surfaces(&self, session: &SessionName) -> Result<Vec<SurfaceInfo>, PawError> {
+        let session = session.as_str();
         self.record(Operation::ListSurfaces(session.to_string()));
         let listed = self
             .state
@@ -388,14 +404,18 @@ impl TerminalBackend for FakeBackend {
         Ok(listed
             .into_iter()
             .map(|(position, owner)| SurfaceInfo {
-                id: self.surface_at(session, position),
+                id: Self::surface_id(session, position),
                 position,
                 owner,
             })
             .collect())
     }
 
-    fn surface_owned_by(&self, session: &str, owner: &Path) -> Result<Option<SurfaceId>, PawError> {
+    fn surface_owned_by(
+        &self,
+        session: &SessionName,
+        owner: &Path,
+    ) -> Result<Option<SurfaceId>, PawError> {
         Ok(self
             .list_surfaces(session)?
             .into_iter()
@@ -405,10 +425,11 @@ impl TerminalBackend for FakeBackend {
 
     fn spawn_surface(
         &self,
-        session: &str,
+        session: &SessionName,
         spec: &SurfaceSpec,
         placement: &SurfacePlacement,
     ) -> Result<SurfaceId, PawError> {
+        let session = session.as_str();
         self.record(Operation::SpawnSurface {
             session: session.to_string(),
             spec: spec.clone(),
@@ -517,7 +538,8 @@ impl TerminalBackend for FakeBackend {
         Ok(())
     }
 
-    fn layout(&self, session: &str, grid: &GridGeometry) -> Result<(), PawError> {
+    fn layout(&self, session: &SessionName, grid: &GridGeometry) -> Result<(), PawError> {
+        let session = session.as_str();
         self.record(Operation::Layout {
             session: session.to_string(),
             grid: *grid,
@@ -525,7 +547,8 @@ impl TerminalBackend for FakeBackend {
         Ok(())
     }
 
-    fn reflow_rows(&self, session: &str, grid: &GridGeometry) -> Result<(), PawError> {
+    fn reflow_rows(&self, session: &SessionName, grid: &GridGeometry) -> Result<(), PawError> {
+        let session = session.as_str();
         self.record(Operation::ReflowRows {
             session: session.to_string(),
             grid: *grid,
@@ -533,23 +556,26 @@ impl TerminalBackend for FakeBackend {
         Ok(())
     }
 
-    fn attach(&self, session: &str) -> Result<(), PawError> {
+    fn attach(&self, session: &SessionName) -> Result<(), PawError> {
+        let session = session.as_str();
         self.record(Operation::Attach(session.to_string()));
         Ok(())
     }
 
-    fn detach_clients(&self, session: &str) -> Result<(), PawError> {
+    fn detach_clients(&self, session: &SessionName) -> Result<(), PawError> {
+        let session = session.as_str();
         self.record(Operation::DetachClients(session.to_string()));
         Ok(())
     }
 
     fn spawn_service(
         &self,
-        session: &str,
+        session: &SessionName,
         name: &str,
         command: &str,
         owner: &Path,
     ) -> Result<ServiceHandle, PawError> {
+        let session = session.as_str();
         self.record(Operation::SpawnService {
             session: session.to_string(),
             name: name.to_string(),
@@ -560,7 +586,8 @@ impl TerminalBackend for FakeBackend {
         Ok(ServiceHandle::new(session, name))
     }
 
-    fn service(&self, session: &str, name: &str) -> ServiceHandle {
+    fn service(&self, session: &SessionName, name: &str) -> ServiceHandle {
+        let session = session.as_str();
         ServiceHandle::new(session, name)
     }
 
@@ -622,14 +649,31 @@ mod tests {
         let fake = FakeBackend::new()
             .with_surface("paw-x", 2, Some(Path::new("/wt/b")))
             .with_surface("paw-x", 1, Some(Path::new("/wt/a")));
-        let listed = fake.list_surfaces("paw-x").unwrap();
+        let listed = fake
+            .list_surfaces(&crate::domain::SessionName::from_recorded(
+                "paw-x".to_string(),
+            ))
+            .unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].position, 2);
         assert_eq!(listed[0].owner.as_deref(), Some(Path::new("/wt/b")));
-        assert_eq!(listed[0].id, fake.surface_at("paw-x", 2));
         assert_eq!(
-            fake.surface_owned_by("paw-x", Path::new("/wt/a")).unwrap(),
-            Some(fake.surface_at("paw-x", 1))
+            listed[0].id,
+            fake.surface_at(
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+                2
+            )
+        );
+        assert_eq!(
+            fake.surface_owned_by(
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+                Path::new("/wt/a")
+            )
+            .unwrap(),
+            Some(fake.surface_at(
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+                1
+            ))
         );
     }
 
@@ -638,7 +682,12 @@ mod tests {
     fn fake_backend_records_services() {
         let fake = FakeBackend::new();
         let handle = fake
-            .spawn_service("paw-x", "broker", "'git-paw' __broker", Path::new("/repo"))
+            .spawn_service(
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+                "broker",
+                "'git-paw' __broker",
+                Path::new("/repo"),
+            )
             .unwrap();
         let spawned: Vec<Operation> = fake
             .operations()
@@ -655,7 +704,13 @@ mod tests {
             }]
         );
         assert!(fake.service_alive(&handle).unwrap());
-        assert_eq!(fake.service("paw-x", "broker"), handle);
+        assert_eq!(
+            fake.service(
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+                "broker"
+            ),
+            handle
+        );
 
         fake.stop_service(&handle).unwrap();
         assert!(
@@ -671,17 +726,31 @@ mod tests {
     fn a_closed_session_has_no_running_service() {
         let fake = FakeBackend::new();
         let handle = fake
-            .spawn_service("paw-x", "broker", "cmd", Path::new("/repo"))
+            .spawn_service(
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+                "broker",
+                "cmd",
+                Path::new("/repo"),
+            )
             .unwrap();
-        fake.close_session("paw-x").unwrap();
+        fake.close_session(&crate::domain::SessionName::from_recorded(
+            "paw-x".to_string(),
+        ))
+        .unwrap();
         assert!(!fake.service_alive(&handle).unwrap());
     }
 
     #[test]
     fn operations_on_filters_to_one_surface() {
         let fake = FakeBackend::new();
-        let a = fake.surface_at("paw-x", 1);
-        let b = fake.surface_at("paw-x", 2);
+        let a = fake.surface_at(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            1,
+        );
+        let b = fake.surface_at(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+        );
         fake.send_text(&a, "hi").unwrap();
         fake.send_key(&b, Key::Enter).unwrap();
         fake.send_key(&a, Key::Enter).unwrap();

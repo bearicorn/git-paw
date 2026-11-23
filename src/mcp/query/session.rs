@@ -119,7 +119,7 @@ pub fn session_status_in(
 
     let paused = session.status == SessionStatus::Paused;
     Some(SessionSnapshot {
-        name: session.session_name.clone(),
+        name: session.session_name.to_string(),
         session_mode: session_mode.to_string(),
         mode: mode.to_string(),
         status: status_label(&session.status).to_string(),

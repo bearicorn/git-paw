@@ -138,7 +138,9 @@ pub fn worktree_dir_name(project: &str, branch: &str) -> String {
 /// and `fix/issue#42` → `fix-issue42`.
 #[must_use]
 pub fn branch_slug(branch: &str) -> String {
-    crate::domain::BranchSlug::for_branch(branch).into_string()
+    crate::domain::BranchName::new(branch)
+        .worktree_slug()
+        .into_string()
 }
 
 /// Returns the name of the default branch (usually "main" or "master").
@@ -2519,21 +2521,24 @@ mod tests {
     // --- worktree placement (worktree-embedded-placement) ---
 
     #[test]
-    fn branch_slug_replaces_slash_with_dash() {
-        assert_eq!(branch_slug("feat/auth-flow"), "feat-auth-flow");
-        assert_eq!(branch_slug("a/b/c"), "a-b-c");
-    }
-
-    #[test]
-    fn branch_slug_strips_unsafe_characters() {
-        // `#` is outside [A-Za-z0-9._-] and is stripped (not replaced).
-        assert_eq!(branch_slug("fix/issue#42"), "fix-issue42");
-    }
-
-    #[test]
-    fn branch_slug_preserves_safe_punctuation() {
-        // dot, underscore, and dash are all in the safe set.
-        assert_eq!(branch_slug("release/v1.2_rc-3"), "release-v1.2_rc-3");
+    fn branch_slug_matches_branch_name_worktree_slug() {
+        for (branch, slug) in [
+            ("feat/auth-flow", "feat-auth-flow"),
+            ("a/b/c", "a-b-c"),
+            // `#` is outside [A-Za-z0-9._-] and is stripped (not replaced).
+            ("fix/issue#42", "fix-issue42"),
+            // dot, underscore, and dash are all in the safe set.
+            ("release/v1.2_rc-3", "release-v1.2_rc-3"),
+        ] {
+            assert_eq!(branch_slug(branch), slug, "branch_slug({branch:?})");
+            assert_eq!(
+                crate::domain::BranchName::new(branch)
+                    .worktree_slug()
+                    .as_str(),
+                slug,
+                "BranchName::worktree_slug({branch:?})"
+            );
+        }
     }
 
     #[test]

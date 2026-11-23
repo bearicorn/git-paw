@@ -48,7 +48,7 @@ fn init_git_repo(dir: &Path) {
 fn entry(branch: &str, cli: &str, worktree: &Path, sid: Option<&str>) -> WorktreeEntry {
     WorktreeEntry {
         branch: branch.to_string(),
-        worktree_path: worktree.to_path_buf(),
+        worktree_path: git_paw::domain::WorktreePath::new(worktree.to_path_buf()),
         cli: cli.to_string(),
         profile: None,
         branch_created: false,
@@ -77,7 +77,9 @@ impl Fixture {
         init_git_repo(repo.path());
         let repo_path = canon(repo.path());
         let session = Session {
-            session_name: format!("paw-spend-{tag}-doesnotexist"),
+            session_name: git_paw::domain::SessionName::from_recorded(format!(
+                "paw-spend-{tag}-doesnotexist"
+            )),
             repo_path: repo_path.clone(),
             project_name: "usage".to_string(),
             created_at: SystemTime::now(),
@@ -251,7 +253,9 @@ fn profiled_fixture(tag: &str, ledger: &[serde_json::Value]) -> Fixture {
     z.profile = Some("routine".to_string());
     let y = entry("feat/y", "aider", &repo_path.join("wt-y"), None);
     let session = Session {
-        session_name: format!("paw-spend-{tag}-doesnotexist"),
+        session_name: git_paw::domain::SessionName::from_recorded(format!(
+            "paw-spend-{tag}-doesnotexist"
+        )),
         repo_path: repo_path.clone(),
         project_name: "usage".to_string(),
         created_at: SystemTime::now(),

@@ -15,6 +15,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::command_runner::{CommandRunner, RealCommandRunner};
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::session::SessionMode;
 use crate::tmux as substrate;
@@ -98,8 +99,8 @@ impl<R: CommandRunner> TmuxBackend<R> {
                 let agents: Vec<substrate::PaneSpec> =
                     plan.surfaces.iter().map(Self::pane_spec).collect();
                 substrate::build_supervisor_session(
-                    &plan.name,
-                    Some(plan.name.clone()),
+                    plan.name.as_str(),
+                    Some(plan.name.to_string()),
                     &Self::pane_spec(dashboard),
                     &agents,
                     crate::surface::supervisor_layout(agents.len(), true)?,
@@ -109,8 +110,8 @@ impl<R: CommandRunner> TmuxBackend<R> {
                 )
             }
             SessionMode::Bare => {
-                let mut builder = substrate::TmuxSessionBuilder::new(&plan.name)
-                    .session_name(plan.name.clone())
+                let mut builder = substrate::TmuxSessionBuilder::new(plan.name.as_str())
+                    .session_name(plan.name.to_string())
                     .mouse_mode(plan.mouse)
                     .border_affordances(plan.show_labels);
                 if let Some(dashboard) = &plan.dashboard {
@@ -133,15 +134,23 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
         Self::build_session(plan)?.execute_via(&self.runner)
     }
 
-    fn session_alive(&self, session: &str) -> Result<bool, PawError> {
+    fn session_alive(&self, session: &SessionName) -> Result<bool, PawError> {
+        let session = session.as_str();
         substrate::is_session_alive_with(&self.runner, session)
     }
 
-    fn close_session(&self, session: &str) -> Result<(), PawError> {
+    fn close_session(&self, session: &SessionName) -> Result<(), PawError> {
+        let session = session.as_str();
         substrate::kill_session_with(&self.runner, session)
     }
 
-    fn set_session_env(&self, session: &str, key: &str, value: &str) -> Result<(), PawError> {
+    fn set_session_env(
+        &self,
+        session: &SessionName,
+        key: &str,
+        value: &str,
+    ) -> Result<(), PawError> {
+        let session = session.as_str();
         let out = self
             .runner
             .run("tmux", &["set-environment", "-t", session, key, value])
@@ -157,10 +166,11 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
 
     fn liveness(
         &self,
-        session: &str,
+        session: &SessionName,
         created_at: SystemTime,
         first_agent: usize,
     ) -> SessionLiveness {
+        let session = session.as_str();
         substrate::session_liveness_for_with(
             &self.runner,
             session,
@@ -170,11 +180,13 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
         )
     }
 
-    fn surface_at(&self, session: &str, position: usize) -> SurfaceId {
+    fn surface_at(&self, session: &SessionName, position: usize) -> SurfaceId {
+        let session = session.as_str();
         SurfaceId::new(Self::target_at(session, position))
     }
 
-    fn list_surfaces(&self, session: &str) -> Result<Vec<SurfaceInfo>, PawError> {
+    fn list_surfaces(&self, session: &SessionName) -> Result<Vec<SurfaceInfo>, PawError> {
+        let session = session.as_str();
         Ok(
             substrate::list_panes_with_indices_with(&self.runner, session)?
                 .into_iter()
@@ -187,7 +199,12 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
         )
     }
 
-    fn surface_owned_by(&self, session: &str, owner: &Path) -> Result<Option<SurfaceId>, PawError> {
+    fn surface_owned_by(
+        &self,
+        session: &SessionName,
+        owner: &Path,
+    ) -> Result<Option<SurfaceId>, PawError> {
+        let session = session.as_str();
         Ok(
             substrate::resolve_pane_id_for_worktree_with(&self.runner, session, owner)?
                 .map(SurfaceId::new),
@@ -196,10 +213,11 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
 
     fn spawn_surface(
         &self,
-        session: &str,
+        session: &SessionName,
         spec: &SurfaceSpec,
         placement: &SurfacePlacement,
     ) -> Result<SurfaceId, PawError> {
+        let session = session.as_str();
         match placement {
             SurfacePlacement::AppendToGrid { grid, show_labels } => {
                 let layout = crate::surface::layout_for(grid.agent_count + 1, grid.has_top_row)?;
@@ -212,7 +230,10 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
                     *show_labels,
                 )
                 .execute_via(&self.runner)?;
-                Ok(self.surface_at(session, grid.first_agent + grid.agent_count))
+                Ok(SurfaceId::new(Self::target_at(
+                    session,
+                    grid.first_agent + grid.agent_count,
+                )))
             }
             SurfacePlacement::Before(anchor) => {
                 // The new pane is split off before the anchor and takes the
@@ -351,7 +372,8 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
         session.execute_via(&self.runner)
     }
 
-    fn layout(&self, session: &str, grid: &GridGeometry) -> Result<(), PawError> {
+    fn layout(&self, session: &SessionName, grid: &GridGeometry) -> Result<(), PawError> {
+        let session = session.as_str();
         substrate::rebalance_agent_rows_with(
             &self.runner,
             session,
@@ -360,17 +382,20 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
         )
     }
 
-    fn reflow_rows(&self, session: &str, grid: &GridGeometry) -> Result<(), PawError> {
+    fn reflow_rows(&self, session: &SessionName, grid: &GridGeometry) -> Result<(), PawError> {
+        let session = session.as_str();
         let layout = crate::surface::layout_for(grid.agent_count, grid.has_top_row)?;
         substrate::build_remove_retile_commands(session, grid.first_agent, grid.agent_count, layout)
             .execute_via(&self.runner)
     }
 
-    fn attach(&self, session: &str) -> Result<(), PawError> {
+    fn attach(&self, session: &SessionName) -> Result<(), PawError> {
+        let session = session.as_str();
         substrate::attach_with(&self.runner, session)
     }
 
-    fn detach_clients(&self, session: &str) -> Result<(), PawError> {
+    fn detach_clients(&self, session: &SessionName) -> Result<(), PawError> {
+        let session = session.as_str();
         substrate::detach_client_with(&self.runner, session)
     }
 
@@ -380,11 +405,12 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
     /// the rest of the session.
     fn spawn_service(
         &self,
-        session: &str,
+        session: &SessionName,
         name: &str,
         command: &str,
         owner: &Path,
     ) -> Result<ServiceHandle, PawError> {
+        let session = session.as_str();
         let target = format!("{session}:");
         let owner = owner.to_string_lossy();
         let out = self
@@ -413,7 +439,8 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
         Ok(ServiceHandle::new(session, name))
     }
 
-    fn service(&self, session: &str, name: &str) -> ServiceHandle {
+    fn service(&self, session: &SessionName, name: &str) -> ServiceHandle {
+        let session = session.as_str();
         ServiceHandle::new(session, name)
     }
 

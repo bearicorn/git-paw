@@ -20,14 +20,16 @@ use git_paw::session::{
 
 fn make_session_with_broker(suffix: &str) -> Session {
     Session {
-        session_name: format!("paw-broker-{suffix}"),
+        session_name: git_paw::domain::SessionName::from_recorded(format!("paw-broker-{suffix}")),
         repo_path: PathBuf::from(format!("/tmp/fake-broker-repo-{suffix}")),
         project_name: format!("broker-{suffix}"),
         created_at: SystemTime::now(),
         status: SessionStatus::Active,
         worktrees: vec![WorktreeEntry {
             branch: "feat/auth".to_string(),
-            worktree_path: PathBuf::from(format!("/tmp/wt-{suffix}-auth")),
+            worktree_path: git_paw::domain::WorktreePath::new(PathBuf::from(format!(
+                "/tmp/wt-{suffix}-auth"
+            ))),
             cli: "claude".to_string(),
             profile: None,
             branch_created: false,
@@ -50,14 +52,16 @@ fn make_session_with_broker(suffix: &str) -> Session {
 
 fn make_session_without_broker(suffix: &str) -> Session {
     Session {
-        session_name: format!("paw-nobroker-{suffix}"),
+        session_name: git_paw::domain::SessionName::from_recorded(format!("paw-nobroker-{suffix}")),
         repo_path: PathBuf::from(format!("/tmp/fake-nobroker-repo-{suffix}")),
         project_name: format!("nobroker-{suffix}"),
         created_at: SystemTime::now(),
         status: SessionStatus::Active,
         worktrees: vec![WorktreeEntry {
             branch: "feat/auth".to_string(),
-            worktree_path: PathBuf::from(format!("/tmp/wt-{suffix}-auth")),
+            worktree_path: git_paw::domain::WorktreePath::new(PathBuf::from(format!(
+                "/tmp/wt-{suffix}-auth"
+            ))),
             cli: "claude".to_string(),
             profile: None,
             branch_created: false,
@@ -220,9 +224,12 @@ fn v020_session_loads_with_broker_fields_as_none() {
     )
     .unwrap();
 
-    let loaded = load_session_from("paw-legacy-project", dir.path())
-        .unwrap()
-        .expect("v0.2.0 session should load");
+    let loaded = load_session_from(
+        &git_paw::domain::SessionName::from_recorded("paw-legacy-project".to_string()),
+        dir.path(),
+    )
+    .unwrap()
+    .expect("v0.2.0 session should load");
 
     assert!(loaded.broker_port.is_none());
     assert!(loaded.broker_bind.is_none());

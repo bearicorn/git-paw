@@ -92,7 +92,9 @@ const HOOK_SHELL: &str = "/bin/sh";
 /// the same identity the operator sees on disk.
 #[must_use]
 pub fn worktree_id(branch: &str) -> String {
-    crate::git::branch_slug(branch)
+    crate::domain::BranchName::new(branch)
+        .worktree_slug()
+        .into_string()
 }
 
 /// Substitutes `{worktree_id}` and `{worktree_path}` in a raw hook command.

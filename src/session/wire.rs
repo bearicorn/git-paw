@@ -16,6 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::{
     PaneLayout, Session, SessionMode, SessionStatus, WorktreeEntry, format_iso8601, parse_iso8601,
 };
+use crate::domain::{SessionName, WorktreePath};
 use crate::error::PawError;
 
 /// The newest session-file schema this binary reads, and the one it writes.
@@ -86,7 +87,7 @@ impl From<&Session> for SessionFile {
     fn from(s: &Session) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
-            session_name: s.session_name.clone(),
+            session_name: s.session_name.as_str().to_owned(),
             repo_path: s.repo_path.clone(),
             project_name: s.project_name.clone(),
             created_at: s.created_at,
@@ -106,7 +107,7 @@ impl From<&Session> for SessionFile {
 impl From<SessionFile> for Session {
     fn from(f: SessionFile) -> Self {
         Self {
-            session_name: f.session_name,
+            session_name: SessionName::from_recorded(f.session_name),
             repo_path: f.repo_path,
             project_name: f.project_name,
             created_at: f.created_at,
@@ -127,7 +128,7 @@ impl From<&WorktreeEntry> for WorktreeEntryFile {
     fn from(w: &WorktreeEntry) -> Self {
         Self {
             branch: w.branch.clone(),
-            worktree_path: w.worktree_path.clone(),
+            worktree_path: w.worktree_path.as_path().to_path_buf(),
             cli: w.cli.clone(),
             branch_created: w.branch_created,
             base_branch: w.base_branch.clone(),
@@ -145,7 +146,7 @@ impl From<WorktreeEntryFile> for WorktreeEntry {
     fn from(w: WorktreeEntryFile) -> Self {
         Self {
             branch: w.branch,
-            worktree_path: w.worktree_path,
+            worktree_path: WorktreePath::new(w.worktree_path),
             cli: w.cli,
             branch_created: w.branch_created,
             base_branch: w.base_branch,

@@ -52,7 +52,7 @@ fn repo() -> (TempDir, PathBuf) {
 /// Saves a broker session for `repo_root` carrying `credential`.
 fn save_session_with(home: &Path, repo_root: &Path, credential: Option<&str>) {
     let session = Session {
-        session_name: "paw-authority".to_string(),
+        session_name: git_paw::domain::SessionName::from_recorded("paw-authority".to_string()),
         repo_path: repo_root.to_path_buf(),
         project_name: "authority".to_string(),
         created_at: SystemTime::UNIX_EPOCH,

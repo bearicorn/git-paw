@@ -147,13 +147,13 @@ impl BrokerClient {
     /// rejects the registration.
     pub fn watch(
         &self,
-        agent_id: &str,
+        agent_id: &crate::domain::AgentId,
         worktree_path: &Path,
         cli: &str,
         spec_id: Option<&str>,
     ) -> Result<(), PawError> {
         let mut body = serde_json::json!({
-            "agent_id": agent_id,
+            "agent_id": agent_id.as_str(),
             "worktree_path": worktree_path.to_string_lossy(),
             "cli": cli,
         });
@@ -372,7 +372,12 @@ mod tests {
     fn a_published_message_reaches_the_log_and_the_cursor_filters_it() {
         let repo = tempfile::tempdir().unwrap();
         let (_handle, client) = live_broker(repo.path());
-        let msg = crate::broker::publish::build_status_message("feat-x", "working", None, None);
+        let msg = crate::broker::publish::build_status_message(
+            &crate::domain::AgentId::from_wire("feat-x"),
+            "working",
+            None,
+            None,
+        );
         client.publish(&msg).unwrap();
 
         let page = client.log_page(0, None).unwrap();
@@ -391,9 +396,21 @@ mod tests {
         let wt_x = tempfile::tempdir().unwrap();
         let wt_y = tempfile::tempdir().unwrap();
         client
-            .watch("feat-x", wt_x.path(), "claude", Some("003-user-list"))
+            .watch(
+                &crate::domain::AgentId::from_wire("feat-x"),
+                wt_x.path(),
+                "claude",
+                Some("003-user-list"),
+            )
             .unwrap();
-        client.watch("feat-y", wt_y.path(), "claude", None).unwrap();
+        client
+            .watch(
+                &crate::domain::AgentId::from_wire("feat-y"),
+                wt_y.path(),
+                "claude",
+                None,
+            )
+            .unwrap();
     }
 
     #[test]

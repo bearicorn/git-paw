@@ -287,7 +287,7 @@ mod tests {
     fn entry(branch: &str, worktree_path: PathBuf) -> WorktreeEntry {
         WorktreeEntry {
             branch: branch.to_string(),
-            worktree_path,
+            worktree_path: crate::domain::WorktreePath::new(worktree_path),
             cli: "claude".to_string(),
             profile: None,
             branch_created: false,

@@ -69,7 +69,10 @@ fn setup_repo() -> TestRepo {
 /// Writes a manual-decision JSONL log for `session` under `repo_root` with the
 /// given `(agent, pattern, first_seen, timestamp)` entries.
 fn write_log(repo_root: &Path, session: &str, entries: &[(&str, &str, bool, &str)]) {
-    let path = manual_approvals::log_path(repo_root, session);
+    let path = manual_approvals::log_path(
+        repo_root,
+        &git_paw::domain::SessionName::from_recorded(session.to_string()),
+    );
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut body = String::new();
     for (agent, pattern, first_seen, ts) in entries {
@@ -106,7 +109,10 @@ fn aggregate_first_and_last_seen_track_min_and_max_timestamp() {
             ("feat/a", "cargo test", false, "2026-07-10T15:00:00Z"),
         ],
     );
-    let log = manual_approvals::log_path(repo.path(), session);
+    let log = manual_approvals::log_path(
+        repo.path(),
+        &git_paw::domain::SessionName::from_recorded(session.to_string()),
+    );
     let rows = manual_approvals::aggregate(&log).expect("aggregate reads the log");
     assert_eq!(rows.len(), 1, "one distinct pattern");
     let row = &rows[0];
@@ -126,7 +132,10 @@ fn aggregate_first_and_last_seen_track_min_and_max_timestamp() {
 #[test]
 fn recorded_lines_declare_schema_version_one() {
     let tr = setup_repo();
-    let log = manual_approvals::log_path(tr.path(), "paw-v");
+    let log = manual_approvals::log_path(
+        tr.path(),
+        &git_paw::domain::SessionName::from_recorded("paw-v".to_string()),
+    );
     let appr = ManualApproval {
         timestamp: "2026-11-17T09:00:00Z".into(),
         agent_id: "feat-a".into(),
@@ -156,7 +165,10 @@ fn approvals_skips_newer_schema_lines_with_one_notice() {
         "paw-v2",
         &[("feat/a", "cargo test", true, "2026-11-17T09:00:00Z")],
     );
-    let log = manual_approvals::log_path(tr.path(), "paw-v2");
+    let log = manual_approvals::log_path(
+        tr.path(),
+        &git_paw::domain::SessionName::from_recorded("paw-v2".to_string()),
+    );
     let mut body = std::fs::read_to_string(&log).unwrap();
     for ts in ["2026-11-17T09:01:00Z", "2026-11-17T09:02:00Z"] {
         writeln!(
@@ -386,7 +398,10 @@ fn approvals_limit_caps_output() {
 fn opt_out_recorder_writes_no_log_file() {
     let tr = setup_repo();
     let session = "paw-optout";
-    let log = manual_approvals::log_path(tr.path(), session);
+    let log = manual_approvals::log_path(
+        tr.path(),
+        &git_paw::domain::SessionName::from_recorded(session.to_string()),
+    );
 
     // `manual_approvals_log = false` → recorder constructed disabled.
     let mut recorder = ManualDecisionRecorder::new(
@@ -416,7 +431,10 @@ fn opt_out_recorder_writes_no_log_file() {
 fn first_seen_emits_exactly_one_permission_pattern_learning() {
     let tr = setup_repo();
     let session = "paw-learn";
-    let log = manual_approvals::log_path(tr.path(), session);
+    let log = manual_approvals::log_path(
+        tr.path(),
+        &git_paw::domain::SessionName::from_recorded(session.to_string()),
+    );
 
     let mut recorder = ManualDecisionRecorder::new(
         log.clone(),

@@ -179,7 +179,9 @@ pub fn build_inter_agent_rules(own_branch: &str, branches: &[&str]) -> String {
         peers.push_str(b);
         peers.push('`');
     }
-    let own_id = crate::broker::messages::slugify_branch(own_branch);
+    let own_id = crate::domain::BranchName::new(own_branch)
+        .agent_id()
+        .into_string();
 
     INTER_AGENT_RULES_TEMPLATE
         .replace("{{PEERS}}", &peers)

@@ -7,6 +7,8 @@
 //! the drive-loop binding ([`bind_drive_loop`]) and runs the loop that
 //! [`unattended_drive_run`] prepares.
 
+use crate::domain::BranchName;
+use crate::domain::SessionName;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -986,7 +988,7 @@ pub fn supervisor(
         if let Some(entry_point) = agent_entry_points[idx].clone() {
             pending_entry_points.push(PendingEntryPoint {
                 pane_index: pane_idx,
-                agent_id: crate::broker::messages::slugify_branch(&branches[idx]),
+                agent_id: BranchName::new(&branches[idx]).agent_id().into_string(),
                 entry_point,
                 settle_delay_ms: agent_delay,
                 prompt_profile: crate::agent_cli::CliProfile::resolve(&agent_cli, &config.clis)
@@ -1212,7 +1214,7 @@ pub fn revive_for_drive(
 fn write_orchestrator_context(
     repo_root: &Path,
     config: &PawConfig,
-    session_name: &str,
+    session_name: &SessionName,
     broker_url: &str,
     unattended: bool,
     orchestrator_cli: &str,
@@ -1289,7 +1291,7 @@ pub fn recorded_created_at(repo_root: &Path, fallback: SystemTime) -> SystemTime
 /// file when another drive loop is already driving this instance.
 pub fn bind_drive_loop(
     repo_root: &Path,
-    session_name: &str,
+    session_name: &SessionName,
     created_at: SystemTime,
     mode: BindMode,
 ) -> Result<DriveLoopBinding, PawError> {
@@ -1309,7 +1311,7 @@ pub struct UnattendedRun {
     /// The repository the session belongs to.
     pub repo_root: std::path::PathBuf,
     /// The session the loop drives.
-    pub session_name: String,
+    pub session_name: SessionName,
     /// The coding-agent roster, each pane resolved by `worktree_path`.
     pub agents: Vec<drive::AgentPane>,
     /// The loop's options, carrying the drive-loop binding.
@@ -1342,8 +1344,8 @@ pub fn unattended_drive_run(
         .worktrees
         .iter()
         .map(|wt| AgentPane {
-            agent_id: broker::messages::slugify_branch(&wt.branch),
-            worktree_path: wt.worktree_path.clone(),
+            agent_id: BranchName::new(&wt.branch).agent_id().into_string(),
+            worktree_path: wt.worktree_path.as_path().to_path_buf(),
             branch: wt.branch.clone(),
             cli: wt.cli.clone(),
         })
@@ -1645,7 +1647,7 @@ mod orchestrator_context_tests {
         .unwrap();
 
         let existing = Session {
-            session_name: "paw-ctx-test".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-ctx-test".to_string()),
             repo_path: repo.clone(),
             project_name: "repo".to_string(),
             created_at: std::time::SystemTime::now(),
@@ -1702,7 +1704,7 @@ mod session_broker_config_tests {
 
     fn session(port: Option<u16>) -> Session {
         Session {
-            session_name: "paw-x".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-x".to_string()),
             repo_path: std::path::PathBuf::from("/r"),
             project_name: "x".to_string(),
             created_at: std::time::SystemTime::UNIX_EPOCH,

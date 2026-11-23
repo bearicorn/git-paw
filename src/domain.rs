@@ -1,10 +1,14 @@
-//! Domain newtypes for injection-prone constructed strings.
+//! Domain value objects for the identifiers git-paw builds and carries.
 //!
-//! git-paw builds three kinds of string from user-influenced input and feeds
-//! them to `tmux`, `git`, and the filesystem: the tmux session name, the
-//! branch-derived worktree slug, and the worktree path. [`SessionName`],
-//! [`BranchSlug`], and [`WorktreePath`] centralise that construction in one
-//! place.
+//! git-paw builds identifiers from user-influenced input and feeds them to
+//! `tmux`, `git`, the broker and the filesystem: the tmux session name
+//! ([`SessionName`]), the git branch and every name derived from it
+//! ([`BranchName`]: the broker [`AgentId`], the worktree [`BranchSlug`] and
+//! the log file stem), and the worktree path ([`WorktreePath`]). Each is built
+//! at one named constructor and carried as its type across the terminal
+//! port, the session store, the command entry points and the broker publish
+//! identity; it is unwrapped only at a seam (tmux argv, a path join, a wire
+//! DTO, an output struct).
 //!
 //! The seam was introduced first (`code-analysis-refactor`) with
 //! byte-identical output, then hardened here by `path-injection-hardening`:
@@ -102,11 +106,12 @@ pub fn project_slug(project: &str) -> String {
 ///
 /// Constructed as `paw-<slug>` (plus an optional numeric collision suffix)
 /// where `<slug>` is [`project_slug`]'s tmux-safe form of the repository
-/// directory name. A `SessionName` therefore never holds a name that tmux
-/// would reject or mis-parse: an unsanitised `.` would make tmux read
+/// directory name, or read back verbatim from a session file
+/// ([`SessionName::from_recorded`]). A freshly built `SessionName` never holds
+/// a name that tmux would reject or mis-parse: an unsanitised `.` would make tmux read
 /// `paw-my.app` as session `paw-my` plus pane `app`, breaking every scoped
 /// pane command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionName(String);
 
 impl SessionName {
@@ -119,6 +124,20 @@ impl SessionName {
     #[must_use]
     pub fn from_project(project: &str) -> Self {
         Self(format!("paw-{}", project_slug(project)))
+    }
+
+    /// Wrap a recorded or operator-supplied session name, verbatim.
+    ///
+    /// For a name that already names a session: one read back from a session
+    /// file, or one given on the command line (`--session`, the broker host's
+    /// own argument) to address an existing session. git-paw recorded it and
+    /// the file is user-private, so it is trusted as-is; nothing enforces where
+    /// this is called. Re-sanitizing would change a name recorded before
+    /// project-name sanitisation (`paw-my.app`) and break recovery of that
+    /// session. Build a fresh name with [`SessionName::from_project`].
+    #[must_use]
+    pub fn from_recorded(name: String) -> Self {
+        Self(name)
     }
 
     /// This name with a numeric collision suffix appended: `<base>-<n>`.
@@ -152,6 +171,24 @@ impl fmt::Display for SessionName {
 impl AsRef<str> for SessionName {
     fn as_ref(&self) -> &str {
         &self.0
+    }
+}
+
+impl PartialEq<str> for SessionName {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<String> for SessionName {
+    fn eq(&self, other: &String) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<&str> for SessionName {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
     }
 }
 
@@ -200,13 +237,165 @@ impl fmt::Display for BranchSlug {
     }
 }
 
+/// A git branch name, and the one place every branch-derived name is built.
+///
+/// Each derivation is named for its purpose, and the three rules differ on
+/// purpose because each output is persisted or on the wire:
+///
+/// | Method | `feat/Auth#2` | Used for |
+/// |---|---|---|
+/// | [`agent_id`](Self::agent_id) | `feat-auth-2` | broker identity |
+/// | [`worktree_slug`](Self::worktree_slug) | `feat-Auth2` | `.git-paw/worktrees/<slug>/` |
+/// | [`log_file_stem`](Self::log_file_stem) | `feat--Auth#2` | `.git-paw/logs/<session>/<stem>.log` |
+///
+/// Any name git accepts is a valid `BranchName`; nothing is validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchName(String);
+
+impl BranchName {
+    /// Wrap a git branch name.
+    #[must_use]
+    pub fn new(branch: impl Into<String>) -> Self {
+        Self(branch.into())
+    }
+
+    /// The branch whose log file stem is `stem`, reversing
+    /// [`log_file_stem`](Self::log_file_stem): every `--` becomes `/`, and a
+    /// trailing `.log` is stripped.
+    ///
+    /// Not a perfect inverse: a branch that itself contains `--` reads back
+    /// with a `/` there (`feat--x` gives `feat/x`).
+    #[must_use]
+    pub fn from_log_file_stem(stem: &str) -> Self {
+        let stem = stem.strip_suffix(".log").unwrap_or(stem);
+        Self(stem.replace("--", "/"))
+    }
+
+    /// Borrow the branch name as a `&str`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Consume the newtype, returning the owned branch name.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
+    }
+
+    /// The broker agent id this branch's agent publishes as.
+    ///
+    /// 1. ASCII-lowercase.
+    /// 2. Replace every character outside `[a-z0-9]` (underscore included)
+    ///    with `-`.
+    /// 3. Collapse runs of `-`.
+    /// 4. Trim leading and trailing `-`.
+    /// 5. Nothing left: `agent-unnamed`.
+    /// 6. A single word: prefix `agent-`.
+    ///
+    /// The output always matches the broker's `/publish` id pattern and is
+    /// never the reserved root id `orchestrator` (nor its deprecated spelling
+    /// `supervisor`).
+    #[must_use]
+    pub fn agent_id(&self) -> AgentId {
+        let mut collapsed = String::with_capacity(self.0.len());
+        let mut prev_dash = false;
+        for c in self.0.to_ascii_lowercase().chars() {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                collapsed.push(c);
+                prev_dash = false;
+            } else {
+                if !prev_dash {
+                    collapsed.push('-');
+                }
+                prev_dash = true;
+            }
+        }
+
+        let trimmed = collapsed.trim_matches('-');
+        if trimmed.is_empty() {
+            AgentId("agent-unnamed".to_owned())
+        } else if trimmed.contains('-') {
+            AgentId(trimmed.to_owned())
+        } else {
+            AgentId(format!("agent-{trimmed}"))
+        }
+    }
+
+    /// The child-layout worktree directory slug (see [`BranchSlug`]).
+    #[must_use]
+    pub fn worktree_slug(&self) -> BranchSlug {
+        BranchSlug::for_branch(&self.0)
+    }
+
+    /// The session log file stem: `/` becomes `--`, reversed by
+    /// [`from_log_file_stem`](Self::from_log_file_stem).
+    #[must_use]
+    pub fn log_file_stem(&self) -> String {
+        self.0.replace('/', "--")
+    }
+}
+
+impl fmt::Display for BranchName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A broker agent id.
+///
+/// Built only by [`BranchName::agent_id`], by [`AgentId::root`], or by
+/// [`AgentId::from_wire`] for an id the broker already validated.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AgentId(String);
+
+impl AgentId {
+    /// The orchestrator's reserved root id, `orchestrator`.
+    #[must_use]
+    pub fn root() -> Self {
+        Self(crate::surface::ROOT_AGENT_ID.to_owned())
+    }
+
+    /// Wrap an id read off the broker wire, which the broker validated on
+    /// `/publish`.
+    #[must_use]
+    pub fn from_wire(id: &str) -> Self {
+        Self(id.to_owned())
+    }
+
+    /// Borrow the id as a `&str`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Consume the newtype, returning the owned id.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Display for AgentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for AgentId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The path of a git worktree directory git-paw creates or manages.
 ///
 /// Wraps the already-resolved [`PathBuf`] produced by the placement logic
 /// (`.git-paw/worktrees/<slug>` for the child layout, `<parent>/<project>-<branch>`
-/// for the sibling layout). Byte-identical to the previous raw `PathBuf`; this
-/// is the construction seam `path-injection-hardening` later hardens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// for the sibling layout). Byte-identical to the previous raw `PathBuf`; the
+/// path is shell-quoted with [`shell_quote`] wherever it is interpolated into
+/// a shell command.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WorktreePath(PathBuf);
 
 impl WorktreePath {
@@ -226,6 +415,36 @@ impl WorktreePath {
     #[must_use]
     pub fn into_path_buf(self) -> PathBuf {
         self.0
+    }
+
+    /// The path for display, as [`Path::display`].
+    #[must_use]
+    pub fn display(&self) -> std::path::Display<'_> {
+        self.0.display()
+    }
+
+    /// `path` joined onto this worktree path, as [`Path::join`].
+    #[must_use]
+    pub fn join(&self, path: impl AsRef<Path>) -> PathBuf {
+        self.0.join(path)
+    }
+}
+
+impl AsRef<Path> for WorktreePath {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl PartialEq<Path> for WorktreePath {
+    fn eq(&self, other: &Path) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<PathBuf> for WorktreePath {
+    fn eq(&self, other: &PathBuf) -> bool {
+        &self.0 == other
     }
 }
 
@@ -328,6 +547,54 @@ mod tests {
         assert_eq!(
             BranchSlug::for_branch("release/v1.2_rc-3").as_str(),
             "release-v1.2_rc-3"
+        );
+    }
+
+    #[test]
+    fn branch_name_derivations_each_keep_their_own_rule() {
+        for (branch, agent_id, worktree_slug, log_stem) in [
+            ("feat/Auth#2", "feat-auth-2", "feat-Auth2", "feat--Auth#2"),
+            (
+                "feat/auth-flow",
+                "feat-auth-flow",
+                "feat-auth-flow",
+                "feat--auth-flow",
+            ),
+            (
+                "release/v1.2_rc-3",
+                "release-v1-2-rc-3",
+                "release-v1.2_rc-3",
+                "release--v1.2_rc-3",
+            ),
+            ("hotfix", "agent-hotfix", "hotfix", "hotfix"),
+            ("", "agent-unnamed", "", ""),
+        ] {
+            let name = BranchName::new(branch);
+            assert_eq!(name.agent_id().as_str(), agent_id, "agent_id({branch:?})");
+            assert_eq!(
+                name.worktree_slug().as_str(),
+                worktree_slug,
+                "worktree_slug({branch:?})"
+            );
+            assert_eq!(name.log_file_stem(), log_stem, "log_file_stem({branch:?})");
+            assert_eq!(
+                BranchName::from_log_file_stem(log_stem),
+                name,
+                "from_log_file_stem({log_stem:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn the_root_agent_id_is_the_orchestrator() {
+        assert_eq!(AgentId::root().as_str(), "orchestrator");
+    }
+
+    #[test]
+    fn from_log_file_stem_strips_the_log_suffix() {
+        assert_eq!(
+            BranchName::from_log_file_stem("feat--Auth#2.log").as_str(),
+            "feat/Auth#2"
         );
     }
 

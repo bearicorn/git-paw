@@ -278,7 +278,7 @@ pub(crate) struct PaneCli<'a, S> {
 #[must_use]
 pub fn gate_pane_for_injection<S: std::hash::BuildHasher>(
     backend: &dyn TerminalBackend,
-    session_name: &str,
+    session_name: &crate::domain::SessionName,
     pane_index: usize,
     cli_id: &str,
     cli_command: &str,

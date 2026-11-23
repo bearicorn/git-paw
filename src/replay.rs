@@ -7,6 +7,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::logging;
 
@@ -96,7 +97,10 @@ pub fn strip_ansi(input: &str) -> String {
 ///
 /// If `session_flag` is `Some`, validates it exists and returns it.
 /// Otherwise, returns the session with the most recent modification time.
-pub fn resolve_session(repo_root: &Path, session_flag: Option<&str>) -> Result<String, PawError> {
+pub fn resolve_session(
+    repo_root: &Path,
+    session_flag: Option<&str>,
+) -> Result<SessionName, PawError> {
     let sessions = logging::list_log_sessions(repo_root)?;
 
     if sessions.is_empty() {
@@ -107,7 +111,7 @@ pub fn resolve_session(repo_root: &Path, session_flag: Option<&str>) -> Result<S
 
     if let Some(name) = session_flag {
         if sessions.contains(&name.to_string()) {
-            return Ok(name.to_string());
+            return Ok(SessionName::from_recorded(name.to_string()));
         }
         return Err(PawError::ReplayError(format!(
             "Session '{name}' not found. Run `git paw replay --list` to see available sessions."
@@ -119,7 +123,7 @@ pub fn resolve_session(repo_root: &Path, session_flag: Option<&str>) -> Result<S
     let mut best: Option<(String, std::time::SystemTime)> = None;
 
     for session in &sessions {
-        let path = logs_base.join(session);
+        let path = logs_base.join(session.as_str());
         if let Ok(meta) = fs::metadata(&path)
             && let Ok(mtime) = meta.modified()
             && best.as_ref().is_none_or(|(_, t)| mtime > *t)
@@ -128,7 +132,7 @@ pub fn resolve_session(repo_root: &Path, session_flag: Option<&str>) -> Result<S
         }
     }
 
-    best.map(|(name, _)| name)
+    best.map(|(name, _)| SessionName::from_recorded(name))
         .ok_or_else(|| PawError::ReplayError("No accessible log sessions found.".to_string()))
 }
 
@@ -140,7 +144,11 @@ pub fn resolve_session(repo_root: &Path, session_flag: Option<&str>) -> Result<S
 ///
 /// Matches against both the original branch name and the sanitized filename
 /// stem, so `feat/add-auth` and `feat--add-auth` both work.
-pub fn find_log(repo_root: &Path, session: &str, branch_query: &str) -> Result<PathBuf, PawError> {
+pub fn find_log(
+    repo_root: &Path,
+    session: &SessionName,
+    branch_query: &str,
+) -> Result<PathBuf, PawError> {
     let entries = logging::list_logs_for_session(repo_root, session)?;
 
     if entries.is_empty() {
@@ -259,7 +267,10 @@ pub fn display_list(
     }
 
     for session in &sessions {
-        let entries = logging::list_logs_for_session(repo_root, session)?;
+        let entries = logging::list_logs_for_session(
+            repo_root,
+            &SessionName::from_recorded(session.clone()),
+        )?;
         let label = if entries.len() == 1 {
             "branch"
         } else {
@@ -458,21 +469,40 @@ mod tests {
     fn find_log_by_original_branch() {
         let tmp = TempDir::new().unwrap();
         setup_log_dir(tmp.path(), "s", &["feat--add-auth.log"]);
-        assert!(find_log(tmp.path(), "s", "feat/add-auth").is_ok());
+        assert!(
+            find_log(
+                tmp.path(),
+                &crate::domain::SessionName::from_recorded("s".to_string()),
+                "feat/add-auth"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn find_log_by_sanitized_name() {
         let tmp = TempDir::new().unwrap();
         setup_log_dir(tmp.path(), "s", &["feat--add-auth.log"]);
-        assert!(find_log(tmp.path(), "s", "feat--add-auth").is_ok());
+        assert!(
+            find_log(
+                tmp.path(),
+                &crate::domain::SessionName::from_recorded("s".to_string()),
+                "feat--add-auth"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn find_log_no_match_lists_available() {
         let tmp = TempDir::new().unwrap();
         setup_log_dir(tmp.path(), "s", &["main.log", "feat--auth.log"]);
-        let err = find_log(tmp.path(), "s", "nonexistent").unwrap_err();
+        let err = find_log(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("s".to_string()),
+            "nonexistent",
+        )
+        .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("nonexistent"));
         assert!(msg.contains("main"));

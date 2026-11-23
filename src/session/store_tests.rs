@@ -19,7 +19,7 @@ fn session() -> Session {
 fn worktree(branch: &str) -> WorktreeEntry {
     WorktreeEntry {
         branch: branch.to_string(),
-        worktree_path: PathBuf::from(format!("/tmp/{branch}")),
+        worktree_path: crate::domain::WorktreePath::new(PathBuf::from(format!("/tmp/{branch}"))),
         cli: "claude".to_string(),
         branch_created: false,
         base_branch: None,
@@ -51,16 +51,24 @@ fn concurrent_updates_from_many_threads_lose_none() {
             let store = store.clone();
             scope.spawn(move || {
                 store
-                    .update(NAME, |s| {
-                        s.worktrees.push(worktree(&format!("feat/{i}")));
-                        Ok(())
-                    })
+                    .update(
+                        &crate::domain::SessionName::from_recorded(NAME.to_string()),
+                        |s| {
+                            s.worktrees.push(worktree(&format!("feat/{i}")));
+                            Ok(())
+                        },
+                    )
                     .unwrap();
             });
         }
     });
 
-    let saved = load_session_from(NAME, dir.path()).unwrap().unwrap();
+    let saved = load_session_from(
+        &crate::domain::SessionName::from_recorded(NAME.to_string()),
+        dir.path(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(saved.worktrees.len(), 8, "every update must survive");
     assert!(leftover_temp_files(dir.path()).is_empty());
 }
@@ -72,18 +80,28 @@ fn a_held_lock_times_out_naming_the_session_and_lock_file_and_changes_nothing() 
     store.create(&session(), |_| {}).unwrap();
     let before = fs::read(dir.path().join(format!("{NAME}.json"))).unwrap();
 
-    let _held = store.lock(NAME).unwrap();
+    let _held = store
+        .lock(&crate::domain::SessionName::from_recorded(NAME.to_string()))
+        .unwrap();
     let err = store
-        .update(NAME, |s| {
-            s.status = SessionStatus::Paused;
-            Ok(())
-        })
+        .update(
+            &crate::domain::SessionName::from_recorded(NAME.to_string()),
+            |s| {
+                s.status = SessionStatus::Paused;
+                Ok(())
+            },
+        )
         .expect_err("a held lock must time out");
 
     let msg = err.to_string();
     assert!(msg.contains(NAME), "names the session: {msg}");
     assert!(
-        msg.contains(&store.lock_path(NAME).display().to_string()),
+        msg.contains(
+            &store
+                .lock_path(&crate::domain::SessionName::from_recorded(NAME.to_string()))
+                .display()
+                .to_string()
+        ),
         "names the lock file: {msg}"
     );
     assert_eq!(
@@ -96,8 +114,14 @@ fn a_held_lock_times_out_naming_the_session_and_lock_file_and_changes_nothing() 
 fn a_released_lock_can_be_taken_again() {
     let dir = TempDir::new().unwrap();
     let store = SessionStore::in_dir(dir.path()).with_lock_timeout(Duration::from_millis(200));
-    drop(store.lock(NAME).unwrap());
-    store.lock(NAME).expect("reacquire after release");
+    drop(
+        store
+            .lock(&crate::domain::SessionName::from_recorded(NAME.to_string()))
+            .unwrap(),
+    );
+    store
+        .lock(&crate::domain::SessionName::from_recorded(NAME.to_string()))
+        .expect("reacquire after release");
 }
 
 #[test]
@@ -106,13 +130,21 @@ fn a_failed_mutation_saves_nothing() {
     let store = SessionStore::in_dir(dir.path());
     store.create(&session(), |_| {}).unwrap();
 
-    let result: Result<(), PawError> = store.update(NAME, |s| {
-        s.status = SessionStatus::Stopped;
-        Err(PawError::SessionError("refused".into()))
-    });
+    let result: Result<(), PawError> = store.update(
+        &crate::domain::SessionName::from_recorded(NAME.to_string()),
+        |s| {
+            s.status = SessionStatus::Stopped;
+            Err(PawError::SessionError("refused".into()))
+        },
+    );
 
     assert!(result.is_err());
-    let saved = load_session_from(NAME, dir.path()).unwrap().unwrap();
+    let saved = load_session_from(
+        &crate::domain::SessionName::from_recorded(NAME.to_string()),
+        dir.path(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(saved.status, SessionStatus::Active);
 }
 
@@ -120,7 +152,10 @@ fn a_failed_mutation_saves_nothing() {
 fn updating_a_missing_session_errors() {
     let dir = TempDir::new().unwrap();
     let err = SessionStore::in_dir(dir.path())
-        .update(NAME, |_| Ok(()))
+        .update(
+            &crate::domain::SessionName::from_recorded(NAME.to_string()),
+            |_| Ok(()),
+        )
         .expect_err("no session file");
     assert!(err.to_string().contains("no longer exists"), "{err}");
 }
@@ -134,14 +169,16 @@ fn after_save_sees_the_saved_state_while_the_lock_is_held() {
     let mut seen = None;
     store
         .update_then(
-            NAME,
+            &crate::domain::SessionName::from_recorded(NAME.to_string()),
             |s| {
                 s.worktrees.push(worktree("feat/a"));
                 Ok(())
             },
             |saved| {
                 assert!(
-                    store.lock(NAME).is_err(),
+                    store
+                        .lock(&crate::domain::SessionName::from_recorded(NAME.to_string()))
+                        .is_err(),
                     "the lock is still held during after_save"
                 );
                 seen = Some(saved.worktrees.len());
@@ -157,10 +194,24 @@ fn delete_removes_the_session_but_keeps_the_lock_file() {
     let store = SessionStore::in_dir(dir.path());
     store.create(&session(), |_| {}).unwrap();
 
-    store.delete(NAME).unwrap();
+    store
+        .delete(&crate::domain::SessionName::from_recorded(NAME.to_string()))
+        .unwrap();
 
-    assert!(load_session_from(NAME, dir.path()).unwrap().is_none());
-    assert!(store.lock_path(NAME).exists(), "lock files persist");
+    assert!(
+        load_session_from(
+            &crate::domain::SessionName::from_recorded(NAME.to_string()),
+            dir.path()
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        store
+            .lock_path(&crate::domain::SessionName::from_recorded(NAME.to_string()))
+            .exists(),
+        "lock files persist"
+    );
 }
 
 #[test]
@@ -179,9 +230,12 @@ fn concurrent_saves_leave_one_complete_file_and_no_temp_file() {
         }
     });
 
-    load_session_from(NAME, dir.path())
-        .expect("the file parses as a complete session")
-        .expect("the file exists");
+    load_session_from(
+        &crate::domain::SessionName::from_recorded(NAME.to_string()),
+        dir.path(),
+    )
+    .expect("the file parses as a complete session")
+    .expect("the file exists");
     assert!(leftover_temp_files(dir.path()).is_empty());
 }
 

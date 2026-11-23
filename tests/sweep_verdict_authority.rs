@@ -95,7 +95,9 @@ fn save_session(home: &Path, repo: &Path, port: u16, credential: Option<&str>) {
         home.join(".local/share/git-paw/sessions")
     };
     let session = Session {
-        session_name: "paw-sweep-authority".to_string(),
+        session_name: git_paw::domain::SessionName::from_recorded(
+            "paw-sweep-authority".to_string(),
+        ),
         repo_path: repo.to_path_buf(),
         project_name: "sweep-authority".to_string(),
         created_at: SystemTime::UNIX_EPOCH,

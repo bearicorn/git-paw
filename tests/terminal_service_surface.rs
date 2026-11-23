@@ -105,7 +105,12 @@ fn tmux_service_is_a_detached_window() {
     // git-paw-test: stand-in-without-liveness-read — the test checks the
     // window's start command, never what the pane is running.
     let handle = backend
-        .spawn_service(SESSION, "broker", "sleep 300", dir.path())
+        .spawn_service(
+            &git_paw::domain::SessionName::from_recorded(SESSION.to_string()),
+            "broker",
+            "sleep 300",
+            dir.path(),
+        )
         .expect("spawn service");
 
     assert!(
@@ -132,7 +137,10 @@ fn tmux_service_is_a_detached_window() {
     assert!(backend.service_alive(&handle).unwrap());
     assert!(
         backend
-            .service_alive(&backend.service(SESSION, "broker"))
+            .service_alive(&backend.service(
+                &git_paw::domain::SessionName::from_recorded(SESSION.to_string()),
+                "broker"
+            ))
             .unwrap(),
         "a handle rebuilt by name must see the same service"
     );
@@ -154,7 +162,12 @@ fn stopping_a_service_closes_its_window() {
     );
     let backend = TmuxBackend::new();
     let handle = backend
-        .spawn_service(SESSION, "broker", &command, dir.path())
+        .spawn_service(
+            &git_paw::domain::SessionName::from_recorded(SESSION.to_string()),
+            "broker",
+            &command,
+            dir.path(),
+        )
         .expect("spawn service");
     assert!(backend.service_alive(&handle).unwrap());
     // Let the shell install its trap before the hang-up arrives.
@@ -186,7 +199,10 @@ fn a_gone_session_has_no_running_service() {
     let env = TmuxTestEnv::new();
     let _guard = env.apply_to_process();
     let backend = TmuxBackend::new();
-    let handle = backend.service("paw-no-such-session", "broker");
+    let handle = backend.service(
+        &git_paw::domain::SessionName::from_recorded("paw-no-such-session".to_string()),
+        "broker",
+    );
     assert!(!backend.service_alive(&handle).unwrap());
     backend
         .stop_service(&handle)

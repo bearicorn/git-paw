@@ -39,9 +39,9 @@ pub struct ApprovalsOutcome {
 fn resolve_approvals_session(
     repo_root: &Path,
     session_flag: Option<&str>,
-) -> Result<String, PawError> {
+) -> Result<crate::domain::SessionName, PawError> {
     if let Some(name) = session_flag {
-        return Ok(name.to_string());
+        return Ok(crate::domain::SessionName::from_recorded(name.to_string()));
     }
     match session::find_session_for_repo(repo_root)? {
         Some(s) => Ok(s.session_name),
@@ -96,14 +96,14 @@ pub fn approvals(
         })
         .collect();
     let outcome = ApprovalsOutcome {
-        session_name: session_name.clone(),
+        session_name: session_name.to_string(),
         patterns: classified.len(),
     };
 
     if json {
         let doc = ApprovalsOutput {
             schema_version: output::SCHEMA_VERSION,
-            session: session_name,
+            session: session_name.into_string(),
             approvals: classified
                 .iter()
                 .map(|(r, s)| ApprovalEntry {

@@ -24,11 +24,12 @@ use rmcp::{ErrorData, schemars, tool, tool_router};
 use serde::Deserialize;
 
 use crate::broker::client::BrokerClient;
-use crate::broker::messages::{BrokerMessage, FeedbackPayload, VerifiedPayload, slugify_branch};
+use crate::broker::messages::{BrokerMessage, FeedbackPayload, VerifiedPayload};
 use crate::broker::publish::{
     build_artifact_message, build_blocked_message, build_question_message, build_status_message,
     publish_to_broker_http,
 };
+use crate::domain::{AgentId, BranchName};
 use crate::error::PawError;
 use crate::mcp::server::GitPawMcpServer;
 use crate::mcp::{RepoContext, SessionAuthority};
@@ -55,12 +56,12 @@ fn to_err(e: PawError) -> ErrorData {
 /// [`RepoLayout::is_linked_worktree`] check `git paw setup-cli` makes.
 ///
 /// [`RepoLayout::is_linked_worktree`]: crate::cli_setup::shell::RepoLayout::is_linked_worktree
-fn resolve_agent_id(ctx: &RepoContext) -> Result<String, PawError> {
+fn resolve_agent_id(ctx: &RepoContext) -> Result<AgentId, PawError> {
     if ctx.is_main_worktree {
-        return Ok(ROOT_AGENT_ID.to_string());
+        return Ok(AgentId::root());
     }
     let branch = crate::git::current_branch(&ctx.root)?;
-    Ok(slugify_branch(&branch))
+    Ok(BranchName::new(branch).agent_id())
 }
 
 /// Returns the active broker URL, or an error when no broker is reachable

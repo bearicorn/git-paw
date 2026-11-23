@@ -41,14 +41,14 @@ fn record() -> Session {
 fn discovery_for(record: &Session) -> RepoSessionFile {
     RepoSessionFile {
         schema_version: crate::session::REPO_SESSION_SCHEMA_VERSION,
-        session_name: record.session_name.clone(),
+        session_name: record.session_name.to_string(),
         agents: record
             .worktrees
             .iter()
             .enumerate()
             .map(|(i, w)| RepoAgentEntry {
                 branch_id: crate::broker::messages::slugify_branch(&w.branch),
-                worktree_path: w.worktree_path.clone(),
+                worktree_path: w.worktree_path.as_path().to_path_buf(),
                 cli: w.cli.clone(),
                 pane_index: i + 1,
             })
@@ -477,7 +477,7 @@ fn recorded_paths_compare_through_their_canonical_form() {
     // The record names a symlinked spelling; the observer saw the canonical
     // one for the surface owner, the registration and the directory entry.
     let mut rec = record();
-    rec.worktrees[0].worktree_path = PathBuf::from("/link/a");
+    rec.worktrees[0].worktree_path = crate::domain::WorktreePath::new(PathBuf::from("/link/a"));
     let mut obs = consistent();
     obs.existing_dirs.insert(PathBuf::from("/link/a"));
     obs.canonical_paths

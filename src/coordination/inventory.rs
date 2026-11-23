@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use crate::agent_cli::AgentProfiles;
 use crate::config::CliPromptProfile;
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::surface::ROOT_AGENT_ID;
 use crate::terminal::TerminalBackend;
@@ -116,7 +117,7 @@ impl AgentInventory {
 /// branch (`feat/my_auth`) resolves to the agent whose id is the slug of that
 /// branch (`feat-my-auth`).
 ///
-/// Routed through [`slugify_branch`](crate::broker::messages::slugify_branch)
+/// Routed through [`BranchName::agent_id`](crate::domain::BranchName::agent_id)
 /// rather than a local `replace('/', "-")`, which handled slashes but not the
 /// underscores, case or `agent-` prefixing the real derivation applies — so
 /// `feat/my_auth` normalised to `feat-my_auth` and matched nothing. Sharing
@@ -133,7 +134,9 @@ fn normalize_id(id: &str) -> String {
     if crate::surface::is_root_identity(trimmed) {
         return trimmed.to_string();
     }
-    crate::broker::messages::slugify_branch(trimmed)
+    crate::domain::BranchName::new(trimmed)
+        .agent_id()
+        .into_string()
 }
 
 /// One agent row of the broker `/status` JSON — the shared
@@ -437,7 +440,7 @@ impl InventoryCache {
 /// agent-published `cli`.
 pub fn build_inventory(
     broker_url: &str,
-    tmux_session: &str,
+    tmux_session: &SessionName,
     profiles: &AgentProfiles,
 ) -> Result<AgentInventory, PawError> {
     build_inventory_with(&TmuxBackend::new(), broker_url, tmux_session, profiles)
@@ -452,7 +455,7 @@ pub fn build_inventory(
 pub fn build_inventory_with(
     backend: &dyn TerminalBackend,
     broker_url: &str,
-    tmux_session: &str,
+    tmux_session: &SessionName,
     profiles: &AgentProfiles,
 ) -> Result<AgentInventory, PawError> {
     let body = fetch_status_body(broker_url)?;
@@ -864,8 +867,12 @@ mod tests {
         let url = spawn_status_server(STATUS_JSON);
         // The tmux session does not exist, so list-panes fails and every
         // pane_index degrades to None — the supervisor row has none anyway.
-        let inv = build_inventory(&url, "paw-nonexistent-xyz-123", &no_profiles())
-            .expect("inventory builds");
+        let inv = build_inventory(
+            &url,
+            &crate::domain::SessionName::from_recorded("paw-nonexistent-xyz-123".to_string()),
+            &no_profiles(),
+        )
+        .expect("inventory builds");
         assert_eq!(inv.entries.len(), 3);
         assert_eq!(inv.find("feat-auth").unwrap().pane_index, None);
         assert_eq!(inv.find("feat-auth").unwrap().mode, Mode::Unknown);
@@ -875,7 +882,14 @@ mod tests {
     #[test]
     fn build_inventory_unreachable_broker_errors() {
         // Port 1 on loopback refuses immediately → connect error propagates.
-        assert!(build_inventory("http://127.0.0.1:1", "x", &no_profiles()).is_err());
+        assert!(
+            build_inventory(
+                "http://127.0.0.1:1",
+                &crate::domain::SessionName::from_recorded("x".to_string()),
+                &no_profiles()
+            )
+            .is_err()
+        );
     }
 
     /// A profile map with no recorded agent: every pane resolves `generic`.
@@ -898,8 +912,13 @@ mod tests {
             Some(std::path::Path::new("/w/proj-feat-auth")),
         );
         let url = spawn_status_server(STATUS_JSON);
-        let inv = build_inventory_with(&backend, &url, "paw-x", &no_profiles())
-            .expect("inventory builds");
+        let inv = build_inventory_with(
+            &backend,
+            &url,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            &no_profiles(),
+        )
+        .expect("inventory builds");
         let row = inv.find("feat-auth").unwrap();
         assert_eq!(row.pane_index, Some(1));
         assert_eq!(row.mode, Mode::Unknown);
@@ -914,11 +933,19 @@ mod tests {
         let backend = crate::terminal::fake::FakeBackend::new()
             .with_surface("paw-x", 2, Some(std::path::Path::new("/w/proj-feat-auth")))
             .with_surface("paw-x", 1, Some(std::path::Path::new("/w/proj-feat-api")));
-        let auth = backend.surface_at("paw-x", 2);
+        let auth = backend.surface_at(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+        );
         backend.script_screens(&auth, &[Some("● Thinking…\n  esc to interrupt")]);
         let url = spawn_status_server(STATUS_JSON);
-        let inv = build_inventory_with(&backend, &url, "paw-x", &no_profiles())
-            .expect("inventory builds");
+        let inv = build_inventory_with(
+            &backend,
+            &url,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            &no_profiles(),
+        )
+        .expect("inventory builds");
         assert_eq!(inv.find("feat-auth").unwrap().pane_index, Some(2));
         assert_eq!(inv.find("feat-api").unwrap().pane_index, Some(1));
         assert_eq!(inv.find("orchestrator").unwrap().pane_index, None);

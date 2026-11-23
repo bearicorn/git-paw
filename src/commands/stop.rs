@@ -44,8 +44,8 @@ pub fn stop(
         return Ok(StopOutcome::NoSession);
     };
 
-    if tmux::is_session_alive(&existing.session_name)? {
-        tmux::kill_session(&existing.session_name)?;
+    if tmux::is_session_alive(existing.session_name.as_str())? {
+        tmux::kill_session(existing.session_name.as_str())?;
     }
 
     // Bug E (v0-5-0-audit-cleanup §9c) — strip the supervisor-pane boot
@@ -74,5 +74,7 @@ pub fn stop(
 
     out.line("Session stopped. Worktrees and state preserved.");
     out.line("Run `git paw start` to recover.");
-    Ok(StopOutcome::Stopped { session_name })
+    Ok(StopOutcome::Stopped {
+        session_name: session_name.into_string(),
+    })
 }

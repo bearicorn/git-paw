@@ -69,7 +69,7 @@ pub fn pause(
             existing.session_name
         ));
         return Ok(PauseOutcome::AlreadyPaused {
-            session_name: existing.session_name,
+            session_name: existing.session_name.into_string(),
         });
     }
 
@@ -77,7 +77,7 @@ pub fn pause(
     let effective = existing.effective_status(|name| {
         matches!(
             existing.reconcile_liveness(tmux::session_liveness_for(
-                name,
+                name.as_str(),
                 existing.created_at,
                 existing.agent_pane_offset()
             )),
@@ -90,12 +90,12 @@ pub fn pause(
             existing.session_name
         ));
         return Ok(PauseOutcome::AlreadyStopped {
-            session_name: existing.session_name,
+            session_name: existing.session_name.into_string(),
         });
     }
 
     // Detach the user's tmux client. Idempotent in detach_client.
-    tmux::detach_client(&existing.session_name)?;
+    tmux::detach_client(existing.session_name.as_str())?;
 
     // Stop the broker by closing its host's service surface: the host gets
     // SIGHUP, drops its BrokerHandle, and the broker shuts down gracefully
@@ -110,7 +110,7 @@ pub fn pause(
             backend.stop_service(&host)?;
         } else {
             let pane_idx = SessionLayout::of(&existing).dashboard_index_or_default();
-            tmux::kill_pane(&existing.session_name, pane_idx)?;
+            tmux::kill_pane(existing.session_name.as_str(), pane_idx)?;
         }
     }
 
@@ -127,7 +127,7 @@ pub fn pause(
          Run 'git paw start' to resume."
     ));
     Ok(PauseOutcome::Paused {
-        session_name,
+        session_name: session_name.into_string(),
         cli_panes: cli_pane_count,
     })
 }

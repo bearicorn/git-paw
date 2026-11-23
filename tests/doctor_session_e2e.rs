@@ -182,7 +182,7 @@ impl Fixture {
         broker_port: Option<u16>,
     ) {
         let session = Session {
-            session_name: self.session_name.clone(),
+            session_name: git_paw::domain::SessionName::from_recorded(self.session_name.clone()),
             repo_path: self.repo.clone(),
             project_name: "ssr".to_string(),
             created_at: SystemTime::now() - Duration::from_secs(600),
@@ -191,7 +191,7 @@ impl Fixture {
                 .iter()
                 .map(|(branch, path)| WorktreeEntry {
                     branch: (*branch).to_string(),
-                    worktree_path: path.to_path_buf(),
+                    worktree_path: git_paw::domain::WorktreePath::new(path.to_path_buf()),
                     cli: "cat".to_string(),
                     branch_created: true,
                     base_branch: None,
@@ -231,9 +231,12 @@ impl Fixture {
     }
 
     fn receipt(&self) -> Session {
-        git_paw::session::load_session_from(&self.session_name, &self.sessions_dir())
-            .expect("read receipt")
-            .expect("receipt exists")
+        git_paw::session::load_session_from(
+            &git_paw::domain::SessionName::from_recorded(self.session_name.clone()),
+            &self.sessions_dir(),
+        )
+        .expect("read receipt")
+        .expect("receipt exists")
     }
 
     /// Launches a real session with `branches` and waits for it to run.
@@ -358,7 +361,7 @@ fn a_killed_session_is_reported_marked_stopped_and_recovered_by_start() {
         .receipt()
         .worktrees
         .iter()
-        .map(|w| w.worktree_path.clone())
+        .map(|w| w.worktree_path.as_path().to_path_buf())
         .collect();
     assert_eq!(worktrees.len(), 2);
 
@@ -543,7 +546,8 @@ fn a_hand_deleted_worktree_of_a_live_session_is_kept_and_reported() {
         .find(|w| w.branch == "feat/b")
         .expect("feat/b recorded")
         .worktree_path
-        .clone();
+        .as_path()
+        .to_path_buf();
     git(
         &fx.repo,
         &["worktree", "remove", "--force", &target.to_string_lossy()],

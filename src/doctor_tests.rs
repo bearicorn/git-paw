@@ -2864,9 +2864,12 @@ fn fix_rechecks_liveness_under_the_lock_before_writing() {
 
         let reports = apply_repairs(repo.path(), &store, &backend, &seen);
 
-        let after = crate::session::load_session_from("paw-recheck", dir.path())
-            .unwrap()
-            .unwrap();
+        let after = crate::session::load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-recheck".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .unwrap();
         let outcome = |action: &str| {
             reports
                 .iter()

@@ -47,3 +47,27 @@ test = "src/commands/helpers.rs::a_spaced_binary_path_launches_the_dashboard_com
 symptom = "the probe pane's login shell is still starting when send-keys types the command, so the marker stays empty past the 5 s deadline; fails about one run in three even alone on a slow-starting shell"
 first_seen = "2026-11-18"
 tracking = "W3-09, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/e2e_supervisor_stop.rs::stop_kills_tmux_and_shuts_down_broker"
+symptom = "start fails with empty output under parallel load; passes alone"
+first_seen = "2026-11-18"
+tracking = "W3-11, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/add_remove_e2e.rs::paused_add_holds_its_entry_point_and_the_restart_submits_both"
+symptom = "the probe log stays empty: the supervised start's prompt is not submitted in time under parallel load; passes alone"
+first_seen = "2026-11-19"
+tracking = "W3-11, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/broker_host_e2e.rs::bind_failure_exits_instead_of_looping"
+symptom = "the broker host has not exited within the test's wait under parallel load; passes alone"
+first_seen = "2026-11-19"
+tracking = "W3-11, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/e2e_supervisor_launch.rs::supervisor_cli_is_the_agents_last_fallback"
+symptom = "the launch assertion fails with only deprecation warnings on stderr under parallel load; passes alone"
+first_seen = "2026-11-19"
+tracking = "W3-11, v0.21.0 dogfood"

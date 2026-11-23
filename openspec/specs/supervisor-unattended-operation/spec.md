@@ -1081,3 +1081,28 @@ Test: `tests/unattended_drive_e2e.rs::unattended_recovers_a_stale_session_then_d
 - **AND** L2 SHALL drive `paw-x`
 
 Test: `tests/unattended_drive_e2e.rs::a_stale_rebind_supersedes_the_dead_loop`
+
+### Requirement: The per-pane claim TTL has one canonical definition mirrored by the helper
+
+The time after which an untouched per-pane claim is treated as abandoned SHALL be defined once, by the binary's claim module, and the bundled `sweep.sh` helper's value SHALL be a declared mirror of it. This is the claim that guards the explicit `sweep.sh approve` action and the drive loop's nudge, stale-input recovery and buffered-input submit keystrokes. A standing behavioral test SHALL verify the mirror on either side of the TTL.
+
+#### Scenario: A fresh claim is held for both senders
+
+- **GIVEN** a claim file for pane 3 aged two seconds less than the TTL
+- **WHEN** the binary's acquirer and the helper's abandonment check evaluate it
+- **THEN** both SHALL treat the claim as held
+
+#### Scenario: An expired claim is abandoned for both senders
+
+- **GIVEN** a claim file for pane 3 aged two seconds more than the TTL
+- **WHEN** the binary's acquirer and the helper's abandonment check evaluate it
+- **THEN** both SHALL treat the claim as abandoned
+
+### Requirement: The helper computes the same per-pane claim path as the binary
+
+The bundled `sweep.sh` helper's claim path for a pane SHALL equal the binary's claim path for that pane, verified by the same standing test.
+
+#### Scenario: Both compute the same claim path
+
+- **WHEN** the binary and the helper compute the claim path for pane 3 in the same repository
+- **THEN** the two paths SHALL be equal

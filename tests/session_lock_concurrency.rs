@@ -79,7 +79,7 @@ fn session(name: &str, repo: &Path, worktrees: Vec<WorktreeEntry>) -> Session {
 fn worktree(branch: &str, path: &Path) -> WorktreeEntry {
     WorktreeEntry {
         branch: branch.to_string(),
-        worktree_path: path.to_path_buf(),
+        worktree_path: git_paw::domain::WorktreePath::new(path.to_path_buf()),
         cli: "claude".to_string(),
         branch_created: false,
         base_branch: None,
@@ -126,9 +126,12 @@ impl Fixture {
     }
 
     fn load(&self) -> Session {
-        load_session_from(&self.name, &self.sessions_dir())
-            .expect("load")
-            .expect("session exists")
+        load_session_from(
+            &git_paw::domain::SessionName::from_recorded(self.name.clone()),
+            &self.sessions_dir(),
+        )
+        .expect("load")
+        .expect("session exists")
     }
 
     fn store(&self) -> SessionStore {
@@ -189,10 +192,13 @@ fn leftover_temp_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn discovery_agents(repo: &Path, name: &str) -> Vec<RepoAgentEntry> {
-    read_repo_session_file(repo, name)
-        .expect("read discovery file")
-        .map(|f| f.agents)
-        .unwrap_or_default()
+    read_repo_session_file(
+        repo,
+        &git_paw::domain::SessionName::from_recorded(name.to_string()),
+    )
+    .expect("read discovery file")
+    .map(|f| f.agents)
+    .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -213,20 +219,25 @@ fn child_helper() {
 
     match mode.as_str() {
         "hold" => {
-            let _lock = store.lock(&name).expect("take the lock");
+            let _lock = store
+                .lock(&git_paw::domain::SessionName::from_recorded(name.clone()))
+                .expect("take the lock");
             println!("{LOCKED_MARKER}");
             std::thread::sleep(Duration::from_secs(600));
         }
         "add-worktrees" => {
             for i in 0..ROUNDS {
                 store
-                    .update(&name, |s| {
-                        s.worktrees.push(worktree(
-                            &format!("feat/a-{i}"),
-                            &repo.join(format!("a-{i}")),
-                        ));
-                        Ok(())
-                    })
+                    .update(
+                        &git_paw::domain::SessionName::from_recorded(name.clone()),
+                        |s| {
+                            s.worktrees.push(worktree(
+                                &format!("feat/a-{i}"),
+                                &repo.join(format!("a-{i}")),
+                            ));
+                            Ok(())
+                        },
+                    )
                     .expect("add a worktree");
             }
         }
@@ -234,19 +245,27 @@ fn child_helper() {
             // An odd number of flips from `Active` ends on `Paused`.
             for i in 0..=ROUNDS {
                 store
-                    .update(&name, |s| {
-                        s.status = if i % 2 == 0 {
-                            SessionStatus::Paused
-                        } else {
-                            SessionStatus::Active
-                        };
-                        Ok(())
-                    })
+                    .update(
+                        &git_paw::domain::SessionName::from_recorded(name.clone()),
+                        |s| {
+                            s.status = if i % 2 == 0 {
+                                SessionStatus::Paused
+                            } else {
+                                SessionStatus::Active
+                            };
+                            Ok(())
+                        },
+                    )
                     .expect("flip the status");
             }
         }
         "save" => {
-            let s = load_session_from(&name, &dir).unwrap().unwrap();
+            let s = load_session_from(
+                &git_paw::domain::SessionName::from_recorded(name.clone()),
+                &dir,
+            )
+            .unwrap()
+            .unwrap();
             for _ in 0..ROUNDS {
                 save_session_in(&s, &dir).expect("save");
             }
@@ -279,7 +298,7 @@ fn rewrite_with_discovery(
 ) {
     store
         .update_then(
-            name,
+            &git_paw::domain::SessionName::from_recorded(name.to_string()),
             |s| {
                 mutate(s);
                 Ok(())
@@ -291,14 +310,14 @@ fn rewrite_with_discovery(
                     .enumerate()
                     .map(|(idx, wt)| RepoAgentEntry {
                         branch_id: wt.branch.replace('/', "-"),
-                        worktree_path: wt.worktree_path.clone(),
+                        worktree_path: wt.worktree_path.as_path().to_path_buf(),
                         cli: wt.cli.clone(),
                         pane_index: idx,
                     })
                     .collect();
                 let file = RepoSessionFile {
                     schema_version: git_paw::session::REPO_SESSION_SCHEMA_VERSION,
-                    session_name: saved.session_name.clone(),
+                    session_name: saved.session_name.to_string(),
                     agents,
                     orchestrator: None,
                 };
@@ -358,10 +377,13 @@ fn a_sigkilled_lock_holder_does_not_block_the_next_update() {
     fixture
         .store()
         .with_lock_timeout(Duration::from_secs(2))
-        .update(&fixture.name, |s| {
-            s.status = SessionStatus::Paused;
-            Ok(())
-        })
+        .update(
+            &git_paw::domain::SessionName::from_recorded(fixture.name.clone()),
+            |s| {
+                s.status = SessionStatus::Paused;
+                Ok(())
+            },
+        )
         .expect("the lock of a killed holder is released by the OS");
     assert_eq!(fixture.load().status, SessionStatus::Paused);
 }
@@ -454,7 +476,11 @@ fn pause_fails_naming_the_session_and_lock_file_when_the_lock_stays_held() {
         stderr.contains(&fixture.name),
         "error must name the session: {stderr}"
     );
-    let lock_path = fixture.store().lock_path(&fixture.name);
+    let lock_path = fixture
+        .store()
+        .lock_path(&git_paw::domain::SessionName::from_recorded(
+            fixture.name.clone(),
+        ));
     assert!(
         stderr.contains(&lock_path.display().to_string()),
         "error must name the lock file {}: {stderr}",
@@ -492,8 +518,12 @@ fn discovery_file_matches_the_session_file_after_concurrent_mutations() {
 
     let saved = fixture.load();
     let agents = discovery_agents(&fixture.repo_path(), &fixture.name);
-    let session_paths: Vec<&PathBuf> = saved.worktrees.iter().map(|w| &w.worktree_path).collect();
-    let discovery_paths: Vec<&PathBuf> = agents.iter().map(|a| &a.worktree_path).collect();
+    let session_paths: Vec<&Path> = saved
+        .worktrees
+        .iter()
+        .map(|w| w.worktree_path.as_path())
+        .collect();
+    let discovery_paths: Vec<&Path> = agents.iter().map(|a| a.worktree_path.as_path()).collect();
     assert_eq!(saved.worktrees.len(), ROUNDS, "only the churned entries go");
     assert_eq!(
         discovery_paths, session_paths,
@@ -513,7 +543,11 @@ fn remove_preserves_a_pause_recorded_while_it_waits() {
     let fixture = Fixture::new("remove", &["feat/x", "feat/y"]);
     let tmux = helpers::tmux_test_env();
     let store = fixture.store();
-    let barrier = store.lock(&fixture.name).expect("take the barrier");
+    let barrier = store
+        .lock(&git_paw::domain::SessionName::from_recorded(
+            fixture.name.clone(),
+        ))
+        .expect("take the barrier");
 
     let remove = git_paw(&fixture, &tmux)
         .args(["remove", "feat/x", "--keep-worktree"])

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use crate::broker;
 use crate::config::{self, SupervisorConfig};
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::git;
 use crate::session::store::SessionStore;
@@ -61,7 +62,7 @@ pub(crate) fn build_learnings_aggregator(
 /// receipt of another repository with the same basename can carry this name;
 /// seeding from it would bind that repository's port and watch its worktrees.
 fn saved_session_for(
-    session_name: &str,
+    session_name: &SessionName,
     repo_root: &Path,
     dir: &Path,
 ) -> Result<Option<Session>, PawError> {
@@ -75,7 +76,7 @@ fn saved_session_for(
 /// credential — a freshly minted one, persisted into that session before the
 /// host serves. `None` (no hand-off, no saved session) fails closed.
 fn resolve_authority(
-    session_name: &str,
+    session_name: &SessionName,
     saved: Option<&mut Session>,
     dir: &Path,
 ) -> Result<Option<String>, PawError> {
@@ -111,9 +112,11 @@ fn watch_targets_of(session: Option<&Session>) -> Vec<broker::WatchTarget> {
             sess.worktrees
                 .iter()
                 .map(|wt| broker::WatchTarget {
-                    agent_id: broker::messages::slugify_branch(&wt.branch),
+                    agent_id: crate::domain::BranchName::new(&wt.branch)
+                        .agent_id()
+                        .into_string(),
                     cli: wt.cli.clone(),
-                    worktree_path: wt.worktree_path.clone(),
+                    worktree_path: wt.worktree_path.as_path().to_path_buf(),
                 })
                 .collect()
         })
@@ -133,7 +136,7 @@ fn watch_targets_of(session: Option<&Session>) -> Vec<broker::WatchTarget> {
 /// instead of retrying.
 #[allow(clippy::too_many_lines)]
 pub fn cmd_broker_host(
-    session_name: &str,
+    session_name: &SessionName,
     log_path: &Path,
     port: Option<u16>,
 ) -> Result<(), PawError> {
@@ -370,7 +373,7 @@ mod tests {
     /// `(branch, spec_id)` pairs — the shape a spec-driven launch saves.
     fn receipt_with(entries: &[(&str, Option<&str>)]) -> Session {
         Session {
-            session_name: "paw-repo".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-repo".to_string()),
             repo_path: PathBuf::from("/repo"),
             project_name: "repo".to_string(),
             created_at: UNIX_EPOCH,
@@ -379,7 +382,9 @@ mod tests {
                 .iter()
                 .map(|(branch, spec_id)| WorktreeEntry {
                     branch: (*branch).to_string(),
-                    worktree_path: PathBuf::from(format!("/repo/wt/{branch}")),
+                    worktree_path: crate::domain::WorktreePath::new(PathBuf::from(format!(
+                        "/repo/wt/{branch}"
+                    ))),
                     cli: "claude".to_string(),
                     profile: None,
                     branch_created: false,
@@ -486,14 +491,22 @@ mod tests {
         session::save_session_in(&receipt, dir.path()).expect("save");
 
         assert!(
-            saved_session_for("paw-repo", ours.path(), dir.path())
-                .expect("load")
-                .is_none()
+            saved_session_for(
+                &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+                ours.path(),
+                dir.path()
+            )
+            .expect("load")
+            .is_none()
         );
         assert!(
-            saved_session_for("paw-repo", theirs.path(), dir.path())
-                .expect("load")
-                .is_some()
+            saved_session_for(
+                &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+                theirs.path(),
+                dir.path()
+            )
+            .expect("load")
+            .is_some()
         );
     }
 
@@ -515,12 +528,26 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let mut saved = receipt_with(&[]);
         saved.broker_authority = Some("old".to_string());
-        session::write_authority_handoff_in("paw-repo", "handed", dir.path()).unwrap();
+        session::write_authority_handoff_in(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+            "handed",
+            dir.path(),
+        )
+        .unwrap();
 
-        let got = resolve_authority("paw-repo", Some(&mut saved), dir.path()).unwrap();
+        let got = resolve_authority(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+            Some(&mut saved),
+            dir.path(),
+        )
+        .unwrap();
         assert_eq!(got.as_deref(), Some("handed"));
         assert_eq!(
-            session::take_authority_handoff_in("paw-repo", dir.path()).unwrap(),
+            session::take_authority_handoff_in(
+                &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+                dir.path()
+            )
+            .unwrap(),
             None,
             "the hand-off must be gone once the host has read it"
         );
@@ -534,12 +561,20 @@ mod tests {
         let mut saved = receipt_with(&[]);
         saved.broker_authority = Some("saved".to_string());
 
-        let got = resolve_authority("paw-repo", Some(&mut saved), dir.path()).unwrap();
+        let got = resolve_authority(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+            Some(&mut saved),
+            dir.path(),
+        )
+        .unwrap();
         assert_eq!(got.as_deref(), Some("saved"));
         assert!(
-            session::load_session_from("paw-repo", dir.path())
-                .unwrap()
-                .is_none(),
+            session::load_session_from(
+                &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+                dir.path()
+            )
+            .unwrap()
+            .is_none(),
             "a session that already has a credential is not re-saved"
         );
     }
@@ -552,13 +587,20 @@ mod tests {
         let mut saved = receipt_with(&[]);
         session::save_session_in(&saved, dir.path()).unwrap();
 
-        let got = resolve_authority("paw-repo", Some(&mut saved), dir.path())
-            .unwrap()
-            .expect("a back-filled credential");
+        let got = resolve_authority(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+            Some(&mut saved),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("a back-filled credential");
         assert_eq!(got.len(), 64);
-        let reloaded = session::load_session_from("paw-repo", dir.path())
-            .unwrap()
-            .expect("receipt");
+        let reloaded = session::load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("receipt");
         assert_eq!(reloaded.broker_authority.as_deref(), Some(got.as_str()));
     }
 
@@ -568,7 +610,12 @@ mod tests {
     fn host_without_handoff_or_session_has_no_credential() {
         let dir = TempDir::new().expect("tempdir");
         assert_eq!(
-            resolve_authority("paw-repo", None, dir.path()).unwrap(),
+            resolve_authority(
+                &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+                None,
+                dir.path()
+            )
+            .unwrap(),
             None
         );
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
@@ -582,13 +629,20 @@ mod tests {
         let mut saved = receipt_with(&[]);
         saved.broker_authority = Some(String::new());
         session::save_session_in(&saved, dir.path()).unwrap();
-        let got = resolve_authority("paw-repo", Some(&mut saved), dir.path())
-            .unwrap()
-            .expect("a back-filled credential");
+        let got = resolve_authority(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+            Some(&mut saved),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("a back-filled credential");
         assert_eq!(got.len(), 64);
-        let on_disk = session::load_session_from("paw-repo", dir.path())
-            .unwrap()
-            .expect("receipt");
+        let on_disk = session::load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("receipt");
         assert_eq!(
             on_disk.broker_authority.as_deref(),
             Some(got.as_str()),
@@ -609,11 +663,19 @@ mod tests {
         other.broker_authority = Some("other-host".to_string());
         session::save_session_in(&other, dir.path()).unwrap();
 
-        let got = resolve_authority("paw-repo", Some(&mut stale), dir.path()).unwrap();
+        let got = resolve_authority(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+            Some(&mut stale),
+            dir.path(),
+        )
+        .unwrap();
         assert_eq!(got.as_deref(), Some("other-host"));
-        let on_disk = session::load_session_from("paw-repo", dir.path())
-            .unwrap()
-            .expect("receipt");
+        let on_disk = session::load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("receipt");
         assert_eq!(on_disk.broker_authority.as_deref(), Some("other-host"));
     }
 }

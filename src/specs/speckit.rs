@@ -937,7 +937,9 @@ mod tests {
         let task_entry = entries.iter().find(|e| e.id == "004-rooms-T001").unwrap();
         assert_eq!(task_entry.branch, "task/t001-create-room_setup-md");
 
-        let agent_id = crate::broker::messages::slugify_branch(&task_entry.branch);
+        let agent_id = crate::domain::BranchName::new(&task_entry.branch)
+            .agent_id()
+            .into_string();
         assert_eq!(agent_id, "task-t001-create-room-setup-md");
         assert!(crate::broker::server::is_valid_agent_id(&agent_id));
     }

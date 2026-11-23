@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::agent_cli::{CliProfile, UsageReport, UsageSummary, UsageTotals};
 use crate::broker;
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::output::{
     self, BrokerOutput, NoSessionOutput, ProfileUsageOutput, StatusOutput, StatusWorktree,
@@ -63,7 +64,7 @@ fn status_json(
             branch: e.branch.clone(),
             cli: e.cli.clone(),
             profile: e.profile.clone(),
-            worktree_path: e.worktree_path.clone(),
+            worktree_path: e.worktree_path.as_path().to_path_buf(),
             cli_session_id: e.cli_session_id.clone(),
             usage: usage.known().map(usage_json),
         })
@@ -84,7 +85,7 @@ fn status_json(
     };
     StatusOutput {
         schema_version: output::SCHEMA_VERSION,
-        session: existing.session_name.clone(),
+        session: existing.session_name.to_string(),
         status: display.as_str(),
         terminal_alive,
         broker,
@@ -192,7 +193,8 @@ fn worker_usage(ctx: &CommandContext, existing: &session::Session) -> Vec<UsageR
         .worktrees
         .iter()
         .map(|e| {
-            CliProfile::resolve(&e.cli, &clis).usage(e.cli_session_id.as_deref(), &e.worktree_path)
+            CliProfile::resolve(&e.cli, &clis)
+                .usage(e.cli_session_id.as_deref(), e.worktree_path.as_path())
         })
         .collect()
 }
@@ -327,7 +329,7 @@ fn print_broker_block(
 /// is, or — for a session started before the host split, which has no such
 /// surface — its terminal session is. Either way a dead terminal session
 /// means no live host.
-fn broker_host_alive(session_name: &str, terminal_alive: bool) -> bool {
+fn broker_host_alive(session_name: &SessionName, terminal_alive: bool) -> bool {
     let backend = TmuxBackend::new();
     backend
         .service_alive(&backend.service(session_name, BROKER_SERVICE))
@@ -337,7 +339,7 @@ fn broker_host_alive(session_name: &str, terminal_alive: bool) -> bool {
 
 /// The `Session:`, `Status:` and `Tmux:` lines, with their hints.
 fn print_session_header(
-    session_name: &str,
+    session_name: &SessionName,
     display: session::DisplayStatus,
     liveness: tmux::SessionLiveness,
     terminal_alive: bool,
@@ -409,7 +411,7 @@ pub fn status(
     // session IS still running, so it counts as running below, and only an
     // absent tmux session (Stale) yields the stale display.
     let liveness = existing.reconcile_liveness(tmux::session_liveness_for(
-        &existing.session_name,
+        existing.session_name.as_str(),
         existing.created_at,
         existing.agent_pane_offset(),
     ));
@@ -468,7 +470,7 @@ pub fn status(
         let doc = status_json(ctx, &existing, display, terminal_alive, broker, wave);
         output::print_json(out, &doc, false)?;
         return Ok(StatusOutcome::Session {
-            session_name: existing.session_name,
+            session_name: existing.session_name.into_string(),
             status: display,
             terminal_alive,
         });
@@ -500,7 +502,7 @@ pub fn status(
     }
 
     Ok(StatusOutcome::Session {
-        session_name: existing.session_name,
+        session_name: existing.session_name.into_string(),
         status: display,
         terminal_alive,
     })
@@ -513,7 +515,9 @@ mod tests {
     fn worktree(branch: &str, cli: &str, profile: Option<&str>) -> session::WorktreeEntry {
         session::WorktreeEntry {
             branch: branch.to_string(),
-            worktree_path: std::path::PathBuf::from(format!("/nonexistent/{branch}")),
+            worktree_path: crate::domain::WorktreePath::new(std::path::PathBuf::from(format!(
+                "/nonexistent/{branch}"
+            ))),
             cli: cli.to_string(),
             profile: profile.map(str::to_string),
             branch_created: false,
@@ -554,7 +558,7 @@ mod tests {
 
     fn session_with(worktrees: Vec<session::WorktreeEntry>) -> session::Session {
         session::Session {
-            session_name: "paw-test".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo_path: std::path::PathBuf::from("/nonexistent/repo"),
             project_name: "test".to_string(),
             created_at: std::time::SystemTime::now(),

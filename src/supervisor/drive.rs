@@ -63,6 +63,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::agent_cli::AgentProfiles;
 use crate::broker::messages::{BrokerMessage, FeedbackPayload};
 use crate::config::{CompiledPromptProfile, CorrectionConfig, CustomCli, OnExhausted};
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::session::{self, SessionStatus};
 use crate::surface::{SessionLayout, SurfaceRole};
@@ -176,8 +177,10 @@ impl RosterReader for SessionFileRoster {
                 .worktrees
                 .iter()
                 .map(|w| AgentPane {
-                    agent_id: crate::broker::messages::slugify_branch(&w.branch),
-                    worktree_path: w.worktree_path.clone(),
+                    agent_id: crate::domain::BranchName::new(&w.branch)
+                        .agent_id()
+                        .into_string(),
+                    worktree_path: w.worktree_path.as_path().to_path_buf(),
                     branch: w.branch.clone(),
                     cli: w.cli.clone(),
                 })
@@ -933,14 +936,14 @@ pub struct PaneInfo {
 /// Enumerates the session's surfaces (one explicit listing per sweep).
 pub trait PaneEnumerator {
     /// Returns every pane in `session`.
-    fn list_panes(&self, session: &str) -> Vec<PaneInfo>;
+    fn list_panes(&self, session: &SessionName) -> Vec<PaneInfo>;
 }
 
 /// Captures a single surface's screen (one explicit read per surface — never
 /// a shell `for` loop).
 pub trait PaneCapture {
     /// Returns the captured text of pane `pane_index` in `session`.
-    fn capture(&self, session: &str, pane_index: usize) -> String;
+    fn capture(&self, session: &SessionName, pane_index: usize) -> String;
 }
 
 /// Fetches the broker `/status` snapshot for completion detection.
@@ -1368,7 +1371,7 @@ fn advance_resolved_phases(
 ///
 /// [`drive_loop_logged`] runs the same loop and also returns the effect log.
 pub fn drive_loop(
-    session: &str,
+    session: &SessionName,
     repo_root: &Path,
     agents: &[AgentPane],
     deps: &mut DriveDeps<'_>,
@@ -1391,7 +1394,7 @@ pub struct DriveRun {
 /// Runs [`drive_loop`] and returns its summary together with the effect log.
 #[allow(clippy::too_many_lines)]
 pub fn drive_loop_logged(
-    session: &str,
+    session: &SessionName,
     repo_root: &Path,
     agents: &[AgentPane],
     deps: &mut DriveDeps<'_>,
@@ -1862,7 +1865,7 @@ fn refresh_branches_after_merge(
 #[derive(Debug, Clone, Copy)]
 struct SweepContext<'a> {
     /// tmux session name.
-    session: &'a str,
+    session: &'a SessionName,
     /// Repository root, from which the per-pane approval claim path is built.
     repo_root: &'a Path,
 }
@@ -2262,7 +2265,7 @@ enum NudgeOutcome {
 fn send_reengagement(
     deps: &mut DriveDeps<'_>,
     repo_root: &Path,
-    session: &str,
+    session: &SessionName,
     pane_index: usize,
     agent_id: &str,
     text: &str,
@@ -2290,7 +2293,7 @@ struct NudgeTarget<'a> {
     /// Repository root, for the surface's claim.
     repo_root: &'a Path,
     /// tmux session name.
-    session: &'a str,
+    session: &'a SessionName,
     /// The surface's position.
     pane_index: usize,
     /// The coding agent that owns the surface.
@@ -2400,7 +2403,7 @@ pub enum SubmitResult {
 }
 
 /// Runs the port's guard, if any, on a fresh capture.
-fn guard_stops(port: &SubmitPort<'_>, session: &str, pane_index: usize) -> Option<String> {
+fn guard_stops(port: &SubmitPort<'_>, session: &SessionName, pane_index: usize) -> Option<String> {
     let guard = port.guard?;
     guard(&port.capturer.capture(session, pane_index))
 }
@@ -2413,7 +2416,7 @@ fn guard_stops(port: &SubmitPort<'_>, session: &str, pane_index: usize) -> Optio
 /// Returns an error when a keystroke cannot be dispatched.
 pub fn submit_and_verify(
     port: &mut SubmitPort<'_>,
-    session: &str,
+    session: &SessionName,
     pane_index: usize,
     text: &str,
     settle_delay: Duration,
@@ -2443,7 +2446,7 @@ pub fn submit_and_verify(
 /// the line, so `C-u` only clears our own input.
 fn recover_input_line(
     port: &mut SubmitPort<'_>,
-    session: &str,
+    session: &SessionName,
     pane_index: usize,
     text: &str,
     settle_delay: Duration,
@@ -2687,7 +2690,7 @@ pub fn pane_is_idle_and_empty(capture: &str, profile: &CompiledPromptProfile) ->
 fn submit_buffered_input(
     deps: &mut DriveDeps<'_>,
     repo_root: &Path,
-    session: &str,
+    session: &SessionName,
     pane_index: usize,
     agent_id: &str,
     settle_delay: Duration,
@@ -2816,7 +2819,7 @@ struct FileSessionInstanceGuard {
     /// Repository root the session receipt is looked up by.
     repo_root: PathBuf,
     /// The tmux session name the loop is bound to.
-    session_name: String,
+    session_name: SessionName,
     /// The receipt's creation timestamp when the loop started — the durable
     /// instance token. A receipt for the same repo with a different
     /// `created_at` is a newer, unrelated session of the same name.
@@ -2862,7 +2865,7 @@ struct TerminalLivenessGuard<G: SessionInstanceGuard, T: TerminalBackend> {
     /// The terminal port the liveness is read through.
     terminal: T,
     /// The terminal session's name.
-    session_name: String,
+    session_name: SessionName,
     /// The session's creation time, for the port's launch grace period.
     created_at: SystemTime,
     /// The layout position of the first agent surface.
@@ -2880,14 +2883,14 @@ impl<G: SessionInstanceGuard, T: TerminalBackend> TerminalLivenessGuard<G, T> {
     fn new(
         inner: G,
         terminal: T,
-        session_name: &str,
+        session_name: &SessionName,
         created_at: SystemTime,
         first_agent: usize,
     ) -> Self {
         Self {
             inner,
             terminal,
-            session_name: session_name.to_string(),
+            session_name: session_name.clone(),
             created_at,
             first_agent,
             stale_streak: Cell::new(0),
@@ -2922,7 +2925,7 @@ impl<G: SessionInstanceGuard, T: TerminalBackend> SessionInstanceGuard
     fn torn_down_reason(&self) -> Option<TornDownReason> {
         if self.gone.get() {
             Some(TornDownReason::TerminalGone {
-                session: self.session_name.clone(),
+                session: self.session_name.to_string(),
             })
         } else {
             self.inner.torn_down_reason()
@@ -2982,7 +2985,7 @@ impl<G: SessionInstanceGuard> SessionInstanceGuard for BoundInstanceGuard<G> {
 /// The production instance guard: the binding, then the session receipt,
 /// then the terminal session's liveness.
 fn production_instance_guard(
-    session: &str,
+    session: &SessionName,
     repo_root: &Path,
     created_at: SystemTime,
     first_agent: usize,
@@ -2992,7 +2995,7 @@ fn production_instance_guard(
         inner: TerminalLivenessGuard::new(
             FileSessionInstanceGuard {
                 repo_root: repo_root.to_path_buf(),
-                session_name: session.to_string(),
+                session_name: session.clone(),
                 bound_created_at: created_at,
                 reason: Cell::new(None),
             },
@@ -3010,7 +3013,7 @@ fn production_instance_guard(
 /// listing per sweep, each surface reported by its layout position and owner.
 /// A listing that fails (the session is gone) is no surfaces, as before.
 impl<T: TerminalBackend + ?Sized> PaneEnumerator for T {
-    fn list_panes(&self, session: &str) -> Vec<PaneInfo> {
+    fn list_panes(&self, session: &SessionName) -> Vec<PaneInfo> {
         self.list_surfaces(session)
             .unwrap_or_default()
             .into_iter()
@@ -3027,7 +3030,7 @@ impl<T: TerminalBackend + ?Sized> PaneEnumerator for T {
 /// Every terminal backend captures a surface's screen for the loop. A failed
 /// read is an empty capture here, as it always was for the loop's predicates.
 impl<T: TerminalBackend + ?Sized> PaneCapture for T {
-    fn capture(&self, session: &str, pane_index: usize) -> String {
+    fn capture(&self, session: &SessionName, pane_index: usize) -> String {
         self.capture_tail(&self.surface_at(session, pane_index))
             .unwrap_or_default()
     }
@@ -3434,7 +3437,7 @@ pub struct DriveRunOptions {
 fn handoff_port(
     handoff: super::escalation::HandoffResolution,
     timeout: Duration,
-    session: &str,
+    session: &SessionName,
     repo_root: &Path,
     broker_url: Option<&String>,
 ) -> (
@@ -3484,7 +3487,7 @@ fn handoff_port(
 /// branch cannot be resolved). The loop itself swallows transient
 /// tmux/broker errors and keeps polling; every outcome returns `Ok`.
 pub fn run_drive_loop(
-    session: &str,
+    session: &SessionName,
     repo_root: &Path,
     agents: &[AgentPane],
     options: DriveRunOptions,
@@ -3802,7 +3805,7 @@ mod tests {
     ) -> DriveSummary {
         let repo = tempfile::tempdir().expect("temp repo root");
         drive_loop(
-            session,
+            &crate::domain::SessionName::from_recorded(session.to_string()),
             repo.path(),
             agents,
             deps,
@@ -3850,7 +3853,7 @@ mod tests {
         panes: Vec<PaneInfo>,
     }
     impl PaneEnumerator for FakeEnumerator {
-        fn list_panes(&self, _session: &str) -> Vec<PaneInfo> {
+        fn list_panes(&self, _session: &SessionName) -> Vec<PaneInfo> {
             self.panes.clone()
         }
     }
@@ -3874,7 +3877,7 @@ mod tests {
         }
     }
     impl PaneCapture for FakeCapturer {
-        fn capture(&self, _session: &str, pane_index: usize) -> String {
+        fn capture(&self, _session: &SessionName, pane_index: usize) -> String {
             self.calls.set(self.calls.get() + 1);
             self.by_pane
                 .borrow()
@@ -3900,7 +3903,7 @@ mod tests {
         }
     }
     impl PaneCapture for SequencedCapturer {
-        fn capture(&self, _session: &str, _pane_index: usize) -> String {
+        fn capture(&self, _session: &SessionName, _pane_index: usize) -> String {
             let i = self.idx.get();
             self.idx.set(i + 1);
             self.captures
@@ -3930,13 +3933,23 @@ mod tests {
         }
     }
     impl KeyDispatcher for RecordingDispatcher {
-        fn send_key(&self, _session: &str, pane_index: usize, key: &str) -> std::io::Result<()> {
+        fn send_key(
+            &self,
+            _session: &SessionName,
+            pane_index: usize,
+            key: &str,
+        ) -> std::io::Result<()> {
             self.events_log
                 .borrow_mut()
                 .push((pane_index, key.to_string()));
             Ok(())
         }
-        fn send_text(&self, _session: &str, pane_index: usize, text: &str) -> std::io::Result<()> {
+        fn send_text(
+            &self,
+            _session: &SessionName,
+            pane_index: usize,
+            text: &str,
+        ) -> std::io::Result<()> {
             self.events_log
                 .borrow_mut()
                 .push((pane_index, text.to_string()));
@@ -4398,7 +4411,7 @@ mod tests {
             let config = DriveConfig::default();
             let mut dedup = DedupWindow::new(config.dedup_window);
             let ctx = SweepContext {
-                session: "paw-test",
+                session: &crate::domain::SessionName::from_recorded("paw-test".to_string()),
                 repo_root: tmp.path(),
             };
             let pane = PaneInfo {
@@ -4574,7 +4587,7 @@ mod tests {
             let mut dedup = DedupWindow::new(config.dedup_window);
             for _ in 0..sweeps {
                 let ctx = SweepContext {
-                    session: "paw-test",
+                    session: &crate::domain::SessionName::from_recorded("paw-test".to_string()),
                     repo_root: tmp.path(),
                 };
                 let pane = PaneInfo {
@@ -4747,7 +4760,10 @@ mod tests {
     #[test]
     fn a_drive_loop_escalation_appends_a_jsonl_line() {
         let tmp = tempfile::TempDir::new().expect("tmp repo root");
-        let log = crate::supervisor::manual_approvals::log_path(tmp.path(), "paw-test");
+        let log = crate::supervisor::manual_approvals::log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
+        );
         let recorder = crate::supervisor::manual_approvals::ManualDecisionRecorder::new(
             log.clone(),
             true,
@@ -4781,7 +4797,10 @@ mod tests {
     #[test]
     fn the_opt_out_applies_to_the_drive_loop() {
         let tmp = tempfile::TempDir::new().expect("tmp repo root");
-        let log = crate::supervisor::manual_approvals::log_path(tmp.path(), "paw-test");
+        let log = crate::supervisor::manual_approvals::log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
+        );
         let recorder = crate::supervisor::manual_approvals::ManualDecisionRecorder::new(
             log.clone(),
             false, // manual_approvals_log = false
@@ -4813,7 +4832,10 @@ mod tests {
     fn the_opt_out_withholds_the_first_seen_learning() {
         let tmp = tempfile::TempDir::new().expect("tmp repo root");
         let mut recorder = crate::supervisor::manual_approvals::ManualDecisionRecorder::new(
-            crate::supervisor::manual_approvals::log_path(tmp.path(), "paw-test"),
+            crate::supervisor::manual_approvals::log_path(
+                tmp.path(),
+                &crate::domain::SessionName::from_recorded("paw-test".to_string()),
+            ),
             false,
             true,
             "proj".to_string(),
@@ -4913,17 +4935,36 @@ mod tests {
     fn a_raw_send_of_a_long_message_leaves_a_paste_placeholder_unsubmitted() {
         use crate::terminal::fake::FakeBackend;
         let fake = FakeBackend::new();
-        let surface = fake.surface_at("paw-x", 2);
+        let surface = fake.surface_at(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+        );
         fake.script_screens(
             &surface,
             &[Some(&idle_input_box("[Pasted text #1 +3 lines]"))],
         );
         let message = four_hundred_char_message();
 
-        KeyDispatcher::send_text(&fake, "paw-x", 2, &message).unwrap();
-        KeyDispatcher::send_key(&fake, "paw-x", 2, "Enter").unwrap();
+        KeyDispatcher::send_text(
+            &fake,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+            &message,
+        )
+        .unwrap();
+        KeyDispatcher::send_key(
+            &fake,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+            "Enter",
+        )
+        .unwrap();
 
-        let after = PaneCapture::capture(&fake, "paw-x", 2);
+        let after = PaneCapture::capture(
+            &fake,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+        );
         assert!(
             input_box_shows_placeholder(&after),
             "the message is still sitting in the paste buffer: {after}"
@@ -4949,7 +4990,10 @@ mod tests {
         use crate::terminal::Key;
         use crate::terminal::fake::{FakeBackend, Operation};
         let fake = FakeBackend::new();
-        let surface = fake.surface_at("paw-x", 2);
+        let surface = fake.surface_at(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+        );
         fake.script_screens(
             &surface,
             &[
@@ -4968,7 +5012,7 @@ mod tests {
         };
         let result = submit_and_verify(
             &mut port,
-            "paw-x",
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
             2,
             &message,
             Duration::from_millis(250),
@@ -5015,7 +5059,10 @@ mod tests {
     fn submit_and_verify_reports_wedged_after_the_bounded_attempts() {
         use crate::terminal::fake::FakeBackend;
         let fake = FakeBackend::new();
-        let surface = fake.surface_at("paw-x", 2);
+        let surface = fake.surface_at(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+        );
         fake.script_screens(
             &surface,
             &[Some(&idle_input_box("[Pasted text #1 +3 lines]"))],
@@ -5030,7 +5077,7 @@ mod tests {
         };
         let result = submit_and_verify(
             &mut port,
-            "paw-x",
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
             2,
             &four_hundred_char_message(),
             Duration::from_millis(250),
@@ -5047,7 +5094,10 @@ mod tests {
     fn a_guard_stops_the_sequence_before_the_next_key() {
         use crate::terminal::fake::{FakeBackend, Operation};
         let fake = FakeBackend::new();
-        let surface = fake.surface_at("paw-x", 2);
+        let surface = fake.surface_at(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+        );
         let placeholder = idle_input_box("[Pasted text #1 +3 lines]");
         fake.script_screens(
             &surface,
@@ -5072,7 +5122,7 @@ mod tests {
         };
         let result = submit_and_verify(
             &mut port,
-            "paw-x",
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
             2,
             "please continue",
             Duration::from_millis(250),
@@ -5655,7 +5705,7 @@ mod tests {
 
         let repo = tempfile::tempdir().expect("temp repo root");
         let summary = drive_loop(
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo.path(),
             &agents,
             &mut deps,
@@ -5737,7 +5787,7 @@ mod tests {
         let repo = tempfile::tempdir().expect("temp repo root");
         let binding = DriveLoopBinding::acquire(
             repo.path(),
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             "1700000000",
             BindMode::Fresh,
             Duration::from_secs(120),
@@ -5756,7 +5806,7 @@ mod tests {
         };
 
         let summary = drive_loop(
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo.path(),
             &agents,
             &mut deps,
@@ -5839,14 +5889,14 @@ mod tests {
         let instance = TerminalLivenessGuard::new(
             AlwaysCurrentGuard,
             terminal,
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             SystemTime::now(),
             1,
         );
 
         let repo = tempfile::tempdir().expect("temp repo root");
         let summary = drive_loop(
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo.path(),
             &agents,
             &mut deps,
@@ -6540,7 +6590,7 @@ mod tests {
         std::fs::write(&claimed, "").expect("write foreign claim");
 
         drive_loop(
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo.path(),
             &agents,
             &mut deps,
@@ -7679,7 +7729,7 @@ mod tests {
         let outcome = send_reengagement(
             &mut deps,
             repo.path(),
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             2,
             "feat-a",
             "C-c",
@@ -7740,7 +7790,7 @@ mod tests {
             send_reengagement(
                 &mut deps,
                 repo.path(),
-                "paw-test",
+                &crate::domain::SessionName::from_recorded("paw-test".to_string()),
                 2,
                 "feat-a",
                 text,
@@ -9121,7 +9171,7 @@ mod tests {
         seen: RefCell<Vec<usize>>,
     }
     impl PaneCapture for TracingCapturer {
-        fn capture(&self, _session: &str, pane_index: usize) -> String {
+        fn capture(&self, _session: &SessionName, pane_index: usize) -> String {
             self.seen.borrow_mut().push(pane_index);
             self.by_pane.get(&pane_index).cloned().unwrap_or_default()
         }
@@ -9302,7 +9352,7 @@ mod tests {
     fn a_pre_relocation_session_acts_on_neither_reserved_pane() {
         let agents = two_agents();
         let legacy = crate::session::Session {
-            session_name: "paw-test".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo_path: PathBuf::from("/repo"),
             project_name: "test".to_string(),
             created_at: SystemTime::UNIX_EPOCH,
@@ -10215,7 +10265,7 @@ mod tests {
         pane_by_agent.insert("feat-a".to_string(), 2usize);
         let latest_status = vec![row_with_modified_files("feat-a", "working", &[])];
         let ctx = SweepContext {
-            session: "paw-test",
+            session: &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo_root: &repo_root,
         };
 
@@ -10318,7 +10368,7 @@ mod tests {
         let sessions = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
         let mut receipt = crate::session::Session {
-            session_name: "paw-drive".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-drive".to_string()),
             repo_path: repo.path().to_path_buf(),
             project_name: "drive".to_string(),
             created_at: std::time::UNIX_EPOCH,
@@ -10379,7 +10429,7 @@ mod tests {
         // published.
         let latest_status = vec![row_with_modified_files("feat-a", "working", &["a.txt"])];
         let ctx = SweepContext {
-            session: "paw-test",
+            session: &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo_root: &repo_root,
         };
 
@@ -10703,7 +10753,7 @@ mod tests {
         };
         let repo = tempfile::tempdir().expect("temp repo root");
         let run = drive_loop_logged(
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo.path(),
             &agents,
             &mut deps,
@@ -10819,7 +10869,7 @@ mod tests {
         };
         let repo = tempfile::tempdir().expect("temp repo root");
         let run = drive_loop_logged(
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo.path(),
             &agents,
             &mut deps,
@@ -10902,7 +10952,10 @@ mod tests {
             },
             repo_root: repo.to_path_buf(),
             broker_url: Some("http://127.0.0.1:9119".to_string()),
-            log_path: super::super::escalation::escalation_log_path(repo, "paw-test"),
+            log_path: super::super::escalation::escalation_log_path(
+                repo,
+                &crate::domain::SessionName::from_recorded("paw-test".to_string()),
+            ),
             timeout: Duration::from_mins(30),
         }
     }
@@ -10987,7 +11040,7 @@ mod tests {
             handoff: Some(&mut port),
         };
         let run = drive_loop_logged(
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo.path(),
             &agents,
             &mut deps,
@@ -11169,7 +11222,7 @@ mod tests {
             outcomes.clone(),
         );
         let run = drive_loop_logged(
-            "paw-test",
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
             repo.path(),
             &agents,
             &mut DriveDeps {
@@ -11572,7 +11625,7 @@ mod tests {
                 handoff: Some(&mut port),
             };
             let run = drive_loop_logged(
-                "paw-test",
+                &crate::domain::SessionName::from_recorded("paw-test".to_string()),
                 repo.path(),
                 &agents,
                 &mut deps,
@@ -11928,8 +11981,9 @@ mod tests {
                     status: &rows,
                     profiles: &profiles,
                 };
+                let session = crate::domain::SessionName::from_recorded("paw-test".to_string());
                 let mut shell = Shell::new(SweepContext {
-                    session: "paw-test",
+                    session: &session,
                     repo_root: repo.path(),
                 });
                 shell.budget_exhausted = exhausted;
