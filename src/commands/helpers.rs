@@ -531,6 +531,7 @@ mod tests {
             pending_entry_point: None,
             runtime_slot: None,
             cli_session_id: None,
+            conversation_started: None,
             spec_id: spec_id.map(str::to_string),
         };
         register_agents_with_host(

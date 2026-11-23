@@ -1197,6 +1197,8 @@ invocation's permission level is [`[orchestrator] approval`](#orchestrator)
 |-------|---------|-------------|
 | `approval` | `"auto"` | Permission level for the workers (coding agents): `"manual"`, `"auto"`, or `"full-auto"` |
 | `strict_branch_guard` | `true` | When `true`, a per-worktree **pre-commit** hook refuses any commit whose checked-out branch differs from the branch the worktree was created for, blocking cross-worktree contamination (linked worktrees share `.git/refs`, so a stray `cd` can otherwise advance the wrong branch). Set `false` to disable *enforcement* — the **post-commit** hook still publishes an `agent.feedback` + `agent.learning` record when it detects a mismatch (detection without enforcement) |
+| `resume_nudge` | `true` | When `true`, a worker that recovery resumes gets a short message once its pane is ready, telling it the session was restarted and to carry on; after a host sleep in an `--unattended` run, an idle worker gets a similar wake message. Set `false` to send neither. A worker that recovery starts fresh gets its launch prompt either way. See [Session lifecycle § What a recovered worker is sent](../user-guide/session-lifecycle.md#what-a-recovered-worker-is-sent) |
+| `resume_message` | the bundled text | The message a resumed worker receives in place of the bundled one, for example `"carry on"` |
 
 **Approval flag resolution.** When composing a pane's launch command, git-paw
 resolves the permission flags for a `(CLI, level)` pair in order: (1) the
@@ -1280,6 +1282,7 @@ drive loop and the stuck detection the bundled `sweep.sh` performs.
 | `no_progress_window_seconds` | `1500` (~25 min) | Read by `.git-paw/skills/orchestrator/scripts/sweep.sh`: an agent is flagged `no-progress` when BOTH its completed-task-checkbox count AND its branch commit count stay unchanged for this many seconds. Set longer to tolerate long build/research steps, shorter to nudge sooner. Omitted → the documented default |
 | `context_bloat_threshold_k` | `250` (thousand tokens) | Read by `.git-paw/skills/orchestrator/scripts/sweep.sh`: when an agent's pane shows a `/clear to save <N>k tokens` hint whose `N` meets or exceeds this value, the agent is proactively flagged `context-bloat` so the orchestrator can pre-empt the eventual freeze. Omitted → the documented default |
 | `blocked_on_orchestrator_window_seconds` | `900` (~15 min) | Read by `.git-paw/skills/orchestrator/scripts/sweep.sh`: an agent whose latest unanswered `agent.blocked` names the orchestrator as the blocker is flagged `blocked-on-orchestrator` once it has waited longer than this window, forcing the orchestrator to answer. Omitted → the documented default |
+| `wake_gap_seconds` | `120` | The `--unattended` drive loop treats the wall clock running ahead of its sleep-pausing clock by more than this many seconds between two ticks as a host sleep, then relaunches exited workers, nudges idle ones and escalates busy ones to the orchestrator. `0` turns the check off. See [Session lifecycle § After the computer sleeps](../user-guide/session-lifecycle.md#after-the-computer-sleeps) |
 | `budget_max_tokens`, `budget_max_cost`, `budget_on_exhausted` | none / none / `"escalate"` | See [Budget caps](#budget-caps) |
 
 #### Budget caps

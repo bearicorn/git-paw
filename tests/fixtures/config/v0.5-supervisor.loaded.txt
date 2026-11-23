@@ -88,6 +88,9 @@ PawConfig {
             budget_max_tokens: None,
             budget_max_cost: None,
             budget_on_exhausted: None,
+            resume_nudge: None,
+            resume_message: None,
+            wake_gap_seconds: None,
         },
     ),
     governance: GovernanceConfig {

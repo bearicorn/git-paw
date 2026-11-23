@@ -20,7 +20,7 @@ pub use command::{
 pub use layout::{agent_row_widths, rebalance_agent_rows};
 pub use readiness::{
     PaneReadiness, ReadinessBudget, ReadinessOutcome, classify_pane_readiness,
-    gate_pane_for_injection,
+    gate_pane_for_injection, gate_pane_reporting_relaunch, looks_like_bare_shell,
 };
 pub use session::{
     SessionLiveness, agents_without_live_pane, attach, detach_client, ensure_tmux_installed,

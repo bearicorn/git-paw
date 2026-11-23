@@ -554,6 +554,10 @@ pub struct WorkersTable {
     pub approval: ApprovalLevel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict_branch_guard: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_nudge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_message: Option<String>,
     #[serde(default, skip_serializing_if = "TellConfig::is_default")]
     pub tell: TellConfig,
 }
@@ -581,6 +585,8 @@ pub struct DriveTable {
     pub budget_max_cost: Option<BudgetCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_on_exhausted: Option<OnExhausted>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_gap_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub correction: CorrectionConfig,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -645,6 +651,8 @@ fn coordination_to_model(
         security_audit_command: o.gates.security_audit_command,
         agent_approval: w.approval,
         strict_branch_guard: w.strict_branch_guard,
+        resume_nudge: w.resume_nudge,
+        resume_message: w.resume_message,
         tell: w.tell.to_model(),
         manual_approvals_log: d.manual_approvals_log,
         branch_refresh: d.branch_refresh,
@@ -654,6 +662,7 @@ fn coordination_to_model(
         budget_max_tokens: d.budget_max_tokens,
         budget_max_cost: d.budget_max_cost,
         budget_on_exhausted: d.budget_on_exhausted,
+        wake_gap_seconds: d.wake_gap_seconds,
         correction: d.correction.to_model(),
         conflict: d.conflict.to_model(),
         learnings: d.learnings.enabled,
@@ -697,6 +706,8 @@ fn coordination_to_wire(
     let workers = WorkersTable {
         approval: m.agent_approval,
         strict_branch_guard: m.strict_branch_guard,
+        resume_nudge: m.resume_nudge,
+        resume_message: m.resume_message.clone(),
         tell: m.tell.to_wire(),
     };
     let drive = DriveTable {
@@ -708,6 +719,7 @@ fn coordination_to_wire(
         budget_max_tokens: m.budget_max_tokens,
         budget_max_cost: m.budget_max_cost,
         budget_on_exhausted: m.budget_on_exhausted,
+        wake_gap_seconds: m.wake_gap_seconds,
         correction: m.correction.to_wire(),
         conflict: m.conflict.to_wire(),
         learnings: DriveLearnings {

@@ -566,6 +566,8 @@ const ROOT: Node = Table(&[
         Table(&[
             ("approval", Leaf),
             ("strict_branch_guard", Leaf),
+            ("resume_nudge", Leaf),
+            ("resume_message", Leaf),
             (
                 "tell",
                 Table(&[("mode", Leaf), ("inventory_max_age_seconds", Leaf)]),
@@ -583,6 +585,7 @@ const ROOT: Node = Table(&[
             ("budget_max_tokens", Leaf),
             ("budget_max_cost", Leaf),
             ("budget_on_exhausted", Leaf),
+            ("wake_gap_seconds", Leaf),
             (
                 "correction",
                 Table(&[

@@ -373,6 +373,7 @@ pub(crate) fn attach_agent(
             pending_boot_prompt: None,
             pending_entry_point: None,
             runtime_slot: provisioned.runtime_slot,
+            conversation_started: cli_session_id.as_ref().map(|_| false),
             cli_session_id,
             spec_id: spec_entry.map(|s| s.id.clone()),
         },
@@ -532,6 +533,49 @@ pub(crate) fn dialog_stuck_result(
         )));
     }
     Ok(())
+}
+
+/// Records `started` as the `conversation_started` marker of each worker in
+/// `branches` that has a session id (`session-state`, "Worktree entry
+/// records whether its conversation started"), `Some(true)` once git-paw
+/// submitted its first prompt.
+///
+/// Best-effort: the marker is a hint recovery falls back on, so a store
+/// failure warns instead of failing the launch that already ran.
+pub(crate) fn record_conversation_marker(
+    session_name: &SessionName,
+    branches: &[&str],
+    started: Option<bool>,
+    out: &mut dyn Output,
+) {
+    if branches.is_empty() {
+        return;
+    }
+    let result = crate::session::store::SessionStore::open().and_then(|store| {
+        store.update(session_name, |s| {
+            set_conversation_marker(s, branches, started);
+            Ok(())
+        })
+    });
+    if let Err(e) = result {
+        out.warn(&format!(
+            "warning: could not record that the first prompt was submitted: {e}"
+        ));
+    }
+}
+
+/// Sets the `conversation_started` marker of every entry of `branches` that
+/// has a session id to `started`.
+pub(crate) fn set_conversation_marker(
+    session: &mut crate::session::Session,
+    branches: &[&str],
+    started: Option<bool>,
+) {
+    for wt in &mut session.worktrees {
+        if wt.cli_session_id.is_some() && branches.contains(&wt.branch.as_str()) {
+            wt.conversation_started = started;
+        }
+    }
 }
 
 /// Inject and submit an initial prompt into an agent surface through the
@@ -1623,6 +1667,8 @@ mod permission_seeding_removed_tests {
             "pane command should carry --session-id <id>, got: {}",
             attached.pane.launch_command
         );
+        // `session-state`, "Assignment records not started".
+        assert_eq!(attached.entry.conversation_started, Some(false));
     }
 
     /// Spec scenario "Each worker gets a distinct id".
@@ -1708,6 +1754,56 @@ mod permission_seeding_removed_tests {
 
         assert_eq!(attached.pane.launch_command, "codex");
         assert_eq!(attached.entry.cli_session_id, None);
+        assert_eq!(attached.entry.conversation_started, None);
+    }
+
+    /// `session-state`, "Submitting the first prompt records started": the
+    /// marker changes only on the named entries that carry a session id.
+    #[test]
+    fn the_conversation_marker_is_set_only_on_named_entries_with_an_id() {
+        use crate::commands::launch::set_conversation_marker;
+        use crate::domain::SessionName;
+        use crate::session::{Session, SessionStatus, WorktreeEntry};
+        let entry = |branch: &str, id: Option<&str>| WorktreeEntry {
+            branch: branch.to_string(),
+            worktree_path: crate::domain::WorktreePath::new(std::path::PathBuf::from("/wt")),
+            cli: "claude".to_string(),
+            profile: None,
+            branch_created: false,
+            base_branch: None,
+            pending_boot_prompt: None,
+            pending_entry_point: None,
+            runtime_slot: None,
+            cli_session_id: id.map(String::from),
+            conversation_started: id.map(|_| false),
+            spec_id: None,
+        };
+        let mut session = Session {
+            session_name: SessionName::from_recorded("paw-x".to_string()),
+            repo_path: std::path::PathBuf::from("/repo"),
+            project_name: "x".to_string(),
+            created_at: std::time::UNIX_EPOCH,
+            status: SessionStatus::Active,
+            worktrees: vec![
+                entry("feat/a", Some("a")),
+                entry("feat/b", Some("b")),
+                entry("feat/c", None),
+            ],
+            broker_port: None,
+            broker_bind: None,
+            broker_log_path: None,
+            mode: crate::session::SessionMode::Bare,
+            dashboard_pane: None,
+            layout: None,
+            broker_authority: None,
+        };
+        set_conversation_marker(&mut session, &["feat/a", "feat/c"], Some(true));
+        let markers: Vec<_> = session
+            .worktrees
+            .iter()
+            .map(|w| w.conversation_started)
+            .collect();
+        assert_eq!(markers, vec![Some(true), Some(false), None]);
     }
 
     /// Spec scenario "Assignment follows approval flags".

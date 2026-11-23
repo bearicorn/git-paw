@@ -482,8 +482,37 @@ impl CliProfile {
                 self.id
             ));
         };
-        let config_dir = self
-            .entry
+        let config_dir = self.config_dir();
+        self.family.provider().usage(&super::UsageQuery {
+            cli_id: &self.id,
+            session_id,
+            worktree_path: worktree,
+            config_dir: config_dir.as_deref(),
+            cache,
+        })
+    }
+
+    /// Whether the conversation of session `session_id` running in
+    /// `worktree` exists, as the family's records show it; `None` when the
+    /// family cannot tell.
+    #[must_use]
+    pub fn conversation_exists(&self, session_id: &str, worktree: &Path) -> Option<bool> {
+        let config_dir = self.config_dir();
+        self.family
+            .provider()
+            .conversation_exists(&super::UsageQuery {
+                cli_id: &self.id,
+                session_id,
+                worktree_path: worktree,
+                config_dir: config_dir.as_deref(),
+                cache: None,
+            })
+    }
+
+    /// The CLI config dir the entry relocates to: the parent of an absolute
+    /// `settings_path`, `~/` expanded.
+    fn config_dir(&self) -> Option<PathBuf> {
+        self.entry
             .as_ref()
             .and_then(|e| e.settings_path.as_deref())
             .map(|p| match p.strip_prefix("~/") {
@@ -494,14 +523,7 @@ impl CliProfile {
             })
             // A relative path would resolve against git-paw's own cwd.
             .filter(|p| p.is_absolute())
-            .and_then(|p| p.parent().map(Path::to_path_buf));
-        self.family.provider().usage(&super::UsageQuery {
-            cli_id: &self.id,
-            session_id,
-            worktree_path: worktree,
-            config_dir: config_dir.as_deref(),
-            cache,
-        })
+            .and_then(|p| p.parent().map(Path::to_path_buf))
     }
 
     /// Whether this CLI reports cost, which a `budget_max_cost` cap needs.

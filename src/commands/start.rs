@@ -450,6 +450,7 @@ pub fn start(
             pending_entry_point: None,
             runtime_slot: provisioned.runtime_slot,
             cli_session_id: None,
+            conversation_started: None,
             // Bare launch: no spec drove this branch.
             spec_id: None,
         });
@@ -1003,6 +1004,7 @@ fn launch_spec_session(
             pending_entry_point: None,
             runtime_slot: provisioned.runtime_slot,
             cli_session_id: None,
+            conversation_started: None,
             spec_id: spec_by_branch
                 .get(branch.as_str())
                 .map(|entry| entry.id.clone()),
@@ -1577,6 +1579,9 @@ fn save_resumed(
                 if submitted.contains(&wt.branch) {
                     wt.pending_boot_prompt = None;
                     wt.pending_entry_point = None;
+                    if wt.cli_session_id.is_some() {
+                        wt.conversation_started = Some(true);
+                    }
                 }
             }
             Ok(())
@@ -1618,7 +1623,7 @@ fn held_prompt_branches(session: &Session) -> Vec<String> {
 /// through the terminal port and matched by the core owner rule
 /// ([`resolve_agent`]: exact canonical-path equality). `None` when no live
 /// surface is owned by it or the surfaces cannot be listed.
-fn position_owned_by(
+pub(crate) fn position_owned_by(
     backend: &dyn TerminalBackend,
     session: &SessionName,
     worktree: &Path,

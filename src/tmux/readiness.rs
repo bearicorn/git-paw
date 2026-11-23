@@ -121,7 +121,8 @@ impl Default for ReadinessBudget {
 /// Returns whether `captured` (the last non-empty line) looks like a returned
 /// shell prompt — ending in a common prompt sigil. Used to distinguish the
 /// G1 bare-shell condition from a CLI whose UI simply has not rendered yet.
-fn looks_like_bare_shell(captured: &str) -> bool {
+#[must_use]
+pub fn looks_like_bare_shell(captured: &str) -> bool {
     match captured.lines().rev().find(|l| !l.trim().is_empty()) {
         Some(line) => {
             let trimmed = line.trim_end();
@@ -284,10 +285,28 @@ pub fn gate_pane_for_injection<S: std::hash::BuildHasher>(
     cli_command: &str,
     clis: &HashMap<String, CustomCli, S>,
 ) -> ReadinessOutcome {
+    gate_pane_reporting_relaunch(backend, session_name, pane_index, cli_id, cli_command, clis).0
+}
+
+/// [`gate_pane_for_injection`], also reporting whether the gate found the
+/// CLI exited and relaunched `cli_command` into the bare shell.
+///
+/// Recovery hands a resumed pane the *fresh* command here, so a relaunch
+/// means the resume failed and the pane now runs that fresh command.
+#[must_use]
+pub fn gate_pane_reporting_relaunch<S: std::hash::BuildHasher>(
+    backend: &dyn TerminalBackend,
+    session_name: &crate::domain::SessionName,
+    pane_index: usize,
+    cli_id: &str,
+    cli_command: &str,
+    clis: &HashMap<String, CustomCli, S>,
+) -> (ReadinessOutcome, bool) {
     // Every read and keystroke goes through the terminal port, so this module
     // depends on no supervisor code and the gate runs on any backend.
     let surface = backend.surface_at(session_name, pane_index);
-    gate_pane_with(
+    let relaunched = std::cell::Cell::new(false);
+    let outcome = gate_pane_with(
         ReadinessBudget::default(),
         &PaneCli {
             cli_id,
@@ -296,13 +315,15 @@ pub fn gate_pane_for_injection<S: std::hash::BuildHasher>(
         },
         || backend.capture_tail(&surface),
         |command| {
+            relaunched.set(true);
             let _ = backend.relaunch_surface(&surface, command);
         },
         std::thread::sleep,
         |digit| {
             let _ = backend.answer_dialog(&surface, digit);
         },
-    )
+    );
+    (outcome, relaunched.get())
 }
 
 /// The identity-vs-command wiring behind [`gate_pane_for_injection`], with

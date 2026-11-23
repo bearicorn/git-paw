@@ -121,6 +121,7 @@ fn worktree_entry(branch: &str, path: &Path) -> WorktreeEntry {
         pending_entry_point: None,
         runtime_slot: None,
         cli_session_id: None,
+        conversation_started: None,
         spec_id: None,
     }
 }

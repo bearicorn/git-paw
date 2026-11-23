@@ -217,6 +217,75 @@ A session whose panes dropped back to a bare shell reports `🟡 stopped`
 with `Tmux: running`, never `🔴 stale` — its tmux session is still there,
 so `git paw purge --stale` leaves it alone and `start` is the remedy.
 
+### Resume or start fresh
+
+A recorded session id can name a conversation that never began: if the
+session was stopped before a worker's first turn, its CLI never created one,
+and resuming it fails ("No conversation found"). So recovery decides per
+worker:
+
+1. **Ask the CLI.** A CLI family that keeps its own records answers whether
+   the conversation exists. Claude Code does: its transcript file under the
+   Claude config directory. Present means resume; absent means start fresh,
+   unless git-paw knows it submitted the worker's first prompt — then the
+   conversation may simply live in a config directory git-paw does not search,
+   so it resumes.
+2. **Fall back on git-paw's marker.** For a CLI that cannot tell, git-paw
+   records whether it submitted the worker's first prompt. A worker whose first
+   prompt never went in starts fresh; any other worker resumes, as before.
+
+A recorded session id that is not a plain id (letters, digits and `-`) is
+never resumed: the session file may have been edited, and the id would be
+typed into the pane.
+
+A worker that starts fresh gets a **new** session id, recorded in place of the
+old one. A resume that fails anyway — the CLI exits and leaves a bare shell —
+is caught by the readiness check and relaunched once, fresh, with a new id and
+a warning naming the branch.
+
+### What a recovered worker is sent
+
+Once its pane is ready, each recovered worker gets one message, so nobody has
+to type into the panes:
+
+- **A resumed worker** gets a short resume message: the session was
+  restarted, its last turn may have been cut off, re-read the assignment and
+  carry on. Reword it with `[workers] resume_message`, or turn it off with
+  `[workers] resume_nudge = false`.
+- **A worker started fresh** has no context, so it gets its launch prompt
+  instead: a prompt held for it by `git paw add`, or else the boot block, its
+  spec's task and the worktree rule, as at launch. In a bare session, a worker
+  with no spec gets what a plain `git paw start` gives it: the boot block and
+  the worktree rule pre-filled, for you to add the task and submit.
+
+A pane git-paw cannot find, that stays at a dialog it cannot answer, or whose
+CLI keeps exiting to a bare shell gets nothing and is named in one warning; `start` still succeeds, and a launch
+prompt it did not deliver stays held for the next `git paw start`. This runs
+for `git paw start` and `git paw start --unattended` recovery. Restarting a
+paused session or reattaching to a running one sends nothing, because those
+CLIs never stopped.
+
+### After the computer sleeps
+
+In an **unattended** session the drive loop notices a sleep: each tick it
+compares wall-clock time with a clock that stops while the computer sleeps,
+and a gap over `[drive] wake_gap_seconds` (default 120; `0` turns this off)
+is a sleep. A wall-clock jump forward of more than that gap (a manual clock
+change, a large time-sync correction) also counts as one; the cost is one
+round of wake messages. It prints `host woke after <length>`, then:
+
+- relaunches a worker whose CLI exited, under the rules above — only when the
+  pane shows a shell prompt and nothing of the CLI, checked again just before
+  typing, so a live CLI is never typed over;
+- sends an idle worker a short wake message (off with
+  `[workers] resume_nudge = false`);
+- leaves a busy worker alone and names it, with the sleep length, in one
+  escalation to the orchestrator. A command hung by the sleep looks busy, so
+  the orchestrator decides whether to interrupt it.
+
+An **attended** session has no git-paw process watching it, so after a sleep
+check the panes yourself and tell any worker that stopped to continue.
+
 ## Crash recovery: tmux died → `git paw start`
 
 A receipt that still claims **active** after its tmux session vanished
@@ -283,8 +352,9 @@ Each line gives:
 - the **branch** and the **CLI**;
 - **how the agent comes back**: `resumes session <id>` when recovery
   relaunches it with its recorded CLI session id, `starts fresh` when it is
-  relaunched without one (no id was recorded, or the CLI has no resume
-  template), and `running` when the agent never stopped (a paused restart or
+  relaunched without it (no id was recorded, the CLI has no resume template,
+  the conversation does not exist, or the resume exited and fell back; see
+  [Resume or start fresh](#resume-or-start-fresh)), and `running` when the agent never stopped (a paused restart or
   a reattach). The mode is the same decision recovery uses to build the
   agent's launch command, so the summary never disagrees with what runs;
 - **the work in its worktree**: uncommitted files (git-paw's own managed

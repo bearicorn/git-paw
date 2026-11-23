@@ -153,6 +153,64 @@ pub trait RosterReader: std::fmt::Debug {
     fn read_roster(&self) -> Option<Vec<AgentPane>>;
 }
 
+/// Relaunches a worker whose CLI exited, under recovery's rules
+/// (`supervisor-unattended-operation`, "After a wake the drive loop
+/// re-engages idle and exited workers"). A port, so a test drives the wake
+/// re-engagement without tmux or a session file.
+pub trait WorkerRelauncher: std::fmt::Debug {
+    /// Relaunches `agent_id`'s CLI in the surface at `pane_index` and sends
+    /// it recovery's message once it is ready.
+    ///
+    /// # Errors
+    ///
+    /// A description of what failed.
+    fn relaunch(
+        &self,
+        session: &SessionName,
+        agent_id: &str,
+        pane_index: usize,
+    ) -> Result<(), String>;
+}
+
+/// The production [`WorkerRelauncher`]: recovery's relaunch through tmux.
+#[derive(Debug, Clone)]
+pub struct RecoveryRelauncher {
+    repo_root: PathBuf,
+}
+
+impl RecoveryRelauncher {
+    /// A relauncher for the session of the repository at `repo_root`.
+    #[must_use]
+    pub fn new(repo_root: &Path) -> Self {
+        Self {
+            repo_root: repo_root.to_path_buf(),
+        }
+    }
+}
+
+impl WorkerRelauncher for RecoveryRelauncher {
+    fn relaunch(
+        &self,
+        session: &SessionName,
+        agent_id: &str,
+        pane_index: usize,
+    ) -> Result<(), String> {
+        let mut out = crate::commands::CaptureOutput::default();
+        let result = crate::commands::recover::relaunch_exited_worker(
+            &crate::terminal::tmux::TmuxBackend::new(),
+            &self.repo_root,
+            session,
+            agent_id,
+            pane_index,
+            &mut out,
+        );
+        for warning in &out.warnings {
+            eprintln!("{warning}");
+        }
+        result.map_err(|e| e.to_string())
+    }
+}
+
 /// The production [`RosterReader`]: the session receipt for one repository.
 #[derive(Debug, Clone)]
 pub struct SessionFileRoster {
@@ -708,6 +766,18 @@ impl Escalation {
                  Detail: {}",
                 self.agent_id, self.command
             ),
+            HOST_WAKE_VERDICT => format!(
+                "The host woke from a sleep and {} {}. git-paw did not interrupt them: a \
+                 command the sleep left hanging looks the same as a long one. Review \
+                 each pane and interrupt any that is hung. Detail: {}",
+                self.agent_id,
+                if self.agent_id.contains(", ") {
+                    "were busy"
+                } else {
+                    "was busy"
+                },
+                self.command
+            ),
             PERMISSION_PROMPT_VERDICT => format!(
                 "{} is waiting on a permission prompt that needs a human decision. \
                  git-paw does not approve prompts — review the pane and answer it, or \
@@ -967,6 +1037,9 @@ pub trait MessageObserver {
 pub trait Clock {
     /// The current instant.
     fn now(&self) -> Instant;
+    /// The current wall-clock time. Unlike [`Self::now`] it counts the time
+    /// the host spent asleep, so the gap between the two reveals a sleep.
+    fn wall_now(&self) -> SystemTime;
     /// Sleeps for `dur` (advances a fake clock in tests).
     fn sleep(&self, dur: Duration);
 }
@@ -1243,6 +1316,15 @@ pub struct DriveConfig {
     /// Usage attribution and the budget caps (`worker-usage-budget`). `None`
     /// (the default) reads no usage: no usage section, no guardrail.
     pub usage: Option<UsageSetup>,
+    /// The wall-clock gap that counts as a host sleep
+    /// (`[drive] wake_gap_seconds`); `None` turns the check off.
+    pub wake_gap: Option<Duration>,
+    /// The message an idle worker receives after a host sleep; `None` when
+    /// `[workers] resume_nudge = false`.
+    pub wake_message: Option<String>,
+    /// Relaunches a worker whose CLI exited while the host slept. `None` (the
+    /// default) leaves an exited worker for the orchestrator.
+    pub relauncher: Option<std::sync::Arc<dyn WorkerRelauncher + Send + Sync>>,
 }
 
 impl Default for DriveConfig {
@@ -1264,6 +1346,9 @@ impl Default for DriveConfig {
             roster: None,
             handoff_unavailable: None,
             usage: None,
+            wake_gap: Some(Duration::from_secs(crate::config::DEFAULT_WAKE_GAP_SECONDS)),
+            wake_message: Some(WAKE_NUDGE.trim_end().to_string()),
+            relauncher: None,
         }
     }
 }
@@ -1444,6 +1529,9 @@ pub fn drive_loop_logged(
     // Applies every effect the loop decides on, accumulating the published
     // escalations, the exhausted branches and the effect log.
     let mut shell = Shell::new(ctx);
+    shell.relauncher.clone_from(&config.relauncher);
+    // The previous tick's clock reading, for the host-sleep check.
+    let mut last_reading: Option<decide::TimeReading> = None;
 
     // --- Budget guardrail (worker-usage-budget) -----------------------------
     // With a cap set, say up front what the cap cannot see.
@@ -1495,12 +1583,49 @@ pub fn drive_loop_logged(
             agents = fresh;
         }
 
+        // --- Host-sleep check, before this tick acts -------------------------
+        let reading = decide::TimeReading {
+            mono: deps.clock.now(),
+            wall: deps.clock.wall_now(),
+        };
+        let slept =
+            last_reading.and_then(|prev| decide::detect_wake(prev, reading, config.wake_gap));
+        last_reading = Some(reading);
+
+        // --- Re-engage the workers after a host sleep ------------------------
+        // Before the sweep, so the sweep sees each pane as the re-engagement
+        // left it.
+        let listed = deps.enumerator.list_panes(session);
+        if let Some(slept) = slept {
+            println!("host woke after {}", decide::sleep_length(slept));
+            let coding: HashMap<String, usize> = listed
+                .iter()
+                .filter_map(|pane| {
+                    resolve_pane_agent(layout, pane.pane_index, &pane.owner, &agents)
+                        .coding_agent()
+                        .map(|id| (id.to_string(), pane.pane_index))
+                })
+                .collect();
+            let view = TickView {
+                agents: &agents,
+                panes: &coding,
+                status: &status_for_sweep,
+                profiles: &profiles,
+            };
+            let panes = wake_panes(&shell, deps, &view);
+            for effect in
+                decide::decide_wake_reengagement(&panes, slept, config.wake_message.as_deref())
+            {
+                shell.apply(deps, &view, effect);
+            }
+        }
+
         // --- Sweep every coding surface (explicit per-pane capture) ----------
         // Only a surface the layout resolves to a coding agent is captured or
         // typed into (GP-46): the dashboard and an unowned surface are skipped
         // before any capture, so nothing drawn there can drive a decision.
         let mut pane_by_agent: HashMap<String, usize> = HashMap::new();
-        for pane in deps.enumerator.list_panes(session) {
+        for pane in listed {
             let role = resolve_pane_agent(layout, pane.pane_index, &pane.owner, &agents);
             let Some(agent_id) = role.coding_agent() else {
                 continue; // not a coding surface — never acted on
@@ -1913,6 +2038,8 @@ struct Shell<'r> {
     /// a branch refresh and its notification — is skipped for the rest of
     /// the run. A buffered-input submit still runs: it sends a human's text.
     budget_exhausted: bool,
+    /// Relaunches a worker whose CLI exited while the host slept.
+    relauncher: Option<std::sync::Arc<dyn WorkerRelauncher + Send + Sync>>,
 }
 
 impl<'r> Shell<'r> {
@@ -1924,6 +2051,7 @@ impl<'r> Shell<'r> {
             exhausted: Vec::new(),
             log: Vec::new(),
             budget_exhausted: false,
+            relauncher: None,
         }
     }
 
@@ -1942,6 +2070,7 @@ impl<'r> Shell<'r> {
     ) -> EffectOutcome {
         let outcome = match &effect {
             DriveEffect::Reengage { .. }
+            | DriveEffect::RelaunchWorker { .. }
             | DriveEffect::InvokeOrchestrator(_)
             | DriveEffect::RefreshBranches { .. }
                 if self.budget_exhausted =>
@@ -2005,6 +2134,18 @@ impl<'r> Shell<'r> {
                 EffectOutcome::Recorded
             }
             DriveEffect::NoteJudgmentCall { .. } => EffectOutcome::Noted,
+            DriveEffect::RelaunchWorker {
+                agent_id,
+                pane_index,
+            } => match &self.relauncher {
+                Some(relauncher) => {
+                    match relauncher.relaunch(self.ctx.session, agent_id, *pane_index) {
+                        Ok(()) => EffectOutcome::Sent,
+                        Err(e) => EffectOutcome::Failed(e),
+                    }
+                }
+                None => EffectOutcome::Skipped,
+            },
             DriveEffect::InvokeOrchestrator(handoff) => {
                 let queued = deps
                     .handoff
@@ -2112,6 +2253,70 @@ fn sweep_pane(
     let role = SurfaceRole::Coding(agent_id.to_string());
     sweep_surface(&mut shell, deps, &view, dedup, pane, &role);
     shell.escalations.into_iter().next()
+}
+
+/// Captures each coding surface for the wake decision and classifies it with
+/// [`wake_pane_state`].
+fn wake_panes(
+    shell: &Shell<'_>,
+    deps: &DriveDeps<'_>,
+    view: &TickView<'_>,
+) -> Vec<decide::WakePane> {
+    let mut panes: Vec<decide::WakePane> = view
+        .panes
+        .iter()
+        .filter_map(|(agent_id, &pane_index)| {
+            let agent = view.agents.iter().find(|a| &a.agent_id == agent_id)?;
+            let capture = deps.capturer.capture(shell.ctx.session, pane_index);
+            let cli = view.profiles.get(agent_id);
+            let state = wake_pane_state(&capture, &cli.prompt)?;
+            Some(decide::WakePane {
+                agent_id: agent_id.clone(),
+                branch: agent.branch.clone(),
+                pane_index,
+                state,
+                finished: is_finished_worker(view.status, agent_id),
+                settle_delay: Duration::from_millis(cli.submit_delay_ms),
+            })
+        })
+        .collect();
+    panes.sort_by_key(|p| p.pane_index);
+    panes
+}
+
+/// Footer text an agent CLI shows that no shell prompt does: Claude Code's
+/// permission-mode line (`⏵⏵ auto mode on (shift+tab to cycle)`, and the
+/// accept-edits and bypass forms) and its composer rule. The relaunch itself
+/// also requires the pane's foreground process to be a shell, so this only
+/// narrows what the wake decision offers to relaunch.
+const CLI_FOOTER_MARKERS: &[&str] = &["⏵⏵", "shift+tab to cycle", "────"];
+
+/// What a coding surface's `capture` shows for the wake decision: busy
+/// mid-turn, idle at an empty prompt, or exited to a bare shell — the last
+/// only when nothing of the CLI's own is on screen, so a live CLI whose
+/// status line happens to end in a shell sigil (`ctx 45%`) is never taken for
+/// a shell and typed into. `None` for a live permission prompt, text in the
+/// input box, or anything else the decision must not act on.
+fn wake_pane_state(
+    capture: &str,
+    profile: &CompiledPromptProfile,
+) -> Option<decide::WakePaneState> {
+    if live_prompt_in_tail(capture, profile) {
+        return None;
+    }
+    if pane_is_mid_response(capture, profile) {
+        return Some(decide::WakePaneState::Busy);
+    }
+    let shows_cli = profile
+        .readiness_markers
+        .iter()
+        .map(String::as_str)
+        .chain(CLI_FOOTER_MARKERS.iter().copied())
+        .any(|m| capture.contains(m));
+    if !shows_cli && crate::tmux::looks_like_bare_shell(capture) {
+        return Some(decide::WakePaneState::Exited);
+    }
+    pane_is_idle_and_empty(capture, profile).then_some(decide::WakePaneState::Idle)
 }
 
 /// One coding surface's sweep: captures it, asks
@@ -2230,6 +2435,14 @@ fn worker_cli<'a>(rows: &'a [AgentStatusRow], agent_id: &str) -> &'a str {
 /// chances to settle while still failing fast — an escalation, not an
 /// unbounded retry loop — on a pane that is truly wedged.
 const NUDGE_RECOVERY_ATTEMPTS: u8 = 2;
+
+/// Escalation verdict label for workers found busy on the tick the loop
+/// detected a host sleep: a command the sleep hung looks busy too, so the
+/// orchestrator judges each (`supervisor-unattended-operation`).
+pub const HOST_WAKE_VERDICT: &str = "host-wake";
+
+/// The bundled message an idle worker receives after a host sleep.
+pub const WAKE_NUDGE: &str = include_str!("../../assets/wake-nudge.md");
 
 /// Escalation verdict label for a nudge whose text was still sitting
 /// unsubmitted on a pane's input line after every recovery attempt (GP-15).
@@ -3102,6 +3315,9 @@ impl Clock for SystemClock {
     fn now(&self) -> Instant {
         Instant::now()
     }
+    fn wall_now(&self) -> SystemTime {
+        SystemTime::now()
+    }
     fn sleep(&self, dur: Duration) {
         std::thread::sleep(dur);
     }
@@ -3428,6 +3644,11 @@ pub struct DriveRunOptions {
     pub handoff_timeout: Duration,
     /// The `[supervisor]` budget caps (`worker-usage-budget`).
     pub budget: BudgetCaps,
+    /// `[drive] wake_gap_seconds`, resolved; `None` turns the check off.
+    pub wake_gap: Option<Duration>,
+    /// The message an idle worker receives after a host sleep; `None` when
+    /// `[workers] resume_nudge = false`.
+    pub wake_message: Option<String>,
 }
 
 /// The production hand-off port the drive loop runs with: reports the
@@ -3486,6 +3707,7 @@ fn handoff_port(
 /// Returns an error only for an unrecoverable setup failure (the default
 /// branch cannot be resolved). The loop itself swallows transient
 /// tmux/broker errors and keeps polling; every outcome returns `Ok`.
+#[allow(clippy::too_many_lines)]
 pub fn run_drive_loop(
     session: &SessionName,
     repo_root: &Path,
@@ -3507,6 +3729,8 @@ pub fn run_drive_loop(
         handoff,
         handoff_timeout,
         budget,
+        wake_gap,
+        wake_message,
     } = options;
 
     let usage_clis = clis.clone();
@@ -3586,6 +3810,9 @@ pub fn run_drive_loop(
         roster: Some(std::sync::Arc::new(SessionFileRoster::new(repo_root))),
         handoff_unavailable,
         usage: Some(budget::session_usage(budget, repo_root, &usage_clis)),
+        wake_gap,
+        wake_message,
+        relauncher: Some(std::sync::Arc::new(RecoveryRelauncher::new(repo_root))),
         ..DriveConfig::default()
     };
 
@@ -3993,21 +4220,56 @@ mod tests {
     /// progress.
     struct FakeClock {
         now: Cell<Instant>,
+        wall: Cell<SystemTime>,
+        /// Extra wall-clock time the next `sleep` adds: a host sleep.
+        host_sleep: Cell<Duration>,
     }
     impl FakeClock {
         fn new() -> Self {
             Self {
                 now: Cell::new(Instant::now()),
+                wall: Cell::new(SystemTime::UNIX_EPOCH + Duration::from_hours(500_000)),
+                host_sleep: Cell::new(Duration::ZERO),
             }
+        }
+        /// Makes the next `sleep` also advance the wall clock by `dur`, as a
+        /// host sleep between two ticks does.
+        fn host_sleeps_for(&self, dur: Duration) {
+            self.host_sleep.set(dur);
         }
     }
     impl Clock for FakeClock {
         fn now(&self) -> Instant {
             self.now.get()
         }
+        fn wall_now(&self) -> SystemTime {
+            self.wall.get()
+        }
         fn sleep(&self, dur: Duration) {
-            self.now
-                .set(self.now.get() + dur + Duration::from_millis(1));
+            let step = dur + Duration::from_millis(1);
+            self.now.set(self.now.get() + step);
+            self.wall
+                .set(self.wall.get() + step + self.host_sleep.replace(Duration::ZERO));
+        }
+    }
+
+    /// Records every relaunch the loop asks for.
+    #[derive(Debug, Default)]
+    struct RecordingRelauncher {
+        calls: std::sync::Mutex<Vec<(String, usize)>>,
+    }
+    impl WorkerRelauncher for RecordingRelauncher {
+        fn relaunch(
+            &self,
+            _session: &SessionName,
+            agent_id: &str,
+            pane_index: usize,
+        ) -> Result<(), String> {
+            self.calls
+                .lock()
+                .expect("relauncher lock")
+                .push((agent_id.to_string(), pane_index));
+            Ok(())
         }
     }
 
@@ -5562,6 +5824,249 @@ mod tests {
         assert_eq!(summary.escalations.len(), 1, "wedge reported exactly once");
         assert_eq!(summary.escalations[0].verdict, NUDGE_WEDGED_VERDICT);
         assert_eq!(summary.escalations[0].agent_id, "feat-a");
+    }
+
+    // --- Host sleep (worker-resume-recovery) ----------------------------------
+
+    fn wake_agent(id: &str) -> AgentPane {
+        AgentPane {
+            agent_id: id.replace('/', "-"),
+            worktree_path: PathBuf::from(format!("/repo-{}", id.replace('/', "-"))),
+            branch: id.to_string(),
+            cli: String::new(),
+        }
+    }
+
+    /// The keys sent, the relaunches asked for and the escalations published.
+    type WakeRun = (Vec<(usize, String)>, Vec<(String, usize)>, Vec<Escalation>);
+
+    /// Runs three ticks over an idle, a busy and an exited worker, the host
+    /// sleeping `host_sleep` between the first two, and returns the keys sent,
+    /// the relaunches asked for and the escalations published.
+    fn run_through_a_host_sleep(host_sleep: Duration, wake_gap: Option<Duration>) -> WakeRun {
+        let agents = vec![
+            wake_agent("feat/a"),
+            wake_agent("feat/b"),
+            wake_agent("feat/c"),
+        ];
+        let enumerator = FakeEnumerator {
+            panes: agents
+                .iter()
+                .enumerate()
+                .map(|(i, a)| PaneInfo {
+                    pane_index: i + 1,
+                    owner: a.worktree_path.display().to_string(),
+                })
+                .collect(),
+        };
+        let capturer = FakeCapturer::new(&[
+            (1, "? for shortcuts"),
+            (2, "Running tests… (esc to interrupt)"),
+            (3, "user@host repo $"),
+        ]);
+        let dispatcher = RecordingDispatcher::default();
+        let working = vec![
+            row("feat-a", "working"),
+            row("feat-b", "working"),
+            row("feat-c", "working"),
+        ];
+        let status = ScriptedStatus::new(vec![
+            working.clone(),
+            working.clone(),
+            working,
+            vec![
+                row("orchestrator", "done"),
+                row("feat-a", "verified"),
+                row("feat-b", "verified"),
+                row("feat-c", "verified"),
+            ],
+        ]);
+        let clock = FakeClock::new();
+        clock.host_sleeps_for(host_sleep);
+        let mut alerts = RecordingAlerts::default();
+        let mut learnings = RecordingLearnings::default();
+        let mut manual_decisions = NoopManualDecisions;
+        let mut refresher = RecordingRefresher::default();
+        let messages = ScriptedMessages::none();
+        let relauncher = std::sync::Arc::new(RecordingRelauncher::default());
+        {
+            let mut deps = DriveDeps {
+                enumerator: &enumerator,
+                capturer: &capturer,
+                dispatcher: &dispatcher,
+                status: &status,
+                messages: &messages,
+                clock: &clock,
+                merge_check: &FakeMergeCheck::default(),
+                alerts: &mut alerts,
+                learnings: &mut learnings,
+                manual_decisions: &mut manual_decisions,
+                refresher: &mut refresher,
+                wedged: Vec::new(),
+                handoff: None,
+            };
+            let config = DriveConfig {
+                poll_interval: Duration::from_secs(15),
+                heartbeat: Duration::from_hours(1),
+                wake_gap,
+                wake_message: Some("WAKE".to_string()),
+                relauncher: Some(relauncher.clone()),
+                ..DriveConfig::default()
+            };
+            drive_loop_in_tmp("paw-test", &agents, &mut deps, &config);
+        }
+        let relaunch_calls = relauncher.calls.lock().expect("relauncher lock").clone();
+        (dispatcher.events(), relaunch_calls, alerts.escalations)
+    }
+
+    /// `supervisor-unattended-operation`, "A sleep between ticks is
+    /// detected", "Idle worker is nudged once", "Exited worker is relaunched"
+    /// and "Busy worker is escalated, not touched", through the loop with the
+    /// fake clock.
+    #[test]
+    fn a_host_sleep_re_engages_idle_and_exited_workers_and_reports_busy_ones() {
+        let (keys, relaunches, escalations) =
+            run_through_a_host_sleep(Duration::from_hours(6), Some(Duration::from_secs(120)));
+
+        let typed_wake: Vec<_> = keys
+            .iter()
+            .filter(|(_, text)| text.contains("WAKE"))
+            .collect();
+        assert_eq!(typed_wake.len(), 1, "{keys:?}");
+        assert_eq!(typed_wake[0].0, 1, "only the idle worker: {keys:?}");
+        assert!(
+            keys.iter().all(|(pane, _)| *pane != 2),
+            "no keystroke to the busy worker: {keys:?}"
+        );
+        assert_eq!(relaunches, vec![("feat-c".to_string(), 3)]);
+        let wake: Vec<_> = escalations
+            .iter()
+            .filter(|e| e.verdict == HOST_WAKE_VERDICT)
+            .collect();
+        assert_eq!(wake.len(), 1, "{escalations:?}");
+        assert!(wake[0].command.contains("feat/b"), "{:?}", wake[0]);
+        assert!(wake[0].command.contains("6h"), "{:?}", wake[0]);
+    }
+
+    /// A live CLI is never read as exited because its bottom line ends in a
+    /// shell sigil: a Claude status line `ctx 45%`, or a `❯` composer.
+    #[test]
+    fn a_live_cli_whose_last_line_ends_in_a_sigil_is_not_exited() {
+        let profile = AgentProfiles::new(HashMap::new())
+            .get("feat-a")
+            .prompt
+            .clone();
+        for (capture, expected) in [
+            (
+                "? for shortcuts\nopus · ctx 45%",
+                Some(decide::WakePaneState::Idle),
+            ),
+            (
+                "Running tests… (esc to interrupt)\nctx 45%",
+                Some(decide::WakePaneState::Busy),
+            ),
+            ("? for shortcuts\n❯", Some(decide::WakePaneState::Idle)),
+            (
+                "No conversation found\nuser@host repo $",
+                Some(decide::WakePaneState::Exited),
+            ),
+        ] {
+            assert_eq!(wake_pane_state(capture, &profile), expected, "{capture:?}");
+        }
+        // Claude's permission-mode footers carry no readiness marker; a gauge
+        // ending in `%` must still not read as a shell.
+        for capture in [
+            "> \n⏵⏵ auto mode on (shift+tab to cycle) · Context left until auto-compact: 8%",
+            "> \n⏵⏵ accept edits on (shift+tab to cycle) · ctx 45%",
+            "> \n⏵⏵ bypass permissions on (shift+tab to cycle) · 12%",
+        ] {
+            assert_ne!(
+                wake_pane_state(capture, &profile),
+                Some(decide::WakePaneState::Exited),
+                "{capture:?}"
+            );
+        }
+    }
+
+    /// `worker-usage-budget`: once the budget is spent a wake relaunches no
+    /// worker, since a relaunch starts a turn.
+    #[test]
+    fn a_spent_budget_skips_a_wake_relaunch() {
+        let enumerator = FakeEnumerator { panes: Vec::new() };
+        let capturer = FakeCapturer::new(&[]);
+        let status = ScriptedStatus::new(vec![Vec::new()]);
+        let messages = ScriptedMessages::none();
+        let clock = FakeClock::new();
+        let repo = tempfile::tempdir().expect("temp repo root");
+        let profiles = AgentProfiles::new(HashMap::new());
+        let no_panes = HashMap::new();
+        let session = crate::domain::SessionName::from_recorded("paw-test".to_string());
+        for exhausted in [false, true] {
+            let dispatcher = RecordingDispatcher::default();
+            let mut deps = DriveDeps {
+                enumerator: &enumerator,
+                capturer: &capturer,
+                dispatcher: &dispatcher,
+                status: &status,
+                messages: &messages,
+                clock: &clock,
+                merge_check: &FakeMergeCheck::default(),
+                alerts: &mut RecordingAlerts::default(),
+                learnings: &mut RecordingLearnings::default(),
+                manual_decisions: &mut NoopManualDecisions,
+                refresher: &mut RecordingRefresher::default(),
+                wedged: Vec::new(),
+                handoff: None,
+            };
+            let view = TickView {
+                agents: &[],
+                panes: &no_panes,
+                status: &[],
+                profiles: &profiles,
+            };
+            let relauncher = std::sync::Arc::new(RecordingRelauncher::default());
+            let mut shell = Shell::new(SweepContext {
+                session: &session,
+                repo_root: repo.path(),
+            });
+            shell.relauncher = Some(relauncher.clone());
+            shell.budget_exhausted = exhausted;
+            let outcome = shell.apply(
+                &mut deps,
+                &view,
+                DriveEffect::RelaunchWorker {
+                    agent_id: "feat-a".to_string(),
+                    pane_index: 1,
+                },
+            );
+            let calls = relauncher.calls.lock().expect("relauncher lock").len();
+            if exhausted {
+                assert_eq!(outcome, EffectOutcome::Skipped);
+                assert_eq!(calls, 0);
+            } else {
+                assert_eq!(outcome, EffectOutcome::Sent);
+                assert_eq!(calls, 1);
+            }
+        }
+    }
+
+    /// `supervisor-unattended-operation`, "A slow tick is not a sleep" and
+    /// "Disabled check": no wake, so nothing is typed, relaunched or
+    /// escalated.
+    #[test]
+    fn no_wake_means_no_re_engagement() {
+        for (host_sleep, gap, case) in [
+            (Duration::ZERO, Some(Duration::from_secs(120)), "no sleep"),
+            (Duration::from_hours(6), None, "check off"),
+        ] {
+            let (keys, relaunches, escalations) = run_through_a_host_sleep(host_sleep, gap);
+            assert!(keys.is_empty(), "{case}: {keys:?}");
+            assert!(relaunches.is_empty(), "{case}: {relaunches:?}");
+            assert!(
+                escalations.iter().all(|e| e.verdict != HOST_WAKE_VERDICT),
+                "{case}: {escalations:?}"
+            );
+        }
     }
 
     // --- GP-05: exit summary resolves terminal state (unattended-wave-lifecycle) --

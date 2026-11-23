@@ -73,6 +73,9 @@ impl<'de> Deserialize<'de> for DefaultMode {
     }
 }
 
+/// The default `[drive] wake_gap_seconds`.
+pub const DEFAULT_WAKE_GAP_SECONDS: u64 = 120;
+
 /// Coordinated-mode configuration, loaded from the `[orchestrator]`,
 /// `[workers]` and `[drive]` tables.
 ///
@@ -306,6 +309,18 @@ pub struct SupervisorConfig {
     /// sweeping, `abandon` ends the run. Separate from
     /// `[drive.correction] on_exhausted`.
     pub budget_on_exhausted: Option<OnExhausted>,
+    /// Whether recovery and a wake from host sleep submit a short message to
+    /// each resumed or idle worker (`[workers] resume_nudge`). `None`
+    /// resolves to `true` via [`Self::resume_nudge_enabled`].
+    pub resume_nudge: Option<bool>,
+    /// The message a resumed worker receives in place of the bundled text
+    /// (`[workers] resume_message`). `None` sends the bundled text.
+    pub resume_message: Option<String>,
+    /// How far, in seconds, the wall clock may run ahead of the monotonic
+    /// clock between two drive-loop ticks before the loop treats it as a
+    /// host sleep (`[drive] wake_gap_seconds`). `None` resolves to 120 via
+    /// [`Self::wake_gap`]; `0` turns the check off.
+    pub wake_gap_seconds: Option<u64>,
 }
 
 /// A positive, finite cost cap (`[drive] budget_max_cost`).
@@ -564,6 +579,23 @@ impl SupervisorConfig {
     #[must_use]
     pub fn strict_branch_guard(&self) -> bool {
         self.strict_branch_guard.unwrap_or(true)
+    }
+
+    /// Resolves whether resumed and idle workers get a message after a
+    /// recovery or a wake. Defaults to `true` when the field is absent.
+    #[must_use]
+    pub fn resume_nudge_enabled(&self) -> bool {
+        self.resume_nudge.unwrap_or(true)
+    }
+
+    /// The wall-clock gap that counts as a host sleep, or `None` when the
+    /// check is off (`wake_gap_seconds = 0`). Defaults to 120 seconds.
+    #[must_use]
+    pub fn wake_gap(&self) -> Option<std::time::Duration> {
+        match self.wake_gap_seconds.unwrap_or(DEFAULT_WAKE_GAP_SECONDS) {
+            0 => None,
+            secs => Some(std::time::Duration::from_secs(secs)),
+        }
     }
 
     /// Resolves whether the supervisor reverts an opsx role-gating violation

@@ -88,6 +88,7 @@ fn worktree(branch: &str, path: &Path) -> WorktreeEntry {
         runtime_slot: None,
         profile: None,
         cli_session_id: None,
+        conversation_started: None,
         spec_id: None,
     }
 }

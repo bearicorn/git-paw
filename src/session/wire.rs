@@ -80,6 +80,8 @@ pub struct WorktreeEntryFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cli_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_started: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     spec_id: Option<String>,
 }
 
@@ -137,6 +139,7 @@ impl From<&WorktreeEntry> for WorktreeEntryFile {
             runtime_slot: w.runtime_slot,
             profile: w.profile.clone(),
             cli_session_id: w.cli_session_id.clone(),
+            conversation_started: w.conversation_started,
             spec_id: w.spec_id.clone(),
         }
     }
@@ -155,6 +158,7 @@ impl From<WorktreeEntryFile> for WorktreeEntry {
             runtime_slot: w.runtime_slot,
             profile: w.profile,
             cli_session_id: w.cli_session_id,
+            conversation_started: w.conversation_started,
             spec_id: w.spec_id,
         }
     }

@@ -47,8 +47,8 @@ pub(crate) use prompt_profile::{default_compiled_prompt_profile, merge_prompt_pr
 pub use specs::SpecsConfig;
 pub use supervisor::{
     ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, ConflictConfig,
-    CorrectionConfig, DefaultMode, EscalationConfig, LearningsConfig, OnExhausted,
-    SESSION_ID_PLACEHOLDER, SupervisorConfig, TellConfig, TellMode, approval_flags,
+    CorrectionConfig, DEFAULT_WAKE_GAP_SECONDS, DefaultMode, EscalationConfig, LearningsConfig,
+    OnExhausted, SESSION_ID_PLACEHOLDER, SupervisorConfig, TellConfig, TellMode, approval_flags,
     resolve_approval_flags, resolve_resume_args, resolve_session_id_args,
 };
 
@@ -1470,6 +1470,8 @@ worktree_placement = "child"
 # [workers]
 # approval = "auto"            # one of: "manual", "auto", "full-auto"
 # strict_branch_guard = true   # the pre-commit hook refuses commits to another branch (default true)
+# resume_nudge = true          # after a recovery or a host sleep, tell resumed and idle workers to carry on (default true)
+# resume_message = "..."       # the text a resumed worker receives (default: a bundled message)
 #
 # Routing through the orchestrator (the /tell and /agents commands). The user
 # types them in the orchestrator's own agent session and the orchestrator
@@ -1489,6 +1491,7 @@ worktree_placement = "child"
 # [drive]
 # manual_approvals_log = true   # record manual approvals for `git paw approvals` (default true)
 # branch_refresh = false        # rebase idle, clean worker branches after a merge (default false)
+# wake_gap_seconds = 120        # --unattended: a wall-clock jump beyond this many seconds is a host sleep (0 turns it off)
 #
 # Stuck/bloat detection thresholds, read by .git-paw/skills/orchestrator/scripts/sweep.sh. Each is
 # optional; omit to use the documented default shown.

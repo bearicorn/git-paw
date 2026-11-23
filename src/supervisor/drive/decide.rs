@@ -15,7 +15,7 @@
 //! ever yields escalation effects.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::agent_cli::AgentProfiles;
 use crate::broker::messages::BrokerMessage;
@@ -27,11 +27,11 @@ use crate::surface::SurfaceRole;
 use super::{
     AgentPane, AgentStatusRow, CORRECTION_EXHAUSTED_VERDICT, CORRECTION_SLOW_VERDICT,
     CorrectionState, DedupWindow, DriveOutcome, DriveSummary, Escalation, ExhaustedBranch,
-    LEARNING_CATEGORY, MergeState, NUDGE_RECOVERY_ATTEMPTS, NUDGE_WEDGED_VERDICT,
-    PERMISSION_PROMPT_VERDICT, WorkerPhase, approval_dedup_key, cli_unavailable_dedup_key,
-    cli_unavailable_line, dedup_shape, exhaustion_learning_body, friction_learning_body,
-    gate_failure, is_finished_worker, is_live_prompt, nudge_submitted, one_line_capped,
-    pane_has_buffered_input, reengagement_text, worker_cli,
+    HOST_WAKE_VERDICT, LEARNING_CATEGORY, MergeState, NUDGE_RECOVERY_ATTEMPTS,
+    NUDGE_WEDGED_VERDICT, PERMISSION_PROMPT_VERDICT, WorkerPhase, approval_dedup_key,
+    cli_unavailable_dedup_key, cli_unavailable_line, dedup_shape, exhaustion_learning_body,
+    friction_learning_body, gate_failure, is_finished_worker, is_live_prompt, nudge_submitted,
+    one_line_capped, pane_has_buffered_input, reengagement_text, worker_cli,
 };
 
 /// One action the drive loop takes, returned by a decision as data and
@@ -101,6 +101,15 @@ pub enum DriveEffect {
         agent_id: String,
         /// What the call is about.
         call: JudgmentCall,
+    },
+    /// Relaunch a worker whose CLI exited while the host slept, under
+    /// recovery's resume decision and fallback, and send it recovery's
+    /// message once its surface is ready.
+    RelaunchWorker {
+        /// The coding agent that owns the surface.
+        agent_id: String,
+        /// The surface's position in the session's layout.
+        pane_index: usize,
     },
     /// Hand a judgment call to a headless orchestrator invocation, queued
     /// behind any running one. Returned only after the call's broker review
@@ -782,9 +791,236 @@ fn winddown_learning_body(outcome: DriveOutcome, escalations: &[Escalation]) -> 
     .to_string()
 }
 
+// ---------------------------------------------------------------------------
+// Wake decision
+// ---------------------------------------------------------------------------
+
+/// One reading of the loop's time: the monotonic instant, which stops while
+/// the host sleeps, and the wall-clock time, which does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeReading {
+    /// The monotonic instant.
+    pub mono: Instant,
+    /// The wall-clock time.
+    pub wall: SystemTime,
+}
+
+/// How long the host slept between the readings `prev` and `now`: the amount
+/// the wall clock ran ahead of the monotonic clock, when that exceeds `gap`
+/// (`supervisor-unattended-operation`, "The drive loop detects a host sleep
+/// from a wall-clock gap"). `None` when it does not, or when `gap` is `None`
+/// (the check is off).
+///
+/// A slow tick grows both clocks alike, so it never reads as a sleep. A wall
+/// clock stepped back reads as no sleep.
+#[must_use]
+pub fn detect_wake(prev: TimeReading, now: TimeReading, gap: Option<Duration>) -> Option<Duration> {
+    let gap = gap?;
+    let wall = now.wall.duration_since(prev.wall).ok()?;
+    let slept = wall.saturating_sub(now.mono.saturating_duration_since(prev.mono));
+    (slept > gap).then_some(slept)
+}
+
+/// What a coding surface showed on the tick a wake was detected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WakePaneState {
+    /// The CLI exited: the surface is at a bare shell.
+    Exited,
+    /// The CLI is idle at an empty prompt.
+    Idle,
+    /// The CLI is mid-turn.
+    Busy,
+}
+
+/// One coding surface as the wake decision sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WakePane {
+    /// The coding agent that owns the surface.
+    pub(super) agent_id: String,
+    /// The agent's branch, named in the escalation.
+    pub(super) branch: String,
+    /// The surface's position in the session's layout.
+    pub(super) pane_index: usize,
+    /// What the surface showed.
+    pub(super) state: WakePaneState,
+    /// Whether the worker already finished its task.
+    pub(super) finished: bool,
+    /// The per-CLI settle delay between keystrokes.
+    pub(super) settle_delay: Duration,
+}
+
+/// Decides how the loop re-engages its workers after the host slept for
+/// `slept` (`supervisor-unattended-operation`, "After a wake the drive loop
+/// re-engages idle and exited workers" and "... reports busy workers instead
+/// of interrupting them"):
+///
+/// - an exited CLI is relaunched under recovery's rules;
+/// - an idle CLI is sent `wake_message` once, unless it is `None`
+///   (`[workers] resume_nudge = false`);
+/// - a busy CLI gets no keystroke: every busy worker is named in one
+///   escalation with the sleep length, since a command the sleep hung looks
+///   busy too.
+///
+/// A finished worker is left alone. A surface in any other state (a live
+/// permission prompt, text in its input box) is not in `panes` at all.
+pub(super) fn decide_wake_reengagement(
+    panes: &[WakePane],
+    slept: Duration,
+    wake_message: Option<&str>,
+) -> Vec<DriveEffect> {
+    let mut effects = Vec::new();
+    let mut busy: Vec<&WakePane> = Vec::new();
+    for pane in panes.iter().filter(|p| !p.finished) {
+        match pane.state {
+            WakePaneState::Exited => effects.push(DriveEffect::RelaunchWorker {
+                agent_id: pane.agent_id.clone(),
+                pane_index: pane.pane_index,
+            }),
+            WakePaneState::Idle => {
+                if let Some(text) = wake_message {
+                    effects.push(DriveEffect::Reengage {
+                        agent_id: pane.agent_id.clone(),
+                        pane_index: pane.pane_index,
+                        text: text.to_string(),
+                        settle_delay: pane.settle_delay,
+                    });
+                }
+            }
+            WakePaneState::Busy => busy.push(pane),
+        }
+    }
+    if !busy.is_empty() {
+        let ids: Vec<&str> = busy.iter().map(|p| p.agent_id.as_str()).collect();
+        let branches: Vec<&str> = busy.iter().map(|p| p.branch.as_str()).collect();
+        effects.push(DriveEffect::PublishEscalation(Escalation {
+            agent_id: ids.join(", "),
+            verdict: HOST_WAKE_VERDICT.to_string(),
+            command: format!(
+                "{} busy since before the host slept for {}",
+                branches.join(", "),
+                sleep_length(slept)
+            ),
+        }));
+    }
+    effects
+}
+
+/// `slept` rounded for a human: `6h 0m`, `12m`, `45s`.
+#[must_use]
+pub fn sleep_length(slept: Duration) -> String {
+    let secs = slept.as_secs();
+    match (secs / 3600, secs % 3600 / 60) {
+        (0, 0) => format!("{secs}s"),
+        (0, m) => format!("{m}m"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- Wake decision (worker-resume-recovery) -----------------------------
+
+    /// `supervisor-unattended-operation`, "A sleep between ticks is
+    /// detected", "A slow tick is not a sleep" and "Disabled check".
+    #[test]
+    fn a_wake_is_the_wall_clock_running_ahead_of_the_monotonic_clock() {
+        let mono = Instant::now();
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_hours(500_000);
+        let prev = TimeReading { mono, wall };
+        let at = |mono_secs: u64, wall_secs: u64| TimeReading {
+            mono: mono + Duration::from_secs(mono_secs),
+            wall: wall + Duration::from_secs(wall_secs),
+        };
+        let gap = Some(Duration::from_secs(120));
+        for (now, gap, expected, case) in [
+            (
+                at(15, 6 * 3600 + 15),
+                gap,
+                Some(Duration::from_hours(6)),
+                "6 h sleep",
+            ),
+            (at(600, 600), gap, None, "slow tick"),
+            (at(15, 6 * 3600 + 15), None, None, "check off"),
+            (at(15, 15 + 120), gap, None, "at the gap, not over it"),
+        ] {
+            assert_eq!(detect_wake(prev, now, gap), expected, "{case}");
+        }
+        let stepped_back = TimeReading {
+            mono: mono + Duration::from_secs(15),
+            wall: wall - Duration::from_hours(1),
+        };
+        assert_eq!(
+            detect_wake(prev, stepped_back, gap),
+            None,
+            "wall stepped back"
+        );
+    }
+
+    fn wake_pane(id: &str, pane_index: usize, state: WakePaneState) -> WakePane {
+        WakePane {
+            agent_id: id.replace('/', "-"),
+            branch: id.to_string(),
+            pane_index,
+            state,
+            finished: false,
+            settle_delay: Duration::from_millis(5),
+        }
+    }
+
+    /// `supervisor-unattended-operation`, "Idle worker is nudged once",
+    /// "Exited worker is relaunched" and "Busy worker is escalated, not
+    /// touched".
+    #[test]
+    fn a_wake_relaunches_exited_nudges_idle_and_escalates_busy_workers() {
+        let mut finished = wake_pane("feat/d", 4, WakePaneState::Idle);
+        finished.finished = true;
+        let panes = [
+            wake_pane("feat/a", 1, WakePaneState::Idle),
+            wake_pane("feat/b", 2, WakePaneState::Exited),
+            wake_pane("feat/c", 3, WakePaneState::Busy),
+            finished,
+        ];
+        let effects = decide_wake_reengagement(&panes, Duration::from_hours(6), Some("wake"));
+        assert_eq!(
+            effects,
+            vec![
+                DriveEffect::Reengage {
+                    agent_id: "feat-a".to_string(),
+                    pane_index: 1,
+                    text: "wake".to_string(),
+                    settle_delay: Duration::from_millis(5),
+                },
+                DriveEffect::RelaunchWorker {
+                    agent_id: "feat-b".to_string(),
+                    pane_index: 2,
+                },
+                DriveEffect::PublishEscalation(Escalation {
+                    agent_id: "feat-c".to_string(),
+                    verdict: HOST_WAKE_VERDICT.to_string(),
+                    command: "feat/c busy since before the host slept for 6h 0m".to_string(),
+                }),
+            ]
+        );
+
+        // `[workers] resume_nudge = false`: no message, the rest unchanged.
+        let quiet = decide_wake_reengagement(&panes, Duration::from_hours(6), None);
+        assert!(
+            quiet
+                .iter()
+                .all(|e| !matches!(e, DriveEffect::Reengage { .. })),
+            "{quiet:?}"
+        );
+        assert_eq!(quiet.len(), 2, "{quiet:?}");
+    }
+
+    #[test]
+    fn a_sleep_length_reads_in_the_largest_units() {
+        for (secs, expected) in [(45, "45s"), (12 * 60 + 5, "12m"), (6 * 3600 + 120, "6h 2m")] {
+            assert_eq!(sleep_length(Duration::from_secs(secs)), expected);
+        }
+    }
 
     fn agent(id: &str) -> AgentPane {
         AgentPane {
@@ -890,6 +1126,7 @@ mod tests {
             "DriveSummary",
             "Escalation",
             "ExhaustedBranch",
+            "HOST_WAKE_VERDICT",
             "LEARNING_CATEGORY",
             "MergeState",
             "NUDGE_RECOVERY_ATTEMPTS",

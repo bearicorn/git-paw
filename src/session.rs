@@ -261,6 +261,15 @@ pub struct WorktreeEntry {
     /// byte-identically to before.
     pub cli_session_id: Option<String>,
 
+    /// Whether the conversation behind `cli_session_id` has started: `false`
+    /// when git-paw assigns the id, `true` once git-paw submits the worker's
+    /// first prompt into a ready pane. Recovery reads `false` as "the CLI
+    /// never created this conversation" when the CLI itself cannot tell.
+    ///
+    /// `None` means unknown, as on every session file written before this
+    /// field existed. Omitted from JSON when `None`.
+    pub conversation_started: Option<bool>,
+
     /// Id of the [`SpecEntry`](crate::specs::SpecEntry) this agent was
     /// launched from, when the launch was spec-driven.
     ///
@@ -1323,6 +1332,7 @@ mod tests {
                     pending_entry_point: None,
                     runtime_slot: None,
                     cli_session_id: None,
+                    conversation_started: None,
                     spec_id: None,
                 },
                 WorktreeEntry {
@@ -1338,6 +1348,7 @@ mod tests {
                     pending_entry_point: None,
                     runtime_slot: None,
                     cli_session_id: None,
+                    conversation_started: None,
                     spec_id: None,
                 },
                 WorktreeEntry {
@@ -1353,6 +1364,7 @@ mod tests {
                     pending_entry_point: None,
                     runtime_slot: None,
                     cli_session_id: None,
+                    conversation_started: None,
                     spec_id: None,
                 },
             ],
@@ -1605,6 +1617,35 @@ mod tests {
         .unwrap()
         .expect("legacy session should load");
         assert_eq!(loaded.worktrees[0].cli_session_id, None);
+        // Spec scenario "Older files read as unknown".
+        assert_eq!(loaded.worktrees[0].conversation_started, None);
+    }
+
+    /// `session-state`, "Worktree entry records whether its conversation
+    /// started": each marker value survives a save and load, and an unset
+    /// marker is left out of the file.
+    #[test]
+    fn conversation_started_round_trips_and_unset_is_omitted() {
+        for marker in [None, Some(false), Some(true)] {
+            let dir = TempDir::new().unwrap();
+            let mut session = sample_session();
+            session.worktrees[0].conversation_started = marker;
+            save_session_in(&session, dir.path()).unwrap();
+
+            let written = std::fs::read_to_string(dir.path().join("paw-my-project.json")).unwrap();
+            assert_eq!(
+                written.contains("conversation_started"),
+                marker.is_some(),
+                "marker {marker:?}; got:\n{written}"
+            );
+            let loaded = load_session_from(
+                &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+                dir.path(),
+            )
+            .unwrap()
+            .expect("session should exist");
+            assert_eq!(loaded.worktrees[0].conversation_started, marker);
+        }
     }
 
     /// Spec scenario "Entry without an id serializes as before".

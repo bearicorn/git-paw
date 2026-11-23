@@ -316,6 +316,8 @@ fn every_field() -> wire::ConfigFile {
         workers: Some(wire::WorkersTable {
             approval: ApprovalLevel::Manual,
             strict_branch_guard: Some(true),
+            resume_nudge: Some(true),
+            resume_message: Some("x".into()),
             tell: wire::TellConfig {
                 mode: TellMode::default(),
                 inventory_max_age_seconds: 1,
@@ -330,6 +332,7 @@ fn every_field() -> wire::ConfigFile {
             budget_max_tokens: Some(1),
             budget_max_cost: Some(BudgetCost::new(1.0).expect("positive")),
             budget_on_exhausted: Some(OnExhausted::default()),
+            wake_gap_seconds: Some(1),
             correction: wire::CorrectionConfig {
                 auto_loopback: true,
                 max_cycles: 1,

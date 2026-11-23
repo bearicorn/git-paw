@@ -16,6 +16,7 @@ use crate::terminal::tmux::TmuxBackend;
 use crate::terminal::{SessionPlan, SurfaceSpec, TerminalBackend};
 use crate::tmux;
 
+use super::entry_points::PendingEntryPoint;
 use super::helpers::{
     dashboard_command, launch_session, start_broker_host, warn_if_broker_is_exposed,
 };
@@ -23,8 +24,52 @@ use super::launch::{LaunchOutcome, LaunchWarnings};
 use super::resume_summary::{self, Resume};
 use super::{CommandContext, Output};
 
-/// Builds the pane command that resumes `entry`'s recorded session id. A CLI
-/// without a resume template launches fresh.
+/// Asks the CLI family whether `entry`'s recorded conversation exists
+/// (`cli-provider`); `None` when the entry has no id or the family cannot
+/// tell.
+pub(crate) type ConversationProbe<'a> = &'a dyn Fn(&CliProfile, &WorktreeEntry) -> Option<bool>;
+
+/// The production [`ConversationProbe`]: the family's own records.
+pub(crate) fn probe_conversation(profile: &CliProfile, entry: &WorktreeEntry) -> Option<bool> {
+    let id = entry.cli_session_id.as_deref()?;
+    profile.conversation_exists(id, entry.worktree_path.as_path())
+}
+
+/// One worker as recovery relaunches it.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkerRelaunch {
+    /// The worker's branch.
+    pub(crate) branch: String,
+    /// The CLI identity the readiness gate resolves its markers from.
+    pub(crate) cli_id: String,
+    /// The resolved CLI, for its settle delay and boot block.
+    pub(crate) profile: CliProfile,
+    /// The pane command recovery launches.
+    pub(crate) command: String,
+    /// Whether the pane resumes the recorded conversation.
+    pub(crate) resumed: bool,
+    /// The id recovery assigned a fresh launch, to record in place of the
+    /// old one.
+    pub(crate) assigned_id: Option<String>,
+    /// A resumed pane's fresh command and its id: what the readiness gate
+    /// relaunches when the resume exits (`session-state`, "A resume whose CLI
+    /// exits falls back to a fresh launch once").
+    pub(crate) fallback: Option<(String, Option<String>)>,
+}
+
+impl WorkerRelaunch {
+    /// How the resume summary reports this worker.
+    pub(crate) fn resume(&self, entry: &WorktreeEntry) -> Resume {
+        match (self.resumed, entry.cli_session_id.as_deref()) {
+            (true, Some(id)) => Resume::Session(id.to_string()),
+            _ => Resume::Fresh,
+        }
+    }
+}
+
+/// Plans how recovery relaunches `entry`: the [`resume_decision`] over the
+/// probe's answer and the entry's marker, the pane command it implies, and a
+/// resumed pane's fresh fallback.
 ///
 /// An entry recording a worker profile relaunches as that profile, resolved
 /// from the current `profiles` (its CLI, `args` and approval level, the
@@ -34,16 +79,18 @@ use super::{CommandContext, Output};
 ///
 /// # Errors
 ///
-/// Refuses an ambiguous PATH shim.
+/// Refuses an ambiguous PATH shim, or fails to generate a session id.
+#[allow(clippy::too_many_arguments)]
 fn cli_command_for_recovery<S: std::hash::BuildHasher>(
     entry: &WorktreeEntry,
     approval: ApprovalLevel,
     clis: &HashMap<String, CustomCli, S>,
     profiles: &std::collections::BTreeMap<crate::config::ProfileName, crate::config::ProfileEntry>,
     repo_root: &Path,
+    probe: ConversationProbe<'_>,
     warnings: &mut LaunchWarnings,
     out: &mut dyn Output,
-) -> Result<(String, Resume), PawError> {
+) -> Result<WorkerRelaunch, PawError> {
     let (worker, warning) = crate::worker::WorkerLaunch::recorded(
         &entry.branch,
         &entry.cli,
@@ -57,21 +104,86 @@ fn cli_command_for_recovery<S: std::hash::BuildHasher>(
     let resolved = resolve_for_launch(&worker.cli, clis, &worker.approval, repo_root)?
         .with_profile_args(worker.profile_args.as_deref());
     let profile = warnings.admit(resolved, out);
-    let resume = resume_mode(entry, &profile);
-    let session = match &resume {
-        Resume::Session(id) => LaunchSession::Resume(id),
-        Resume::Fresh | Resume::Running => LaunchSession::None,
+    let fresh = |assign: bool| -> Result<(String, Option<String>), PawError> {
+        let id = assign.then(crate::random::generate_uuid_v4).transpose()?;
+        let session = id
+            .as_deref()
+            .map_or(LaunchSession::None, LaunchSession::Assign);
+        Ok((profile.launch_command(&worker.approval, session), id))
     };
-    Ok((profile.launch_command(&worker.approval, session), resume))
+    let decision = resume_decision(entry, &profile, probe(&profile, entry));
+    let (command, resumed, assigned_id, fallback) = match &decision {
+        ResumeDecision::Resume(id) => {
+            let command = profile.launch_command(&worker.approval, LaunchSession::Resume(id));
+            let fallback = fresh(profile.session_id_args("").is_some())?;
+            (command, true, None, Some(fallback))
+        }
+        ResumeDecision::FreshAssign => {
+            let (command, id) = fresh(true)?;
+            (command, false, id, None)
+        }
+        ResumeDecision::FreshNone => (fresh(false)?.0, false, None, None),
+    };
+    Ok(WorkerRelaunch {
+        branch: entry.branch.clone(),
+        cli_id: worker.cli.clone(),
+        profile,
+        command,
+        resumed,
+        assigned_id,
+        fallback,
+    })
 }
 
-/// How recovery relaunches `entry` with `cli_profile`: with its recorded
-/// session id when it has one and the CLI has a resume template, otherwise
-/// fresh.
-pub(crate) fn resume_mode(entry: &WorktreeEntry, cli_profile: &CliProfile) -> Resume {
-    match entry.cli_session_id.as_deref() {
-        Some(id) if cli_profile.resume_args(id).is_some() => Resume::Session(id.to_string()),
-        _ => Resume::Fresh,
+/// How recovery relaunches one worker (`session-state`, "Recovery decides
+/// from the CLI's answer, then the marker").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResumeDecision {
+    /// Resume the recorded conversation with this id.
+    Resume(String),
+    /// Launch fresh under a newly assigned session id.
+    FreshAssign,
+    /// Launch fresh without any session arguments.
+    FreshNone,
+}
+
+/// Decides how recovery relaunches `entry` with `cli_profile`, given the CLI
+/// family's answer `probe` to whether the recorded conversation exists.
+///
+/// No recorded id, an id that is not a plain id (the session file was
+/// edited; it would be typed into a shell), or no resume template launches
+/// fresh as before. Otherwise it resumes unless the conversation is known not
+/// to have started: the probe answers absent and the `conversation_started`
+/// marker does not say it started, or the probe cannot tell and the marker
+/// says it never started. A probe answering absent for a conversation the
+/// marker says started still resumes: the CLI may keep it in a config
+/// directory the probe does not search, and a resume that fails falls back
+/// once. A fresh launch takes a new id when the CLI has a session-id
+/// template.
+pub(crate) fn resume_decision(
+    entry: &WorktreeEntry,
+    cli_profile: &CliProfile,
+    probe: Option<bool>,
+) -> ResumeDecision {
+    let fresh = || {
+        if cli_profile.session_id_args("").is_some() {
+            ResumeDecision::FreshAssign
+        } else {
+            ResumeDecision::FreshNone
+        }
+    };
+    let Some(id) = entry.cli_session_id.as_deref() else {
+        return ResumeDecision::FreshNone;
+    };
+    if !crate::agent_cli::usage::is_plain_session_id(id) {
+        return fresh();
+    }
+    if cli_profile.resume_args(id).is_none() {
+        return ResumeDecision::FreshNone;
+    }
+    match (probe, entry.conversation_started) {
+        (Some(false), None | Some(false)) | (None, Some(false)) => fresh(),
+        _ => ResumeDecision::Resume(id.to_string()),
     }
 }
 
@@ -208,13 +320,14 @@ pub(crate) fn recover_session_detached(
         .unwrap_or(&default_sup)
         .agent_approval;
 
-    let (plan, layout, resumes) = match mode {
+    let (plan, layout, relaunches) = match mode {
         SessionMode::Coordinated => recover_supervisor_session(
             repo_root,
             existing,
             &config,
             broker_url.as_deref(),
             mouse,
+            &probe_conversation,
             out,
         )?,
         SessionMode::Bare => recover_bare_session(
@@ -226,6 +339,7 @@ pub(crate) fn recover_session_detached(
             bare_approval,
             &config.clis,
             &config.profiles,
+            &probe_conversation,
             out,
         )?,
     };
@@ -305,9 +419,14 @@ pub(crate) fn recover_session_detached(
     // The offsets come from the layout just rebuilt above.
     // Written under the session lock from the file as saved, so it never
     // disagrees with the session file.
+    // The same update records the ids recovery assigned to the workers it
+    // relaunched fresh, now that their panes run under them.
     store.update_then(
         &updated.session_name,
-        |_| Ok(()),
+        |s| {
+            record_assigned_ids(s, &relaunches);
+            Ok(())
+        },
         |saved| {
             super::launch::write_repo_discovery_file(
                 repo_root,
@@ -319,10 +438,494 @@ pub(crate) fn recover_session_detached(
         },
     )?;
 
+    // Every pane is up: gate each worker and send it what a relaunched
+    // worker needs, a resume message or its launch prompt.
+    let delivered = deliver_recovery_messages(
+        &backend,
+        &store,
+        &plan.name,
+        &existing.worktrees,
+        &relaunches,
+        &RecoveryMessages::from_config(
+            &config,
+            repo_root,
+            recovery_broker_config
+                .enabled
+                .then(|| recovery_broker_config.url()),
+            mode,
+        ),
+        out,
+    );
+    let resumes = relaunches
+        .iter()
+        .zip(&existing.worktrees)
+        .map(|(r, entry)| {
+            if delivered.fell_back.contains(&r.branch) {
+                Resume::Fresh
+            } else {
+                r.resume(entry)
+            }
+        })
+        .collect();
+
     Ok(Recovered {
         session_name: plan.name,
         resumes,
     })
+}
+
+/// The bundled message a resumed worker receives (`[workers] resume_message`
+/// replaces it).
+pub(crate) const RESUME_NUDGE: &str = include_str!("../../assets/resume-nudge.md");
+
+/// What recovery sends a relaunched worker, resolved from config once.
+pub(crate) struct RecoveryMessages {
+    /// The message for a resumed worker; `None` when
+    /// `[workers] resume_nudge = false`.
+    pub(crate) resume: Option<String>,
+    /// The broker URL a launch prompt's boot block names; `None` without a
+    /// broker, which leaves the boot block out.
+    broker_url: Option<String>,
+    /// The specs a launch prompt's task prose is looked up in by `spec_id`.
+    specs: Vec<crate::specs::SpecEntry>,
+    /// The `[clis]` table the readiness gate resolves markers against.
+    clis: HashMap<String, CustomCli>,
+    /// Whether the session is bare: a plain `git paw start` there only
+    /// pre-fills a task-less worker's prompt for the human to finish.
+    bare: bool,
+}
+
+/// The launch prompt a worker relaunched fresh receives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaunchPrompt {
+    /// The prompt text.
+    pub(crate) text: String,
+    /// The workflow entry point submitted after it, if any.
+    pub(crate) entry_point: Option<String>,
+    /// Left in the composer for the human to finish and submit, as a plain
+    /// bare `git paw start` does, instead of submitted.
+    pub(crate) prefill: bool,
+}
+
+impl RecoveryMessages {
+    /// Resolves the messages from `config` for a session in `mode`. A spec
+    /// scan that fails leaves no specs, so a rebuilt launch prompt carries the
+    /// no-spec prose.
+    pub(crate) fn from_config(
+        config: &PawConfig,
+        repo_root: &Path,
+        broker_url: Option<String>,
+        mode: SessionMode,
+    ) -> Self {
+        let default_sup = SupervisorConfig::default();
+        let sup = config.supervisor.as_ref().unwrap_or(&default_sup);
+        Self {
+            resume: sup.resume_nudge_enabled().then(|| {
+                sup.resume_message
+                    .clone()
+                    .unwrap_or_else(|| RESUME_NUDGE.trim_end().to_string())
+            }),
+            broker_url,
+            specs: crate::specs::scan_specs(config, repo_root).unwrap_or_default(),
+            clis: config.clis.clone(),
+            bare: mode == SessionMode::Bare,
+        }
+    }
+
+    /// The launch prompt for a worker relaunched fresh (`session-state`, "A
+    /// worker relaunched fresh receives its launch prompt"):
+    ///
+    /// - the held prompt, with its entry point, when there is one;
+    /// - in a bare session, for a worker with no spec, what a plain
+    ///   `git paw start` pre-fills: the boot block and the worktree rule, left
+    ///   unsubmitted, since the task is the human's to type;
+    /// - otherwise the boot block, the task prose of the entry's spec (the
+    ///   no-spec prose when it no longer resolves) and the worktree rule.
+    pub(crate) fn launch_prompt(
+        &self,
+        entry: &WorktreeEntry,
+        profile: &CliProfile,
+    ) -> LaunchPrompt {
+        if let Some(held) = &entry.pending_boot_prompt {
+            return LaunchPrompt {
+                text: held.clone(),
+                entry_point: entry.pending_entry_point.clone(),
+                prefill: false,
+            };
+        }
+        let boot_block = self
+            .broker_url
+            .as_deref()
+            .map(|url| crate::skills::build_boot_block(&entry.branch, url, profile));
+        let root = entry.worktree_path.as_path();
+        if self.bare && entry.spec_id.is_none() {
+            return LaunchPrompt {
+                text: super::launch::compose_launch_prompt(boot_block.as_deref(), None, root),
+                entry_point: None,
+                prefill: true,
+            };
+        }
+        let spec = entry
+            .spec_id
+            .as_deref()
+            .and_then(|id| self.specs.iter().find(|s| s.id == id));
+        let task = super::launch::build_task_prompt(spec);
+        LaunchPrompt {
+            text: super::launch::compose_launch_prompt(
+                boot_block.as_deref(),
+                Some(&task.prose),
+                root,
+            ),
+            entry_point: task.entry_point,
+            prefill: false,
+        }
+    }
+}
+
+/// What [`deliver_recovery_messages`] did.
+#[derive(Debug, Default)]
+pub(crate) struct Delivered {
+    /// Branches whose resume exited and were relaunched fresh.
+    pub(crate) fell_back: Vec<String>,
+}
+
+/// Gates each relaunched worker's pane and sends it its message: the resume
+/// message to a resumed worker, the launch prompt to one relaunched fresh. A
+/// resumed pane whose CLI exited is relaunched once fresh by the gate, with
+/// its new id recorded and a warning naming the branch, and then gets the
+/// launch prompt.
+///
+/// Only a pane resolved live as owned by the worker's worktree and passing
+/// the gate is typed into: a pane the gate gave up on that is still a bare
+/// shell is not, since each line typed would run as a shell command. The
+/// others are named in one warning, and a launch prompt that was not
+/// delivered stays held in the session file (`session-state`, "Recovery
+/// messages reach only a ready pane"). Never fails: what could not be
+/// recorded is warned about.
+pub(crate) fn deliver_recovery_messages(
+    backend: &dyn TerminalBackend,
+    store: &SessionStore,
+    session: &crate::domain::SessionName,
+    entries: &[WorktreeEntry],
+    relaunches: &[WorkerRelaunch],
+    messages: &RecoveryMessages,
+    out: &mut dyn Output,
+) -> Delivered {
+    let mut delivered = Delivered::default();
+    let mut record = DeliveryRecord::default();
+    let mut blocked: Vec<String> = Vec::new();
+    let mut entry_points: Vec<PendingEntryPoint> = Vec::new();
+
+    for (entry, r) in entries.iter().zip(relaunches) {
+        let launch = messages.launch_prompt(entry, &r.profile);
+        let keep_held = |record: &mut DeliveryRecord| {
+            if entry.pending_boot_prompt.is_none() && !launch.prefill {
+                record.held.push((
+                    r.branch.clone(),
+                    launch.text.clone(),
+                    launch.entry_point.clone(),
+                ));
+            }
+        };
+        let Some(pane) =
+            super::start::position_owned_by(backend, session, entry.worktree_path.as_path())
+        else {
+            blocked.push(format!("  {}: pane not found", r.branch));
+            if !r.resumed {
+                keep_held(&mut record);
+            }
+            continue;
+        };
+        let relaunch_command = r.fallback.as_ref().map_or(r.command.as_str(), |(c, _)| c);
+        let (outcome, cli_exited) = tmux::gate_pane_reporting_relaunch(
+            backend,
+            session,
+            pane,
+            &r.cli_id,
+            relaunch_command,
+            &messages.clis,
+        );
+        let fell_back = r.resumed && cli_exited;
+        if fell_back {
+            let id = r.fallback.as_ref().and_then(|(_, id)| id.clone());
+            record.fallback_ids.push((r.branch.clone(), id));
+            delivered.fell_back.push(r.branch.clone());
+            out.warn(&format!(
+                "warning: '{}' exited when its conversation was resumed; relaunched it fresh \
+                 with a new session id",
+                r.branch
+            ));
+        }
+        let fresh = !r.resumed || fell_back;
+        let unready = match outcome {
+            tmux::ReadinessOutcome::DialogStuck => {
+                Some("blocked on a dialog git-paw cannot answer")
+            }
+            tmux::ReadinessOutcome::FellBack if still_a_shell(backend, session, pane, r) => {
+                Some("its CLI exited again and left a bare shell")
+            }
+            _ => None,
+        };
+        if let Some(why) = unready {
+            blocked.push(format!("  {} (pane {pane}): {why}", r.branch));
+            if fresh {
+                keep_held(&mut record);
+            }
+            continue;
+        }
+        let delay = r.profile.submit_delay_ms();
+        if fresh && launch.prefill {
+            let _ = backend.prefill_text(&backend.surface_at(session, pane), &launch.text);
+        } else if fresh {
+            super::launch::submit_prompt_to_pane(backend, session, pane, &launch.text, delay);
+            record.started.push(r.branch.clone());
+            if let Some(entry_point) = launch.entry_point {
+                match r.profile.compiled_prompt_profile() {
+                    Ok(prompt_profile) => entry_points.push(PendingEntryPoint {
+                        pane_index: pane,
+                        agent_id: crate::domain::BranchName::new(&r.branch)
+                            .agent_id()
+                            .into_string(),
+                        entry_point,
+                        settle_delay_ms: delay,
+                        prompt_profile,
+                    }),
+                    Err(e) => out.warn(&format!(
+                        "warning: '{}': its workflow command was not submitted: {e}",
+                        r.branch
+                    )),
+                }
+            }
+        } else if let Some(message) = &messages.resume {
+            super::launch::submit_prompt_to_pane(backend, session, pane, message, delay);
+        }
+    }
+
+    if !blocked.is_empty() {
+        out.warn(&format!(
+            "warning: {} recovered pane(s) were blocked or could not be found, so nothing was \
+             typed into them; a launch prompt they did not get stays held for the next \
+             `git paw start`:\n{}",
+            blocked.len(),
+            blocked.join("\n")
+        ));
+    }
+
+    record.save(store, session, out);
+    super::entry_points::submit_entry_points(backend, session, entry_points, out);
+    delivered
+}
+
+/// Whether the pane at `pane` shows a bare shell and nothing of `r`'s CLI,
+/// re-read now.
+fn still_a_shell(
+    backend: &dyn TerminalBackend,
+    session: &crate::domain::SessionName,
+    pane: usize,
+    r: &WorkerRelaunch,
+) -> bool {
+    runs_a_bare_shell(backend, &backend.surface_at(session, pane), &r.profile)
+}
+
+/// Whether `surface` is positively a shell with no CLI in it: its foreground
+/// process is a shell, and its screen shows a shell prompt and nothing of
+/// `profile`'s CLI. The process check is what rules out a live CLI whose
+/// footer merely ends in a shell sigil (`Context left until auto-compact: 8%`);
+/// a process that cannot be read is not a shell.
+fn runs_a_bare_shell(
+    backend: &dyn TerminalBackend,
+    surface: &crate::terminal::SurfaceId,
+    profile: &CliProfile,
+) -> bool {
+    backend
+        .foreground_process(surface)
+        .is_some_and(|command| tmux::is_shell_command(&command))
+        && backend.capture_tail(surface).is_some_and(|capture| {
+            tmux::classify_pane_readiness(
+                &capture,
+                &profile.prompt_profile(),
+                profile.dialog_markers(),
+            ) == tmux::PaneReadiness::BareShell
+        })
+}
+
+/// Relaunches the worker `agent_id`, whose CLI exited in the pane at
+/// `pane_index` while the host slept, under recovery's rules: the resume
+/// decision, a new recorded id for a fresh launch, the fallback when the
+/// resume exits, and the resume message or launch prompt once the pane is
+/// ready (`supervisor-unattended-operation`, "After a wake the drive loop
+/// re-engages idle and exited workers").
+///
+/// # Errors
+///
+/// When the config or session cannot be read, the agent is not in the
+/// session, or the relaunch command cannot be built or typed.
+pub(crate) fn relaunch_exited_worker(
+    backend: &dyn TerminalBackend,
+    repo_root: &Path,
+    session_name: &crate::domain::SessionName,
+    agent_id: &str,
+    pane_index: usize,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
+    let config = config::load_config(repo_root, None)?;
+    let store = SessionStore::open()?;
+    let session = session::find_session_for_repo(repo_root)?
+        .filter(|s| s.session_name == *session_name)
+        .ok_or_else(|| PawError::SessionError(format!("no session '{session_name}'")))?;
+    relaunch_worker_in(
+        backend,
+        repo_root,
+        &config,
+        &store,
+        &session,
+        &probe_conversation,
+        agent_id,
+        pane_index,
+        out,
+    )
+}
+
+/// [`relaunch_exited_worker`] against a loaded config, store and session.
+#[allow(clippy::too_many_arguments)]
+fn relaunch_worker_in(
+    backend: &dyn TerminalBackend,
+    repo_root: &Path,
+    config: &PawConfig,
+    store: &SessionStore,
+    session: &Session,
+    probe: ConversationProbe<'_>,
+    agent_id: &str,
+    pane_index: usize,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
+    let session_name = &session.session_name;
+    let entry = session
+        .worktrees
+        .iter()
+        .find(|w| {
+            crate::domain::BranchName::new(&w.branch)
+                .agent_id()
+                .as_str()
+                == agent_id
+        })
+        .cloned()
+        .ok_or_else(|| {
+            PawError::SessionError(format!("'{agent_id}' is not in session '{session_name}'"))
+        })?;
+    let default_sup = SupervisorConfig::default();
+    let approval = config
+        .supervisor
+        .as_ref()
+        .unwrap_or(&default_sup)
+        .agent_approval;
+    let relaunch = cli_command_for_recovery(
+        &entry,
+        approval,
+        &config.clis,
+        &config.profiles,
+        repo_root,
+        probe,
+        &mut LaunchWarnings::default(),
+        out,
+    )?;
+    // Re-read the pane right before typing: a CLI that came back since the
+    // drive loop looked must not get a command line in its composer.
+    let surface = backend.surface_at(session_name, pane_index);
+    if !runs_a_bare_shell(backend, &surface, &relaunch.profile) {
+        return Err(PawError::TmuxError(format!(
+            "'{}' is no longer at a shell prompt, so it was not relaunched",
+            entry.branch
+        )));
+    }
+    backend.relaunch_surface(&surface, &relaunch.command)?;
+    let relaunches = [relaunch];
+    if relaunches[0].assigned_id.is_some() {
+        store.update(session_name, |s| {
+            record_assigned_ids(s, &relaunches);
+            Ok(())
+        })?;
+    }
+    let broker_url = session
+        .broker_port
+        .zip(session.broker_bind.as_ref())
+        .map(|(port, bind)| format!("http://{}:{port}", config::client_host(bind)));
+    deliver_recovery_messages(
+        backend,
+        store,
+        session_name,
+        &[entry],
+        &relaunches,
+        &RecoveryMessages::from_config(config, repo_root, broker_url, session.mode),
+        out,
+    );
+    Ok(())
+}
+
+/// What recovery's delivery changes in the session file.
+#[derive(Debug, Default)]
+struct DeliveryRecord {
+    /// A fallen-back worker's branch and the id of its fresh launch.
+    fallback_ids: Vec<(String, Option<String>)>,
+    /// Branches whose launch prompt was submitted.
+    started: Vec<String>,
+    /// Branches whose rebuilt launch prompt was not delivered, with it and
+    /// its entry point, to hold.
+    held: Vec<(String, String, Option<String>)>,
+}
+
+impl DeliveryRecord {
+    /// Applies the record in one session-store update, after every gate.
+    fn save(
+        &self,
+        store: &SessionStore,
+        session: &crate::domain::SessionName,
+        out: &mut dyn Output,
+    ) {
+        if self.fallback_ids.is_empty() && self.started.is_empty() && self.held.is_empty() {
+            return;
+        }
+        let result = store.update(session, |s| {
+            for wt in &mut s.worktrees {
+                if let Some((_, id)) = self.fallback_ids.iter().find(|(b, _)| *b == wt.branch) {
+                    wt.cli_session_id.clone_from(id);
+                    wt.conversation_started = id.as_ref().map(|_| false);
+                }
+                if self.started.contains(&wt.branch) {
+                    wt.pending_boot_prompt = None;
+                    wt.pending_entry_point = None;
+                    if wt.cli_session_id.is_some() {
+                        wt.conversation_started = Some(true);
+                    }
+                }
+                if let Some((_, prompt, entry_point)) =
+                    self.held.iter().find(|(b, _, _)| *b == wt.branch)
+                {
+                    wt.pending_boot_prompt = Some(prompt.clone());
+                    wt.pending_entry_point.clone_from(entry_point);
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            out.warn(&format!(
+                "warning: could not record the recovered workers' session ids and prompts: {e}"
+            ));
+        }
+    }
+}
+
+/// Records each fresh relaunch's newly assigned id, replacing the old one,
+/// with its conversation not yet started (`session-state`, "A fresh relaunch
+/// records a new session id").
+fn record_assigned_ids(session: &mut Session, relaunches: &[WorkerRelaunch]) {
+    for r in relaunches {
+        let Some(id) = &r.assigned_id else { continue };
+        if let Some(wt) = session.worktrees.iter_mut().find(|w| w.branch == r.branch) {
+            wt.cli_session_id = Some(id.clone());
+            wt.conversation_started = Some(false);
+        }
+    }
 }
 
 /// Copies the fields a recovery owns from `from` onto the freshly re-read
@@ -351,19 +954,21 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
     approval: ApprovalLevel,
     clis: &HashMap<String, CustomCli, S>,
     profiles: &std::collections::BTreeMap<crate::config::ProfileName, crate::config::ProfileEntry>,
+    probe: ConversationProbe<'_>,
     out: &mut dyn Output,
-) -> Result<(SessionPlan, SessionLayout, Vec<Resume>), PawError> {
+) -> Result<(SessionPlan, SessionLayout, Vec<WorkerRelaunch>), PawError> {
     let mut warnings = LaunchWarnings::default();
-    let (surfaces, resumes): (Vec<SurfaceSpec>, Vec<Resume>) = existing
+    let (surfaces, relaunches): (Vec<SurfaceSpec>, Vec<WorkerRelaunch>) = existing
         .worktrees
         .iter()
         .map(|entry| {
-            let (launch_command, resume) = cli_command_for_recovery(
+            let relaunch = cli_command_for_recovery(
                 entry,
                 approval,
                 clis,
                 profiles,
                 repo_root,
+                probe,
                 &mut warnings,
                 out,
             )?;
@@ -371,9 +976,9 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
                 SurfaceSpec {
                     label: entry.branch.clone(),
                     owner: entry.worktree_path.as_path().to_path_buf(),
-                    launch_command,
+                    launch_command: relaunch.command.clone(),
                 },
-                resume,
+                relaunch,
             ))
         })
         .collect::<Result<Vec<_>, PawError>>()?
@@ -410,7 +1015,7 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
     // The dashboard occupies pane 0 when the broker is enabled, so coding
     // agents start at pane 1; without it they start at pane 0.
     let layout = SessionLayout::planned(SessionMode::Bare, broker_url.is_some());
-    Ok((plan, layout, resumes))
+    Ok((plan, layout, relaunches))
 }
 
 /// Rebuild a supervisor-mode session with the current layout: dashboard at
@@ -427,8 +1032,9 @@ fn recover_supervisor_session(
     config: &PawConfig,
     broker_url: Option<&str>,
     mouse: bool,
+    probe: ConversationProbe<'_>,
     out: &mut dyn Output,
-) -> Result<(SessionPlan, SessionLayout, Vec<Resume>), PawError> {
+) -> Result<(SessionPlan, SessionLayout, Vec<WorkerRelaunch>), PawError> {
     let mut warnings = LaunchWarnings::default();
     // Fall back to a default config when [supervisor] is absent so a
     // re-launched session does not error on a config the prior boot
@@ -448,16 +1054,17 @@ fn recover_supervisor_session(
         owner: repo_root.to_path_buf(),
         launch_command: dashboard_command(),
     };
-    let (agent_panes, resumes): (Vec<SurfaceSpec>, Vec<Resume>) = existing
+    let (agent_panes, relaunches): (Vec<SurfaceSpec>, Vec<WorkerRelaunch>) = existing
         .worktrees
         .iter()
         .map(|entry| {
-            let (launch_command, resume) = cli_command_for_recovery(
+            let relaunch = cli_command_for_recovery(
                 entry,
                 supervisor_cfg.agent_approval,
                 &config.clis,
                 &config.profiles,
                 repo_root,
+                probe,
                 &mut warnings,
                 out,
             )?;
@@ -465,9 +1072,9 @@ fn recover_supervisor_session(
                 SurfaceSpec {
                     label: entry.branch.clone(),
                     owner: entry.worktree_path.as_path().to_path_buf(),
-                    launch_command,
+                    launch_command: relaunch.command.clone(),
                 },
-                resume,
+                relaunch,
             ))
         })
         .collect::<Result<Vec<_>, PawError>>()?
@@ -493,7 +1100,7 @@ fn recover_supervisor_session(
     Ok((
         plan,
         SessionLayout::planned(SessionMode::Coordinated, broker_url.is_some()),
-        resumes,
+        relaunches,
     ))
 }
 
@@ -512,11 +1119,12 @@ mod tests {
             clis,
             &std::collections::BTreeMap::new(),
             Path::new("/"),
+            &|_, _| None,
             &mut LaunchWarnings::default(),
             &mut crate::commands::CaptureOutput::default(),
         )
         .unwrap()
-        .0
+        .command
     }
     use std::path::PathBuf;
 
@@ -532,6 +1140,7 @@ mod tests {
             pending_entry_point: None,
             runtime_slot: None,
             cli_session_id: cli_session_id.map(String::from),
+            conversation_started: None,
             spec_id: None,
         }
     }
@@ -580,11 +1189,12 @@ mod tests {
             &HashMap::new(),
             profiles,
             Path::new("/"),
+            &|_, _| None,
             &mut LaunchWarnings::default(),
             &mut out,
         )
         .unwrap()
-        .0;
+        .command;
         (command, out)
     }
 
@@ -622,6 +1232,7 @@ mod tests {
             ApprovalLevel::Manual,
             &HashMap::new(),
             &std::collections::BTreeMap::new(),
+            &|_, _| None,
             &mut crate::commands::CaptureOutput::default(),
         )
         .unwrap();
@@ -671,16 +1282,18 @@ mod tests {
             (entry("claude", None), Resume::Fresh),
             (entry("my-agent", Some(id)), Resume::Fresh),
         ] {
-            let (command, resume) = cli_command_for_recovery(
+            let relaunch = cli_command_for_recovery(
                 &e,
                 ApprovalLevel::Manual,
                 &HashMap::new(),
                 &std::collections::BTreeMap::new(),
                 Path::new("/"),
+                &|_, _| None,
                 &mut LaunchWarnings::default(),
                 &mut crate::commands::CaptureOutput::default(),
             )
             .unwrap();
+            let (command, resume) = (relaunch.command.clone(), relaunch.resume(&e));
             assert_eq!(resume, expected, "cli {}", e.cli);
             assert_eq!(
                 command.contains(id),
@@ -688,6 +1301,502 @@ mod tests {
                 "the command resumes exactly when the summary says so: {command}"
             );
         }
+    }
+
+    /// `session-state`, "Recovery decides from the CLI's answer, then the
+    /// marker": every probe answer against every marker, for a CLI with both
+    /// templates, one with only a resume template, and one with neither.
+    #[test]
+    fn the_resume_decision_follows_the_probe_then_the_marker() {
+        use ResumeDecision::{FreshAssign, FreshNone, Resume as R};
+        let resume_only = HashMap::from([(
+            "my-agent".to_string(),
+            CustomCli {
+                command: "my-agent".to_string(),
+                resume_args: Some("--continue {{SESSION_ID}}".to_string()),
+                ..CustomCli::default()
+            },
+        )]);
+        let both = CliProfile::resolve("claude", &HashMap::<String, CustomCli>::new());
+        let resume_only = CliProfile::resolve("my-agent", &resume_only);
+        let neither = CliProfile::resolve("my-agent", &HashMap::<String, CustomCli>::new());
+        let r = || R("abc".to_string());
+        let markers = [Some(true), Some(false), None];
+        for (profile, probe, expected) in [
+            (&both, Some(true), [r(), r(), r()]),
+            (&both, Some(false), [r(), FreshAssign, FreshAssign]),
+            (&both, None, [r(), FreshAssign, r()]),
+            (&resume_only, Some(true), [r(), r(), r()]),
+            (&resume_only, Some(false), [r(), FreshNone, FreshNone]),
+            (&resume_only, None, [r(), FreshNone, r()]),
+            (&neither, Some(true), [FreshNone, FreshNone, FreshNone]),
+            (&neither, Some(false), [FreshNone, FreshNone, FreshNone]),
+            (&neither, None, [FreshNone, FreshNone, FreshNone]),
+        ] {
+            for (marker, expected) in markers.into_iter().zip(expected) {
+                let mut e = entry(profile.id(), Some("abc"));
+                e.conversation_started = marker;
+                assert_eq!(
+                    resume_decision(&e, profile, probe),
+                    expected,
+                    "cli {} probe {probe:?} marker {marker:?}",
+                    profile.id()
+                );
+            }
+        }
+        // No recorded id launches fresh without one, whatever the facts. An
+        // id that is not a plain id, which would otherwise be typed into the
+        // pane's shell, launches fresh too, under a new id that replaces it.
+        let mut e = entry("claude", None);
+        e.conversation_started = Some(true);
+        assert_eq!(resume_decision(&e, &both, Some(true)), FreshNone);
+        for id in ["x; touch /tmp/pwned", "a b", "$(id)", ""] {
+            let mut e = entry("claude", Some(id));
+            e.conversation_started = Some(true);
+            assert_eq!(
+                resume_decision(&e, &both, Some(true)),
+                FreshAssign,
+                "{id:?}"
+            );
+            assert_eq!(
+                resume_decision(&e, &resume_only, Some(true)),
+                FreshNone,
+                "{id:?}"
+            );
+        }
+    }
+
+    /// `session-state`, "Transcript absent relaunches fresh" and "New id
+    /// replaces the old one": the pane command carries a new id after
+    /// `--session-id`, never `--resume` with the old one, and the plan
+    /// carries that id to record.
+    #[test]
+    fn an_absent_conversation_relaunches_fresh_under_a_new_id() {
+        let e = entry("claude", Some("abc"));
+        let relaunch = cli_command_for_recovery(
+            &e,
+            ApprovalLevel::Manual,
+            &HashMap::new(),
+            &std::collections::BTreeMap::new(),
+            Path::new("/"),
+            &|_, _| Some(false),
+            &mut LaunchWarnings::default(),
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .unwrap();
+        let new_id = relaunch.assigned_id.clone().expect("a new id is assigned");
+        assert_ne!(new_id, "abc");
+        assert!(
+            relaunch.command.contains(&format!("--session-id {new_id}")),
+            "{}",
+            relaunch.command
+        );
+        assert!(
+            !relaunch.command.contains("--resume"),
+            "{}",
+            relaunch.command
+        );
+        assert_eq!(relaunch.resume(&e), Resume::Fresh);
+
+        let mut session = Session {
+            session_name: crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            repo_path: PathBuf::from("/repo"),
+            project_name: "x".to_string(),
+            created_at: std::time::UNIX_EPOCH,
+            status: SessionStatus::Stopped,
+            worktrees: vec![e],
+            broker_port: None,
+            broker_bind: None,
+            broker_log_path: None,
+            mode: SessionMode::Bare,
+            dashboard_pane: None,
+            layout: None,
+            broker_authority: None,
+        };
+        record_assigned_ids(&mut session, &[relaunch]);
+        assert_eq!(
+            session.worktrees[0].cli_session_id.as_deref(),
+            Some(new_id.as_str())
+        );
+        assert_eq!(session.worktrees[0].conversation_started, Some(false));
+    }
+
+    /// `session-state`, "Fresh worker gets its launch prompt": with a broker,
+    /// a rebuilt launch prompt is the same composition a launch builds — boot
+    /// block, task prose, worktree rule — and is submitted; a held prompt wins
+    /// over it; and in a bare session a worker with no spec gets what a plain
+    /// start pre-fills, left for the human to finish.
+    #[test]
+    fn a_fresh_worker_gets_the_launch_prompt_a_launch_would_build() {
+        let profile = CliProfile::resolve("claude", &HashMap::<String, CustomCli>::new());
+        let url = "http://127.0.0.1:9120";
+        let messages = |bare| RecoveryMessages {
+            resume: None,
+            broker_url: Some(url.to_string()),
+            specs: Vec::new(),
+            clis: HashMap::new(),
+            bare,
+        };
+        let boot = crate::skills::build_boot_block("feat/x", url, &profile);
+        let root = Path::new("/tmp/wt-feat-x");
+        let prose = super::super::launch::build_task_prompt(None).prose;
+        let with_task =
+            super::super::launch::compose_launch_prompt(Some(&boot), Some(&prose), root);
+        let prefilled = super::super::launch::compose_launch_prompt(Some(&boot), None, root);
+
+        let untasked = entry("claude", Some("abc"));
+        let mut tasked = untasked.clone();
+        tasked.spec_id = Some("gone".to_string());
+        let mut held = untasked.clone();
+        held.pending_boot_prompt = Some("HELD".to_string());
+        held.pending_entry_point = Some("/go".to_string());
+
+        let prompt = |text: &str, entry_point: Option<&str>, prefill| LaunchPrompt {
+            text: text.to_string(),
+            entry_point: entry_point.map(String::from),
+            prefill,
+        };
+        for (bare, e, expected, case) in [
+            (
+                false,
+                &untasked,
+                prompt(&with_task, None, false),
+                "coordinated",
+            ),
+            (true, &tasked, prompt(&with_task, None, false), "bare, spec"),
+            (
+                true,
+                &untasked,
+                prompt(&prefilled, None, true),
+                "bare, no spec",
+            ),
+            (true, &held, prompt("HELD", Some("/go"), false), "held"),
+            (false, &held, prompt("HELD", Some("/go"), false), "held"),
+        ] {
+            assert_eq!(
+                messages(bare).launch_prompt(e, &profile),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    /// A session `paw-x` with one `claude` worker on `feat/x` in `worktree`,
+    /// saved in a store under `store_dir`, and a fake terminal whose surface 1
+    /// is that worktree's pane showing `screens` in turn.
+    fn fake_recovered(
+        worktree: &Path,
+        store_dir: &Path,
+        id: Option<&str>,
+        screens: &[Option<&str>],
+        process: &str,
+    ) -> (
+        crate::terminal::fake::FakeBackend,
+        SessionStore,
+        Session,
+        crate::terminal::SurfaceId,
+    ) {
+        let mut e = entry("claude", id);
+        e.worktree_path = crate::domain::WorktreePath::new(worktree.to_path_buf());
+        e.conversation_started = id.map(|_| true);
+        let session = Session {
+            session_name: crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            repo_path: PathBuf::from("/repo"),
+            project_name: "x".to_string(),
+            created_at: std::time::UNIX_EPOCH,
+            status: SessionStatus::Active,
+            worktrees: vec![e],
+            broker_port: None,
+            broker_bind: None,
+            broker_log_path: None,
+            mode: SessionMode::Coordinated,
+            dashboard_pane: Some(0),
+            layout: None,
+            broker_authority: None,
+        };
+        let store = SessionStore::in_dir(store_dir);
+        store.create(&session, |_| {}).expect("save session");
+        let backend = crate::terminal::fake::FakeBackend::new();
+        let surface = backend.add_surface("paw-x", 1, Some(worktree));
+        backend.script_screens(&surface, screens);
+        backend.script_foreground_process(&surface, Some(process));
+        (backend, store, session, surface)
+    }
+
+    fn typed(backend: &crate::terminal::fake::FakeBackend) -> Vec<String> {
+        backend
+            .operations()
+            .into_iter()
+            .filter_map(|op| match op {
+                crate::terminal::fake::Operation::SendText { text, .. }
+                | crate::terminal::fake::Operation::PrefillText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn relaunched(backend: &crate::terminal::fake::FakeBackend) -> Vec<String> {
+        backend
+            .operations()
+            .into_iter()
+            .filter_map(|op| match op {
+                crate::terminal::fake::Operation::RelaunchSurface { command, .. } => Some(command),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `supervisor-unattended-operation`, "Exited worker is relaunched": a
+    /// worker whose CLI exited while the host slept is relaunched with its
+    /// resume arguments and, once ready, receives the resume message.
+    #[test]
+    fn an_exited_worker_is_relaunched_with_its_resume_arguments_and_nudged() {
+        let worktree = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let (backend, store, session, _) = fake_recovered(
+            worktree.path(),
+            store_dir.path(),
+            Some("abc"),
+            &[Some("user@host repo $"), Some("? for shortcuts")],
+            "zsh",
+        );
+
+        relaunch_worker_in(
+            &backend,
+            Path::new("/"),
+            &PawConfig::default(),
+            &store,
+            &session,
+            &|_, _| None,
+            "feat-x",
+            1,
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .expect("relaunched");
+
+        let commands = relaunched(&backend);
+        assert_eq!(commands.len(), 1, "{commands:?}");
+        assert!(commands[0].contains("--resume abc"), "{commands:?}");
+        let texts = typed(&backend);
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        assert!(
+            texts[0].starts_with("git-paw restarted this session"),
+            "{texts:?}"
+        );
+    }
+
+    /// A pane whose CLI is alive is never relaunched into, whatever its
+    /// footer ends in: Claude's auto, accept-edits and bypass footers, a
+    /// context gauge ending in `%`, or a screen that looks like a shell while
+    /// the pane runs the CLI.
+    #[test]
+    fn a_live_cli_pane_is_not_relaunched_into() {
+        for (screen, process) in [
+            ("? for shortcuts\nopus · ctx 45%", "zsh"),
+            (
+                "> \n⏵⏵ auto mode on (shift+tab to cycle) · Context left until auto-compact: 8%",
+                "claude",
+            ),
+            (
+                "> \n⏵⏵ accept edits on (shift+tab to cycle) · ctx 45%",
+                "claude",
+            ),
+            (
+                "> \n⏵⏵ bypass permissions on (shift+tab to cycle) · 12%",
+                "claude",
+            ),
+            ("user@host repo $", "claude"),
+        ] {
+            let worktree = tempfile::tempdir().unwrap();
+            let store_dir = tempfile::tempdir().unwrap();
+            let (backend, store, session, _) = fake_recovered(
+                worktree.path(),
+                store_dir.path(),
+                Some("abc"),
+                &[Some(screen)],
+                process,
+            );
+
+            let result = relaunch_worker_in(
+                &backend,
+                Path::new("/"),
+                &PawConfig::default(),
+                &store,
+                &session,
+                &|_, _| None,
+                "feat-x",
+                1,
+                &mut crate::commands::CaptureOutput::default(),
+            );
+
+            assert!(result.is_err(), "{screen:?} / {process}");
+            assert!(relaunched(&backend).is_empty(), "{screen:?} / {process}");
+            assert!(typed(&backend).is_empty(), "{screen:?} / {process}");
+        }
+    }
+
+    /// `session-state`, "A task-less bare worker is pre-filled, not started":
+    /// the prompt is left in the composer, nothing is submitted, and the
+    /// session file records no started conversation.
+    #[test]
+    fn a_task_less_bare_worker_is_prefilled_not_submitted() {
+        let worktree = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let (backend, store, session, _) = fake_recovered(
+            worktree.path(),
+            store_dir.path(),
+            None,
+            &[Some("? for shortcuts")],
+            "claude",
+        );
+        let relaunch = cli_command_for_recovery(
+            &session.worktrees[0],
+            ApprovalLevel::Manual,
+            &HashMap::new(),
+            &std::collections::BTreeMap::new(),
+            Path::new("/"),
+            &|_, _| None,
+            &mut LaunchWarnings::default(),
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .unwrap();
+        let messages = RecoveryMessages {
+            resume: Some("carry on".to_string()),
+            broker_url: None,
+            specs: Vec::new(),
+            clis: HashMap::new(),
+            bare: true,
+        };
+
+        deliver_recovery_messages(
+            &backend,
+            &store,
+            &session.session_name,
+            &session.worktrees,
+            &[relaunch],
+            &messages,
+            &mut crate::commands::CaptureOutput::default(),
+        );
+
+        let ops = backend.operations();
+        let prefilled: Vec<&String> = ops
+            .iter()
+            .filter_map(|op| match op {
+                crate::terminal::fake::Operation::PrefillText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prefilled.len(), 1, "{ops:?}");
+        assert!(
+            prefilled[0].contains("Your worktree root is"),
+            "{prefilled:?}"
+        );
+        assert!(
+            !ops.iter().any(|op| matches!(
+                op,
+                crate::terminal::fake::Operation::SendText { .. }
+                    | crate::terminal::fake::Operation::SendKey { .. }
+            )),
+            "nothing is submitted: {ops:?}"
+        );
+        let saved = crate::session::load_session_from(&session.session_name, store_dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.worktrees[0], session.worktrees[0],
+            "the entry is unchanged"
+        );
+    }
+
+    /// `session-state`, "A blocked pane is warned about, not typed into": a
+    /// fresh worker whose CLI keeps exiting leaves a bare shell after the
+    /// gate gives up, so its launch prompt is not typed (each line would run
+    /// as a shell command); it is warned about and held.
+    #[test]
+    fn a_pane_left_at_a_shell_gets_no_prompt_and_keeps_it_held() {
+        let worktree = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let (backend, store, session, _) = fake_recovered(
+            worktree.path(),
+            store_dir.path(),
+            None,
+            &[Some("user@host repo $")],
+            "zsh",
+        );
+        let relaunch = cli_command_for_recovery(
+            &session.worktrees[0],
+            ApprovalLevel::Manual,
+            &HashMap::new(),
+            &std::collections::BTreeMap::new(),
+            Path::new("/"),
+            &|_, _| None,
+            &mut LaunchWarnings::default(),
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .unwrap();
+        let messages = RecoveryMessages {
+            resume: Some("carry on".to_string()),
+            broker_url: None,
+            specs: Vec::new(),
+            clis: HashMap::new(),
+            bare: false,
+        };
+        let mut out = crate::commands::CaptureOutput::default();
+
+        deliver_recovery_messages(
+            &backend,
+            &store,
+            &session.session_name,
+            &session.worktrees,
+            &[relaunch],
+            &messages,
+            &mut out,
+        );
+
+        assert!(typed(&backend).is_empty(), "{:?}", typed(&backend));
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("feat/x") && w.contains("bare shell")),
+            "{:?}",
+            out.warnings
+        );
+        let saved = crate::session::load_session_from(&session.session_name, store_dir.path())
+            .unwrap()
+            .unwrap();
+        assert!(
+            saved.worktrees[0]
+                .pending_boot_prompt
+                .as_deref()
+                .is_some_and(|p| p.contains("Your worktree root is")),
+            "{:?}",
+            saved.worktrees[0].pending_boot_prompt
+        );
+    }
+
+    /// A resumed pane carries the fresh command the readiness gate relaunches
+    /// when the resume exits, under an id of its own.
+    #[test]
+    fn a_resumed_worker_carries_a_fresh_fallback() {
+        let relaunch = cli_command_for_recovery(
+            &entry("claude", Some("abc")),
+            ApprovalLevel::Manual,
+            &HashMap::new(),
+            &std::collections::BTreeMap::new(),
+            Path::new("/"),
+            &|_, _| Some(true),
+            &mut LaunchWarnings::default(),
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .unwrap();
+        assert!(relaunch.command.contains("--resume abc"));
+        let (fallback, id) = relaunch.fallback.expect("a resumed pane has a fallback");
+        let id = id.expect("claude assigns an id");
+        assert_ne!(id, "abc");
+        assert!(
+            fallback.contains(&format!("--session-id {id}")),
+            "{fallback}"
+        );
     }
 
     /// Spec scenario "Entry without an id launches fresh".
@@ -844,6 +1953,7 @@ mod tests {
             ApprovalLevel::Manual,
             &clis,
             &std::collections::BTreeMap::new(),
+            &|_, _| None,
             &mut crate::commands::CaptureOutput::default(),
         )
         .expect("a two-agent plan builds");

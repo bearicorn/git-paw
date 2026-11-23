@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(cli)* Resolve a relative `[clis.*].command` against the main working tree
 - *(broker)* Give each repository its own default broker port **Behaviour change**: with no `[broker] port`, the broker no longer listens on 9119 but on a per-repository port in 9120–9919; pin `[broker] port = 9119` to keep the old address. A config saved by an older git-paw (which wrote `port = 9119`) stays pinned to 9119; delete that line to adopt the per-repository port
 - *(specs)* Use `specs/` as Spec Kit's conventional directory, falling back to `.specify/specs` when only it exists
+- *(session)* Recovery resumes a worker only when its conversation exists, otherwise relaunches it fresh under a new recorded session id, and falls back once when a resume exits **Behaviour change**: recovery now types into worker panes once they are ready — a short resume message to each resumed worker (`[workers] resume_message`, off with `[workers] resume_nudge = false`) and the launch prompt to each worker started fresh — see [Session lifecycle](https://bearicorn.github.io/git-paw/user-guide/session-lifecycle.html#resume-or-start-fresh)
+- *(supervisor)* The `--unattended` drive loop detects a host sleep (`[drive] wake_gap_seconds`, default 120) and re-engages: relaunches exited workers, nudges idle ones, and escalates busy ones to the orchestrator without interrupting them
 
 ### Bug Fixes
 
