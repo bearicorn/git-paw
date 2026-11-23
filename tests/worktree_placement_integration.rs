@@ -64,14 +64,14 @@ fn setup_test_repo() -> TestRepo {
 /// Builds a one-worktree session pointing at `wt_path` on branch `branch`.
 fn session_with_worktree(repo: &Path, branch: &str, wt_path: &Path) -> Session {
     Session {
-        session_name: "paw-placement-test".to_string(),
+        session_name: git_paw::domain::SessionName::from_recorded("paw-placement-test".to_string()),
         repo_path: repo.to_path_buf(),
         project_name: "test-repo".to_string(),
         created_at: SystemTime::now(),
         status: SessionStatus::Active,
         worktrees: vec![WorktreeEntry {
             branch: branch.to_string(),
-            worktree_path: wt_path.to_path_buf(),
+            worktree_path: git_paw::domain::WorktreePath::new(wt_path.to_path_buf()),
             cli: "claude".to_string(),
             profile: None,
             branch_created: true,
@@ -113,7 +113,7 @@ fn child_layout_session_round_trips_through_save_reload_purge() {
         "reloaded session must report the recorded child path"
     );
 
-    git::remove_worktree(tr.path(), &loaded.worktrees[0].worktree_path)
+    git::remove_worktree(tr.path(), loaded.worktrees[0].worktree_path.as_path())
         .expect("purge removes the worktree at the recorded child path");
     assert!(
         !expected.exists(),
@@ -142,7 +142,7 @@ fn sibling_layout_session_round_trips_through_save_reload_purge() {
         "reloaded session must report the recorded sibling path"
     );
 
-    git::remove_worktree(tr.path(), &loaded.worktrees[0].worktree_path)
+    git::remove_worktree(tr.path(), loaded.worktrees[0].worktree_path.as_path())
         .expect("purge removes the worktree at the recorded sibling path");
     assert!(
         !expected.exists(),
@@ -178,7 +178,7 @@ fn config_flip_purges_at_recorded_path_not_rederived() {
     );
     assert_eq!(loaded.worktrees[0].worktree_path, sibling_path);
 
-    git::remove_worktree(tr.path(), &loaded.worktrees[0].worktree_path)
+    git::remove_worktree(tr.path(), loaded.worktrees[0].worktree_path.as_path())
         .expect("purge removes at the recorded sibling path");
     assert!(!sibling_path.exists(), "sibling worktree must be removed");
     assert!(

@@ -3,6 +3,7 @@
 use super::Output;
 use crate::config::PawConfig;
 use crate::detect;
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::interactive;
 use crate::session::Session;
@@ -48,7 +49,7 @@ pub(crate) fn agent_pane_offset(session: &Session) -> usize {
 /// `first_agent + i`.
 pub(crate) fn attach_session_logging(
     backend: &dyn crate::terminal::TerminalBackend,
-    session_name: &str,
+    session_name: &SessionName,
     config: &PawConfig,
     repo_root: &std::path::Path,
     branches: &[&str],
@@ -119,7 +120,7 @@ pub(crate) fn launch_session(
 /// Whether `existing`'s session `name` is alive with at least one agent CLI
 /// still running, probed through the terminal port — the liveness check the
 /// launch paths make before deciding to reattach, revive or recover.
-pub(crate) fn session_has_live_agents(name: &str, existing: &Session) -> bool {
+pub(crate) fn session_has_live_agents(name: &SessionName, existing: &Session) -> bool {
     use crate::terminal::TerminalBackend;
     let probed = crate::terminal::tmux::TmuxBackend::new().liveness(
         name,
@@ -176,7 +177,7 @@ const PREVIOUS_HOST_RELEASE_BUDGET: std::time::Duration = std::time::Duration::f
 /// Every value is shell-quoted for the same reason as
 /// [`dashboard_command`]: the surface's shell parses the command.
 pub(crate) fn broker_host_command(
-    session: &str,
+    session: &SessionName,
     log_path: &std::path::Path,
     port: Option<u16>,
 ) -> String {
@@ -191,7 +192,7 @@ pub(crate) fn broker_host_command(
 /// [`broker_host_command`] for an explicit executable path.
 pub(crate) fn broker_host_command_for(
     exe: &std::path::Path,
-    session: &str,
+    session: &SessionName,
     log_path: &std::path::Path,
     port: Option<u16>,
 ) -> String {
@@ -199,7 +200,7 @@ pub(crate) fn broker_host_command_for(
     let mut command = format!(
         "{} __broker --session {} --log-path {}",
         shell_quote(&exe.display().to_string()),
-        shell_quote(session),
+        shell_quote(session.as_str()),
         shell_quote(&log_path.display().to_string()),
     );
     if let Some(port) = port {
@@ -226,7 +227,7 @@ pub(crate) fn broker_host_command_for(
 /// caller saves no receipt then, so persisted session state is untouched.
 pub(crate) fn start_broker_host(
     backend: &dyn crate::terminal::TerminalBackend,
-    session: &str,
+    session: &SessionName,
     repo_root: &std::path::Path,
     broker: &crate::config::BrokerConfig,
     log_path: &std::path::Path,
@@ -249,7 +250,7 @@ pub(crate) fn start_broker_host(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_broker_host_in(
     backend: &dyn crate::terminal::TerminalBackend,
-    session: &str,
+    session: &SessionName,
     repo_root: &std::path::Path,
     broker: &crate::config::BrokerConfig,
     log_path: &std::path::Path,
@@ -277,7 +278,7 @@ pub(crate) fn start_broker_host_in(
 #[allow(clippy::too_many_arguments)]
 fn spawn_broker_host(
     backend: &dyn crate::terminal::TerminalBackend,
-    session: &str,
+    session: &SessionName,
     repo_root: &std::path::Path,
     broker: &crate::config::BrokerConfig,
     log_path: &std::path::Path,
@@ -376,8 +377,13 @@ pub(crate) fn register_agents_with_host(
 ) {
     let client = crate::broker::client::BrokerClient::new(broker_url);
     for wt in worktrees {
-        let agent_id = crate::broker::messages::slugify_branch(&wt.branch);
-        if let Err(e) = client.watch(&agent_id, &wt.worktree_path, &wt.cli, wt.spec_id.as_deref()) {
+        let agent_id = crate::domain::BranchName::new(&wt.branch).agent_id();
+        if let Err(e) = client.watch(
+            &agent_id,
+            wt.worktree_path.as_path(),
+            &wt.cli,
+            wt.spec_id.as_deref(),
+        ) {
             out.warn(&format!(
                 "warning: could not register '{}' with the broker: {e}",
                 wt.branch
@@ -418,7 +424,7 @@ pub(crate) fn warn_if_broker_is_exposed(
 /// the refusal names the layout (not the session's mode) and points at the one
 /// thing that fixes it: stop the session and start it again, which rebuilds it
 /// as a grid. No release version is cited — the user cannot act on one.
-pub(crate) fn legacy_tiled_layout_unsupported(session_name: &str, verb: &str) -> PawError {
+pub(crate) fn legacy_tiled_layout_unsupported(session_name: &SessionName, verb: &str) -> PawError {
     PawError::SessionError(format!(
         "`git paw {verb}` cannot change session '{session_name}': its panes are the earlier tiled \
          layout, which cannot be re-tiled while the session runs. Stop the session and run \
@@ -437,7 +443,7 @@ mod tests {
     fn broker_host_command_shell_quotes_every_value() {
         let cmd = broker_host_command_for(
             std::path::Path::new("/Users/My User/bin/git-paw"),
-            "paw-demo",
+            &crate::domain::SessionName::from_recorded("paw-demo".to_string()),
             std::path::Path::new("/state dir/paw-demo.broker.log"),
             None,
         );
@@ -449,7 +455,7 @@ mod tests {
         // The port the launcher chose rides along for a fresh launch.
         let with_port = broker_host_command_for(
             std::path::Path::new("/bin/git-paw"),
-            "paw-demo",
+            &crate::domain::SessionName::from_recorded("paw-demo".to_string()),
             std::path::Path::new("/s/x.log"),
             Some(9321),
         );
@@ -514,7 +520,9 @@ mod tests {
 
         let entry = |branch: &str, spec_id: Option<&str>| crate::session::WorktreeEntry {
             branch: branch.to_string(),
-            worktree_path: std::path::PathBuf::from(format!("/repo/wt/{branch}")),
+            worktree_path: crate::domain::WorktreePath::new(std::path::PathBuf::from(format!(
+                "/repo/wt/{branch}"
+            ))),
             cli: "claude".to_string(),
             profile: None,
             branch_created: false,
@@ -661,7 +669,11 @@ mod tests {
     #[test]
     fn the_tiled_layout_refusal_names_the_layout_and_the_fix() {
         for (session, verb) in [("test-session", "add"), ("my-session", "remove")] {
-            let msg = legacy_tiled_layout_unsupported(session, verb).to_string();
+            let msg = legacy_tiled_layout_unsupported(
+                &crate::domain::SessionName::from_recorded(session.to_string()),
+                verb,
+            )
+            .to_string();
 
             assert!(msg.contains(session), "error must name the session: {msg}");
             assert!(msg.contains(verb), "error must name the command: {msg}");
@@ -678,7 +690,11 @@ mod tests {
 
     #[test]
     fn the_tiled_layout_refusal_blames_the_layout_not_the_mode() {
-        let msg = legacy_tiled_layout_unsupported("test-session", "add").to_string();
+        let msg = legacy_tiled_layout_unsupported(
+            &crate::domain::SessionName::from_recorded("test-session".to_string()),
+            "add",
+        )
+        .to_string();
 
         // The removed requirement refused a session for being bare and sent
         // the user to supervisor mode. Both are gone: bare grid sessions are
@@ -753,7 +769,7 @@ mod tests {
             launch_command: "claude".to_string(),
         };
         let plan = SessionPlan {
-            name: "paw-proj".to_string(),
+            name: crate::domain::SessionName::from_recorded("paw-proj".to_string()),
             mode: SessionMode::Bare,
             dashboard: Some(SurfaceSpec {
                 label: "dashboard".to_string(),
@@ -787,12 +803,30 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let log = |branch: &str| crate::logging::log_file_path(repo.path(), "paw-proj", branch);
+        let log = |branch: &str| {
+            crate::logging::log_file_path(
+                repo.path(),
+                &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
+                branch,
+            )
+        };
         assert_eq!(
             streamed,
             vec![
-                (fake.surface_at("paw-proj", 1), log("feat/a")),
-                (fake.surface_at("paw-proj", 2), log("feat/b")),
+                (
+                    fake.surface_at(
+                        &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
+                        1
+                    ),
+                    log("feat/a")
+                ),
+                (
+                    fake.surface_at(
+                        &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
+                        2
+                    ),
+                    log("feat/b")
+                ),
             ]
         );
         assert!(
@@ -814,7 +848,7 @@ mod tests {
 
         let result = start_broker_host_in(
             &fake,
-            "paw-x",
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
             repo.path(),
             &unanswered_broker(),
             std::path::Path::new("/tmp/paw-x.broker.log"),
@@ -845,11 +879,16 @@ mod tests {
     fn a_host_started_without_a_credential_discards_a_stale_handoff() {
         let repo = tempfile::TempDir::new().unwrap();
         let handoff = tempfile::TempDir::new().unwrap();
-        crate::session::write_authority_handoff_in("paw-x", "stale", handoff.path()).unwrap();
+        crate::session::write_authority_handoff_in(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            "stale",
+            handoff.path(),
+        )
+        .unwrap();
 
         let _ = start_broker_host_in(
             &crate::terminal::fake::FakeBackend::new(),
-            "paw-x",
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
             repo.path(),
             &unanswered_broker(),
             std::path::Path::new("/tmp/paw-x.broker.log"),

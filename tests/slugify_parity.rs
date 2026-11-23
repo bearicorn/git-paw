@@ -5,6 +5,12 @@
 //! `broker.sh` uses when no `--agent` is given — SHALL return the same string
 //! as [`git_paw::broker::messages::slugify_branch`] for every input.
 //!
+//! `domain-value-objects` (`broker-agent-helper`, "Helper agent-id slugging
+//! has a single shell definition" and "The helper's agent-id slugging matches
+//! the binary"): the comparison is
+//! against [`git_paw::domain::BranchName::agent_id`], the one construction
+//! point, and no other bundled helper carries a second copy of the rule.
+//!
 //! This runs the REAL function: the test sources the bundled helper in `bash`
 //! and calls `slugify` once per corpus entry (design D4), rather than
 //! re-implementing the shell rules in Rust, where a mirror could agree with
@@ -21,7 +27,7 @@ mod script_cmd;
 use std::io::Write;
 use std::process::Stdio;
 
-use git_paw::broker::messages::slugify_branch;
+use git_paw::domain::BranchName;
 
 #[path = "helpers/slug_corpus.rs"]
 mod slug_corpus;
@@ -91,8 +97,39 @@ fn shell_slugify_matches_slugify_branch_for_every_corpus_entry() {
     for (branch, shell_id) in corpus.iter().zip(shell_ids) {
         assert_eq!(
             shell_id,
-            slugify_branch(branch),
-            "shell slugify and slugify_branch disagree on {branch:?}"
+            BranchName::new(branch.as_str()).agent_id().as_str(),
+            "shell slugify and BranchName::agent_id disagree on {branch:?}"
         );
     }
+}
+
+/// The agent-id replacement `_paw_common.sh::slugify` applies. A second
+/// occurrence in any bundled helper is a second copy of the rule.
+const AGENT_ID_REPLACEMENT: &str = "[^A-Za-z0-9]";
+
+#[test]
+fn only_paw_common_slugify_carries_the_agent_id_rule() {
+    let mut found: Vec<String> = Vec::new();
+    for script in git_paw::skills::bundled_packages()
+        .iter()
+        .flat_map(|p| p.scripts)
+    {
+        let mut function = "<top level>";
+        for line in script.content.lines() {
+            if let Some(name) = line.strip_suffix("() {") {
+                function = name.trim();
+            }
+            if line.contains(AGENT_ID_REPLACEMENT) && !line.trim_start().starts_with('#') {
+                found.push(format!("{}::{function}", script.file_name()));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+
+    assert_eq!(
+        found,
+        ["_paw_common.sh::slugify"],
+        "the agent-id slug rule must live only in _paw_common.sh's slugify"
+    );
 }

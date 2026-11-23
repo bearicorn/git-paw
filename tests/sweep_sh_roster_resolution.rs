@@ -77,8 +77,11 @@ fn write_discovery_file(repo: &Path, session: &str, agents: &[(&str, &Path, usiz
         orchestrator: None,
     };
     git_paw::session::write_repo_session_file(repo, &file).expect("write discovery file");
-    let written = fs::read_to_string(git_paw::session::repo_session_path(repo, session))
-        .expect("read discovery file");
+    let written = fs::read_to_string(git_paw::session::repo_session_path(
+        repo,
+        &git_paw::domain::SessionName::from_recorded(session.to_string()),
+    ))
+    .expect("read discovery file");
     assert!(
         written.contains("\"schema_version\": 1"),
         "the helper is exercised against a versioned file:\n{written}"

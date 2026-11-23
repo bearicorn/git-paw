@@ -44,6 +44,18 @@ never silently**. Full set, conflict table, and the review-gate test:
 - **Domain newtypes with smart constructors** for injection-prone strings — `SessionName`,
   `BranchSlug`, `WorktreePath`. Sanitize/quote once at construction so downstream code can't
   interpolate a raw untrusted string. (Kills the session-name / path-quoting bug class.)
+  Every name derived from a branch — agent id, worktree slug, log file stem — is built
+  through `BranchName`'s purpose-named methods; never re-implement one of those rules.
+  Carry the newtype across boundaries too: the terminal port, the session store, the command
+  entry points and the broker publish identity take `&SessionName`, `&AgentId` and
+  `WorktreePath`. Unwrap with `.as_str()` / `.as_path()` only at a seam: tmux argv in the
+  adapter, a filesystem path join, the session-file wire DTOs, and output or report structs.
+  A recorded or operator-supplied name — read back from a session file, or given as
+  `--session` to name an existing session — is wrapped with `SessionName::from_recorded`,
+  which keeps it verbatim: re-sanitizing would break recovery of a session recorded before
+  sanitisation. Build fresh names with `SessionName::from_project`. `tests/source_audit.rs`
+  fails on any `fn` taking `session: &str` or `session_name: &str` outside `src/tmux/` and
+  `src/terminal/tmux.rs`.
 - **Hidden-subcommand IPC seam** (`__dashboard`, `__prompt-profile`). When a shell helper needs Rust
   logic, expose `git paw __<verb>` and let the shell shell out — never re-implement the logic
   in bash. One source of truth; the export stays a thin client. When a change touches **any

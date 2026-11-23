@@ -33,6 +33,7 @@ use chrono::{SecondsFormat, Utc};
 use crate::broker::learnings::{CATEGORY_PERMISSION_PATTERN, LearningRecord};
 use crate::broker::messages::BrokerMessage;
 use crate::config::CompiledPromptProfile;
+use crate::domain::SessionName;
 
 pub mod wire;
 
@@ -78,7 +79,7 @@ pub fn now_iso8601() -> String {
 /// Returns the manual-approvals log path for a session:
 /// `<repo_root>/.git-paw/sessions/<session>.manual-approvals.jsonl`.
 #[must_use]
-pub fn log_path(repo_root: &Path, session: &str) -> PathBuf {
+pub fn log_path(repo_root: &Path, session: &SessionName) -> PathBuf {
     repo_root
         .join(".git-paw")
         .join("sessions")
@@ -557,7 +558,10 @@ mod tests {
 
     #[test]
     fn log_path_follows_session_template() {
-        let p = log_path(Path::new("/repo"), "paw-proj");
+        let p = log_path(
+            Path::new("/repo"),
+            &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
+        );
         assert!(p.ends_with(".git-paw/sessions/paw-proj.manual-approvals.jsonl"));
     }
 
@@ -566,7 +570,10 @@ mod tests {
     #[test]
     fn append_creates_file_and_writes_one_line() {
         let tmp = TempDir::new().unwrap();
-        let path = log_path(tmp.path(), "paw-x");
+        let path = log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        );
         assert!(!path.exists());
         append_line(
             &appr("feat/a", "make it", true, "2026-05-29T12:00:00Z"),
@@ -587,7 +594,10 @@ mod tests {
     #[test]
     fn append_to_existing_file_adds_a_line() {
         let tmp = TempDir::new().unwrap();
-        let path = log_path(tmp.path(), "paw-x");
+        let path = log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        );
         append_line(
             &appr("feat/a", "make it", true, "2026-05-29T12:00:00Z"),
             &path,
@@ -621,7 +631,10 @@ mod tests {
     #[test]
     fn record_returns_true_on_success() {
         let tmp = TempDir::new().unwrap();
-        let path = log_path(tmp.path(), "paw-x");
+        let path = log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        );
         assert!(record(
             &appr("feat/a", "ok", true, "2026-05-29T12:00:00Z"),
             &path
@@ -708,7 +721,10 @@ mod tests {
     #[test]
     fn aggregate_missing_file_is_empty() {
         let tmp = TempDir::new().unwrap();
-        let path = log_path(tmp.path(), "paw-none");
+        let path = log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-none".to_string()),
+        );
         let rows = aggregate(&path).unwrap();
         assert!(rows.is_empty());
     }
@@ -716,7 +732,10 @@ mod tests {
     #[test]
     fn aggregate_groups_counts_and_sorts_descending() {
         let tmp = TempDir::new().unwrap();
-        let path = log_path(tmp.path(), "paw-x");
+        let path = log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        );
         // make integration-test x3, ./deploy.sh x1, podman build x2
         append_line(
             &appr("a", "make integration-test", true, "2026-05-29T12:00:00Z"),
@@ -764,7 +783,10 @@ mod tests {
     #[test]
     fn aggregate_skips_malformed_lines() {
         let tmp = TempDir::new().unwrap();
-        let path = log_path(tmp.path(), "paw-x");
+        let path = log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        );
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -872,7 +894,10 @@ mod tests {
 
     fn recorder(tmp: &TempDir, enabled: bool, learnings: bool) -> ManualDecisionRecorder {
         ManualDecisionRecorder::new(
-            log_path(tmp.path(), "paw-x"),
+            log_path(
+                tmp.path(),
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            ),
             enabled,
             learnings,
             "myproj".to_string(),
@@ -887,7 +912,11 @@ mod tests {
         let learning = rec.record_forwarded("feat/a", "Bash command:\nmake foo\n[y/N]", embedded());
         assert!(learning.is_none(), "disabled recorder must not emit");
         assert!(
-            !log_path(tmp.path(), "paw-x").exists(),
+            !log_path(
+                tmp.path(),
+                &crate::domain::SessionName::from_recorded("paw-x".to_string())
+            )
+            .exists(),
             "disabled recorder must not write the log"
         );
     }
@@ -901,7 +930,11 @@ mod tests {
         assert!(first.is_some(), "first sighting must emit a learning");
         assert!(second.is_none(), "repeat sighting must not emit");
         // Both forwards are logged (per-forward recording, first_seen toggles).
-        let rows = aggregate(&log_path(tmp.path(), "paw-x")).unwrap();
+        let rows = aggregate(&log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        ))
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].count, 2);
     }
@@ -915,7 +948,11 @@ mod tests {
             learning.is_none(),
             "learnings disabled → no broker emission"
         );
-        let rows = aggregate(&log_path(tmp.path(), "paw-x")).unwrap();
+        let rows = aggregate(&log_path(
+            tmp.path(),
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        ))
+        .unwrap();
         assert_eq!(rows.len(), 1, "but the JSONL line is still written");
         assert_eq!(rows[0].pattern, "./run.sh");
     }

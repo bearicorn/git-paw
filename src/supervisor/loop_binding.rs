@@ -48,6 +48,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::SessionName;
 use crate::error::PawError;
 
 /// Floor for the staleness window, regardless of how short the poll interval
@@ -232,7 +233,7 @@ impl DriveLoopBinding {
     /// pane and worktree untouched.
     pub fn acquire(
         repo_root: &Path,
-        session_name: &str,
+        session_name: &SessionName,
         instance_token: &str,
         mode: BindMode,
         stale_after: Duration,
@@ -270,7 +271,7 @@ impl DriveLoopBinding {
         // `Fresh` mode, blocks.
         if mode == BindMode::Fresh
             && let Some(held) = read_record(&path)
-            && held.session_name == session_name
+            && held.session_name == session_name.as_str()
             && held.instance_token == instance_token
             // The holder's own window, not just ours: a holder polling more
             // slowly than this acquirer would otherwise look stale between its
@@ -352,7 +353,7 @@ pub fn revoke(repo_root: &Path) {
 }
 
 /// The error a caller sees when another loop is already driving the session.
-fn refusal(session_name: &str, holder_pid: u32, path: &Path) -> PawError {
+fn refusal(session_name: &SessionName, holder_pid: u32, path: &Path) -> PawError {
     PawError::SessionError(format!(
         "a drive loop (process {holder_pid}) is already driving session '{session_name}'; only \
          one drive loop may drive a session. Wait for that loop to exit (or stop process \
@@ -433,7 +434,13 @@ mod tests {
     const WINDOW: Duration = Duration::from_secs(120);
 
     fn acquire(repo: &Path, token: &str, mode: BindMode) -> Result<DriveLoopBinding, PawError> {
-        DriveLoopBinding::acquire(repo, "paw-x", token, mode, WINDOW)
+        DriveLoopBinding::acquire(
+            repo,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            token,
+            mode,
+            WINDOW,
+        )
     }
 
     /// Backdates the binding's mtime by `age`, standing in for a loop that was

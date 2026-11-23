@@ -3,6 +3,7 @@
 
 use super::Output;
 use crate::config::CompiledPromptProfile;
+use crate::domain::SessionName;
 
 /// One pane still owing its declared workflow entry point.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +140,7 @@ pub(crate) fn entry_point_text_is_safe(text: &str) -> bool {
 pub(crate) fn submit_entry_points_with<C: EntryPointClock>(
     backend: &dyn crate::terminal::TerminalBackend,
     clock: &mut C,
-    session: &str,
+    session: &SessionName,
     mut pending: Vec<PendingEntryPoint>,
     budget_ms: u64,
 ) -> Vec<EntryPointReport> {
@@ -266,7 +267,7 @@ pub(crate) fn submit_entry_points_with<C: EntryPointClock>(
 /// human or an orchestrator reading the launch output can finish the job.
 pub(crate) fn submit_entry_points(
     backend: &dyn crate::terminal::TerminalBackend,
-    session: &str,
+    session: &SessionName,
     pending: Vec<PendingEntryPoint>,
     out: &mut dyn Output,
 ) {
@@ -414,7 +415,13 @@ mod tests {
                     .iter()
                     .map(|frame| (*frame != CAPTURE_FAILED).then_some(*frame))
                     .collect();
-                backend.script_screens(&backend.surface_at(SESSION, *pane), &screens);
+                backend.script_screens(
+                    &backend.surface_at(
+                        &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                        *pane,
+                    ),
+                    &screens,
+                );
             }
             Self {
                 backend,
@@ -428,7 +435,10 @@ mod tests {
         fn with_command(self, pane: usize, command: &str) -> Self {
             use crate::terminal::TerminalBackend;
             self.backend.script_foreground_process(
-                &self.backend.surface_at(SESSION, pane),
+                &self.backend.surface_at(
+                    &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                    pane,
+                ),
                 (command != CAPTURE_FAILED).then_some(command),
             );
             self
@@ -442,7 +452,12 @@ mod tests {
                 self.panes
                     .iter()
                     .copied()
-                    .find(|p| self.backend.surface_at(SESSION, *p) == *surface)
+                    .find(|p| {
+                        self.backend.surface_at(
+                            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                            *p,
+                        ) == *surface
+                    })
                     .expect("keystroke on a scripted pane")
             };
             self.backend
@@ -493,7 +508,7 @@ mod tests {
         let expired = submit_entry_points_with(
             &io.backend,
             &mut io.clock,
-            SESSION,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
             vec![pending(1)],
             60_000,
         );
@@ -520,12 +535,15 @@ mod tests {
         let reports = submit_entry_points_with(
             &io.backend,
             &mut io.clock,
-            SESSION,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
             vec![pending(1)],
             60_000,
         );
         assert!(reports.is_empty(), "the pane went idle: {reports:?}");
-        let surface = io.backend.surface_at(SESSION, 1);
+        let surface = io.backend.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            1,
+        );
         let read = Operation::CaptureTail(surface.clone());
         assert_eq!(
             io.backend.operations_on(&surface),
@@ -553,8 +571,13 @@ mod tests {
     #[test]
     fn a_pane_mid_response_is_never_typed_into() {
         let mut io = FakeEntryPointIo::new(&[(1, &[MID_RESPONSE])]);
-        let expired =
-            submit_entry_points_with(&io.backend, &mut io.clock, SESSION, vec![pending(1)], 1_000);
+        let expired = submit_entry_points_with(
+            &io.backend,
+            &mut io.clock,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            vec![pending(1)],
+            1_000,
+        );
         assert_eq!(expired.len(), 1, "the pane never went idle");
         assert!(io.sent().is_empty(), "no keystroke may reach a busy pane");
     }
@@ -565,8 +588,13 @@ mod tests {
     #[test]
     fn a_pane_at_a_permission_prompt_is_never_typed_into() {
         let mut io = FakeEntryPointIo::new(&[(1, &[LIVE_PROMPT])]);
-        let expired =
-            submit_entry_points_with(&io.backend, &mut io.clock, SESSION, vec![pending(1)], 1_000);
+        let expired = submit_entry_points_with(
+            &io.backend,
+            &mut io.clock,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            vec![pending(1)],
+            1_000,
+        );
         assert_eq!(expired.len(), 1);
         assert!(
             io.sent().is_empty(),
@@ -604,8 +632,13 @@ mod tests {
     #[test]
     fn a_pane_with_a_non_empty_composer_is_never_typed_into() {
         let mut io = FakeEntryPointIo::new(&[(1, &[BUFFERED])]);
-        let expired =
-            submit_entry_points_with(&io.backend, &mut io.clock, SESSION, vec![pending(1)], 1_000);
+        let expired = submit_entry_points_with(
+            &io.backend,
+            &mut io.clock,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            vec![pending(1)],
+            1_000,
+        );
         assert_eq!(expired.len(), 1);
         assert!(io.sent().is_empty());
     }
@@ -615,8 +648,13 @@ mod tests {
     #[test]
     fn one_idle_capture_is_not_enough_to_type() {
         let mut io = FakeEntryPointIo::new(&[(1, &[IDLE, MID_RESPONSE])]);
-        let expired =
-            submit_entry_points_with(&io.backend, &mut io.clock, SESSION, vec![pending(1)], 1_000);
+        let expired = submit_entry_points_with(
+            &io.backend,
+            &mut io.clock,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            vec![pending(1)],
+            1_000,
+        );
         assert_eq!(expired.len(), 1, "the streak was broken before the second");
         assert!(io.sent().is_empty());
     }
@@ -626,8 +664,13 @@ mod tests {
     #[test]
     fn a_prompt_raised_between_the_check_and_the_keystroke_cancels_it() {
         let mut io = FakeEntryPointIo::new(&[(1, &[IDLE, IDLE, LIVE_PROMPT])]);
-        let expired =
-            submit_entry_points_with(&io.backend, &mut io.clock, SESSION, vec![pending(1)], 1_000);
+        let expired = submit_entry_points_with(
+            &io.backend,
+            &mut io.clock,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            vec![pending(1)],
+            1_000,
+        );
         assert_eq!(expired.len(), 1);
         assert!(
             io.sent().is_empty(),
@@ -644,7 +687,7 @@ mod tests {
         let expired = submit_entry_points_with(
             &io.backend,
             &mut io.clock,
-            SESSION,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
             vec![pending(1)],
             60_000,
         );
@@ -661,7 +704,7 @@ mod tests {
         let expired = submit_entry_points_with(
             &io.backend,
             &mut io.clock,
-            SESSION,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
             vec![pending(1), pending(2)],
             1_000,
         );
@@ -689,7 +732,7 @@ mod tests {
             let reports = submit_entry_points_with(
                 &io.backend,
                 &mut io.clock,
-                SESSION,
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
                 vec![pending(1)],
                 60_000,
             );
@@ -730,8 +773,13 @@ mod tests {
             let mut pane = pending(1);
             pane.entry_point = hostile.to_string();
             let mut io = FakeEntryPointIo::new(&[(1, &[IDLE])]);
-            let reports =
-                submit_entry_points_with(&io.backend, &mut io.clock, SESSION, vec![pane], 60_000);
+            let reports = submit_entry_points_with(
+                &io.backend,
+                &mut io.clock,
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                vec![pane],
+                60_000,
+            );
             assert!(
                 io.sent().is_empty(),
                 "{hostile:?} must never be typed; sent: {:?}",
@@ -773,7 +821,7 @@ mod tests {
         let reports = submit_entry_points_with(
             &io.backend,
             &mut io.clock,
-            SESSION,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
             vec![pending(1)],
             60_000,
         );
@@ -801,8 +849,13 @@ mod tests {
     #[test]
     fn a_failed_capture_is_not_evidence_of_idleness() {
         let mut io = FakeEntryPointIo::new(&[(1, &[CAPTURE_FAILED])]);
-        let reports =
-            submit_entry_points_with(&io.backend, &mut io.clock, SESSION, vec![pending(1)], 1_000);
+        let reports = submit_entry_points_with(
+            &io.backend,
+            &mut io.clock,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            vec![pending(1)],
+            1_000,
+        );
         assert!(io.sent().is_empty(), "a blind pane must not be typed into");
         assert_eq!(reports[0].failure, EntryPointFailure::Expired);
     }
@@ -816,8 +869,13 @@ mod tests {
     #[test]
     fn a_failed_capture_resets_the_idle_streak() {
         let mut io = FakeEntryPointIo::new(&[(1, &[IDLE, CAPTURE_FAILED, IDLE, MID_RESPONSE])]);
-        let reports =
-            submit_entry_points_with(&io.backend, &mut io.clock, SESSION, vec![pending(1)], 1_000);
+        let reports = submit_entry_points_with(
+            &io.backend,
+            &mut io.clock,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            vec![pending(1)],
+            1_000,
+        );
         assert!(
             io.sent().is_empty(),
             "a capture that failed must not complete the streak; sent: {:?}",
@@ -834,8 +892,13 @@ mod tests {
     #[test]
     fn a_pane_whose_process_cannot_be_read_is_not_typed_into() {
         let mut io = FakeEntryPointIo::new(&[(1, &[IDLE])]).with_command(1, CAPTURE_FAILED);
-        let reports =
-            submit_entry_points_with(&io.backend, &mut io.clock, SESSION, vec![pending(1)], 1_000);
+        let reports = submit_entry_points_with(
+            &io.backend,
+            &mut io.clock,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            vec![pending(1)],
+            1_000,
+        );
         assert!(
             io.sent().is_empty(),
             "a pane whose process could not be read must receive nothing; sent: {:?}",
@@ -873,8 +936,13 @@ mod tests {
     #[test]
     fn no_declared_entry_points_means_no_wait_at_all() {
         let mut io = FakeEntryPointIo::new(&[]);
-        let expired =
-            submit_entry_points_with(&io.backend, &mut io.clock, SESSION, Vec::new(), 60_000);
+        let expired = submit_entry_points_with(
+            &io.backend,
+            &mut io.clock,
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            Vec::new(),
+            60_000,
+        );
         assert!(expired.is_empty());
         assert_eq!(
             io.clock.elapsed_ms(),

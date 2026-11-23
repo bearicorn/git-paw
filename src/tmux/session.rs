@@ -268,7 +268,7 @@ pub(crate) fn has_live_agent_pane_with(
 /// ([`SessionName::from_project`](crate::domain::SessionName::from_project))
 /// and appends `-2`, `-3`, etc. to that base if the name is already taken by
 /// another session.
-pub fn resolve_session_name(project_name: &str) -> Result<String, PawError> {
+pub fn resolve_session_name(project_name: &str) -> Result<crate::domain::SessionName, PawError> {
     resolve_session_name_with(&RealCommandRunner, project_name)
 }
 
@@ -277,17 +277,17 @@ pub fn resolve_session_name(project_name: &str) -> Result<String, PawError> {
 pub(crate) fn resolve_session_name_with(
     runner: &dyn CommandRunner,
     project_name: &str,
-) -> Result<String, PawError> {
+) -> Result<crate::domain::SessionName, PawError> {
     let base = crate::domain::SessionName::from_project(project_name);
 
     if !is_session_alive_with(runner, base.as_str())? {
-        return Ok(base.into_string());
+        return Ok(base);
     }
 
     for suffix in 2..=MAX_COLLISION_RETRIES + 1 {
         let candidate = base.with_collision_suffix(suffix);
         if !is_session_alive_with(runner, candidate.as_str())? {
-            return Ok(candidate.into_string());
+            return Ok(candidate);
         }
     }
 

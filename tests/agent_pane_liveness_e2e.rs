@@ -74,7 +74,7 @@ fn tmux_available() -> bool {
 /// tolerance.
 fn dead_panes_receipt(session_name: &str, repo_path: &Path) -> Session {
     Session {
-        session_name: session_name.to_string(),
+        session_name: git_paw::domain::SessionName::from_recorded(session_name.to_string()),
         repo_path: repo_path.to_path_buf(),
         project_name: "gp03c".to_string(),
         created_at: SystemTime::now() - Duration::from_secs(120),
@@ -83,7 +83,7 @@ fn dead_panes_receipt(session_name: &str, repo_path: &Path) -> Session {
         // live agent CLI is an emptied session, which is alive, not exited.
         worktrees: vec![WorktreeEntry {
             branch: "feat/gp03c".to_string(),
-            worktree_path: repo_path.to_path_buf(),
+            worktree_path: git_paw::domain::WorktreePath::new(repo_path.to_path_buf()),
             cli: "claude".to_string(),
             profile: None,
             branch_created: false,

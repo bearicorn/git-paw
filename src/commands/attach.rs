@@ -50,7 +50,7 @@ pub(crate) fn resolve_attach_session_name(repo_root: &Path) -> Result<String, Pa
         ));
     };
 
-    let liveness = tmux::session_liveness(&existing.session_name);
+    let liveness = tmux::session_liveness(existing.session_name.as_str());
     if !matches!(liveness, tmux::SessionLiveness::Alive) {
         return Err(PawError::SessionError(format!(
             "no session is running for this repo (session '{}' is not alive)\n  \u{21b3} run 'git paw start' to launch one",
@@ -58,5 +58,5 @@ pub(crate) fn resolve_attach_session_name(repo_root: &Path) -> Result<String, Pa
         )));
     }
 
-    Ok(existing.session_name)
+    Ok(existing.session_name.into_string())
 }

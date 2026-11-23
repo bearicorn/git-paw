@@ -288,14 +288,14 @@ fn make_session_with_worktree(
             .expect("git commit");
     }
     let session = Session {
-        session_name: "paw-cli-purge".to_string(),
+        session_name: git_paw::domain::SessionName::from_recorded("paw-cli-purge".to_string()),
         repo_path: canonical_repo,
         project_name: "cli-purge".to_string(),
         created_at: SystemTime::UNIX_EPOCH,
         status: SessionStatus::Active,
         worktrees: vec![WorktreeEntry {
             branch: branch.to_string(),
-            worktree_path: wt.path.clone(),
+            worktree_path: git_paw::domain::WorktreePath::new(wt.path.clone()),
             cli: "echo".to_string(),
             profile: None,
             branch_created: wt.branch_created,

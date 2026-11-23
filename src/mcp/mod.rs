@@ -607,7 +607,7 @@ mod broker_url_from_session_tests {
 
     fn active(bind: &str) -> Session {
         Session {
-            session_name: "paw-x".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-x".to_string()),
             repo_path: std::path::PathBuf::from("/r"),
             project_name: "x".to_string(),
             created_at: std::time::SystemTime::UNIX_EPOCH,

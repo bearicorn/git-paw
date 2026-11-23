@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use crate::agent_cli::CliProfile;
 use crate::command_runner::{ChildState, CommandRunner, SpawnSpec, SpawnedChild};
 use crate::config::{CustomCli, SupervisorConfig};
+use crate::domain::SessionName;
 use crate::supervisor::drive::{
     CORRECTION_EXHAUSTED_VERDICT, Escalation, merge_handoff_text, question_handoff_text,
 };
@@ -748,11 +749,11 @@ impl HandoffSetup {
 
 /// The escalation log for `session` under `repo_root`.
 #[must_use]
-pub fn escalation_log_path(repo_root: &Path, session: &str) -> PathBuf {
+pub fn escalation_log_path(repo_root: &Path, session: &SessionName) -> PathBuf {
     repo_root
         .join(".git-paw")
         .join("logs")
-        .join(session)
+        .join(session.as_str())
         .join(ESCALATION_LOG_FILE)
 }
 
@@ -1370,7 +1371,10 @@ mod tests {
     #[test]
     fn the_escalation_log_lives_under_the_session_log_directory() {
         assert_eq!(
-            escalation_log_path(Path::new("/repo"), "paw-x"),
+            escalation_log_path(
+                Path::new("/repo"),
+                &crate::domain::SessionName::from_recorded("paw-x".to_string())
+            ),
             PathBuf::from("/repo/.git-paw/logs/paw-x/orchestrator-escalations.log")
         );
     }
@@ -1619,7 +1623,10 @@ mod tests {
     fn temp_setup(dir: &Path) -> HandoffSetup {
         HandoffSetup {
             repo_root: dir.to_path_buf(),
-            log_path: escalation_log_path(dir, "paw-x"),
+            log_path: escalation_log_path(
+                dir,
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            ),
             ..setup()
         }
     }
@@ -1695,7 +1702,11 @@ mod tests {
             runner.spawns()[0].args,
             ["--permission-mode", "acceptEdits", "-p"]
         );
-        let log = std::fs::read_to_string(escalation_log_path(dir.path(), "paw-x")).unwrap();
+        let log = std::fs::read_to_string(escalation_log_path(
+            dir.path(),
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        ))
+        .unwrap();
         assert!(log.contains("question|feat-a|a?"), "log header: {log}");
         assert!(log.contains("pid 0"), "the pid is logged: {log}");
 
@@ -1712,7 +1723,10 @@ mod tests {
                 timed_out: 1,
                 still_queued: 0,
                 capped: 0,
-                log_path: escalation_log_path(dir.path(), "paw-x"),
+                log_path: escalation_log_path(
+                    dir.path(),
+                    &crate::domain::SessionName::from_recorded("paw-x".to_string())
+                ),
             }
         );
     }

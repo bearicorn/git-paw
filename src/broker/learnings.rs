@@ -423,7 +423,9 @@ impl LearningsAggregator {
     /// launched without a spec.
     pub fn seed_from_session(&mut self, session: &crate::session::Session) {
         for wt in &session.worktrees {
-            let agent_id = super::messages::slugify_branch(&wt.branch);
+            let agent_id = crate::domain::BranchName::new(&wt.branch)
+                .agent_id()
+                .into_string();
             self.register_agent(&agent_id);
             if let Some(spec_id) = &wt.spec_id {
                 self.set_spec_id(&agent_id, spec_id);
@@ -1668,7 +1670,7 @@ mod tests {
     /// `(branch, spec_id)` pairs. Mirrors what a spec-driven launch saves.
     fn session_with(entries: &[(&str, Option<&str>)]) -> crate::session::Session {
         crate::session::Session {
-            session_name: "paw-repo".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-repo".to_string()),
             repo_path: PathBuf::from("/repo"),
             project_name: "repo".to_string(),
             created_at: UNIX_EPOCH,
@@ -1677,7 +1679,9 @@ mod tests {
                 .iter()
                 .map(|(branch, spec_id)| crate::session::WorktreeEntry {
                     branch: (*branch).to_string(),
-                    worktree_path: PathBuf::from(format!("/repo/wt/{branch}")),
+                    worktree_path: crate::domain::WorktreePath::new(PathBuf::from(format!(
+                        "/repo/wt/{branch}"
+                    ))),
                     cli: "claude".to_string(),
                     profile: None,
                     branch_created: false,

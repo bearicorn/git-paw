@@ -361,7 +361,7 @@ fn observe_checkout(
 ) -> Result<Option<Checkout>, PawError> {
     let entry = existing.and_then(|s| s.worktrees.iter().find(|w| w.branch == branch).cloned());
     let path = match &entry {
-        Some(e) => e.worktree_path.clone(),
+        Some(e) => e.worktree_path.as_path().to_path_buf(),
         None => match git::worktree_for_branch_with(&RUNNER, repo_root, branch)? {
             Some(p) => p,
             None => return Ok(None),
@@ -519,7 +519,7 @@ fn teardown(
     // The agent kept running until its surface closed, so it may have written
     // since the precondition check. Re-check now that nothing else writes, and
     // keep the worktree and its session entry rather than lose that work.
-    let late = match residual_dirty(&entry.worktree_path, &entry.branch) {
+    let late = match residual_dirty(entry.worktree_path.as_path(), &entry.branch) {
         Ok(dirty) if dirty.is_empty() => None,
         Ok(dirty) => Some(dirty.iter().map(|f| format!("  {f}")).collect::<Vec<_>>()),
         Err(e) => Some(vec![format!("  ({})", e.to_string().trim_end())]),
@@ -533,7 +533,7 @@ fn teardown(
             lines.join("\n"),
             entry.branch
         ));
-        outcome.worktree_left = Some(entry.worktree_path);
+        outcome.worktree_left = Some(entry.worktree_path.into_path_buf());
         return Ok(());
     }
 
@@ -545,7 +545,7 @@ fn teardown(
         Some(target),
         out,
     );
-    outcome.worktree_removed = !entry.worktree_path.exists();
+    outcome.worktree_removed = !entry.worktree_path.as_path().exists();
     outcome.branch_deleted = matches!(fate, Some(BranchFate::Deleted { .. }));
     drop_session_entry(repo_root, existing, &entry.branch, out)?;
     out.line(&format!(

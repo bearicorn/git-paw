@@ -908,8 +908,8 @@ fn sibling_layout_worktrees(
     let child_root = repo_root.join(".git-paw").join("worktrees");
     worktrees
         .iter()
-        .filter(|entry| !entry.worktree_path.starts_with(&child_root))
-        .map(|entry| entry.worktree_path.clone())
+        .filter(|entry| !entry.worktree_path.as_path().starts_with(&child_root))
+        .map(|entry| entry.worktree_path.as_path().to_path_buf())
         .collect()
 }
 
@@ -1948,7 +1948,7 @@ test_command = "just check"
     fn worktree_entry(branch: &str, path: &Path) -> session::WorktreeEntry {
         session::WorktreeEntry {
             branch: branch.to_string(),
-            worktree_path: path.to_path_buf(),
+            worktree_path: crate::domain::WorktreePath::new(path.to_path_buf()),
             cli: "claude".to_string(),
             profile: None,
             branch_created: true,

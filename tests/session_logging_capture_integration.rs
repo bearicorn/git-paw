@@ -241,7 +241,11 @@ fn logging_enabled_start_creates_per_branch_logs() {
     // production derivation produces. `spec/<id>` sanitizes to `spec--<id>.log`.
     let branches = ["spec/add-auth", "spec/add-api"];
     for branch in branches {
-        let log_path = git_paw::logging::log_file_path(tr.path(), &session_name, branch);
+        let log_path = git_paw::logging::log_file_path(
+            tr.path(),
+            &git_paw::domain::SessionName::from_recorded(session_name.clone()),
+            branch,
+        );
 
         // The path shape is load-bearing: session-scoped dir + `/`→`--` filename.
         let sanitized = branch.replace('/', "--");
@@ -345,7 +349,11 @@ fn logging_enabled_bare_start_creates_per_branch_logs() {
     // sanitizes to `feat--log-a.log`, `plain-b` stays `plain-b.log`.
     let branches = ["feat/log-a", "plain-b"];
     for branch in branches {
-        let log_path = git_paw::logging::log_file_path(tr.path(), &session_name, branch);
+        let log_path = git_paw::logging::log_file_path(
+            tr.path(),
+            &git_paw::domain::SessionName::from_recorded(session_name.clone()),
+            branch,
+        );
         let sanitized = branch.replace('/', "--");
         let expected_suffix = format!(".git-paw/logs/{session_name}/{sanitized}.log");
         assert!(

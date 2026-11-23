@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{Session, delete_session_in, load_session_from, save_session_in, sessions_dir};
+use crate::domain::SessionName;
 use crate::error::PawError;
 
 /// How long a writer waits for another process to release a session's lock.
@@ -85,7 +86,7 @@ impl SessionStore {
 
     /// The lock file for `session_name`: `<dir>/<session_name>.lock`.
     #[must_use]
-    pub fn lock_path(&self, session_name: &str) -> PathBuf {
+    pub fn lock_path(&self, session_name: &SessionName) -> PathBuf {
         self.dir.join(format!("{session_name}.lock"))
     }
 
@@ -97,7 +98,7 @@ impl SessionStore {
     /// Returns [`PawError::SessionError`] naming the session and the lock file
     /// when another process still holds the lock at the timeout, or when the
     /// lock file cannot be opened.
-    pub fn lock(&self, session_name: &str) -> Result<SessionStoreLock, PawError> {
+    pub fn lock(&self, session_name: &SessionName) -> Result<SessionStoreLock, PawError> {
         let path = self.lock_path(session_name);
         let file = open_lock_file(&self.dir, &path)?;
         let deadline = Instant::now() + self.timeout;
@@ -154,7 +155,7 @@ impl SessionStore {
     /// whatever `mutate` returns.
     pub fn update<T>(
         &self,
-        session_name: &str,
+        session_name: &SessionName,
         mutate: impl FnOnce(&mut Session) -> Result<T, PawError>,
     ) -> Result<T, PawError> {
         self.update_then(session_name, mutate, |_| {})
@@ -169,7 +170,7 @@ impl SessionStore {
     /// As [`Self::update`].
     pub fn update_then<T>(
         &self,
-        session_name: &str,
+        session_name: &SessionName,
         mutate: impl FnOnce(&mut Session) -> Result<T, PawError>,
         after_save: impl FnOnce(&Session),
     ) -> Result<T, PawError> {
@@ -190,7 +191,7 @@ impl SessionStore {
     ///
     /// Returns [`PawError::SessionError`] when the lock cannot be taken or the
     /// file cannot be removed.
-    pub fn delete(&self, session_name: &str) -> Result<(), PawError> {
+    pub fn delete(&self, session_name: &SessionName) -> Result<(), PawError> {
         let _lock = self.lock(session_name)?;
         delete_session_in(session_name, &self.dir)
     }

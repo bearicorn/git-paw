@@ -183,7 +183,7 @@ fn with_root_session(cmd: &mut StdCommand, repo: &Path) -> TempDir {
         home.path().join(".local/share/git-paw/sessions")
     };
     let session = git_paw::session::Session {
-        session_name: "paw-helper-test".to_string(),
+        session_name: git_paw::domain::SessionName::from_recorded("paw-helper-test".to_string()),
         repo_path: git_paw::git::validate_repo(repo).expect("validate repo"),
         project_name: "helper-test".to_string(),
         created_at: std::time::SystemTime::UNIX_EPOCH,

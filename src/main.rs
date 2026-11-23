@@ -8,6 +8,7 @@
 // turns a violation into a hard failure.
 #![warn(clippy::unwrap_used, clippy::expect_used)]
 
+use git_paw::domain::SessionName;
 use std::io::IsTerminal;
 use std::path::Path;
 
@@ -298,7 +299,11 @@ fn run(command: Command) -> Result<(), PawError> {
             session,
             log_path,
             port,
-        } => commands::broker_host::cmd_broker_host(&session, &log_path, port),
+        } => commands::broker_host::cmd_broker_host(
+            &SessionName::from_recorded(session),
+            &log_path,
+            port,
+        ),
         Command::BrokerUrl => {
             let cwd = std::env::current_dir().map_err(|e| {
                 PawError::SessionError(format!("cannot read current directory: {e}"))
@@ -565,7 +570,7 @@ fn is_interactive_stdin() -> bool {
 ///
 /// Returns an error when the attach fails.
 fn attach_or_print_hint(
-    session_name: &str,
+    session_name: &SessionName,
     resume: &[commands::resume_summary::ResumeFacts],
     interactive: bool,
     terminal: &dyn git_paw::terminal::TerminalBackend,
@@ -595,7 +600,7 @@ fn attach_or_print_hint(
 /// launch happened — so this refuses with an actionable error instead. Also
 /// returns an error when the attach fails.
 fn reattach_or_refuse(
-    session_name: &str,
+    session_name: &SessionName,
     resume: &[commands::resume_summary::ResumeFacts],
     interactive: bool,
     terminal: &dyn git_paw::terminal::TerminalBackend,
@@ -1488,14 +1493,14 @@ mod supervisor_self_register_tests {
     #[test]
     fn supervisor_boot_status_message_has_spec_fields() {
         let msg = build_status_message(
-            "supervisor",
+            &git_paw::domain::AgentId::root(),
             "working",
             Some("Supervisor booting".to_string()),
             None,
         );
         match msg {
             BrokerMessage::Status { agent_id, payload } => {
-                assert_eq!(agent_id, "supervisor");
+                assert_eq!(agent_id, git_paw::surface::ROOT_AGENT_ID);
                 assert_eq!(payload.status, "working");
                 assert_eq!(payload.message.as_deref(), Some("Supervisor booting"));
                 assert!(payload.modified_files.is_empty());
@@ -1508,7 +1513,7 @@ mod supervisor_self_register_tests {
     fn publish_message_with_supervisor_boot_registers_supervisor() {
         let state = Arc::new(broker::BrokerState::new(None));
         let msg = build_status_message(
-            "supervisor",
+            &git_paw::domain::AgentId::root(),
             "working",
             Some("Supervisor booting".to_string()),
             None,
@@ -1518,7 +1523,7 @@ mod supervisor_self_register_tests {
         let inner = state.read();
         let record = inner
             .agents
-            .get("supervisor")
+            .get(git_paw::surface::ROOT_AGENT_ID)
             .expect("supervisor agent record exists");
         assert_eq!(record.status, "working");
     }
@@ -1527,7 +1532,7 @@ mod supervisor_self_register_tests {
     fn supervisor_appears_in_agent_status_snapshot_after_boot() {
         let state = Arc::new(broker::BrokerState::new(None));
         let msg = build_status_message(
-            "supervisor",
+            &git_paw::domain::AgentId::root(),
             "working",
             Some("Supervisor booting".to_string()),
             None,
@@ -1537,7 +1542,7 @@ mod supervisor_self_register_tests {
         let snapshot = delivery::agent_status_snapshot(&state);
         let entry = snapshot
             .iter()
-            .find(|e| e.agent_id == "supervisor")
+            .find(|e| e.agent_id == git_paw::surface::ROOT_AGENT_ID)
             .expect("supervisor row appears in snapshot");
         assert_eq!(entry.status, "working");
     }
@@ -1769,7 +1774,7 @@ mod terminal_handoff_tests {
             lines: Vec::new(),
         };
         reattach_or_refuse(
-            "paw-demo",
+            &git_paw::domain::SessionName::from_recorded("paw-demo".to_string()),
             &[running("feat/a"), running("feat/b")],
             true,
             &terminal,
@@ -1796,8 +1801,14 @@ mod terminal_handoff_tests {
             terminal: &terminal,
             lines: Vec::new(),
         };
-        let err = reattach_or_refuse("paw-demo", &[running("feat/a")], false, &terminal, &mut out)
-            .unwrap_err();
+        let err = reattach_or_refuse(
+            &git_paw::domain::SessionName::from_recorded("paw-demo".to_string()),
+            &[running("feat/a")],
+            false,
+            &terminal,
+            &mut out,
+        )
+        .unwrap_err();
         assert!(
             matches!(&err, PawError::SessionError(m) if m.contains("already running")),
             "{err:?}"
@@ -1815,7 +1826,7 @@ mod terminal_handoff_tests {
                 lines: Vec::new(),
             };
             attach_or_print_hint(
-                "paw-demo",
+                &git_paw::domain::SessionName::from_recorded("paw-demo".to_string()),
                 &[running("feat/a")],
                 interactive,
                 &terminal,
@@ -1846,7 +1857,14 @@ mod terminal_handoff_tests {
             terminal: &terminal,
             lines: Vec::new(),
         };
-        attach_or_print_hint("paw-demo", &[], false, &terminal, &mut out).unwrap();
+        attach_or_print_hint(
+            &git_paw::domain::SessionName::from_recorded("paw-demo".to_string()),
+            &[],
+            false,
+            &terminal,
+            &mut out,
+        )
+        .unwrap();
         let lines: Vec<String> = out.lines.into_iter().map(|(l, _)| l).collect();
         assert_eq!(
             lines,

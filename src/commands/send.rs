@@ -14,6 +14,7 @@ use std::time::Duration;
 use crate::command_runner::CommandRunner;
 use crate::commands::output::Output;
 use crate::config::{CompiledPromptProfile, CustomCli};
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::supervisor::approval_gate::live_prompt_in_tail;
 use crate::supervisor::claim::PaneClaim;
@@ -106,7 +107,7 @@ pub struct SendTarget<'a> {
     /// The repository's main working tree (the claim lives under it).
     pub repo_root: &'a Path,
     /// The terminal session name.
-    pub session: &'a str,
+    pub session: &'a SessionName,
     /// The session's coding agents.
     pub roster: &'a [RosterAgent],
     /// The `[clis.*]` table the agents' profiles resolve against.
@@ -245,7 +246,7 @@ pub fn deliver<B: TerminalBackend>(
 /// core owner rule.
 fn surface_of<B: TerminalBackend>(
     backend: &B,
-    session: &str,
+    session: &SessionName,
     agent: &RosterAgent,
 ) -> Option<usize> {
     let roster = [(agent.agent_id.as_str(), agent.worktree.as_path())];
@@ -324,8 +325,10 @@ pub(crate) fn run_marked<B: TerminalBackend>(
         .worktrees
         .iter()
         .map(|w| RosterAgent {
-            agent_id: crate::broker::messages::slugify_branch(&w.branch),
-            worktree: w.worktree_path.clone(),
+            agent_id: crate::domain::BranchName::new(&w.branch)
+                .agent_id()
+                .into_string(),
+            worktree: w.worktree_path.as_path().to_path_buf(),
             cli: w.cli.clone(),
         })
         .collect();
@@ -445,7 +448,7 @@ mod tests {
     fn send(fx: &Fixture, agent: &str, message: &str) -> SendResult {
         let target = SendTarget {
             repo_root: &fx.repo,
-            session: SESSION,
+            session: &crate::domain::SessionName::from_recorded(SESSION.to_string()),
             roster: &fx.roster,
             clis: &fx.clis,
         };

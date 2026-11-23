@@ -10,6 +10,7 @@
 //! `sweep.sh approve`, run by a human or on a human's instruction, which
 //! types through tmux itself.
 
+use crate::domain::SessionName;
 use crate::terminal::{Key, TerminalBackend};
 
 /// Abstraction over keystroke delivery so every path that types into a pane
@@ -30,7 +31,7 @@ pub trait KeyDispatcher {
     ///
     /// Returns the dispatch result; failures are surfaced to the caller so
     /// it can decide whether to log or abort.
-    fn send_key(&self, session: &str, pane_index: usize, key: &str) -> std::io::Result<()>;
+    fn send_key(&self, session: &SessionName, pane_index: usize, key: &str) -> std::io::Result<()>;
 
     /// Sends `text` to the given pane as literal characters, never resolving
     /// any part of it as a key name.
@@ -39,7 +40,12 @@ pub trait KeyDispatcher {
     /// drive a prompt. A single-token payload is exactly where the two diverge:
     /// sent as a key, a bare `C-c` would fire an interrupt and `Escape` would
     /// cancel the pane's prompt instead of typing those characters.
-    fn send_text(&self, session: &str, pane_index: usize, text: &str) -> std::io::Result<()>;
+    fn send_text(
+        &self,
+        session: &SessionName,
+        pane_index: usize,
+        text: &str,
+    ) -> std::io::Result<()>;
 }
 
 /// Every terminal backend dispatches keystrokes: the key names the loop sends
@@ -47,11 +53,16 @@ pub trait KeyDispatcher {
 /// through [`TerminalBackend::send_text`], never through a key table. A key
 /// name the port does not know is refused rather than typed as text.
 impl<T: TerminalBackend + ?Sized> KeyDispatcher for T {
-    fn send_key(&self, session: &str, pane_index: usize, key: &str) -> std::io::Result<()> {
+    fn send_key(&self, session: &SessionName, pane_index: usize, key: &str) -> std::io::Result<()> {
         dispatch_key(self, session, pane_index, key)
     }
 
-    fn send_text(&self, session: &str, pane_index: usize, text: &str) -> std::io::Result<()> {
+    fn send_text(
+        &self,
+        session: &SessionName,
+        pane_index: usize,
+        text: &str,
+    ) -> std::io::Result<()> {
         dispatch_text(self, session, pane_index, text)
     }
 }
@@ -62,7 +73,7 @@ impl<T: TerminalBackend + ?Sized> KeyDispatcher for T {
 /// loop's enumerator, capturer and dispatcher.
 pub(crate) fn dispatch_key<T: TerminalBackend + ?Sized>(
     backend: &T,
-    session: &str,
+    session: &SessionName,
     pane_index: usize,
     key: &str,
 ) -> std::io::Result<()> {
@@ -84,7 +95,7 @@ pub(crate) fn dispatch_key<T: TerminalBackend + ?Sized>(
 /// Types `text` into the surface at `pane_index` literally.
 pub(crate) fn dispatch_text<T: TerminalBackend + ?Sized>(
     backend: &T,
-    session: &str,
+    session: &SessionName,
     pane_index: usize,
     text: &str,
 ) -> std::io::Result<()> {
@@ -101,10 +112,31 @@ mod tests {
     #[test]
     fn key_names_map_to_the_ports_named_keys_and_text_stays_literal() {
         let fake = FakeBackend::new();
-        let surface = fake.surface_at("paw-x", 2);
-        KeyDispatcher::send_key(&fake, "paw-x", 2, "C-u").unwrap();
-        KeyDispatcher::send_text(&fake, "paw-x", 2, "C-c Escape").unwrap();
-        KeyDispatcher::send_key(&fake, "paw-x", 2, "Enter").unwrap();
+        let surface = fake.surface_at(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+        );
+        KeyDispatcher::send_key(
+            &fake,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+            "C-u",
+        )
+        .unwrap();
+        KeyDispatcher::send_text(
+            &fake,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+            "C-c Escape",
+        )
+        .unwrap();
+        KeyDispatcher::send_key(
+            &fake,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+            "Enter",
+        )
+        .unwrap();
         assert_eq!(
             fake.operations(),
             vec![
@@ -127,7 +159,13 @@ mod tests {
     #[test]
     fn an_unknown_key_name_is_refused_not_typed() {
         let fake = FakeBackend::new();
-        let err = KeyDispatcher::send_key(&fake, "paw-x", 2, "C-c").unwrap_err();
+        let err = KeyDispatcher::send_key(
+            &fake,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+            "C-c",
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert!(fake.operations().is_empty());
     }

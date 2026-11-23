@@ -92,7 +92,7 @@ fn env_local_lines(worktree: &Path) -> Vec<String> {
 fn entry(branch: &str, path: &Path, slot: Option<u16>) -> WorktreeEntry {
     WorktreeEntry {
         branch: branch.to_string(),
-        worktree_path: path.to_path_buf(),
+        worktree_path: git_paw::domain::WorktreePath::new(path.to_path_buf()),
         cli: "claude".to_string(),
         profile: None,
         branch_created: true,
@@ -219,7 +219,7 @@ fn removed_worktree_block_is_freed_and_reused_without_collision() {
     // No two concurrently active worktrees share a port across the churn.
     let mut seen: Vec<String> = Vec::new();
     for e in &roster {
-        for line in env_local_lines(&e.worktree_path) {
+        for line in env_local_lines(e.worktree_path.as_path()) {
             assert!(
                 !seen.contains(&line),
                 "'{line}' is assigned to two active worktrees; roster: {seen:?}"

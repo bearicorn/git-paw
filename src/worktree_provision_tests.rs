@@ -6,7 +6,7 @@ use tempfile::TempDir;
 fn entry(branch: &str, slot: Option<u16>) -> WorktreeEntry {
     WorktreeEntry {
         branch: branch.to_string(),
-        worktree_path: PathBuf::from(format!("/tmp/wt-{branch}")),
+        worktree_path: crate::domain::WorktreePath::new(PathBuf::from(format!("/tmp/wt-{branch}"))),
         cli: "claude".to_string(),
         profile: None,
         branch_created: false,

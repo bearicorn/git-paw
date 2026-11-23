@@ -132,13 +132,13 @@ pub(crate) fn dirty_worktrees(session: &Session) -> Vec<DirtyWorktree> {
     session
         .worktrees
         .iter()
-        .filter(|entry| entry.worktree_path.exists())
+        .filter(|entry| entry.worktree_path.as_path().exists())
         .filter_map(|entry| {
-            let changed_files = match git::uncommitted_files(&entry.worktree_path) {
+            let changed_files = match git::uncommitted_files(entry.worktree_path.as_path()) {
                 Ok(files) => {
                     let count = files
                         .iter()
-                        .filter(|f| !agents::is_managed_path(&entry.worktree_path, f))
+                        .filter(|f| !agents::is_managed_path(entry.worktree_path.as_path(), f))
                         .count();
                     if count == 0 {
                         return None;
@@ -149,7 +149,7 @@ pub(crate) fn dirty_worktrees(session: &Session) -> Vec<DirtyWorktree> {
             };
             Some(DirtyWorktree {
                 branch: entry.branch.clone(),
-                path: entry.worktree_path.clone(),
+                path: entry.worktree_path.as_path().to_path_buf(),
                 changed_files,
             })
         })
@@ -202,7 +202,7 @@ pub fn preview(
     let retained = warn_unmerged(ctx.repo_root(), &existing, out);
     warn_dirty(&dirty_worktrees(&existing), out);
     Ok(Some(PurgePreview {
-        session_name: existing.session_name,
+        session_name: existing.session_name.into_string(),
         prompt: confirmation_prompt(&retained),
         retained,
     }))
@@ -254,7 +254,7 @@ pub fn purge(
     };
     out.line(&format!("Purged session '{}'.", existing.session_name));
     Ok(PurgeOutcome::Purged {
-        session_name: existing.session_name,
+        session_name: existing.session_name.into_string(),
         branches,
     })
 }
@@ -339,7 +339,7 @@ pub fn purge_stale(
             {
                 return false;
             }
-            let liveness = tmux::session_liveness(&s.session_name);
+            let liveness = tmux::session_liveness(s.session_name.as_str());
             session::DisplayStatus::from_receipt(&s.status, liveness)
                 == session::DisplayStatus::Stale
         })
@@ -380,7 +380,7 @@ pub fn purge_stale(
                     "Purged stale session '{}'.",
                     session_entry.session_name
                 ));
-                outcome.purged.push(session_entry.session_name.clone());
+                outcome.purged.push(session_entry.session_name.to_string());
             }
             PromptResult::KeptDirty(dirty) => {
                 out.line(&format!(
@@ -395,7 +395,7 @@ pub fn purge_stale(
                     "Recover it with `git paw start`, or purge it anyway with \
                      `git paw purge --stale --force`.",
                 );
-                outcome.skipped.push(session_entry.session_name.clone());
+                outcome.skipped.push(session_entry.session_name.to_string());
             }
             PromptResult::Cancelled => {}
         }
@@ -435,8 +435,11 @@ pub(crate) fn detach_worktree(
 ) -> Option<BranchFate> {
     // Before the directory is deleted, so the hook can still read the checkout.
     if let Some(command) = on_remove
-        && let Some(warning) =
-            crate::worktree_provision::run_remove_hook(command, &entry.branch, &entry.worktree_path)
+        && let Some(warning) = crate::worktree_provision::run_remove_hook(
+            command,
+            &entry.branch,
+            entry.worktree_path.as_path(),
+        )
     {
         out.warn(&format!("warning: {warning}"));
     }
@@ -446,7 +449,7 @@ pub(crate) fn detach_worktree(
         entry.worktree_path.display()
     ));
     let started = std::time::Instant::now();
-    let result = git::remove_worktree(repo_root, &entry.worktree_path);
+    let result = git::remove_worktree(repo_root, entry.worktree_path.as_path());
     let elapsed_secs = started.elapsed().as_secs_f64();
     match result {
         Ok(()) => {
@@ -808,7 +811,7 @@ pub(crate) fn teardown(
             return Ok(Teardown::KeptDirty(dirty));
         }
     }
-    kill_tmux(&session.session_name)?;
+    kill_tmux(session.session_name.as_str())?;
 
     // Per-worktree teardown (`on_remove` hook + worktree-remove + branch
     // cleanup), delegated to the shared `detach_worktree` helper so `remove`
@@ -1008,14 +1011,14 @@ mod tests {
         }
 
         let session = Session {
-            session_name: "paw-repo".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-repo".to_string()),
             repo_path: repo.clone(),
             project_name: "repo".to_string(),
             created_at: UNIX_EPOCH,
             status: SessionStatus::Stopped,
             worktrees: vec![WorktreeEntry {
                 branch: "feature/test".to_string(),
-                worktree_path: wt.path.clone(),
+                worktree_path: crate::domain::WorktreePath::new(wt.path.clone()),
                 cli: "claude".to_string(),
                 profile: None,
                 branch_created: wt.branch_created,
@@ -1093,14 +1096,14 @@ mod tests {
         }
 
         let session = Session {
-            session_name: "paw-repo".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-repo".to_string()),
             repo_path: repo.clone(),
             project_name: "repo".to_string(),
             created_at: UNIX_EPOCH,
             status: SessionStatus::Stopped,
             worktrees: vec![WorktreeEntry {
                 branch: "feature/test".to_string(),
-                worktree_path: wt.path.clone(),
+                worktree_path: crate::domain::WorktreePath::new(wt.path.clone()),
                 cli: "claude".to_string(),
                 profile: None,
                 branch_created: wt.branch_created,
@@ -1325,7 +1328,10 @@ mod tests {
         );
 
         let err_text = warn_text(&stderr);
-        assert!(!worktree_path.exists(), "worktree should be removed");
+        assert!(
+            !worktree_path.as_path().exists(),
+            "worktree should be removed"
+        );
         assert_eq!(
             branch_tip(&sb.repo, &entry.branch).as_deref(),
             Some(tip_before.as_str()),
@@ -1458,7 +1464,7 @@ mod tests {
         .expect("create second worktree");
         let mut entry = sb.session.worktrees[0].clone();
         entry.branch = "feature/second".to_string();
-        entry.worktree_path = wt.path;
+        entry.worktree_path = crate::domain::WorktreePath::new(wt.path);
         entry.branch_created = wt.branch_created;
         sb.session.worktrees.push(entry);
         session::save_session_in(&sb.session, &sb.sessions_dir).expect("save session");
@@ -1498,14 +1504,18 @@ mod tests {
             result,
             Teardown::KeptDirty(vec![DirtyWorktree {
                 branch: "feature/second".to_string(),
-                path: dirty_path,
+                path: dirty_path.into_path_buf(),
                 changed_files: Some(1),
             }]),
             "only the dirty worktree is named, with its changed-file count"
         );
         assert_eq!(kills, 0, "the tmux session must not be killed");
         for entry in &sb.session.worktrees {
-            assert!(entry.worktree_path.exists(), "{} kept", entry.branch);
+            assert!(
+                entry.worktree_path.as_path().exists(),
+                "{} kept",
+                entry.branch
+            );
             assert!(
                 branch_tip(&sb.repo, &entry.branch).is_some(),
                 "{} kept",
@@ -1527,7 +1537,8 @@ mod tests {
         let real_path = sb.session.worktrees[0].worktree_path.clone();
         let unreadable = sb.repo.parent().unwrap().join("not-a-checkout");
         std::fs::create_dir(&unreadable).unwrap();
-        sb.session.worktrees[0].worktree_path = unreadable.clone();
+        sb.session.worktrees[0].worktree_path =
+            crate::domain::WorktreePath::new(unreadable.clone());
 
         let (result, kills) = keep_teardown(&sb);
 
@@ -1540,7 +1551,7 @@ mod tests {
             }])
         );
         assert_eq!(kills, 0);
-        assert!(unreadable.exists() && real_path.exists());
+        assert!(unreadable.exists() && real_path.as_path().exists());
         assert!(branch_tip(&sb.repo, "feature/test").is_some());
         assert!(sb.sessions_dir.join("paw-repo.json").exists());
     }
@@ -1562,7 +1573,10 @@ mod tests {
             "the unmerged branch is kept by the branch rules: {result:?}"
         );
         assert_eq!(kills, 1);
-        assert!(!worktree_path.exists(), "the clean worktree is removed");
+        assert!(
+            !worktree_path.as_path().exists(),
+            "the clean worktree is removed"
+        );
         assert!(!sb.sessions_dir.join("paw-repo.json").exists());
     }
 
@@ -1620,7 +1634,10 @@ mod tests {
             !err_text.contains("unmerged"),
             "stderr should not mention unmerged: {err_text:?}"
         );
-        assert!(!worktree_path.exists(), "worktree should be removed");
+        assert!(
+            !worktree_path.as_path().exists(),
+            "worktree should be removed"
+        );
         assert!(
             !sb.sessions_dir.join("paw-repo.json").exists(),
             "session file should be removed"
@@ -1642,10 +1659,14 @@ mod tests {
     #[serial]
     fn purge_keeps_the_session_lock_file() {
         let sb = setup_purge_sandbox(false);
-        let lock_path = SessionStore::in_dir(&sb.sessions_dir).lock_path("paw-repo");
+        let lock_path = SessionStore::in_dir(&sb.sessions_dir).lock_path(
+            &crate::domain::SessionName::from_recorded("paw-repo".to_string()),
+        );
         drop(
             SessionStore::in_dir(&sb.sessions_dir)
-                .lock("paw-repo")
+                .lock(&crate::domain::SessionName::from_recorded(
+                    "paw-repo".to_string(),
+                ))
                 .expect("take the lock once, creating its file"),
         );
 
@@ -1740,7 +1761,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(outcome, PromptResult::Purged);
-        assert!(!worktree_path.exists(), "worktree should still be removed");
+        assert!(
+            !worktree_path.as_path().exists(),
+            "worktree should still be removed"
+        );
         assert_eq!(
             branch_tip(&sb.repo, "feature/test").as_deref(),
             Some(tip_before.as_str()),
@@ -1895,7 +1919,10 @@ mod tests {
 
         assert_eq!(outcome, PromptResult::Cancelled);
         assert_eq!(tmux_calls, 0, "tmux must not be killed on cancel");
-        assert!(worktree_path.exists(), "worktree must remain on cancel");
+        assert!(
+            worktree_path.as_path().exists(),
+            "worktree must remain on cancel"
+        );
         assert!(
             sb.sessions_dir.join("paw-repo.json").exists(),
             "session file must remain on cancel"

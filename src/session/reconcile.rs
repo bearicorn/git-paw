@@ -343,7 +343,7 @@ pub fn reconcile(
     let recorded: Vec<(String, PathBuf)> = record
         .worktrees
         .iter()
-        .map(|w| (w.branch.clone(), w.worktree_path.clone()))
+        .map(|w| (w.branch.clone(), w.worktree_path.as_path().to_path_buf()))
         .collect();
     let recorded_paths: BTreeSet<&Path> = recorded.iter().map(|(_, p)| obs.canonical(p)).collect();
     let missing_paths: BTreeSet<&Path> =
@@ -360,14 +360,14 @@ pub fn reconcile(
 
     if session_gone && meant_running {
         drifts.push(Drift::SessionGone {
-            session: record.session_name.clone(),
+            session: record.session_name.to_string(),
             status: record.status.clone(),
         });
     }
 
     if obs.terminal == TerminalObs::AgentsExited && meant_running && !record.worktrees.is_empty() {
         drifts.push(Drift::AgentsExited {
-            session: record.session_name.clone(),
+            session: record.session_name.to_string(),
         });
     }
 
@@ -452,8 +452,8 @@ pub fn reconcile(
 pub fn unobserved_kinds(record: &Session, obs: &Observations) -> Vec<DriftKind> {
     let terminal_unknown = obs.terminal == TerminalObs::Indeterminate;
     let unchecked_dir = record.worktrees.iter().any(|w| {
-        !obs.existing_dirs.contains(&w.worktree_path)
-            && !obs.missing_dirs.contains(&w.worktree_path)
+        !obs.existing_dirs.contains(w.worktree_path.as_path())
+            && !obs.missing_dirs.contains(w.worktree_path.as_path())
     });
     let broker_unknown = obs.broker == BrokerObs::Indeterminate;
     DriftKind::ALL
@@ -486,7 +486,9 @@ fn discovery_mismatch(record: &Session, discovery: Option<&RepoSessionFile>) -> 
         .iter()
         .map(|w| {
             (
-                crate::broker::messages::slugify_branch(&w.branch),
+                crate::domain::BranchName::new(&w.branch)
+                    .agent_id()
+                    .into_string(),
                 w.worktree_path.as_path(),
             )
         })
@@ -653,7 +655,7 @@ pub fn prune_blocker(record: &Session, obs: &Observations) -> Option<String> {
                     || record
                         .worktrees
                         .iter()
-                        .any(|w| obs.canonical(&w.worktree_path) == p.as_path())
+                        .any(|w| obs.canonical(w.worktree_path.as_path()) == p.as_path())
             })
         })
         .map(|c| {

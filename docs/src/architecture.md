@@ -91,7 +91,7 @@ It describes the code as it is today. For the structure the code is moving towar
 | **Logging** | `src/logging.rs` | Per-pane log capture via `tmux pipe-pane`. Files at `.git-paw/logs/<session>/<branch>.log`. |
 | **Worktree provisioning** | `src/worktree_provision.rs` | Per-worktree runtime isolation driven by `[worktree]` config: copies declared env files into a new worktree, allocates its port block (`base + slot * stride`) into a managed `.env.local` block, and runs the consumer's `on_create` / `on_remove` hooks. |
 | **Process seam** | `src/command_runner.rs` | The `CommandRunner` trait every `git` / `tmux` invocation goes through: production wires `RealCommandRunner`, tests inject a fake that records argv and returns scripted output. |
-| **Domain** | `src/domain.rs` | Newtypes for injection-prone constructed strings — `SessionName`, `BranchSlug`, `WorktreePath` — plus `shell_quote` for paths interpolated into shell commands. |
+| **Domain** | `src/domain.rs` | Domain value objects — `BranchName` (the one construction point for branch-derived names), `AgentId`, `SessionName`, `BranchSlug`, `WorktreePath` — plus `shell_quote` for paths interpolated into shell commands. See [Domain value objects](#domain-value-objects). |
 | **Lock** | `src/lock.rs` | Advisory OS file lock on `<repo>/.git-paw/.add-remove.lock`, taken without waiting by `git paw add` and `git paw remove` so two concurrent pane splices cannot interleave. The OS releases it when its holder exits, so a crash never leaves it held; the file itself persists. |
 | **Random** | `src/random.rs` | Version-4 UUIDs built from OS randomness (no `uuid` dependency), used for CLI session ids. |
 | **Static regex** | `src/static_regex.rs` | The single audited compiler for regex patterns fixed at build time. `static_regex(pattern: &'static str)` carries the only `#[allow(clippy::expect_used)]` in non-test code; every pattern routed through it is compiled by a unit test, so an invalid static pattern fails `cargo test` instead of panicking at run time. Patterns that arrive at run time are compiled by their caller with the error propagated. |
@@ -221,6 +221,49 @@ nothing about MCP, `tools` knows about MCP and `query`, and `server` only wires
 | `src/coordination/mod.rs` | Public surface for the user→agent coordination helpers. |
 | `src/coordination/inventory.rs` | Agent inventory + target-validation helpers (unknown-target rejection) shared by the orchestrator routing commands. |
 | `src/coordination/tell.rs` | Pure logic behind the `/tell` orchestrator command — argument parsing and delivery-mode selection. The send itself (`sweep.sh tell` or a broker publish) is driven by the orchestrator skill. |
+
+## Domain value objects
+
+`src/domain.rs` holds the types that carry identifiers git-paw builds from user-influenced
+input. Each is built once, at a named constructor, so downstream code never re-derives or
+re-sanitizes a raw string.
+
+| Type | Built by | Feeds |
+|------|----------|-------|
+| `BranchName` | `BranchName::new(branch)`; `BranchName::from_log_file_stem(stem)` | every branch-derived name below |
+| `AgentId` | `BranchName::agent_id()`, `AgentId::root()`, `AgentId::from_wire(id)` | broker `agent_id`, boot blocks, skills, MCP publish identity |
+| `BranchSlug` | `BranchName::worktree_slug()` | `.git-paw/worktrees/<slug>/` |
+| log file stem (`String`) | `BranchName::log_file_stem()` | `.git-paw/logs/<session>/<stem>.log`, read back by `replay` |
+| `SessionName` | `SessionName::from_project(project)`; `SessionName::from_recorded(name)` for a name read back from a session file | the tmux session name and the session file stem |
+| `WorktreePath` | `WorktreePath::new(path)` | the worktree directory |
+
+The three branch derivations differ on purpose, and each output is persisted or on the
+wire. For `feat/Auth#2`:
+
+- `agent_id()` gives `feat-auth-2`: lowercase, every character outside `[a-z0-9]` becomes
+  `-`, runs collapse, ends trim, nothing left gives `agent-unnamed`, a single word gets an
+  `agent-` prefix.
+- `worktree_slug()` gives `feat-Auth2`: `/` becomes `-`, `[A-Za-z0-9._-]` is kept, anything
+  else is dropped.
+- `log_file_stem()` gives `feat--Auth#2`: `/` becomes `--`, and `from_log_file_stem` reverses
+  it.
+
+The older free functions (`broker::messages::slugify_branch`,
+`logging::sanitize_branch_for_filename` / `unsanitize_branch_from_filename`,
+`git::branch_slug`) delegate to `BranchName`. The bundled helpers' one shell copy of the
+agent-id rule, `_paw_common.sh`'s `slugify`, is pinned to `BranchName::agent_id` by
+`tests/slugify_parity.rs`.
+
+These types are also what crosses a boundary. The terminal backend port, the session store
+(`Session.session_name`, `WorktreeEntry.worktree_path`), the command entry points and the
+broker publish identity take `SessionName`, `AgentId` and `WorktreePath`. They are turned back
+into strings and paths only at a seam: tmux argv in the adapter (`src/tmux/`,
+`src/terminal/tmux.rs`), filesystem path joins, the session-file wire DTOs, and output structs.
+The session file keeps the same bytes: the wire types in `src/session/wire.rs` hold plain
+strings and paths, and decoding wraps the recorded name with `SessionName::from_recorded`
+(the constructor for any recorded or operator-supplied name, such as `--session`),
+verbatim, so a session recorded before project-name sanitisation (`paw-my.app`) still
+recovers under its own name.
 
 ## Start Flow
 

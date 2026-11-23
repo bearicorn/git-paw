@@ -937,3 +937,95 @@ fn dashboard_uses_only_named_colours() {
         }
     }
 }
+
+// domain-value-objects (`code-architecture`, "Domain identifiers are typed at
+// port and use-case boundaries"): outside the tmux adapter no function —
+// free, inherent, trait declaration or trait impl, of any visibility or
+// qualifier — takes a session name as a raw `&str`. Raw strings stay inside
+// `src/tmux/` and `src/terminal/tmux.rs`, where tmux argv is built. The fake
+// backend's scripting helpers are a test double's API and are exempt; its port
+// impl is held to `&SessionName` by the trait itself.
+#[test]
+fn no_fn_outside_the_tmux_adapter_takes_a_raw_session_name() {
+    let mut offenders = Vec::new();
+    for (path, body) in src_files() {
+        let rel = path.replace('\\', "/");
+        if rel.contains("/src/tmux/")
+            || rel.ends_with("/src/terminal/tmux.rs")
+            || rel.ends_with("/src/terminal/fake.rs")
+        {
+            continue;
+        }
+        offenders.extend(
+            raw_session_params(&production_code(&body))
+                .into_iter()
+                .map(|name| format!("{rel}: fn {name}")),
+        );
+    }
+    assert!(
+        offenders.is_empty(),
+        "these take a session name as `&str` outside the tmux adapter; take `&SessionName`: {offenders:?}"
+    );
+}
+
+/// Names of every `fn` in `code` whose parameter list declares
+/// `session: &str` or `session_name: &str`.
+fn raw_session_params(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = code;
+    while let Some(at) = rest.find("fn ") {
+        let preceded_by_ident = rest[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let tail = &rest[at + 3..];
+        rest = tail;
+        if preceded_by_ident {
+            continue;
+        }
+        let name: String = tail
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let Some(open) = tail.find('(') else { break };
+        let mut depth = 0usize;
+        let mut params = String::new();
+        for c in tail[open..].chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            params.push(c);
+        }
+        let params: String = params.split_whitespace().collect::<Vec<_>>().join(" ");
+        if ["session: &str", "session_name: &str"]
+            .iter()
+            .any(|p| params.contains(p))
+        {
+            found.push(name);
+        }
+    }
+    found
+}
+
+#[test]
+fn the_raw_session_name_scan_sees_every_signature_shape() {
+    for (code, expected) in [
+        ("pub fn a(session_name: &str) {}", vec!["a"]),
+        ("pub(crate) fn b(x: u8, session: &str) {}", vec!["b"]),
+        ("pub async fn c(\n    session: &str,\n) {}", vec!["c"]),
+        ("pub const fn d(session_name: &str) {}", vec!["d"]),
+        ("trait T { fn e(&self, session: &str); }", vec!["e"]),
+        ("impl T for U { fn f(&self, session: &str) {} }", vec!["f"]),
+        ("fn g(session: &SessionName) {}", vec![]),
+        ("fn h(session_id: &str) {}", vec![]),
+    ] {
+        assert_eq!(raw_session_params(code), expected, "code: {code}");
+    }
+}

@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::agent_cli::{CliProfile, LaunchSession};
 use crate::config;
+use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::git;
 use crate::session::{self, Session, SessionStatus, WorktreeEntry};
@@ -29,7 +30,7 @@ pub enum LaunchOutcome {
     /// caller attaches when interactive, else prints the detached hint.
     Attach {
         /// The tmux session to attach to.
-        session_name: String,
+        session_name: SessionName,
         /// The resume summary facts, one per agent, when an existing session
         /// was restarted or recovered; empty for a fresh launch.
         resume: Vec<ResumeFacts>,
@@ -38,7 +39,7 @@ pub enum LaunchOutcome {
     /// interactive, else refuses rather than fork a parallel session.
     AlreadyRunning {
         /// The running tmux session.
-        session_name: String,
+        session_name: SessionName,
         /// The resume summary facts, one per (running) agent.
         resume: Vec<ResumeFacts>,
     },
@@ -326,7 +327,9 @@ pub(crate) fn attach_agent(
     crate::agents::setup_worktree_agents_md(ctx.repo_root, &wt.path, &assignment)?;
 
     if ctx.broker_config.enabled {
-        let agent_id = crate::broker::messages::slugify_branch(branch);
+        let agent_id = crate::domain::BranchName::new(branch)
+            .agent_id()
+            .into_string();
         crate::agents::install_git_hooks(
             &wt.path,
             &ctx.broker_config.url(),
@@ -362,7 +365,7 @@ pub(crate) fn attach_agent(
         entry_point,
         entry: WorktreeEntry {
             branch: branch.to_string(),
-            worktree_path: wt.path,
+            worktree_path: crate::domain::WorktreePath::new(wt.path),
             cli: ctx.agent_cli.to_string(),
             profile: ctx.profile.map(str::to_string),
             branch_created: wt.branch_created,
@@ -497,7 +500,7 @@ pub(crate) fn compose_agent_launch(
 /// what the pane actually runs and is what a bare-shell relaunch types.
 pub(crate) fn gate_pane_or_fail_on_dialog<S: std::hash::BuildHasher>(
     backend: &dyn crate::terminal::TerminalBackend,
-    session_name: &str,
+    session_name: &SessionName,
     pane_index: usize,
     cli_id: &str,
     cli_command: &str,
@@ -517,7 +520,7 @@ pub(crate) fn gate_pane_or_fail_on_dialog<S: std::hash::BuildHasher>(
 /// the loud-failure wiring is unit-testable without a live tmux pane.
 pub(crate) fn dialog_stuck_result(
     outcome: tmux::ReadinessOutcome,
-    session_name: &str,
+    session_name: &SessionName,
     pane_index: usize,
     cli_command: &str,
 ) -> Result<(), PawError> {
@@ -543,7 +546,7 @@ pub(crate) fn dialog_stuck_result(
 /// best-effort by design.
 pub(crate) fn submit_prompt_to_pane(
     backend: &dyn crate::terminal::TerminalBackend,
-    session_name: &str,
+    session_name: &SessionName,
     pane_idx: usize,
     prompt: &str,
     delay_ms: u64,
@@ -570,7 +573,7 @@ pub(crate) fn submit_prompt_to_pane(
 /// abort the launch, since the global receipt remains the source of truth.
 pub(crate) fn write_repo_discovery_file(
     repo_root: &Path,
-    session_name: &str,
+    session_name: &SessionName,
     worktrees: &[WorktreeEntry],
     pane_offset: usize,
     out: &mut dyn Output,
@@ -579,8 +582,10 @@ pub(crate) fn write_repo_discovery_file(
         .iter()
         .enumerate()
         .map(|(idx, wt)| session::RepoAgentEntry {
-            branch_id: crate::broker::messages::slugify_branch(&wt.branch),
-            worktree_path: wt.worktree_path.clone(),
+            branch_id: crate::domain::BranchName::new(&wt.branch)
+                .agent_id()
+                .into_string(),
+            worktree_path: wt.worktree_path.as_path().to_path_buf(),
             cli: wt.cli.clone(),
             pane_index: pane_offset + idx,
         })
@@ -599,7 +604,7 @@ pub(crate) fn write_repo_discovery_file(
 /// offset form: a write failure is a warning, not a launch failure.
 pub(crate) fn write_repo_discovery_file_with_agents(
     repo_root: &Path,
-    session_name: &str,
+    session_name: &SessionName,
     agents: Vec<session::RepoAgentEntry>,
     out: &mut dyn Output,
 ) {
@@ -888,7 +893,7 @@ mod tests {
     fn dialog_stuck_result_fails_loudly_only_for_dialog_stuck() {
         let err = dialog_stuck_result(
             crate::tmux::ReadinessOutcome::DialogStuck,
-            "paw-proj",
+            &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
             2,
             "claude --dangerously-skip-permissions",
         )
@@ -901,7 +906,7 @@ mod tests {
         assert!(
             dialog_stuck_result(
                 crate::tmux::ReadinessOutcome::Ready,
-                "paw-proj",
+                &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
                 2,
                 "claude"
             )
@@ -910,7 +915,7 @@ mod tests {
         assert!(
             dialog_stuck_result(
                 crate::tmux::ReadinessOutcome::FellBack,
-                "paw-proj",
+                &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
                 2,
                 "claude"
             )

@@ -67,7 +67,7 @@ fn init_git_repo(dir: &Path) {
 
 fn receipt(session_name: &str, repo_path: &Path, status: SessionStatus) -> Session {
     Session {
-        session_name: session_name.to_string(),
+        session_name: git_paw::domain::SessionName::from_recorded(session_name.to_string()),
         repo_path: repo_path.to_path_buf(),
         project_name: "stale-hygiene".to_string(),
         created_at: SystemTime::now(),
@@ -112,7 +112,7 @@ fn add_worktree(repo: &Path, branch: &str) -> PathBuf {
 fn worktree_entry(branch: &str, path: &Path) -> WorktreeEntry {
     WorktreeEntry {
         branch: branch.to_string(),
-        worktree_path: path.to_path_buf(),
+        worktree_path: git_paw::domain::WorktreePath::new(path.to_path_buf()),
         cli: "cat".to_string(),
         profile: None,
         branch_created: true,

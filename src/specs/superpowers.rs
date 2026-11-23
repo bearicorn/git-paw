@@ -361,7 +361,9 @@ Run: `cargo test auth`\n\n\
         let entries = SuperpowersBackend.scan(tmp.path()).unwrap();
         assert_eq!(entries[0].branch, "plan/add_auth");
 
-        let agent_id = crate::broker::messages::slugify_branch(&entries[0].branch);
+        let agent_id = crate::domain::BranchName::new(&entries[0].branch)
+            .agent_id()
+            .into_string();
         assert_eq!(agent_id, "plan-add-auth");
         assert!(crate::broker::server::is_valid_agent_id(&agent_id));
     }

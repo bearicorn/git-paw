@@ -441,7 +441,10 @@ fn approvals_json_is_versioned_with_entry_keys() {
     let repo = setup_test_repo();
     let home = TempDir::new().expect("home");
     let session = "paw-approvals";
-    let log = manual_approvals::log_path(repo.path(), session);
+    let log = manual_approvals::log_path(
+        repo.path(),
+        &git_paw::domain::SessionName::from_recorded(session.to_string()),
+    );
     for ts in ["2026-11-01T10:00:00Z", "2026-11-02T09:00:00Z"] {
         manual_approvals::append_line(
             &ManualApproval {

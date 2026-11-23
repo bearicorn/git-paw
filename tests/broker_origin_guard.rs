@@ -654,7 +654,7 @@ fn in_tree_rust_clients_are_unaffected() {
 
     git_paw::broker::publish::register_watch_target_http(
         &url,
-        "feat-guard-client",
+        &git_paw::domain::AgentId::from_wire("feat-guard-client"),
         tmp.path(),
         "claude",
         Some("003-guard"),

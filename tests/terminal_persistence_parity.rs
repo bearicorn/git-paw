@@ -45,9 +45,12 @@ fn a_saved_session_round_trips_byte_identically() {
     let original = fixture("session.json");
     let src = tempfile::TempDir::new().unwrap();
     std::fs::write(src.path().join("paw-proj.json"), &original).unwrap();
-    let session = load_session_from("paw-proj", src.path())
-        .unwrap()
-        .expect("the pre-refactor session loads");
+    let session = load_session_from(
+        &git_paw::domain::SessionName::from_recorded("paw-proj".to_string()),
+        src.path(),
+    )
+    .unwrap()
+    .expect("the pre-refactor session loads");
     assert_eq!(session.dashboard_pane, Some(0));
 
     let dst = tempfile::TempDir::new().unwrap();
@@ -66,9 +69,12 @@ fn a_discovery_file_round_trips_byte_identically() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("paw-proj.json"), &original).unwrap();
 
-    let file = read_repo_session_file(repo.path(), "paw-proj")
-        .unwrap()
-        .expect("the pre-refactor discovery file loads");
+    let file = read_repo_session_file(
+        repo.path(),
+        &git_paw::domain::SessionName::from_recorded("paw-proj".to_string()),
+    )
+    .unwrap()
+    .expect("the pre-refactor discovery file loads");
     let indices: Vec<usize> = file.agents.iter().map(|a| a.pane_index).collect();
     assert_eq!(indices, vec![1, 2]);
 

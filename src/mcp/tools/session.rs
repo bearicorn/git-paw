@@ -510,7 +510,7 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
         attach_command: session_name
             .as_ref()
             .map(|name| format!("tmux attach -t {name}")),
-        session_name,
+        session_name: session_name.map(crate::domain::SessionName::into_string),
         orchestrator_context,
         output: out.lines,
         warnings: out.warnings.iter().map(|w| mcp_wording(w)).collect(),
@@ -784,7 +784,9 @@ mod tests {
         use crate::commands::launch::rebase_skip_notice;
         use crate::commands::start::{ADD_AGENTS_CLI_HINT, selection_ignored_notice};
 
-        let ignored = mcp_wording(&selection_ignored_notice("paw-x"));
+        let ignored = mcp_wording(&selection_ignored_notice(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        ));
         assert!(
             ignored.contains("the launch selection was not applied"),
             "{ignored}"

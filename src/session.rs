@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::{SessionName, WorktreePath};
 use crate::error::PawError;
 
 pub mod reconcile;
@@ -170,7 +171,7 @@ pub struct WorktreeEntry {
     /// The branch checked out in this worktree.
     pub branch: String,
     /// Absolute path to the worktree directory.
-    pub worktree_path: PathBuf,
+    pub worktree_path: WorktreePath,
     /// The AI CLI assigned to this worktree.
     pub cli: String,
     /// Whether git-paw created this branch (vs. it already existing).
@@ -283,7 +284,7 @@ pub struct WorktreeEntry {
 #[allow(clippy::struct_field_names)]
 pub struct Session {
     /// Tmux session name (also used as the filename stem).
-    pub session_name: String,
+    pub session_name: SessionName,
     /// Absolute path to the repository root.
     pub repo_path: PathBuf,
     /// Human-readable project name (derived from the repo directory name).
@@ -343,7 +344,7 @@ impl Session {
     /// `Active` or `Paused` downgrade to `Stopped` when tmux is not alive
     /// (a paused session whose tmux server died has no live CLI panes to
     /// resume into). `Stopped` is unchanged regardless of tmux liveness.
-    pub fn effective_status(&self, is_tmux_alive: impl Fn(&str) -> bool) -> SessionStatus {
+    pub fn effective_status(&self, is_tmux_alive: impl Fn(&SessionName) -> bool) -> SessionStatus {
         match self.status {
             SessionStatus::Active | SessionStatus::Paused if !is_tmux_alive(&self.session_name) => {
                 SessionStatus::Stopped
@@ -592,7 +593,10 @@ fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Loads a session by name from the given directory.
-pub fn load_session_from(session_name: &str, dir: &Path) -> Result<Option<Session>, PawError> {
+pub fn load_session_from(
+    session_name: &SessionName,
+    dir: &Path,
+) -> Result<Option<Session>, PawError> {
     let path = dir.join(format!("{session_name}.json"));
 
     let contents = match fs::read_to_string(&path) {
@@ -776,7 +780,7 @@ pub fn load_all_sessions_in(dir: &Path) -> Result<Vec<Session>, PawError> {
 }
 
 /// Deletes a session file by name from the given directory.
-pub fn delete_session_in(session_name: &str, dir: &Path) -> Result<(), PawError> {
+pub fn delete_session_in(session_name: &SessionName, dir: &Path) -> Result<(), PawError> {
     // The session's authority hand-off goes with it. Lock files never do.
     let _ = fs::remove_file(authority_handoff_path_in(session_name, dir));
     let path = dir.join(format!("{session_name}.json"));
@@ -821,7 +825,7 @@ pub fn authority_for_repo(repo_path: &Path) -> Result<Option<String>, PawError> 
 
 /// Path of the one-shot hand-off file through which a launcher gives the
 /// broker host its credential: `<dir>/<session_name>.authority`.
-fn authority_handoff_path_in(session_name: &str, dir: &Path) -> PathBuf {
+fn authority_handoff_path_in(session_name: &SessionName, dir: &Path) -> PathBuf {
     dir.join(format!("{session_name}.authority"))
 }
 
@@ -834,7 +838,10 @@ fn authority_handoff_path_in(session_name: &str, dir: &Path) -> PathBuf {
 ///
 /// # Errors
 /// Returns an error when the sessions directory or the file cannot be written.
-pub fn write_authority_handoff(session_name: &str, credential: &str) -> Result<(), PawError> {
+pub fn write_authority_handoff(
+    session_name: &SessionName,
+    credential: &str,
+) -> Result<(), PawError> {
     write_authority_handoff_in(session_name, credential, &sessions_dir()?)
 }
 
@@ -843,7 +850,7 @@ pub fn write_authority_handoff(session_name: &str, credential: &str) -> Result<(
 /// # Errors
 /// Returns an error when the directory or the file cannot be written.
 pub fn write_authority_handoff_in(
-    session_name: &str,
+    session_name: &SessionName,
     credential: &str,
     dir: &Path,
 ) -> Result<(), PawError> {
@@ -861,7 +868,7 @@ pub fn write_authority_handoff_in(
 ///
 /// # Errors
 /// Returns an error when the file exists but cannot be read or removed.
-pub fn take_authority_handoff(session_name: &str) -> Result<Option<String>, PawError> {
+pub fn take_authority_handoff(session_name: &SessionName) -> Result<Option<String>, PawError> {
     take_authority_handoff_in(session_name, &sessions_dir()?)
 }
 
@@ -870,7 +877,7 @@ pub fn take_authority_handoff(session_name: &str) -> Result<Option<String>, PawE
 /// # Errors
 /// Returns an error when the file exists but cannot be read or removed.
 pub fn take_authority_handoff_in(
-    session_name: &str,
+    session_name: &SessionName,
     dir: &Path,
 ) -> Result<Option<String>, PawError> {
     let path = authority_handoff_path_in(session_name, dir);
@@ -892,7 +899,7 @@ pub fn take_authority_handoff_in(
 ///
 /// # Errors
 /// Returns an error when the file exists but cannot be removed.
-pub fn discard_authority_handoff(session_name: &str) -> Result<(), PawError> {
+pub fn discard_authority_handoff(session_name: &SessionName) -> Result<(), PawError> {
     discard_authority_handoff_in(session_name, &sessions_dir()?)
 }
 
@@ -900,7 +907,10 @@ pub fn discard_authority_handoff(session_name: &str) -> Result<(), PawError> {
 ///
 /// # Errors
 /// Returns an error when the file exists but cannot be removed.
-pub fn discard_authority_handoff_in(session_name: &str, dir: &Path) -> Result<(), PawError> {
+pub fn discard_authority_handoff_in(
+    session_name: &SessionName,
+    dir: &Path,
+) -> Result<(), PawError> {
     match fs::remove_file(authority_handoff_path_in(session_name, dir)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -990,7 +1000,7 @@ pub fn repo_sessions_dir(repo_root: &Path) -> PathBuf {
 
 /// Returns the per-repo session file path for a session name.
 #[must_use]
-pub fn repo_session_path(repo_root: &Path, session_name: &str) -> PathBuf {
+pub fn repo_session_path(repo_root: &Path, session_name: &SessionName) -> PathBuf {
     repo_sessions_dir(repo_root).join(format!("{session_name}.json"))
 }
 
@@ -1044,7 +1054,7 @@ pub fn write_repo_session_file(repo_root: &Path, file: &RepoSessionFile) -> Resu
 /// change when a coding agent is added or removed).
 pub fn read_repo_session_file(
     repo_root: &Path,
-    session_name: &str,
+    session_name: &SessionName,
 ) -> Result<Option<RepoSessionFile>, PawError> {
     let path = repo_session_path(repo_root, session_name);
     let contents = match fs::read_to_string(&path) {
@@ -1064,7 +1074,10 @@ pub fn read_repo_session_file(
 
 /// Removes the per-repo discovery file for a session. Idempotent — a missing
 /// file is not an error.
-pub fn remove_repo_session_file(repo_root: &Path, session_name: &str) -> Result<(), PawError> {
+pub fn remove_repo_session_file(
+    repo_root: &Path,
+    session_name: &SessionName,
+) -> Result<(), PawError> {
     let path = repo_session_path(repo_root, session_name);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
@@ -1093,7 +1106,7 @@ pub fn session_state_dir() -> Result<PathBuf, PawError> {
 /// running git-paw on one machine never write to — or purge — the same file.
 /// Session names are already unique per repository on a machine, so they need
 /// no further qualification.
-pub fn broker_log_path(session_name: &str) -> Result<PathBuf, PawError> {
+pub fn broker_log_path(session_name: &SessionName) -> Result<PathBuf, PawError> {
     Ok(session_state_dir()?.join(format!("{session_name}.broker.log")))
 }
 
@@ -1120,7 +1133,7 @@ pub fn resolve_broker_log_path(session: Option<&Session>) -> Result<PathBuf, Paw
             Some(saved) => Ok(saved.clone()),
             None => broker_log_path(&sess.session_name),
         },
-        None => broker_log_path("git-paw"),
+        None => Ok(session_state_dir()?.join("git-paw.broker.log")),
     }
 }
 
@@ -1287,7 +1300,7 @@ mod tests {
     /// Creates a sample session with 3 worktrees for testing.
     fn sample_session() -> Session {
         Session {
-            session_name: "paw-my-project".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
             repo_path: PathBuf::from("/Users/test/code/my-project"),
             project_name: "my-project".to_string(),
             // Fixed unix epoch (2024-03-23 13:20:00 UTC); seconds is the
@@ -1299,7 +1312,9 @@ mod tests {
             worktrees: vec![
                 WorktreeEntry {
                     branch: "feature/auth".to_string(),
-                    worktree_path: PathBuf::from("/Users/test/code/my-project-feature-auth"),
+                    worktree_path: crate::domain::WorktreePath::new(PathBuf::from(
+                        "/Users/test/code/my-project-feature-auth",
+                    )),
                     cli: "claude".to_string(),
                     profile: None,
                     branch_created: false,
@@ -1312,7 +1327,9 @@ mod tests {
                 },
                 WorktreeEntry {
                     branch: "fix/api".to_string(),
-                    worktree_path: PathBuf::from("/Users/test/code/my-project-fix-api"),
+                    worktree_path: crate::domain::WorktreePath::new(PathBuf::from(
+                        "/Users/test/code/my-project-fix-api",
+                    )),
                     cli: "gemini".to_string(),
                     profile: None,
                     branch_created: false,
@@ -1325,7 +1342,9 @@ mod tests {
                 },
                 WorktreeEntry {
                     branch: "feature/logging".to_string(),
-                    worktree_path: PathBuf::from("/Users/test/code/my-project-feature-logging"),
+                    worktree_path: crate::domain::WorktreePath::new(PathBuf::from(
+                        "/Users/test/code/my-project-feature-logging",
+                    )),
                     cli: "claude".to_string(),
                     profile: None,
                     branch_created: false,
@@ -1356,9 +1375,12 @@ mod tests {
         let session = sample_session();
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
 
         assert_eq!(loaded.session_name, "paw-my-project");
         assert_eq!(
@@ -1388,9 +1410,12 @@ mod tests {
         session.worktrees.pop();
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
 
         assert_eq!(loaded.status, SessionStatus::Stopped);
         assert_eq!(loaded.worktrees.len(), 2);
@@ -1407,9 +1432,12 @@ mod tests {
         session.worktrees[2].runtime_slot = Some(2);
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
 
         let slots: Vec<Option<u16>> = loaded.worktrees.iter().map(|w| w.runtime_slot).collect();
         assert_eq!(slots, vec![Some(0), Some(1), Some(2)]);
@@ -1437,9 +1465,12 @@ mod tests {
         }"#;
         std::fs::write(dir.path().join("paw-legacy.json"), json).unwrap();
 
-        let loaded = load_session_from("paw-legacy", dir.path())
-            .unwrap()
-            .expect("legacy session should load");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-legacy".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("legacy session should load");
         assert_eq!(loaded.worktrees[0].runtime_slot, None);
     }
 
@@ -1481,9 +1512,12 @@ mod tests {
         }"#;
         std::fs::write(dir.path().join("paw-legacy.json"), json).unwrap();
 
-        let loaded = load_session_from("paw-legacy", dir.path())
-            .unwrap()
-            .expect("legacy session should load");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-legacy".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("legacy session should load");
         assert_eq!(loaded.worktrees[0].base_branch, None);
         assert!(loaded.worktrees[0].branch_created);
     }
@@ -1495,9 +1529,12 @@ mod tests {
         session.worktrees[0].base_branch = Some("feat/v0.17.0-specs".into());
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
         assert_eq!(
             loaded.worktrees[0].base_branch.as_deref(),
             Some("feat/v0.17.0-specs")
@@ -1525,9 +1562,12 @@ mod tests {
         session.worktrees[0].cli_session_id = Some("3f2c1a90-aaaa-4bbb-8ccc-1234567890ab".into());
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
 
         assert_eq!(
             loaded.worktrees[0].cli_session_id.as_deref(),
@@ -1558,9 +1598,12 @@ mod tests {
         }"#;
         std::fs::write(dir.path().join("paw-legacy.json"), json).unwrap();
 
-        let loaded = load_session_from("paw-legacy", dir.path())
-            .unwrap()
-            .expect("legacy session should load");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-legacy".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("legacy session should load");
         assert_eq!(loaded.worktrees[0].cli_session_id, None);
     }
 
@@ -1588,9 +1631,12 @@ mod tests {
         session.worktrees[0].cli = "beta".into();
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
 
         assert_eq!(loaded.worktrees[0].profile.as_deref(), Some("routine"));
         assert_eq!(loaded.worktrees[0].cli, "beta");
@@ -1618,9 +1664,12 @@ mod tests {
         }"#;
         std::fs::write(dir.path().join("paw-legacy.json"), json).unwrap();
 
-        let loaded = load_session_from("paw-legacy", dir.path())
-            .unwrap()
-            .expect("legacy session should load");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-legacy".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("legacy session should load");
         assert_eq!(loaded.worktrees[0].profile, None);
     }
 
@@ -1648,9 +1697,12 @@ mod tests {
         session.worktrees[1].spec_id = Some("004-error-handling".into());
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
 
         assert_eq!(
             loaded.worktrees[0].spec_id.as_deref(),
@@ -1685,9 +1737,12 @@ mod tests {
         }"#;
         std::fs::write(dir.path().join("paw-legacy.json"), json).unwrap();
 
-        let loaded = load_session_from("paw-legacy", dir.path())
-            .unwrap()
-            .expect("legacy session should load");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-legacy".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("legacy session should load");
         assert_eq!(loaded.worktrees[0].spec_id, None);
     }
 
@@ -1710,7 +1765,11 @@ mod tests {
     #[test]
     fn loading_nonexistent_session_returns_none() {
         let dir = TempDir::new().unwrap();
-        let result = load_session_from("nonexistent", dir.path()).unwrap();
+        let result = load_session_from(
+            &crate::domain::SessionName::from_recorded("nonexistent".to_string()),
+            dir.path(),
+        )
+        .unwrap();
         assert!(result.is_none());
     }
 
@@ -1722,11 +1781,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
 
         let mut session_a = sample_session();
-        session_a.session_name = "paw-project-a".to_string();
+        session_a.session_name =
+            crate::domain::SessionName::from_recorded("paw-project-a".to_string());
         session_a.repo_path = PathBuf::from("/Users/test/code/project-a");
 
         let mut session_b = sample_session();
-        session_b.session_name = "paw-project-b".to_string();
+        session_b.session_name =
+            crate::domain::SessionName::from_recorded("paw-project-b".to_string());
         session_b.repo_path = PathBuf::from("/Users/test/code/project-b");
 
         save_session_in(&session_a, dir.path()).unwrap();
@@ -1757,7 +1818,8 @@ mod tests {
 
         let file = RepoSessionFile {
             schema_version: REPO_SESSION_SCHEMA_VERSION,
-            session_name: "paw-x".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-x".to_string())
+                .into_string(),
             agents: Vec::new(),
             orchestrator: None,
         };
@@ -1768,7 +1830,11 @@ mod tests {
             "untouched",
             "the symlink target must not be written through"
         );
-        let written = std::fs::read_to_string(repo_session_path(repo.path(), "paw-x")).unwrap();
+        let written = std::fs::read_to_string(repo_session_path(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+        ))
+        .unwrap();
         assert!(
             written.contains("paw-x"),
             "the discovery file itself must still be written; got:\n{written}"
@@ -1911,7 +1977,8 @@ mod tests {
         let (sessions, _sandbox, _repo, worktree) = repo_with_worktree_and_session();
 
         let mut own = sample_session();
-        own.session_name = "paw-the-worktree-itself".to_string();
+        own.session_name =
+            crate::domain::SessionName::from_recorded("paw-the-worktree-itself".to_string());
         own.repo_path = worktree.canonicalize().unwrap();
         save_session_in(&own, sessions.path()).unwrap();
 
@@ -1969,16 +2036,28 @@ mod tests {
         let dir = TempDir::new().unwrap();
         save_session_in(&sample_session(), dir.path()).unwrap();
 
-        delete_session_in("paw-my-project", dir.path()).unwrap();
+        delete_session_in(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path()).unwrap();
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap();
         assert!(loaded.is_none());
     }
 
     #[test]
     fn deleting_nonexistent_session_succeeds() {
         let dir = TempDir::new().unwrap();
-        delete_session_in("nonexistent", dir.path()).unwrap();
+        delete_session_in(
+            &crate::domain::SessionName::from_recorded("nonexistent".to_string()),
+            dir.path(),
+        )
+        .unwrap();
     }
 
     // -- Status check: combines file existence + tmux liveness --
@@ -2108,9 +2187,12 @@ mod tests {
         session.status = SessionStatus::Paused;
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
         assert_eq!(loaded.status, SessionStatus::Paused);
     }
 
@@ -2222,9 +2304,12 @@ mod tests {
         session.dashboard_pane = Some(1);
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
         assert_eq!(loaded.dashboard_pane, Some(1));
     }
 
@@ -2241,9 +2326,12 @@ mod tests {
         }"#;
         std::fs::write(dir.path().join("paw-legacy-dashboard.json"), json).unwrap();
 
-        let loaded = load_session_from("paw-legacy-dashboard", dir.path())
-            .unwrap()
-            .expect("session should load");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-legacy-dashboard".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should load");
         assert!(
             loaded.dashboard_pane.is_none(),
             "v0.4 session should load with dashboard_pane = None"
@@ -2280,9 +2368,12 @@ mod tests {
             "the grid layout should serialize as `grid`, got: {json}"
         );
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
         assert_eq!(loaded.layout, Some(PaneLayout::Grid));
     }
 
@@ -2303,9 +2394,12 @@ mod tests {
         }"#;
         std::fs::write(dir.path().join("paw-legacy-layout.json"), json).unwrap();
 
-        let loaded = load_session_from("paw-legacy-layout", dir.path())
-            .unwrap()
-            .expect("an earlier session file should still load");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-legacy-layout".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("an earlier session file should still load");
         assert!(
             loaded.layout.is_none(),
             "a session saved before the field existed records no layout"
@@ -2334,8 +2428,14 @@ mod tests {
 
     #[test]
     fn broker_log_is_named_per_session() {
-        let alpha = broker_log_path("paw-alpha").unwrap();
-        let beta = broker_log_path("paw-beta").unwrap();
+        let alpha = broker_log_path(&crate::domain::SessionName::from_recorded(
+            "paw-alpha".to_string(),
+        ))
+        .unwrap();
+        let beta = broker_log_path(&crate::domain::SessionName::from_recorded(
+            "paw-beta".to_string(),
+        ))
+        .unwrap();
         assert_ne!(alpha, beta, "two sessions never share one log file");
         assert_eq!(
             alpha.file_name().unwrap(),
@@ -2358,9 +2458,12 @@ mod tests {
         session.broker_log_path = Some(PathBuf::from("/var/state/git-paw/sessions/broker.log"));
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .unwrap();
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             loaded.broker_log_path,
             Some(PathBuf::from("/var/state/git-paw/sessions/broker.log")),
@@ -2393,7 +2496,10 @@ mod tests {
         session.broker_log_path = None;
         assert_eq!(
             resolve_broker_log_path(Some(&session)).unwrap(),
-            broker_log_path("paw-my-project").unwrap()
+            broker_log_path(&crate::domain::SessionName::from_recorded(
+                "paw-my-project".to_string()
+            ))
+            .unwrap()
         );
     }
 
@@ -2416,9 +2522,12 @@ mod tests {
 
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
 
         assert_eq!(loaded.broker_port, Some(9119));
         assert_eq!(loaded.broker_bind.as_deref(), Some("127.0.0.1"));
@@ -2442,9 +2551,12 @@ mod tests {
         }"#;
         std::fs::write(dir.path().join("paw-legacy.json"), json).unwrap();
 
-        let loaded = load_session_from("paw-legacy", dir.path())
-            .unwrap()
-            .expect("session should load");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-legacy".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should load");
 
         assert!(loaded.broker_port.is_none());
         assert!(loaded.broker_bind.is_none());
@@ -2506,9 +2618,12 @@ mod tests {
         save_session_in(&session, dir.path()).unwrap();
 
         // Simulate: tmux crashed, we reload from disk.
-        let recovered = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session state should survive tmux crash");
+        let recovered = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session state should survive tmux crash");
 
         // Has the tmux session name to recreate.
         assert_eq!(recovered.session_name, "paw-my-project");
@@ -2521,13 +2636,42 @@ mod tests {
         assert_eq!(recovered.worktrees.len(), 3);
         for wt in &recovered.worktrees {
             assert!(!wt.branch.is_empty());
-            assert!(!wt.worktree_path.as_os_str().is_empty());
+            assert!(!wt.worktree_path.as_path().as_os_str().is_empty());
             assert!(!wt.cli.is_empty());
         }
         // Status correctly reflects that tmux is gone.
         assert_eq!(
             recovered.effective_status(|_| false),
             SessionStatus::Stopped
+        );
+    }
+
+    /// domain-value-objects (`code-architecture`, "A recorded session name is
+    /// accepted verbatim at the deserialization edge"): a session file
+    /// written before project-name sanitisation recorded `paw-my.app`, which
+    /// `SessionName::from_project` would now build as `paw-my-app`. Recovery
+    /// finds it by repository and must use the recorded name unchanged.
+    #[test]
+    fn a_pre_hardening_session_name_is_recovered_verbatim() {
+        let dir = TempDir::new().unwrap();
+        let saved = sample_session();
+        save_session_in(&saved, dir.path()).unwrap();
+        let file = dir.path().join("paw-my-project.json");
+        let legacy = fs::read_to_string(&file)
+            .unwrap()
+            .replace("\"paw-my-project\"", "\"paw-my.app\"");
+        fs::remove_file(&file).unwrap();
+        fs::write(dir.path().join("paw-my.app.json"), legacy).unwrap();
+
+        let recovered = find_session_for_repo_in(&saved.repo_path, dir.path())
+            .unwrap()
+            .expect("the legacy session file is found by its repository");
+
+        assert_eq!(recovered.session_name, "paw-my.app");
+        assert_ne!(
+            recovered.session_name,
+            crate::domain::SessionName::from_project("my.app"),
+            "the recorded name must not be re-sanitised"
         );
     }
 
@@ -2541,9 +2685,12 @@ mod tests {
         session.broker_bind = Some("127.0.0.1".to_string());
         save_session_in(&session, dir.path()).unwrap();
 
-        let recovered = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should load");
+        let recovered = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should load");
 
         // Broker fields are preserved for recovery
         assert_eq!(recovered.broker_port, Some(9119));
@@ -2556,9 +2703,12 @@ mod tests {
         let session = sample_session(); // broker fields are None by default
         save_session_in(&session, dir.path()).unwrap();
 
-        let recovered = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should load");
+        let recovered = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should load");
 
         // No broker fields to recover
         assert!(recovered.broker_port.is_none());
@@ -2572,7 +2722,8 @@ mod tests {
     fn sample_repo_file() -> RepoSessionFile {
         RepoSessionFile {
             schema_version: REPO_SESSION_SCHEMA_VERSION,
-            session_name: "paw-my-project".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-my-project".to_string())
+                .into_string(),
             agents: vec![
                 RepoAgentEntry {
                     branch_id: "feat-add-auth".to_string(),
@@ -2598,7 +2749,10 @@ mod tests {
         write_repo_session_file(repo.path(), &file).expect("write");
 
         // Written at the path sweep.sh reads.
-        let path = repo_session_path(repo.path(), "paw-my-project");
+        let path = repo_session_path(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+        );
         assert_eq!(
             path,
             repo.path()
@@ -2625,13 +2779,24 @@ mod tests {
     fn remove_repo_session_file_is_idempotent() {
         let repo = TempDir::new().expect("repo");
         // Removing when nothing exists is a no-op (not an error).
-        remove_repo_session_file(repo.path(), "paw-my-project").expect("remove-missing");
+        remove_repo_session_file(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+        )
+        .expect("remove-missing");
 
         write_repo_session_file(repo.path(), &sample_repo_file()).expect("write");
-        let path = repo_session_path(repo.path(), "paw-my-project");
+        let path = repo_session_path(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+        );
         assert!(path.exists());
 
-        remove_repo_session_file(repo.path(), "paw-my-project").expect("remove");
+        remove_repo_session_file(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+        )
+        .expect("remove");
         assert!(
             !path.exists(),
             "discovery file should be removed by purge path"
@@ -2652,7 +2817,10 @@ mod tests {
         });
         write_repo_session_file(repo.path(), &file).expect("write");
 
-        let path = repo_session_path(repo.path(), "paw-my-project");
+        let path = repo_session_path(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+        );
         let raw = fs::read_to_string(&path).expect("read");
         let parsed: serde_json::Value = serde_json::from_str(&raw).expect("json");
 
@@ -2663,9 +2831,12 @@ mod tests {
         let agents = parsed["agents"].as_array().expect("agents array");
         assert_eq!(agents.len(), 2, "orchestrator does not alter the roster");
 
-        let loaded = read_repo_session_file(repo.path(), "paw-my-project")
-            .expect("read")
-            .expect("file present");
+        let loaded = read_repo_session_file(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+        )
+        .expect("read")
+        .expect("file present");
         assert_eq!(
             loaded.orchestrator,
             Some(RepoOrchestratorEntry {
@@ -2687,7 +2858,11 @@ mod tests {
     #[test]
     fn read_repo_session_file_returns_none_when_missing() {
         let repo = TempDir::new().expect("repo");
-        let result = read_repo_session_file(repo.path(), "paw-missing").expect("no error");
+        let result = read_repo_session_file(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded("paw-missing".to_string()),
+        )
+        .expect("no error");
         assert!(result.is_none());
     }
 
@@ -2702,9 +2877,12 @@ mod tests {
         session.broker_authority = Some("ab".repeat(32));
         save_session_in(&session, dir.path()).unwrap();
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("session should exist");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
         assert_eq!(loaded.broker_authority, Some("ab".repeat(32)));
     }
 
@@ -2717,9 +2895,12 @@ mod tests {
         let raw = fs::read_to_string(dir.path().join("paw-my-project.json")).unwrap();
         assert!(!raw.contains("broker_authority"), "{raw}");
 
-        let loaded = load_session_from("paw-my-project", dir.path())
-            .unwrap()
-            .expect("an earlier-shaped file must load");
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("an earlier-shaped file must load");
         assert_eq!(loaded.broker_authority, None);
     }
 
@@ -2750,8 +2931,11 @@ mod tests {
     fn discovery_file_carries_no_broker_authority() {
         let repo = TempDir::new().expect("repo");
         write_repo_session_file(repo.path(), &sample_repo_file()).expect("write");
-        let raw =
-            fs::read_to_string(repo_session_path(repo.path(), "paw-my-project")).expect("read");
+        let raw = fs::read_to_string(repo_session_path(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+        ))
+        .expect("read");
         assert!(!raw.contains("broker_authority"), "{raw}");
     }
 
@@ -2761,7 +2945,12 @@ mod tests {
     fn authority_handoff_is_owner_only_and_consumed_on_read() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
-        write_authority_handoff_in("paw-x", "cafe", dir.path()).unwrap();
+        write_authority_handoff_in(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            "cafe",
+            dir.path(),
+        )
+        .unwrap();
         let path = dir.path().join("paw-x.authority");
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -2769,12 +2958,20 @@ mod tests {
         );
 
         assert_eq!(
-            take_authority_handoff_in("paw-x", dir.path()).unwrap(),
+            take_authority_handoff_in(
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+                dir.path()
+            )
+            .unwrap(),
             Some("cafe".to_string())
         );
         assert!(!path.exists(), "the hand-off must be removed once read");
         assert_eq!(
-            take_authority_handoff_in("paw-x", dir.path()).unwrap(),
+            take_authority_handoff_in(
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+                dir.path()
+            )
+            .unwrap(),
             None
         );
     }
@@ -2792,7 +2989,12 @@ mod tests {
         let link = dir.path().join("paw-x.authority");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        write_authority_handoff_in("paw-x", "cafe", dir.path()).unwrap();
+        write_authority_handoff_in(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            "cafe",
+            dir.path(),
+        )
+        .unwrap();
 
         assert_eq!(fs::read_to_string(&target).unwrap(), "original");
         let meta = fs::symlink_metadata(&link).unwrap();
@@ -2808,11 +3010,28 @@ mod tests {
     #[test]
     fn discard_authority_handoff_is_idempotent() {
         let dir = TempDir::new().unwrap();
-        discard_authority_handoff_in("paw-x", dir.path()).unwrap();
-        write_authority_handoff_in("paw-x", "cafe", dir.path()).unwrap();
-        discard_authority_handoff_in("paw-x", dir.path()).unwrap();
+        discard_authority_handoff_in(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            dir.path(),
+        )
+        .unwrap();
+        write_authority_handoff_in(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            "cafe",
+            dir.path(),
+        )
+        .unwrap();
+        discard_authority_handoff_in(
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            dir.path(),
+        )
+        .unwrap();
         assert_eq!(
-            take_authority_handoff_in("paw-x", dir.path()).unwrap(),
+            take_authority_handoff_in(
+                &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+                dir.path()
+            )
+            .unwrap(),
             None
         );
     }

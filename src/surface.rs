@@ -788,7 +788,7 @@ mod tests {
         use std::time::SystemTime;
 
         let base = Session {
-            session_name: "paw-proj".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-proj".to_string()),
             repo_path: PathBuf::from("/repo"),
             project_name: "proj".to_string(),
             created_at: SystemTime::UNIX_EPOCH,
@@ -851,7 +851,7 @@ mod tests {
         use std::time::SystemTime;
 
         let base = Session {
-            session_name: "paw-proj".to_string(),
+            session_name: crate::domain::SessionName::from_recorded("paw-proj".to_string()),
             repo_path: PathBuf::from("/repo"),
             project_name: "proj".to_string(),
             created_at: SystemTime::UNIX_EPOCH,

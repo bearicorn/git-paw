@@ -22,14 +22,18 @@ use git_paw::session::{
 
 fn make_session_with_broker(suffix: &str) -> Session {
     Session {
-        session_name: format!("paw-dashboard-{suffix}"),
+        session_name: git_paw::domain::SessionName::from_recorded(format!(
+            "paw-dashboard-{suffix}"
+        )),
         repo_path: PathBuf::from(format!("/tmp/fake-dashboard-repo-{suffix}")),
         project_name: format!("dashboard-{suffix}"),
         created_at: SystemTime::now(),
         status: SessionStatus::Active,
         worktrees: vec![WorktreeEntry {
             branch: "feat/auth".to_string(),
-            worktree_path: PathBuf::from(format!("/tmp/wt-{suffix}-auth")),
+            worktree_path: git_paw::domain::WorktreePath::new(PathBuf::from(format!(
+                "/tmp/wt-{suffix}-auth"
+            ))),
             cli: "claude".to_string(),
             profile: None,
             branch_created: false,

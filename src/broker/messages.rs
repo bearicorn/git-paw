@@ -872,7 +872,7 @@ impl fmt::Display for BrokerMessage {
 
 /// Converts a git branch name into a stable broker `agent_id` slug.
 ///
-/// Total and infallible. Applies a 6-step normalization algorithm:
+/// Delegates to [`crate::domain::BranchName::agent_id`]. Total and infallible. Applies a 6-step normalization algorithm:
 ///
 /// 1. Convert ASCII uppercase letters to lowercase
 /// 2. Replace any character not in `[a-z0-9]` with `-` (this includes `_`)
@@ -905,52 +905,9 @@ impl fmt::Display for BrokerMessage {
 /// - `""` → `"agent-unnamed"`
 /// - `"---"` → `"agent-unnamed"`
 pub fn slugify_branch(name: &str) -> String {
-    // Step 1: to ASCII lowercase
-    let lowered = name.to_ascii_lowercase();
-
-    // Step 2: replace non-[a-z0-9] with - (underscores included)
-    let replaced: String = lowered
-        .chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-
-    // Step 3: collapse consecutive - to single -
-    let mut collapsed = String::with_capacity(replaced.len());
-    let mut prev_dash = false;
-    for c in replaced.chars() {
-        if c == '-' {
-            if !prev_dash {
-                collapsed.push('-');
-            }
-            prev_dash = true;
-        } else {
-            collapsed.push(c);
-            prev_dash = false;
-        }
-    }
-
-    // Step 4: trim leading/trailing -
-    let trimmed = collapsed.trim_matches('-');
-
-    // Step 5: nothing survived — the documented fallback id.
-    if trimmed.is_empty() {
-        return "agent-unnamed".to_string();
-    }
-
-    // Step 6: a single word is not a two-segment id, so the validator refuses
-    // it; the `agent-` prefix makes it one (and makes `supervisor`
-    // underivable).
-    if trimmed.contains('-') {
-        trimmed.to_string()
-    } else {
-        format!("agent-{trimmed}")
-    }
+    crate::domain::BranchName::new(name)
+        .agent_id()
+        .into_string()
 }
 
 /// Two branches of one session whose names derive the same broker `agent_id`.
@@ -1078,6 +1035,11 @@ mod tests {
             ("///", "agent-unnamed"),      // all separators -> fallback
         ] {
             assert_eq!(slugify_branch(input), expected, "slugify_branch({input:?})");
+            assert_eq!(
+                crate::domain::BranchName::new(input).agent_id().as_str(),
+                expected,
+                "BranchName::agent_id({input:?})"
+            );
         }
     }
 

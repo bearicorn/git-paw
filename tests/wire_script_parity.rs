@@ -115,7 +115,7 @@ fn fixture(dir: &Path, home: &Path, port: u16) -> PathBuf {
         home.join(".local/share/git-paw/sessions")
     };
     let session = Session {
-        session_name: "paw-parity".to_string(),
+        session_name: git_paw::domain::SessionName::from_recorded("paw-parity".to_string()),
         repo_path: repo.clone(),
         project_name: "parity".to_string(),
         created_at: SystemTime::UNIX_EPOCH,

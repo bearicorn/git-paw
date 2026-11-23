@@ -117,14 +117,16 @@ impl Fixture {
         let receipt = Session {
             // Guaranteed absent from tmux, so no liveness probe touches a real
             // session.
-            session_name: "paw-init-backfill-doesnotexist".to_string(),
+            session_name: git_paw::domain::SessionName::from_recorded(
+                "paw-init-backfill-doesnotexist".to_string(),
+            ),
             repo_path: canon(&self.repo),
             project_name: "proj".to_string(),
             created_at: SystemTime::now(),
             status: SessionStatus::Active,
             worktrees: vec![WorktreeEntry {
                 branch: branch.to_string(),
-                worktree_path: canon(&sibling),
+                worktree_path: git_paw::domain::WorktreePath::new(canon(&sibling)),
                 cli: "claude".to_string(),
                 profile: None,
                 branch_created: true,

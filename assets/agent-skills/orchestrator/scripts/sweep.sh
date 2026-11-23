@@ -636,6 +636,8 @@ cmd_capture() {
 
 # Seconds after which an untouched claim is treated as abandoned by a
 # hard-killed approver and may be stolen, bounding the wedge to one TTL.
+# Mirror of the canonical supervisor::claim::CLAIM_TTL in the binary;
+# tests/claim_ttl_parity.rs fails if the two disagree.
 CLAIM_TTL_SECONDS=10
 
 # Claim file for a pane: <main checkout>/.git-paw/tmp/approve-pane-<N>.claim —

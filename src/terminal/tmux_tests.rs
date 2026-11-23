@@ -150,7 +150,7 @@ fn grid(first_agent: usize, agent_count: usize) -> GridGeometry {
 
 fn plan(mode: SessionMode, surfaces: Vec<SurfaceSpec>, broker: bool, styled: bool) -> SessionPlan {
     SessionPlan {
-        name: SESSION.to_string(),
+        name: crate::domain::SessionName::from_recorded(SESSION.to_string()),
         mode,
         dashboard: broker.then(dashboard),
         surfaces,
@@ -176,9 +176,20 @@ fn launch_argv_is_unchanged_for_a_bare_broker_session_with_logging() {
         b.open_session(&plan).unwrap();
         for (i, x) in ["a", "b"].iter().enumerate() {
             let log = PathBuf::from(format!("/repo/.git-paw/logs/paw-proj/feat-{x}.log"));
-            b.stream_to(&b.surface_at(SESSION, 1 + i), &log).unwrap();
+            b.stream_to(
+                &b.surface_at(
+                    &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                    1 + i,
+                ),
+                &log,
+            )
+            .unwrap();
         }
-        b.layout(SESSION, &grid(1, 2)).unwrap();
+        b.layout(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            &grid(1, 2),
+        )
+        .unwrap();
     });
 }
 
@@ -187,7 +198,11 @@ fn launch_argv_is_unchanged_for_a_bare_session_with_a_second_grid_row() {
     assert_matches_fixture("launch_bare_no_broker_six", |b| {
         b.open_session(&plan(SessionMode::Bare, six_agents(), false, false))
             .unwrap();
-        b.layout(SESSION, &grid(0, 6)).unwrap();
+        b.layout(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            &grid(0, 6),
+        )
+        .unwrap();
     });
 }
 
@@ -196,7 +211,11 @@ fn launch_argv_is_unchanged_for_a_supervised_session_with_a_second_grid_row() {
     assert_matches_fixture("launch_supervised_six", |b| {
         b.open_session(&plan(SessionMode::Coordinated, six_agents(), true, true))
             .unwrap();
-        b.layout(SESSION, &grid(1, 6)).unwrap();
+        b.layout(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            &grid(1, 6),
+        )
+        .unwrap();
     });
 }
 
@@ -206,7 +225,11 @@ fn recovery_argv_is_unchanged_for_a_supervised_session() {
         let agents = vec![agent("a", "claude"), agent("b", "codex")];
         b.open_session(&plan(SessionMode::Coordinated, agents, true, true))
             .unwrap();
-        b.layout(SESSION, &grid(1, 2)).unwrap();
+        b.layout(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            &grid(1, 2),
+        )
+        .unwrap();
     });
 }
 
@@ -218,10 +241,24 @@ fn add_argv_is_unchanged_within_a_row() {
             show_labels: true,
         };
         let added = b
-            .spawn_surface(SESSION, &agent("c", "claude"), &placement)
+            .spawn_surface(
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                &agent("c", "claude"),
+                &placement,
+            )
             .unwrap();
-        assert_eq!(added, b.surface_at(SESSION, 3));
-        b.layout(SESSION, &grid(1, 3)).unwrap();
+        assert_eq!(
+            added,
+            b.surface_at(
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                3
+            )
+        );
+        b.layout(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            &grid(1, 3),
+        )
+        .unwrap();
     });
 }
 
@@ -232,9 +269,17 @@ fn add_argv_is_unchanged_when_the_new_surface_starts_a_full_width_row() {
             grid: grid(1, 5),
             show_labels: true,
         };
-        b.spawn_surface(SESSION, &agent("f", "claude"), &placement)
-            .unwrap();
-        b.layout(SESSION, &grid(1, 6)).unwrap();
+        b.spawn_surface(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            &agent("f", "claude"),
+            &placement,
+        )
+        .unwrap();
+        b.layout(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            &grid(1, 6),
+        )
+        .unwrap();
     });
 }
 
@@ -242,19 +287,33 @@ fn add_argv_is_unchanged_when_the_new_surface_starts_a_full_width_row() {
 fn remove_argv_is_unchanged() {
     assert_matches_fixture("remove", |b| {
         let surface = b
-            .surface_owned_by(SESSION, &worktree("b"))
+            .surface_owned_by(
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                &worktree("b"),
+            )
             .unwrap()
             .expect("feat-b's surface is listed");
         b.kill(&surface).unwrap();
-        b.reflow_rows(SESSION, &grid(1, 1)).unwrap();
-        b.layout(SESSION, &grid(1, 1)).unwrap();
+        b.reflow_rows(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            &grid(1, 1),
+        )
+        .unwrap();
+        b.layout(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            &grid(1, 1),
+        )
+        .unwrap();
     });
 }
 
 #[test]
 fn prompt_submit_argv_is_unchanged() {
     assert_matches_fixture("submit_prompt", |b| {
-        let surface = b.surface_at(SESSION, 2);
+        let surface = b.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            2,
+        );
         b.send_text(&surface, "do the thing").unwrap();
         b.send_key(&surface, Key::Enter).unwrap();
     });
@@ -263,7 +322,10 @@ fn prompt_submit_argv_is_unchanged() {
 #[test]
 fn entry_point_submit_argv_is_unchanged() {
     assert_matches_fixture("entry_point_submit", |b| {
-        let surface = b.surface_at(SESSION, 1);
+        let surface = b.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            1,
+        );
         for _ in 0..3 {
             assert!(b.capture_tail(&surface).is_some());
         }
@@ -277,17 +339,27 @@ fn entry_point_submit_argv_is_unchanged() {
 #[test]
 fn boot_prefill_argv_is_unchanged() {
     assert_matches_fixture("boot_prefill", |b| {
-        b.prefill_text(&b.surface_at(SESSION, 1), "BOOT").unwrap();
+        b.prefill_text(
+            &b.surface_at(
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                1,
+            ),
+            "BOOT",
+        )
+        .unwrap();
     });
 }
 
 #[test]
 fn restart_from_pause_dashboard_argv_is_unchanged() {
     assert_matches_fixture("restart_dashboard", |b| {
-        let anchor = b.surface_at(SESSION, 0);
+        let anchor = b.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            0,
+        );
         let spawned = b
             .spawn_surface(
-                SESSION,
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
                 &dashboard(),
                 &SurfacePlacement::Before(anchor.clone()),
             )
@@ -299,7 +371,10 @@ fn restart_from_pause_dashboard_argv_is_unchanged() {
 #[test]
 fn capture_argv_is_unchanged() {
     assert_matches_fixture("capture", |b| {
-        b.capture_tail(&b.surface_at(SESSION, 3));
+        b.capture_tail(&b.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            3,
+        ));
     });
 }
 
@@ -307,14 +382,21 @@ fn capture_argv_is_unchanged() {
 #[test]
 fn styled_capture_argv_is_pinned() {
     assert_matches_fixture("capture_styled", |b| {
-        b.capture_styled(&b.surface_at(SESSION, 3));
+        b.capture_styled(&b.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            3,
+        ));
     });
 }
 
 #[test]
 fn drive_loop_listing_argv_is_unchanged_and_reports_owners_by_position() {
     assert_matches_fixture("drive_list", |b| {
-        let listed = b.list_surfaces(SESSION).unwrap();
+        let listed = b
+            .list_surfaces(&crate::domain::SessionName::from_recorded(
+                SESSION.to_string(),
+            ))
+            .unwrap();
         let owners: Vec<(usize, Option<PathBuf>)> =
             listed.into_iter().map(|s| (s.position, s.owner)).collect();
         assert_eq!(
@@ -331,14 +413,20 @@ fn drive_loop_listing_argv_is_unchanged_and_reports_owners_by_position() {
 #[test]
 fn held_prompt_resolution_argv_is_unchanged() {
     assert_matches_fixture("held_prompt_resolution", |b| {
-        b.list_surfaces(SESSION).unwrap();
+        b.list_surfaces(&crate::domain::SessionName::from_recorded(
+            SESSION.to_string(),
+        ))
+        .unwrap();
     });
 }
 
 #[test]
 fn key_dispatch_argv_is_unchanged() {
     assert_matches_fixture("keys", |b| {
-        let surface = b.surface_at(SESSION, 2);
+        let surface = b.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            2,
+        );
         b.send_key(&surface, Key::ClearLine).unwrap();
         b.send_text(&surface, "hello").unwrap();
         b.send_key(&surface, Key::Enter).unwrap();
@@ -348,8 +436,14 @@ fn key_dispatch_argv_is_unchanged() {
 #[test]
 fn inventory_argv_is_unchanged() {
     assert_matches_fixture("inventory", |b| {
-        b.list_surfaces(SESSION).unwrap();
-        let surface = b.surface_at(SESSION, 1);
+        b.list_surfaces(&crate::domain::SessionName::from_recorded(
+            SESSION.to_string(),
+        ))
+        .unwrap();
+        let surface = b.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            1,
+        );
         b.label_of(&surface);
         b.capture_tail(&surface);
     });
@@ -359,17 +453,38 @@ fn inventory_argv_is_unchanged() {
 fn liveness_argv_is_unchanged() {
     assert_matches_fixture("liveness", |b| {
         let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
-        assert_eq!(b.liveness(SESSION, an_hour_ago, 1), SessionLiveness::Alive);
+        assert_eq!(
+            b.liveness(
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                an_hour_ago,
+                1
+            ),
+            SessionLiveness::Alive
+        );
     });
 }
 
 #[test]
 fn session_lifecycle_argv_is_unchanged() {
     assert_matches_fixture("session_alive_and_close", |b| {
-        assert!(b.session_alive(SESSION).unwrap());
-        b.close_session(SESSION).unwrap();
-        b.attach(SESSION).unwrap();
-        b.detach_clients(SESSION).unwrap();
+        assert!(
+            b.session_alive(&crate::domain::SessionName::from_recorded(
+                SESSION.to_string()
+            ))
+            .unwrap()
+        );
+        b.close_session(&crate::domain::SessionName::from_recorded(
+            SESSION.to_string(),
+        ))
+        .unwrap();
+        b.attach(&crate::domain::SessionName::from_recorded(
+            SESSION.to_string(),
+        ))
+        .unwrap();
+        b.detach_clients(&crate::domain::SessionName::from_recorded(
+            SESSION.to_string(),
+        ))
+        .unwrap();
     });
 }
 
@@ -393,7 +508,10 @@ fn a_failed_screen_read_is_no_screen_not_an_empty_one() {
         }
     }
     let b = TmuxBackend::with_runner(Failing);
-    let surface = b.surface_at(SESSION, 1);
+    let surface = b.surface_at(
+        &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+        1,
+    );
     assert_eq!(b.capture_tail(&surface), None);
     assert_eq!(b.foreground_process(&surface), None);
     assert!(b.send_text(&surface, "x").is_err());
@@ -403,7 +521,10 @@ fn a_failed_screen_read_is_no_screen_not_an_empty_one() {
 #[test]
 fn readiness_relaunch_and_dialog_answer_argv_is_unchanged() {
     assert_matches_fixture("readiness", |b| {
-        let surface = b.surface_at(SESSION, 2);
+        let surface = b.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            2,
+        );
         b.relaunch_surface(&surface, "claude --dangerously-skip-permissions")
             .unwrap();
         b.answer_dialog(&surface, 1).unwrap();
@@ -434,7 +555,13 @@ fn a_screen_that_is_not_valid_utf8_is_a_failed_read() {
         }
     }
     let b = TmuxBackend::with_runner(InvalidUtf8);
-    assert_eq!(b.capture_tail(&b.surface_at(SESSION, 1)), None);
+    assert_eq!(
+        b.capture_tail(&b.surface_at(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            1
+        )),
+        None
+    );
 }
 
 /// The service operations are new with `broker-host-separation`, so their
@@ -446,27 +573,43 @@ fn service_spawn_argv_is_a_detached_named_window() {
     assert_matches_fixture("service_spawn", |b| {
         let handle = b
             .spawn_service(
-                SESSION,
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
                 "broker",
                 "'/opt/bin/git-paw' __broker --session paw-proj",
                 Path::new("/repo"),
             )
             .unwrap();
-        assert_eq!(handle, b.service(SESSION, "broker"));
+        assert_eq!(
+            handle,
+            b.service(
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                "broker"
+            )
+        );
     });
 }
 
 #[test]
 fn service_stop_argv_kills_the_named_window() {
     assert_matches_fixture("service_stop", |b| {
-        b.stop_service(&b.service(SESSION, "broker")).unwrap();
+        b.stop_service(&b.service(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            "broker",
+        ))
+        .unwrap();
     });
 }
 
 #[test]
 fn service_alive_argv_lists_window_names() {
     assert_matches_fixture("service_alive", |b| {
-        assert!(!b.service_alive(&b.service(SESSION, "broker")).unwrap());
+        assert!(
+            !b.service_alive(&b.service(
+                &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+                "broker"
+            ))
+            .unwrap()
+        );
     });
 }
 
@@ -503,17 +646,35 @@ fn service_alive_matches_the_window_name_exactly() {
     let b = TmuxBackend::with_runner(ServiceRunner {
         windows: Some("paw\nbroker-old\nbroker\n"),
     });
-    assert!(b.service_alive(&b.service(SESSION, "broker")).unwrap());
+    assert!(
+        b.service_alive(&b.service(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            "broker"
+        ))
+        .unwrap()
+    );
     let b = TmuxBackend::with_runner(ServiceRunner {
         windows: Some("paw\nbroker-old\n"),
     });
-    assert!(!b.service_alive(&b.service(SESSION, "broker")).unwrap());
+    assert!(
+        !b.service_alive(&b.service(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            "broker"
+        ))
+        .unwrap()
+    );
 }
 
 #[test]
 fn a_dead_session_has_no_running_service() {
     let b = TmuxBackend::with_runner(ServiceRunner { windows: None });
-    assert!(!b.service_alive(&b.service(SESSION, "broker")).unwrap());
+    assert!(
+        !b.service_alive(&b.service(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            "broker"
+        ))
+        .unwrap()
+    );
 }
 
 #[test]
@@ -521,9 +682,21 @@ fn stopping_a_service_that_is_already_gone_is_not_an_error() {
     let b = TmuxBackend::with_runner(ServiceRunner {
         windows: Some("paw\n"),
     });
-    assert!(b.stop_service(&b.service(SESSION, "broker")).is_ok());
+    assert!(
+        b.stop_service(&b.service(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            "broker"
+        ))
+        .is_ok()
+    );
     let b = TmuxBackend::with_runner(ServiceRunner { windows: None });
-    assert!(b.stop_service(&b.service(SESSION, "broker")).is_ok());
+    assert!(
+        b.stop_service(&b.service(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            "broker"
+        ))
+        .is_ok()
+    );
 }
 
 #[test]
@@ -531,5 +704,11 @@ fn a_service_that_survives_its_kill_is_an_error() {
     let b = TmuxBackend::with_runner(ServiceRunner {
         windows: Some("broker\n"),
     });
-    assert!(b.stop_service(&b.service(SESSION, "broker")).is_err());
+    assert!(
+        b.stop_service(&b.service(
+            &crate::domain::SessionName::from_recorded(SESSION.to_string()),
+            "broker"
+        ))
+        .is_err()
+    );
 }

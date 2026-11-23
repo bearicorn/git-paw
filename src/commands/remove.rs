@@ -76,7 +76,11 @@ pub fn remove(
         schema_version: output::SCHEMA_VERSION,
         session: outcome.session_name.clone(),
         branch: outcome.branch.clone(),
-        worktree_path: outcome.worktree_path.to_string_lossy().into_owned(),
+        worktree_path: outcome
+            .worktree_path
+            .as_path()
+            .to_string_lossy()
+            .into_owned(),
         worktree_kept: outcome.worktree_kept,
     };
     output::print_json(out, &doc, true)?;
@@ -155,7 +159,7 @@ fn detach_agent(
     if !force && !keep_worktree {
         // A status that cannot be read counts as dirty: refusing is the
         // direction that cannot lose work.
-        let dirty = git::uncommitted_files(&target.worktree_path).map_err(|e| {
+        let dirty = git::uncommitted_files(target.worktree_path.as_path()).map_err(|e| {
             PawError::SessionError(format!(
                 "could not check the worktree for '{branch}' for uncommitted changes: {}\n\n\
                  Pass --force to remove it anyway (any changes will be lost), or \
@@ -172,7 +176,7 @@ fn detach_agent(
         // own bookkeeping.
         let residual: Vec<String> = dirty
             .into_iter()
-            .filter(|f| !agents::is_managed_path(&target.worktree_path, f))
+            .filter(|f| !agents::is_managed_path(target.worktree_path.as_path(), f))
             .collect();
         if !residual.is_empty() {
             let list = residual
@@ -224,10 +228,10 @@ fn detach_agent(
         ));
     }
     Ok(RemoveOutcome {
-        session_name: existing.session_name,
+        session_name: existing.session_name.into_string(),
         branch: branch.to_string(),
         branch_fate,
-        worktree_path: target.worktree_path,
+        worktree_path: target.worktree_path.into_path_buf(),
         worktree_kept: keep_worktree,
     })
 }
@@ -255,7 +259,7 @@ pub(crate) fn close_agent_surface(
     // an idempotent no-op when no pane maps (the pane is already gone).
     if session_alive
         && let Some(surface) =
-            backend.surface_owned_by(&existing.session_name, &target.worktree_path)?
+            backend.surface_owned_by(&existing.session_name, target.worktree_path.as_path())?
     {
         backend.kill(&surface)?;
     }

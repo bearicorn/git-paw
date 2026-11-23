@@ -461,7 +461,9 @@ fn the_delegate_environment_carries_no_broker_url_or_credential() {
     };
     save_session_in(
         &Session {
-            session_name: "paw-delegate-env".to_string(),
+            session_name: git_paw::domain::SessionName::from_recorded(
+                "paw-delegate-env".to_string(),
+            ),
             repo_path: git_paw::git::validate_repo(fx.root()).expect("repo"),
             project_name: "delegate-env".to_string(),
             created_at: std::time::SystemTime::now(),

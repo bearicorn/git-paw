@@ -603,7 +603,7 @@ impl UsageReader for SessionUsageReader {
                 &e.cli,
                 e.branch.clone(),
                 e.cli_session_id.as_deref(),
-                &e.worktree_path,
+                e.worktree_path.as_path(),
             )
         });
         let delegates = crate::delegate::read_ledger(&self.repo_root)
