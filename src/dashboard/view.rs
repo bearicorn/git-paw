@@ -733,6 +733,7 @@ mod tests {
                     status: "committed".to_string(),
                     exports: vec![],
                     modified_files: vec![],
+                    sha: None,
                 },
             },
         );
@@ -783,6 +784,7 @@ mod tests {
                     status: "committed".to_string(),
                     exports: vec![],
                     modified_files: vec![],
+                    sha: None,
                 },
             },
         );

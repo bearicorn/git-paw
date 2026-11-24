@@ -73,15 +73,56 @@ fn parse_porcelain(stdout: &str) -> Vec<String> {
     paths
 }
 
+/// A `git` command in `worktree` with optional locks disabled, so a poll never
+/// takes the worktree's `index.lock` (plain `git status` may, to refresh the
+/// index) and never makes a concurrent rebase, commit or merge fail on it.
+fn git_without_locks(worktree: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("git");
+    command.arg("--no-optional-locks").current_dir(worktree);
+    command
+}
+
+/// Entries git keeps in a worktree's gitdir while a rebase, `git am`, merge,
+/// cherry-pick or revert is in progress (`sequencer` for a multi-commit
+/// cherry-pick or revert).
+const HISTORY_OPERATION_MARKERS: [&str; 6] = [
+    "rebase-merge",
+    "rebase-apply",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "sequencer",
+];
+
+/// Whether a rebase, `git am`, merge or cherry-pick is in progress in
+/// `worktree`. Its dirty set is then conflict markers and replays, not edits.
+/// `false` when the gitdir cannot be resolved.
+async fn history_operation_in_progress(worktree: &Path) -> bool {
+    let Ok(output) = git_without_locks(worktree)
+        .arg("rev-parse")
+        .arg("--absolute-git-dir")
+        .output()
+        .await
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let git_dir = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    HISTORY_OPERATION_MARKERS
+        .iter()
+        .any(|marker| git_dir.join(marker).exists())
+}
+
 /// Runs `git status --porcelain` in `worktree` and returns the parsed path list.
 ///
 /// Returns `None` when git is unavailable or the command fails — callers treat
 /// that as "no change detected this tick" and retry on the next interval.
 async fn run_git_status(worktree: &Path) -> Option<Vec<String>> {
-    let output = tokio::process::Command::new("git")
+    let output = git_without_locks(worktree)
         .arg("status")
         .arg("--porcelain")
-        .current_dir(worktree)
         .output()
         .await
         .ok()?;
@@ -97,10 +138,9 @@ async fn run_git_status(worktree: &Path) -> Option<Vec<String>> {
 /// Returns `None` when git is unavailable, the command fails, or the branch
 /// has no commit yet — callers treat that as "no observation this tick".
 async fn run_git_head(worktree: &Path) -> Option<String> {
-    let output = tokio::process::Command::new("git")
+    let output = git_without_locks(worktree)
         .arg("rev-parse")
         .arg("HEAD")
-        .current_dir(worktree)
         .output()
         .await
         .ok()?;
@@ -129,7 +169,38 @@ pub fn head_moved(previous: Option<&str>, current: &str) -> bool {
 pub async fn watch_worktree(
     state: Arc<BrokerState>,
     target: WatchTarget,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    // A token no one cancels: the sender is held for the task's life.
+    let (_never, cancel) = tokio::sync::watch::channel(false);
+    watch_worktree_until(state, target, shutdown, cancel).await;
+}
+
+/// Starts the watcher for `target` on the current tokio runtime with its own
+/// cancel token, and records the token so `DELETE /watch` can stop exactly
+/// this watcher ([`BrokerState::stop_watcher`]).
+pub fn spawn_watcher(
+    state: &Arc<BrokerState>,
+    target: WatchTarget,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let path = target.worktree_path.clone();
+    let task = tokio::spawn(watch_worktree_until(
+        Arc::clone(state),
+        target,
+        shutdown,
+        cancel_rx,
+    ));
+    state.record_watcher(path, cancel_tx, task);
+}
+
+/// [`watch_worktree`] that also exits when `cancel` flips to `true`.
+async fn watch_worktree_until(
+    state: Arc<BrokerState>,
+    target: WatchTarget,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut cancel: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut previous: Option<Vec<String>> = None;
     let mut previous_head: Option<String> = None;
@@ -141,6 +212,11 @@ pub async fn watch_worktree(
             _ = ticker.tick() => {}
             _ = shutdown.changed() => {
                 if *shutdown.borrow() {
+                    break;
+                }
+            }
+            changed = cancel.changed() => {
+                if changed.is_err() || *cancel.borrow() {
                     break;
                 }
             }
@@ -177,6 +253,13 @@ pub async fn watch_worktree(
         };
 
         if previous.as_ref() == Some(&current) {
+            continue;
+        }
+
+        // Mid-rebase, -merge or -cherry-pick the dirty set is conflict markers
+        // and replayed commits, not edits. `previous` is left alone, so the
+        // first differing set after the operation publishes as usual.
+        if history_operation_in_progress(&target.worktree_path).await {
             continue;
         }
 
@@ -356,6 +439,7 @@ mod tests {
                     status: "committed".to_string(),
                     exports: vec![],
                     modified_files: vec![],
+                    sha: None,
                 },
             },
         );
@@ -561,6 +645,7 @@ mod tests {
                     status: "committed".to_string(),
                     exports: vec![],
                     modified_files: vec![],
+                    sha: None,
                 },
             },
         );
@@ -611,6 +696,7 @@ mod tests {
                     status: "committed".to_string(),
                     exports: vec![],
                     modified_files: vec![],
+                    sha: None,
                 },
             },
         );
@@ -672,7 +758,7 @@ mod tests {
             "watcher task must exit after its worktree disappears"
         );
         assert!(
-            !state.read().watched_paths.contains(&path),
+            !state.read().watched_paths.contains_key(&path),
             "the vanished worktree must be pruned from the live target set"
         );
 
@@ -706,6 +792,155 @@ mod tests {
         assert!(
             !has_entry,
             "no publish expected when git status is unchanged"
+        );
+
+        let _ = tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(3), handle).await;
+    }
+
+    // === commit-event-truth: lock-free polling, silence mid-operation ===
+
+    fn git_ok(dir: &std::path::Path, args: &[&str]) -> bool {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_EDITOR", "true")
+            .output()
+            .expect("git command failed")
+            .status
+            .success()
+    }
+
+    fn commit_file(dir: &std::path::Path, name: &str, body: &str) {
+        std::fs::write(dir.join(name), body).unwrap();
+        assert!(git_ok(dir, &["add", name]));
+        assert!(git_ok(dir, &["commit", "-q", "-m", name]));
+    }
+
+    fn statuses_for(state: &crate::broker::BrokerState, agent: &str) -> Vec<Vec<String>> {
+        state
+            .read()
+            .message_log
+            .iter()
+            .filter_map(|(_, _, m)| match m {
+                BrokerMessage::Status { agent_id, payload } if agent_id == agent => {
+                    Some(payload.modified_files.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Spec scenario "Polling leaves the index untouched".
+    #[tokio::test(flavor = "current_thread")]
+    #[serial_test::serial]
+    async fn polling_leaves_a_stale_index_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        init_test_repo(tmp.path());
+        commit_file(tmp.path(), "tracked.txt", "same");
+        let index = tmp.path().join(".git").join("index");
+        let before = std::fs::metadata(&index).unwrap().modified().unwrap();
+        // Rewriting identical content after a second leaves the index's stat
+        // data stale: a plain `git status` would refresh and rewrite it.
+        std::thread::sleep(Duration::from_millis(1100));
+        std::fs::write(tmp.path().join("tracked.txt"), "same").unwrap();
+
+        let files = run_git_status(tmp.path()).await.unwrap();
+        assert!(files.is_empty(), "{files:?}");
+        let after = std::fs::metadata(&index).unwrap().modified().unwrap();
+        assert_eq!(before, after, "a watcher poll must not rewrite the index");
+    }
+
+    /// Spec scenario "A long rebase is not stopped by the watcher".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn a_30_commit_rebase_succeeds_under_polling() {
+        use crate::broker::BrokerState;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        init_test_repo(&dir);
+        assert!(git_ok(&dir, &["checkout", "-q", "-b", "feat"]));
+        for i in 0..30 {
+            commit_file(&dir, &format!("f{i}.txt"), "x");
+        }
+        assert!(git_ok(&dir, &["checkout", "-q", "main"]));
+        commit_file(&dir, "base.txt", "b");
+        assert!(git_ok(&dir, &["checkout", "-q", "feat"]));
+
+        let state = Arc::new(BrokerState::new(None));
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let target = WatchTarget {
+            agent_id: "feat-rb".to_string(),
+            cli: "claude".to_string(),
+            worktree_path: dir.clone(),
+        };
+        let handle = tokio::spawn(watch_worktree(Arc::clone(&state), target, rx));
+        tokio::time::sleep(POLL_INTERVAL).await;
+
+        let rebase_dir = dir.clone();
+        let ok =
+            tokio::task::spawn_blocking(move || git_ok(&rebase_dir, &["rebase", "-q", "main"]))
+                .await
+                .unwrap();
+        assert!(ok, "a rebase must not fail on the watcher's index lock");
+
+        let _ = tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(3), handle).await;
+    }
+
+    /// Spec scenarios "Conflict markers during a rebase are not published"
+    /// and "Publishing resumes after the operation".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn a_stopped_rebase_publishes_nothing_until_it_ends() {
+        use crate::broker::BrokerState;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        init_test_repo(&dir);
+        commit_file(&dir, "a.rs", "base");
+        assert!(git_ok(&dir, &["checkout", "-q", "-b", "feat"]));
+        commit_file(&dir, "a.rs", "feat side");
+        assert!(git_ok(&dir, &["checkout", "-q", "main"]));
+        commit_file(&dir, "a.rs", "main side");
+        assert!(git_ok(&dir, &["checkout", "-q", "feat"]));
+        assert!(
+            !git_ok(&dir, &["rebase", "-q", "main"]),
+            "precondition: the rebase stops on a conflict"
+        );
+
+        let state = Arc::new(BrokerState::new(None));
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let target = WatchTarget {
+            agent_id: "feat-stop".to_string(),
+            cli: "claude".to_string(),
+            worktree_path: dir.clone(),
+        };
+        let handle = tokio::spawn(watch_worktree(Arc::clone(&state), target, rx));
+        tokio::time::sleep(POLL_INTERVAL * 2 + Duration::from_millis(500)).await;
+        assert!(
+            statuses_for(&state, "feat-stop").is_empty(),
+            "no status while the rebase is in progress"
+        );
+
+        assert!(git_ok(&dir, &["rebase", "--abort"]));
+        std::fs::write(dir.join("b.rs"), "new").unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while statuses_for(&state, "feat-stop").is_empty() && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let published = statuses_for(&state, "feat-stop");
+        assert!(
+            published
+                .iter()
+                .any(|files| files.contains(&"b.rs".to_string())),
+            "{published:?}"
+        );
+        assert!(
+            !published
+                .iter()
+                .any(|files| files.contains(&"a.rs".to_string())),
+            "{published:?}"
         );
 
         let _ = tx.send(true);

@@ -282,7 +282,7 @@ fn tmux_builder_with_dashboard_pane_and_env_var() {
     // set-environment before send-keys
     let first_env = cmds
         .iter()
-        .position(|c| c.contains("set-environment"))
+        .position(|c| c.contains("set-environment") && c.contains("GIT_PAW_BROKER_URL"))
         .expect("should have set-environment");
     let first_send = cmds
         .iter()

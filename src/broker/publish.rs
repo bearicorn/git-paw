@@ -65,6 +65,7 @@ pub fn build_artifact_message(
             status: "done".to_string(),
             exports,
             modified_files,
+            sha: None,
         },
     }
 }

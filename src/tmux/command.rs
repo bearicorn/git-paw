@@ -177,6 +177,19 @@ fn push_border_affordances(
     }
 }
 
+/// `set-environment -r` for the orchestrator actor marker: every pane created
+/// after it starts without `GIT_PAW_ACTOR`, even on a tmux server whose
+/// global environment carries it, so an agent's commits are always published.
+fn unset_actor_marker(session_name: &str) -> [&str; 5] {
+    [
+        "set-environment",
+        "-t",
+        session_name,
+        "-r",
+        crate::agents::ACTOR_ENV,
+    ]
+}
+
 /// The `NO_COLOR` entry of `env_vars` when it asks for no colour.
 fn no_color_entry(env_vars: &[(String, String)]) -> Option<&(String, String)> {
     env_vars.iter().find(|(key, value)| {
@@ -536,6 +549,7 @@ impl TmuxSessionBuilder {
         new_session.extend(no_color_args.iter().map(String::as_str));
         new_session.extend(["-c", first_worktree.as_str()]);
         commands.push(TmuxCommand::new(&new_session));
+        commands.push(TmuxCommand::new(&unset_actor_marker(&session_name)));
 
         // 2. Pin default-size globally so subsequent split-window operations
         // have a fallback size context. On Linux tmux 3.4+, `-x/-y` on
@@ -576,6 +590,18 @@ impl TmuxSessionBuilder {
                 &session_name,
                 key,
                 value,
+            ]));
+        }
+
+        // Pane 0 is the first agent, and its shell started with the session,
+        // before the actor marker was unset: restart it so it starts from the
+        // session environment set above, without `GIT_PAW_ACTOR`.
+        if !self.has_dashboard {
+            commands.push(TmuxCommand::new(&[
+                "respawn-pane",
+                "-k",
+                "-t",
+                &format!("{session_name}:0.0"),
             ]));
         }
 
@@ -722,6 +748,7 @@ pub fn build_supervisor_session(
     new_session.extend(no_color_args.iter().map(String::as_str));
     new_session.extend(["-c", dashboard.worktree.as_str()]);
     push(&mut commands, &new_session);
+    push(&mut commands, &unset_actor_marker(&session_name));
 
     // 2. Pin default-size globally so subsequent split-window operations
     // have a fallback size context. On Linux tmux 3.4+, `-x/-y` on

@@ -22,6 +22,17 @@
   {
     "argv": [
       "tmux",
+      "set-environment",
+      "-t",
+      "paw-proj",
+      "-r",
+      "GIT_PAW_ACTOR"
+    ],
+    "stdio": "captured"
+  },
+  {
+    "argv": [
+      "tmux",
       "set-option",
       "-g",
       "default-size",

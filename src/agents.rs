@@ -32,6 +32,14 @@ const START_MARKER: &str = "<!-- git-paw:start — managed by git-paw, do not ed
 /// End marker line.
 const END_MARKER: &str = "<!-- git-paw:end -->";
 
+/// Environment variable naming who runs a git command. The commit hooks
+/// publish nothing when it is [`ORCHESTRATOR_ACTOR`]; coding agents never
+/// have it set.
+pub const ACTOR_ENV: &str = "GIT_PAW_ACTOR";
+
+/// [`ACTOR_ENV`]'s value in the orchestrator's environment.
+pub const ORCHESTRATOR_ACTOR: &str = "orchestrator";
+
 /// Marker that identifies git-paw-managed git hook content.
 ///
 /// When a project already has a `post-commit` or `pre-push` hook, git-paw
@@ -574,6 +582,13 @@ fn build_post_commit_dispatcher_hook() -> String {
     include_str!("../assets/hooks/post-commit.sh").to_string()
 }
 
+/// Builds the `post-rewrite` hook that publishes one `rewritten` artifact per
+/// finished rebase. The post-commit dispatcher stays silent while the rebase
+/// replays, so this is the rebase's only event.
+fn build_post_rewrite_hook() -> String {
+    include_str!("../assets/hooks/post-rewrite.sh").to_string()
+}
+
 fn build_pre_push_hook() -> String {
     // Only reject when the calling worktree is an agent worktree — i.e.
     // a `paw-agent-id` marker exists in this worktree's gitdir. The hook
@@ -685,6 +700,47 @@ fn write_hook_file(hook_path: &Path, new_body: &str) -> Result<(), PawError> {
     Ok(())
 }
 
+/// Removes git-paw's managed block from `<common>/hooks/post-rewrite`,
+/// keeping any user content around it. A file left with nothing but a shebang
+/// is deleted. A missing hook or a file without a complete block is a no-op.
+pub fn remove_post_rewrite_hook(repo_root: &Path) -> Result<(), PawError> {
+    let hook_path = git_rev_parse_path(repo_root, "--git-common-dir")?
+        .join("hooks")
+        .join("post-rewrite");
+    let existing = match fs::read_to_string(&hook_path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(PawError::AgentsMdError(format!(
+                "failed to read '{}': {e}",
+                hook_path.display()
+            )));
+        }
+    };
+    let Some(start) = existing.find(HOOK_START_MARKER) else {
+        return Ok(());
+    };
+    let Some(end_rel) = existing[start..].find(HOOK_END_MARKER) else {
+        return Ok(());
+    };
+    let end = start + end_rel + HOOK_END_MARKER.len();
+    let rest = format!(
+        "{}{}",
+        &existing[..start],
+        existing[end..]
+            .strip_prefix('\n')
+            .unwrap_or(&existing[end..])
+    );
+    let write_result = if rest.trim().is_empty() || rest.trim() == "#!/bin/sh" {
+        fs::remove_file(&hook_path)
+    } else {
+        fs::write(&hook_path, rest.as_bytes())
+    };
+    write_result.map_err(|e| {
+        PawError::AgentsMdError(format!("failed to write '{}': {e}", hook_path.display()))
+    })
+}
+
 /// Resolves a path from `git rev-parse <flag>` inside `worktree`.
 ///
 /// Returns the absolute, trimmed path. The output of `git rev-parse` may be
@@ -766,6 +822,7 @@ pub fn install_git_hooks(
         &hooks_dir.join("post-commit"),
         &build_post_commit_dispatcher_hook(),
     )?;
+    write_hook_file(&hooks_dir.join("post-rewrite"), &build_post_rewrite_hook())?;
     write_hook_file(&hooks_dir.join("pre-push"), &build_pre_push_hook())?;
     write_hook_file(
         &hooks_dir.join("pre-commit"),
@@ -1151,7 +1208,7 @@ mod tests {
         assert!(out.ends_with("fi\n# <<< git-paw managed hook <<<\n"));
         assert!(out.contains("PAW_GD=\"${GIT_DIR:-$(git rev-parse --git-dir 2>/dev/null)}\""));
         assert!(out.contains(
-            "-d \"{\\\"type\\\":\\\"agent.artifact\\\",\\\"agent_id\\\":\\\"$PAW_AGENT_ID\\\",\\\"payload\\\":{\\\"status\\\":\\\"committed\\\",\\\"exports\\\":[],\\\"modified_files\\\":[$FILES]}}\" \\"
+            "-d \"{\\\"type\\\":\\\"agent.artifact\\\",\\\"agent_id\\\":\\\"$PAW_AGENT_ID\\\",\\\"payload\\\":{\\\"status\\\":\\\"committed\\\",\\\"exports\\\":[],\\\"modified_files\\\":[$FILES],\\\"sha\\\":\\\"$PAW_SHA\\\"}}\" \\"
         ));
         assert!(out.contains(
             "-d \"{\\\"type\\\":\\\"agent.feedback\\\",\\\"agent_id\\\":\\\"$PAW_AGENT_ID\\\",\\\"payload\\\":{\\\"from\\\":\\\"branch-guard\\\""
@@ -1168,7 +1225,8 @@ mod tests {
             out,
             "#!/bin/sh\n\
              # >>> git-paw managed hook >>>\n\
-             if [ -n \"$GIT_DIR\" ] && [ -f \"$GIT_DIR/paw-agent-id\" ]; then\n\
+             PAW_GD=\"${GIT_DIR:-$(git rev-parse --git-dir 2>/dev/null)}\"\n\
+             if [ -n \"$PAW_GD\" ] && [ -f \"$PAW_GD/paw-agent-id\" ]; then\n\
              echo 'error: git-paw agents must not push. The orchestrator handles merges.' >&2\n\
              exit 1\n\
              fi\n\
@@ -2488,6 +2546,30 @@ mod tests {
             let mode = fs::metadata(&post_commit).unwrap().permissions().mode();
             assert_eq!(mode & 0o111, 0o111, "post-commit must be executable");
         }
+    }
+
+    /// A post-rewrite hook that held only git-paw's block is deleted, not
+    /// left as a bare shebang.
+    #[test]
+    #[serial_test::serial]
+    fn removing_the_only_post_rewrite_block_deletes_the_hook() {
+        let tmp = tempfile::tempdir().unwrap();
+        init_git_repo(tmp.path());
+        install_git_hooks(
+            tmp.path(),
+            "http://127.0.0.1:9119",
+            "feat-x",
+            "feat/x",
+            true,
+        )
+        .unwrap();
+        let hook = tmp.path().join(".git").join("hooks").join("post-rewrite");
+        assert!(hook.exists());
+
+        remove_post_rewrite_hook(tmp.path()).unwrap();
+
+        assert!(!hook.exists(), "a hook with nothing left is removed");
+        remove_post_rewrite_hook(tmp.path()).expect("a missing hook is a no-op");
     }
 
     #[test]

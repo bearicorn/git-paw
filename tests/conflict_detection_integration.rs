@@ -236,7 +236,7 @@ fn forward_conflict_round_trips_over_http() {
         let msgs = resp["messages"].as_array()?;
         let fb = msgs.iter().find(|m| {
             m["type"] == "agent.feedback"
-                && m["payload"]["from"] == "orchestrator"
+                && m["payload"]["from"] == "conflict-detector"
                 && m["payload"]["errors"]
                     .as_array()
                     .and_then(|errs| errs.first()?.as_str())
@@ -322,7 +322,7 @@ fn in_flight_conflict_round_trips_and_escalates() {
         msgs.iter()
             .find(|m| {
                 m["type"] == "agent.question"
-                    && m["agent_id"] == "orchestrator"
+                    && m["agent_id"] == "conflict-detector"
                     && m["payload"]["question"]
                         .as_str()
                         .is_some_and(|s| s.contains("[conflict-detector]"))
@@ -733,7 +733,7 @@ fn in_flight_warning(resp: &serde_json::Value) -> Option<serde_json::Value> {
 
 fn is_detector_question(m: &serde_json::Value) -> bool {
     m["type"] == "agent.question"
-        && m["agent_id"] == "orchestrator"
+        && m["agent_id"] == "conflict-detector"
         && m["payload"]["question"]
             .as_str()
             .is_some_and(|s| s.contains("[conflict-detector]"))

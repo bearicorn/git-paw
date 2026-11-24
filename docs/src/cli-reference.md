@@ -425,7 +425,7 @@ A branch whose broker `agent_id` is already taken by an agent in the session is 
 
 ## `git paw remove`
 
-Detaches a single agent from any active session: closes its tmux pane, re-tiles the grid for the smaller agent count, removes its worktree (reusing `git paw purge`'s per-worktree teardown), and drops it from the session. The other agents are untouched; the orchestrator notices the departure on its next poll (the agent stops heartbeating) and a running drive loop stops driving it on its next sweep.
+Detaches a single agent from any active session: closes its tmux pane, re-tiles the grid for the smaller agent count, withdraws the agent from the broker (its watcher stops and the conflict detector forgets it, so the teardown raises no false conflict; an unreachable broker only prints a warning), removes its worktree (reusing `git paw purge`'s per-worktree teardown), and drops it from the session. The other agents are untouched; the orchestrator notices the departure on its next poll (the agent stops heartbeating) and a running drive loop stops driving it on its next sweep.
 
 Safe by default: `remove` refuses to delete a worktree with uncommitted changes — listing the changed files — unless `--force` is passed. `--keep-worktree` detaches the pane and session entry but leaves the worktree and branch on disk (and skips the uncommitted-work check, since nothing is deleted). `git paw remove orchestrator` — and, until 1.0.0, its deprecated spelling `git paw remove supervisor` — is refused before any pane, worktree or session state is touched, with a pointer to `git paw stop`: the orchestrator is the repository-root session, not an agent pane (it runs outside tmux), so `git paw stop` is how you end the whole session. The refusal reads:
 

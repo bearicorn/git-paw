@@ -1677,7 +1677,7 @@ aggregated.
 
 Starting with v0.5.0 the broker auto-detects three failure shapes between
 parallel agents and emits `agent.feedback` (and, where configured,
-`agent.question`) on the orchestrator's behalf. All auto-emitted messages
+`agent.question`) under its own sender id, `conflict-detector`. All auto-emitted messages
 begin with the `[conflict-detector]` token so the orchestrator can distinguish
 detector output from human-typed feedback. The three failure shapes are:
 

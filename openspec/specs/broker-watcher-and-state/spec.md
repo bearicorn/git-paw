@@ -5,7 +5,9 @@
 This capability keeps the broker's `/status` roster and per-agent state honest as worktrees change. It covers the broker-internal filesystem watcher that polls each mapped worktree's `git status --porcelain` and auto-publishes `agent.status`; roster hygiene (a row appears only once a pane actually publishes `agent.status`, and its CLI column is filled authoritatively from the launcher-known value rather than a self-reported guess); republishing an agent's status from `committed` back to `working` on post-commit file writes within a configurable TTL; and terminal-status stickiness in `update_agent_record` so a completed agent cannot be downgraded by later inferred activity.
 
 It also folds in the supervisor-introspection surface — optional `phase` and `detail` fields on `agent.status`, the documented supervisor phase taxonomy, and how the dashboard supervisor row and the MCP `get_session_status` tool surface them — and the `agent.advanced-main` broker event the supervisor publishes after every successful merge to main, together with the supervisor and coding-agent skill guidance (arrival on the normal poll, no auto-rebase) and its automatic dashboard broker-log rendering.
+
 ## Requirements
+
 ### Requirement: Roster populated only from agent.status publishers
 
 The broker SHALL populate the `/status` agent roster only from
@@ -648,3 +650,34 @@ specific language in its prose or examples.
 - **THEN** the audit SHALL pass on the rendered skills across
   all supported spec backends
 
+### Requirement: The watcher never takes a worktree's index lock
+
+Every git command the watcher runs against a worktree SHALL run with git's optional locks disabled, so a watcher poll SHALL NEVER hold the worktree's `index.lock` and SHALL never make a concurrent rebase, commit or merge in that worktree fail on it.
+
+#### Scenario: A long rebase is not stopped by the watcher
+
+- **GIVEN** a watched agent worktree polled at the normal interval
+- **WHEN** a rebase replaying 30 commits runs in that worktree
+- **THEN** the rebase SHALL complete without an `index.lock` error
+
+#### Scenario: Polling leaves the index untouched
+
+- **GIVEN** a watched worktree whose index stat data is stale
+- **WHEN** the watcher polls it
+- **THEN** the index file's modification time SHALL be unchanged
+
+### Requirement: The watcher is silent while a history operation is in progress
+
+While a rebase, `git am`, merge, cherry-pick or revert is in progress (git's `rebase-merge`, `rebase-apply`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` or `sequencer/` in the worktree's gitdir) in a watched worktree, the watcher SHALL NOT publish an `agent.status` for it. Its branch-tip observation SHALL continue. Once the operation ends, the next differing file set SHALL publish as usual.
+
+#### Scenario: Conflict markers during a rebase are not published
+
+- **GIVEN** a watched agent worktree whose rebase stopped on a conflict in `src/a.rs`
+- **WHEN** the watcher polls while the rebase is in progress
+- **THEN** no `agent.status` listing `src/a.rs` SHALL be published for that agent
+
+#### Scenario: Publishing resumes after the operation
+
+- **GIVEN** a watched worktree whose rebase has just completed
+- **WHEN** the agent then edits `src/b.rs`
+- **THEN** the watcher SHALL publish an `agent.status` whose `modified_files` contains `src/b.rs`

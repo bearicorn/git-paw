@@ -509,6 +509,11 @@ verified from it. The comparison
 is constant-time, and the message body (the wire envelope) is unchanged: the
 credential travels only in the header.
 
+`DELETE /watch` is gated by the same credential. It withdraws an agent's
+worktree, stopping its watcher and dropping it from the conflict detector, so
+a worker able to call it could silence the detector for a peer. `git paw
+remove` sends the credential saved in the session.
+
 **Where the credential lives.** A broker-enabled `git paw start` mints 32 bytes
 of OS randomness (64 hex characters) per session and stores them in the
 user-data session file — under the platform data directory, **outside the

@@ -2969,3 +2969,301 @@ fn add_dry_run_prints_the_plan_and_changes_nothing() {
         "no branch is created"
     );
 }
+
+// --- commit-event-truth: remove withdraws the agent from the broker first ---
+
+/// A supervised config with the broker on a fresh port and a short conflict
+/// window, so a false escalation would surface within the test. Returns the
+/// broker URL.
+fn write_coordinated_config(repo: &Path) -> String {
+    let paw_dir = repo.join(".git-paw");
+    fs::create_dir_all(&paw_dir).expect("create .git-paw");
+    let port = find_free_port();
+    fs::write(
+        paw_dir.join("config.toml"),
+        format!(
+            "default_cli = \"cat\"\n\n[supervisor]\nenabled = true\ncli = \"cat\"\n\n\
+             [broker]\nenabled = true\nport = {port}\n\n[drive.conflict]\nwindow_seconds = 3\n"
+        ),
+    )
+    .expect("write config");
+    format!("http://127.0.0.1:{port}")
+}
+
+fn broker_messages(url: &str) -> Vec<git_paw::broker::messages::BrokerMessage> {
+    git_paw::broker::client::BrokerClient::new(url)
+        .log_page(0, None)
+        .map(|page| page.entries.into_iter().map(|e| e.message).collect())
+        .unwrap_or_default()
+}
+
+/// Spec scenario "Teardown raises no false conflict".
+#[test]
+#[serial]
+fn remove_with_an_overlapping_peer_raises_no_false_conflict() {
+    use git_paw::broker::messages::BrokerMessage;
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    let url = write_coordinated_config(tr.path());
+    let home = TempDir::new().unwrap();
+    let tmux_env = tmux_test_env();
+    let session = start_session(tr.path(), home.path(), &tmux_env, "feat/x,feat/y");
+
+    let parent = tr.path().parent().unwrap();
+    let (wt_x, wt_y) = (parent.join("repo-feat-x"), parent.join("repo-feat-y"));
+    fs::create_dir_all(wt_x.join("src")).unwrap();
+    fs::create_dir_all(wt_y.join("src")).unwrap();
+    fs::write(wt_x.join("src/a.rs"), "x").unwrap();
+    fs::write(wt_y.join("src/a.rs"), "y").unwrap();
+    let overlap_seen = wait_until(Duration::from_secs(20), || {
+        broker_messages(&url).iter().any(|m| {
+            matches!(m, BrokerMessage::Feedback { payload, .. }
+                if payload.errors.iter().any(|e| e.contains("in-flight conflict")))
+        })
+    });
+
+    let mut rm = cmd();
+    tmux_env.apply_assert(&mut rm);
+    let out = rm
+        .current_dir(tr.path())
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .args(["remove", "feat/x", "--force"])
+        .timeout(Duration::from_secs(40))
+        .output()
+        .expect("run remove");
+    let cut = broker_messages(&url).len();
+    // feat-y keeps editing past the escalation window.
+    fs::write(wt_y.join("src/a.rs"), "y2").unwrap();
+    std::thread::sleep(Duration::from_secs(8));
+    let after: Vec<_> = broker_messages(&url).into_iter().skip(cut).collect();
+    kill(&tmux_env, &session);
+
+    assert!(
+        out.status.success(),
+        "remove failed; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(overlap_seen, "precondition: the broker saw the overlap");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("could not withdraw"),
+        "the broker must accept the withdrawal; stderr:\n{stderr}"
+    );
+    let names_x = |m: &BrokerMessage| match m {
+        BrokerMessage::Status { agent_id, .. } => agent_id == "feat-x",
+        BrokerMessage::Feedback { agent_id, payload } => {
+            agent_id == "feat-x" || payload.errors.iter().any(|e| e.contains("feat-x"))
+        }
+        BrokerMessage::Question { payload, .. } => payload.question.contains("feat-x"),
+        _ => false,
+    };
+    let offending: Vec<_> = after.iter().filter(|m| names_x(m)).collect();
+    assert!(offending.is_empty(), "{offending:?}");
+}
+
+/// Spec scenario "An unreachable broker does not block removal".
+#[test]
+#[serial]
+fn remove_with_the_broker_down_warns_and_succeeds() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    let _url = write_coordinated_config(tr.path());
+    let home = TempDir::new().unwrap();
+    let tmux_env = tmux_test_env();
+    let session = start_session(tr.path(), home.path(), &tmux_env, "feat/x,feat/y");
+    let wt_x = tr.path().parent().unwrap().join("repo-feat-x");
+
+    // Point the session at a port nothing answers on.
+    let receipt = session_receipt_path(home.path(), &session);
+    let raw = fs::read_to_string(&receipt).expect("read receipt");
+    let mut doc: serde_json::Value = serde_json::from_str(&raw).expect("receipt json");
+    doc["broker_port"] = serde_json::json!(find_free_port());
+    fs::write(&receipt, doc.to_string()).expect("write receipt");
+
+    let mut rm = cmd();
+    tmux_env.apply_assert(&mut rm);
+    let out = rm
+        .current_dir(tr.path())
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .args(["remove", "feat/x", "--force"])
+        .timeout(Duration::from_secs(40))
+        .output()
+        .expect("run remove");
+    let gone = !wt_x.exists();
+    kill(&tmux_env, &session);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "remove failed; stderr:\n{stderr}");
+    assert!(gone, "the worktree is removed");
+    assert!(
+        stderr.contains("could not withdraw 'feat/x' from the broker"),
+        "stderr:\n{stderr}"
+    );
+}
+
+/// `git-hook-injection` scenario "Worker panes do not inherit the marker":
+/// even launched from a shell that exports the orchestrator actor marker, an
+/// agent pane's process starts without it.
+#[test]
+#[serial]
+fn agent_panes_start_without_the_actor_marker() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    let _url = write_coordinated_config(tr.path());
+    let home = TempDir::new().unwrap();
+    let tmux_env = tmux_test_env();
+    let mut start = cmd();
+    tmux_env.apply_assert(&mut start);
+    let out = start
+        .current_dir(tr.path())
+        .env("HOME", home.path())
+        .env("GIT_PAW_ACTOR", "orchestrator")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .args(["start", "--supervisor", "--branches", "feat/x"])
+        .timeout(Duration::from_secs(40))
+        .output()
+        .expect("run start");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "start failed: {stdout}");
+    let session = stdout
+        .lines()
+        .find(|l| l.contains("tmux attach -t"))
+        .and_then(|l| l.split_whitespace().last())
+        .expect("session name")
+        .to_string();
+
+    let tmux_out = |args: &[&str]| {
+        let mut c = StdCommand::new("tmux");
+        tmux_env.apply(&mut c);
+        let out = c.args(args).output().expect("run tmux");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // A pane created in the session gets the environment every agent pane
+    // was started with; it records that environment and exits.
+    let env_dump = home.path().join("pane-env");
+    tmux_out(&[
+        "new-window",
+        "-d",
+        "-t",
+        &session,
+        &format!("env > '{}'", env_dump.display()),
+    ]);
+    let mut pane_env = String::new();
+    wait_until(Duration::from_secs(10), || {
+        pane_env = fs::read_to_string(&env_dump).unwrap_or_default();
+        pane_env.contains("PATH=")
+    });
+    let session_env = tmux_out(&["show-environment", "-t", &session, "GIT_PAW_ACTOR"]);
+    let global_env = tmux_out(&["show-environment", "-g", "GIT_PAW_ACTOR"]);
+    kill(&tmux_env, &session);
+
+    assert!(
+        pane_env.contains("PATH="),
+        "precondition: the pane recorded its environment: {pane_env}"
+    );
+    assert!(!pane_env.contains("GIT_PAW_ACTOR="), "{pane_env}");
+    assert!(!session_env.contains("GIT_PAW_ACTOR="), "{session_env}");
+    assert!(!global_env.contains("GIT_PAW_ACTOR="), "{global_env}");
+}
+
+/// The first agent pane of a bare session, pane 0, starts without the actor
+/// marker even when the tmux server's global environment carries it.
+#[test]
+#[serial]
+fn the_first_agent_pane_starts_without_a_server_wide_actor_marker() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    let home = TempDir::new().unwrap();
+    let tmux_env = tmux_test_env();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let dump = bin.join("dump-env");
+    fs::write(&dump, "#!/bin/sh\nenv > \"$PWD/.pane-env\"\nexec cat\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dump, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let paw_dir = tr.path().join(".git-paw");
+    fs::create_dir_all(&paw_dir).unwrap();
+    fs::write(
+        paw_dir.join("config.toml"),
+        format!(
+            "default_cli = \"dump\"\n\n[clis.dump]\ncommand = \"{}\"\n\n[broker]\nenabled = false\n",
+            dump.display()
+        ),
+    )
+    .unwrap();
+
+    // A server that already carries the marker in its global environment.
+    let tmux = |args: &[&str]| {
+        let mut c = StdCommand::new("tmux");
+        tmux_env.apply(&mut c);
+        assert!(
+            c.args(args).status().expect("run tmux").success(),
+            "{args:?}"
+        );
+    };
+    tmux(&["new-session", "-d", "-s", "seed"]);
+    tmux(&["set-environment", "-g", "GIT_PAW_ACTOR", "orchestrator"]);
+
+    let mut start = cmd();
+    tmux_env.apply_assert(&mut start);
+    let out = start
+        .current_dir(tr.path())
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .args(["start", "--cli", "dump", "--branches", "feat/x"])
+        .timeout(Duration::from_secs(40))
+        .output()
+        .expect("run start");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let env_file = tr
+        .path()
+        .parent()
+        .unwrap()
+        .join("repo-feat-x")
+        .join(".pane-env");
+    let mut pane_env = String::new();
+    wait_until(Duration::from_secs(15), || {
+        pane_env = fs::read_to_string(&env_file).unwrap_or_default();
+        pane_env.contains("PATH=")
+    });
+    if let Some(session) = stdout
+        .lines()
+        .find(|l| l.contains("tmux attach -t"))
+        .and_then(|l| l.split_whitespace().last())
+    {
+        kill(&tmux_env, session);
+    }
+    kill(&tmux_env, "seed");
+
+    assert!(
+        out.status.success(),
+        "start failed: {stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        pane_env.contains("PATH="),
+        "precondition: the agent recorded its environment: {pane_env}"
+    );
+    assert!(!pane_env.contains("GIT_PAW_ACTOR="), "{pane_env}");
+}

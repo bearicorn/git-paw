@@ -171,6 +171,23 @@ pub trait CommandRunner {
     /// launched (for example, `program` is not found on `PATH`).
     fn run_inheriting_stdio(&self, program: &str, args: &[&str]) -> std::io::Result<CommandStatus>;
 
+    /// [`Self::run`] with `env` added to the child's inherited environment.
+    ///
+    /// The default ignores `env` and calls [`Self::run`], so a recording fake
+    /// sees the same argv either way.
+    ///
+    /// # Errors
+    /// As [`Self::run`].
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> std::io::Result<CommandOutput> {
+        let _ = env;
+        self.run(program, args)
+    }
+
     /// Starts the process `spec` describes and returns immediately with a
     /// handle to poll — never waiting for it (see the module docs).
     ///
@@ -200,6 +217,15 @@ impl<R: CommandRunner + ?Sized> CommandRunner for &R {
         (**self).run_inheriting_stdio(program, args)
     }
 
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> std::io::Result<CommandOutput> {
+        (**self).run_with_env(program, args, env)
+    }
+
     fn spawn(&self, spec: &SpawnSpec) -> std::io::Result<Box<dyn SpawnedChild>> {
         (**self).spawn(spec)
     }
@@ -216,7 +242,19 @@ pub struct RealCommandRunner;
 
 impl CommandRunner for RealCommandRunner {
     fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
-        let output = Command::new(program).args(args).output()?;
+        self.run_with_env(program, args, &[])
+    }
+
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> std::io::Result<CommandOutput> {
+        let output = Command::new(program)
+            .args(args)
+            .envs(env.iter().copied())
+            .output()?;
         Ok(CommandOutput {
             success: output.status.success(),
             code: output.status.code(),
@@ -404,6 +442,8 @@ pub(crate) mod test_support {
     pub(crate) struct FakeCommandRunner {
         script: Box<ScriptFn>,
         calls: RefCell<Vec<(String, Vec<String>)>>,
+        /// The environment each call in `calls` added, at the same index.
+        call_envs: RefCell<Vec<Vec<(String, String)>>>,
         spawn_script: Box<SpawnFn>,
         spawns: RefCell<Vec<SpawnSpec>>,
     }
@@ -443,6 +483,7 @@ pub(crate) mod test_support {
             Self {
                 script: Box::new(f),
                 calls: RefCell::new(Vec::new()),
+                call_envs: RefCell::new(Vec::new()),
                 spawn_script: Box::new(|_| Ok(Box::new(FakeChild::exited(0)))),
                 spawns: RefCell::new(Vec::new()),
             }
@@ -463,6 +504,12 @@ pub(crate) mod test_support {
             self.calls.borrow().clone()
         }
 
+        /// The environment each recorded call added, in call order (empty for
+        /// a plain `run`).
+        pub(crate) fn call_envs(&self) -> Vec<Vec<(String, String)>> {
+            self.call_envs.borrow().clone()
+        }
+
         /// Every recorded [`SpawnSpec`], in spawn order.
         pub(crate) fn spawns(&self) -> Vec<SpawnSpec> {
             self.spawns.borrow().clone()
@@ -471,10 +518,24 @@ pub(crate) mod test_support {
 
     impl CommandRunner for FakeCommandRunner {
         fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
+            self.run_with_env(program, args, &[])
+        }
+
+        fn run_with_env(
+            &self,
+            program: &str,
+            args: &[&str],
+            env: &[(&str, &str)],
+        ) -> std::io::Result<CommandOutput> {
             self.calls.borrow_mut().push((
                 program.to_owned(),
                 args.iter().map(|s| (*s).to_owned()).collect(),
             ));
+            self.call_envs.borrow_mut().push(
+                env.iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            );
             (self.script)(program, args)
         }
 

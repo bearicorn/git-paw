@@ -35,6 +35,12 @@ use git_paw::terminal::tmux::TmuxBackend;
 use git_paw::tmux;
 
 fn main() {
+    // Agent panes must never inherit the orchestrator actor marker, or their
+    // commits would go unpublished; a tmux server git-paw starts inherits
+    // this process's environment. git-paw sets the marker itself on its own
+    // history-writing git calls.
+    // SAFETY: first statement of `main`, before any thread is spawned.
+    unsafe { std::env::remove_var(git_paw::agents::ACTOR_ENV) };
     let args = Cli::parse();
     // clap does not report which spelling of a flag matched, so deprecated
     // spellings are found in the raw arguments.

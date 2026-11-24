@@ -733,11 +733,18 @@ impl HandoffSetup {
             args: self.invocation.args_with_session(session_id),
             cwd: self.repo_root.clone(),
             stdin: context.into_bytes(),
-            env: self
-                .broker_url
-                .iter()
-                .map(|url| ("GIT_PAW_BROKER_URL".to_string(), url.clone()))
-                .collect(),
+            // The actor marker keeps this orchestrator's commits from being
+            // published as the worker's whose worktree they land in.
+            env: std::iter::once((
+                crate::agents::ACTOR_ENV.to_string(),
+                crate::agents::ORCHESTRATOR_ACTOR.to_string(),
+            ))
+            .chain(
+                self.broker_url
+                    .iter()
+                    .map(|url| ("GIT_PAW_BROKER_URL".to_string(), url.clone())),
+            )
+            .collect(),
             env_remove: Vec::new(),
             new_process_group: true,
             output_log: Some(self.log_path.clone()),
@@ -1377,7 +1384,7 @@ mod tests {
     /// on stdin" and "No credential in the invocation's argv or environment"
     /// (spawn half).
     #[test]
-    fn the_spawn_spec_puts_context_on_stdin_and_only_the_broker_url_in_env() {
+    fn the_spawn_spec_puts_context_on_stdin_and_only_the_actor_and_broker_url_in_env() {
         let h = question("feat-x", "RS256 or HS256?");
         let spec = setup().spawn_spec(&h);
         assert_eq!(spec.program, "claude");
@@ -1390,7 +1397,10 @@ mod tests {
         );
         assert_eq!(
             spec.env,
-            [("GIT_PAW_BROKER_URL".to_string(), BROKER.to_string())]
+            [
+                ("GIT_PAW_ACTOR".to_string(), "orchestrator".to_string()),
+                ("GIT_PAW_BROKER_URL".to_string(), BROKER.to_string())
+            ]
         );
         assert!(spec.new_process_group);
         assert_eq!(

@@ -120,15 +120,7 @@ impl BrokerClient {
         let body = super::wire::encode(msg).map_err(|e| {
             PawError::SessionError(format!("failed to serialize broker message: {e}"))
         })?;
-        let header = match authority {
-            Some(value) if value.contains(['\r', '\n']) => {
-                return Err(PawError::SessionError(
-                    "broker authority credential is not a single header line".to_string(),
-                ));
-            }
-            Some(value) => format!("X-Paw-Authority: {value}\r\n"),
-            None => String::new(),
-        };
+        let header = authority_header(authority)?;
         let (code, _) =
             self.request_with("POST", "/publish", Some(&body), &header, Duration::ZERO)?;
         if code != 202 {
@@ -164,6 +156,33 @@ impl BrokerClient {
         if code != 202 {
             return Err(PawError::SessionError(format!(
                 "broker rejected watch registration: {code}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `DELETE /watch`: withdraws the watch target at `worktree_path` — the
+    /// broker stops its watcher and drops its agent from the conflict
+    /// detector. An unknown path is a successful no-op. The broker requires
+    /// the session's authority credential, sent as `X-Paw-Authority`.
+    ///
+    /// # Errors
+    /// Returns [`PawError::SessionError`] when the credential is not a single
+    /// header line, the broker cannot be reached, or it answers anything but
+    /// `204` (`403` without a valid credential).
+    pub fn unwatch(&self, worktree_path: &Path, authority: Option<&str>) -> Result<(), PawError> {
+        let body = serde_json::json!({ "worktree_path": worktree_path.to_string_lossy() });
+        let header = authority_header(authority)?;
+        let (code, _) = self.request_with(
+            "DELETE",
+            "/watch",
+            Some(&body.to_string()),
+            &header,
+            Duration::ZERO,
+        )?;
+        if code != 204 {
+            return Err(PawError::SessionError(format!(
+                "broker rejected watch withdrawal: {code}"
             )));
         }
         Ok(())
@@ -241,6 +260,17 @@ impl BrokerClient {
 
         let response = read_bounded(&mut stream, IO_TIMEOUT + extra_wait)?;
         parse_response(&response)
+    }
+}
+
+/// The `X-Paw-Authority` header line for `authority`, or nothing without one.
+fn authority_header(authority: Option<&str>) -> Result<String, PawError> {
+    match authority {
+        Some(value) if value.contains(['\r', '\n']) => Err(PawError::SessionError(
+            "broker authority credential is not a single header line".to_string(),
+        )),
+        Some(value) => Ok(format!("X-Paw-Authority: {value}\r\n")),
+        None => Ok(String::new()),
     }
 }
 

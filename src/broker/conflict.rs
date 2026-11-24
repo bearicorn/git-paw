@@ -263,11 +263,11 @@ fn regions_intersect(a: &[Region], b: &[Region]) -> (Vec<Region>, bool) {
     (hits, cross_kind)
 }
 
-/// Sender identifier used for all auto-emitted detector messages. Lets
-/// recipients (and the dashboard) treat detector output the same as
-/// human-typed supervisor feedback while the leading `[conflict-detector]`
-/// token disambiguates inside the text.
-pub const CONFLICT_DETECTOR_SENDER: &str = crate::surface::ROOT_AGENT_ID;
+/// Sender id of every auto-emitted detector message: feedback carries it as
+/// `from`, a question as `agent_id`. Not the root identity, so detector output
+/// never reads as the orchestrator's ruling. Reserved: `/publish` refuses it
+/// and it never becomes a roster row.
+pub const CONFLICT_DETECTOR_SENDER: &str = "conflict-detector";
 
 /// Token that prefixes every detector-emitted error / question text. Used
 /// by skill tests and the dashboard to identify auto-warnings.
@@ -632,6 +632,9 @@ impl ConflictTracker {
     /// keeps both its decision and its `first_seen` clock. This bounds the
     /// decision map to the overlaps seen within the last `retention`,
     /// rather than letting it grow for the session's life.
+    ///
+    /// An acknowledged record is exempt: it ends only on a material change,
+    /// a withdrawal ([`ConflictTracker::withdraw`]) or the broker stopping.
     pub fn sweep_in_flight_pairs(&mut self, now: Instant, retention: Duration) {
         let current_files = &self.current_files;
         self.in_flight_pairs.retain(|(a, b, file)| {
@@ -648,10 +651,28 @@ impl ConflictTracker {
             }
         }
         self.decisions.retain(|_, record| {
-            record
-                .absent_since
-                .is_none_or(|since| now.saturating_duration_since(since) < retention)
+            record.acknowledged
+                || record
+                    .absent_since
+                    .is_none_or(|since| now.saturating_duration_since(since) < retention)
         });
+    }
+
+    /// Drops everything the tracker holds about `agent_id`: its current
+    /// files, its intent, and every in-flight triple, decision record and
+    /// warned pair that involves it. A later message from the agent starts
+    /// it afresh.
+    pub fn withdraw(&mut self, agent_id: &str) {
+        self.current_files.remove(agent_id);
+        self.intents.remove(agent_id);
+        self.warned_intent_pairs
+            .retain(|(a, b)| a != agent_id && b != agent_id);
+        self.in_flight_pairs
+            .retain(|(a, b, _)| a != agent_id && b != agent_id);
+        self.decisions
+            .retain(|(a, b, _), _| a != agent_id && b != agent_id);
+        self.warned_violations
+            .retain(|(violator, _)| violator != agent_id);
     }
 
     // ====================================================================
@@ -880,6 +901,11 @@ impl ConflictTracker {
             .or_default();
         record.acknowledged = true;
         record.shape = Some(shape);
+        // Silences the repeat in-flight warning too. An acknowledgement made
+        // before the overlap was ever seen leaves the initial warning due.
+        if record.first_seen.is_some() {
+            record.warned = true;
+        }
     }
 
     /// Returns and marks-decided every live in-flight triple whose age
@@ -1124,7 +1150,7 @@ fn ownership_escalation_question(violator: &str, file: &str, owner: &str) -> Str
 
 /// Publishes an `agent.feedback` message addressed to `target_id` with a
 /// single error string `error_text`. The message's `from` is
-/// [`CONFLICT_DETECTOR_SENDER`] (always `"supervisor"`).
+/// [`CONFLICT_DETECTOR_SENDER`].
 pub fn emit_feedback(state: &Arc<BrokerState>, target_id: &str, error_text: String) {
     let msg = BrokerMessage::Feedback {
         agent_id: target_id.to_string(),
@@ -1136,8 +1162,8 @@ pub fn emit_feedback(state: &Arc<BrokerState>, target_id: &str, error_text: Stri
     delivery::publish_message(state, &msg);
 }
 
-/// Publishes an `agent.question` message into the supervisor inbox. The
-/// message's `agent_id` is `"supervisor"` (the recipient by convention).
+/// Publishes an `agent.question` from [`CONFLICT_DETECTOR_SENDER`]; like
+/// every question it is delivered to the root inbox.
 pub fn emit_question(state: &Arc<BrokerState>, question_text: String) {
     let msg = BrokerMessage::Question {
         agent_id: CONFLICT_DETECTOR_SENDER.to_string(),
@@ -1168,21 +1194,12 @@ pub fn process_message(
     tracker.expire_stale_intents(now);
 
     // Conflict acknowledgement — an orchestrator adjudicating an escalation.
-    // Handled before the re-entrancy guard below, which would otherwise
-    // swallow it along with the detector's own supervisor-sourced feedback.
-    // Only feedback from the supervisor is honoured. That is a filter, not
-    // an authentication boundary: the broker does not authenticate senders
-    // and `from` is self-asserted, so an agent could deliberately forge an
-    // acknowledgement for a conflict it is party to. What the filter buys
-    // is that an agent's ORDINARY feedback is never mistaken for an
-    // adjudication; what limits a forgery is that every acknowledgement
-    // stays in the broker log and so is auditable. (A helper-published one
-    // also reaches both named agents, but this path honours an
-    // acknowledgement whatever its envelope `agent_id`, so delivery to both
-    // is a property of the helper, not of the wire form.) Sender
-    // authentication is v0.18.0 broker-authority work.
+    // Only feedback from the root identity is honoured; one claiming the
+    // detector's own id is not. `/publish` accepts root-identity feedback
+    // only with the session's authority credential, so a worker cannot forge
+    // one over HTTP.
     if let BrokerMessage::Feedback { payload, .. } = msg
-        && payload.from == CONFLICT_DETECTOR_SENDER
+        && payload.from == crate::surface::ROOT_AGENT_ID
     {
         let acks: Vec<(String, String, String)> = payload
             .errors
@@ -1197,10 +1214,8 @@ pub fn process_message(
         }
     }
 
-    // Re-entrancy guard: ignore any message whose sender is the detector
-    // itself. The detector publishes `Feedback` (from supervisor) and
-    // `Question` (agent_id = supervisor), neither of which it should
-    // re-process.
+    // Re-entrancy guard: ignore the detector's own output, told apart by its
+    // sender id alone — `Feedback` from it and `Question`s it sent.
     if matches!(
         msg,
         BrokerMessage::Feedback { payload, .. } if payload.from == CONFLICT_DETECTOR_SENDER
@@ -1391,12 +1406,21 @@ pub async fn run_detector_loop(
 
         // Pull every new message since the last cursor under the read
         // lock, then release before doing any further work.
+        // Withdrawals apply after every message logged before them, so a
+        // departed agent's last status cannot re-add it.
+        let mut withdrawals = state.take_conflict_withdrawals().into_iter().peekable();
         let batch = delivery::full_log(&state, cursor);
         for (seq, _ts, msg) in &batch {
+            while let Some((_, agent)) = withdrawals.next_if(|(at, _)| at < seq) {
+                tracker.withdraw(&agent);
+            }
             process_message(&state, &mut tracker, msg, &config, now);
             if *seq > cursor {
                 cursor = *seq;
             }
+        }
+        for (_, agent) in withdrawals {
+            tracker.withdraw(&agent);
         }
 
         tick(&state, &mut tracker, &config, now);
@@ -2451,6 +2475,7 @@ mod tests {
                 status: "done".into(),
                 exports: vec![],
                 modified_files: vec!["src/a.rs".into()],
+                sha: None,
             },
         };
         let emitted = process_message(&state, &mut t, &artifact, &cfg, now);
@@ -2488,7 +2513,7 @@ mod tests {
         let (msgs, _) = delivery::poll_messages(&state, "orchestrator", 0);
         assert_eq!(msgs.len(), 1);
         if let BrokerMessage::Question { agent_id, payload } = &msgs[0] {
-            assert_eq!(agent_id, "orchestrator");
+            assert_eq!(agent_id, "conflict-detector");
             assert!(payload.question.contains(CONFLICT_DETECTOR_TAG));
         } else {
             panic!("expected Question");
@@ -3315,12 +3340,12 @@ mod tests {
     // ====================================================================
 
     /// An orchestrator's acknowledgement, carried on `agent.feedback` from
-    /// the supervisor.
+    /// the root identity.
     fn ack_msg(target: &str, a: &str, b: &str, file: &str) -> BrokerMessage {
         BrokerMessage::Feedback {
             agent_id: target.to_string(),
             payload: FeedbackPayload {
-                from: CONFLICT_DETECTOR_SENDER.to_string(),
+                from: crate::surface::ROOT_AGENT_ID.to_string(),
                 errors: vec![format!("{CONFLICT_ACK_TAG} {a} {b} {file}")],
             },
         }
@@ -3709,6 +3734,193 @@ mod tests {
             expired,
         );
         assert_eq!(tick(&state, &mut t, &cfg, expired), 0);
+        assert_eq!(supervisor_questions(&state).len(), 1);
+    }
+
+    // ====================================================================
+    // commit-event-truth: acknowledgement lifetime, withdrawal, sender id
+    // ====================================================================
+
+    fn in_flight_warnings(state: &Arc<BrokerState>, target: &str) -> usize {
+        supervisor_feedbacks_in_inbox(state, target)
+            .iter()
+            .filter(|m| {
+                matches!(m, BrokerMessage::Feedback { payload, .. }
+                    if payload.errors.iter().any(|e| e.contains("in-flight conflict")))
+            })
+            .count()
+    }
+
+    fn acknowledged_in_flight(
+        file: &str,
+    ) -> (Arc<BrokerState>, ConflictTracker, ConflictConfig, Instant) {
+        let (state, mut t, cfg, now) =
+            setup_in_flight(vec![block("L82")], vec![block("L82")], file);
+        process_message(
+            &state,
+            &mut t,
+            &ack_msg("feat-x", "feat-x", "feat-y", file),
+            &cfg,
+            now,
+        );
+        (state, t, cfg, now)
+    }
+
+    #[test]
+    fn a_re_entering_acknowledged_overlap_is_not_re_warned() {
+        let (state, mut t, cfg, now) = acknowledged_in_flight("src/a.rs");
+        let warned_x = in_flight_warnings(&state, "feat-x");
+        let warned_y = in_flight_warnings(&state, "feat-y");
+
+        // feat-x commits (its set empties), then edits the file again.
+        process_message(&state, &mut t, &status_msg("feat-x", &[]), &cfg, now);
+        let later = now + Duration::from_secs(120);
+        tick(&state, &mut t, &cfg, later);
+        process_message(
+            &state,
+            &mut t,
+            &status_msg("feat-x", &["src/a.rs"]),
+            &cfg,
+            later,
+        );
+
+        assert_eq!(in_flight_warnings(&state, "feat-x"), warned_x);
+        assert_eq!(in_flight_warnings(&state, "feat-y"), warned_y);
+    }
+
+    #[test]
+    fn an_acknowledgement_outlives_ten_minutes_of_absence() {
+        let (state, mut t, cfg, now) = acknowledged_in_flight("src/a.rs");
+        process_message(&state, &mut t, &status_msg("feat-x", &[]), &cfg, now);
+        let back = now + Duration::from_secs(600);
+        tick(&state, &mut t, &cfg, back);
+        process_message(
+            &state,
+            &mut t,
+            &status_msg("feat-x", &["src/a.rs"]),
+            &cfg,
+            back,
+        );
+        tick(&state, &mut t, &cfg, back + Duration::from_secs(30));
+
+        assert!(supervisor_questions(&state).is_empty());
+    }
+
+    #[test]
+    fn a_material_change_still_re_escalates_an_acknowledged_conflict() {
+        let (state, mut t, cfg, now) = acknowledged_in_flight("src/a.rs");
+        // feat-y widens from a named region to the whole file.
+        process_message(
+            &state,
+            &mut t,
+            &intent_msg("feat-y", &["src/a.rs"], "y", 600),
+            &cfg,
+            now,
+        );
+        tick(&state, &mut t, &cfg, now + Duration::from_secs(10));
+
+        assert_eq!(supervisor_questions(&state).len(), 1);
+    }
+
+    #[test]
+    fn a_withdrawn_agent_raises_no_further_feedback_or_question() {
+        let state = fresh_state();
+        let mut t = ConflictTracker::new();
+        let cfg = escalation_config();
+        delivery::publish_message(&state, &status_msg("feat-x", &[]));
+        delivery::publish_message(&state, &status_msg("feat-y", &[]));
+        let now = Instant::now();
+        process_message(
+            &state,
+            &mut t,
+            &status_msg("feat-x", &["src/a.rs"]),
+            &cfg,
+            now,
+        );
+
+        t.withdraw("feat-x");
+        process_message(
+            &state,
+            &mut t,
+            &status_msg("feat-y", &["src/a.rs"]),
+            &cfg,
+            now,
+        );
+        tick(&state, &mut t, &cfg, now + Duration::from_secs(30));
+
+        assert!(supervisor_questions(&state).is_empty());
+        assert!(supervisor_feedbacks_in_inbox(&state, "feat-x").is_empty());
+        assert!(supervisor_feedbacks_in_inbox(&state, "feat-y").is_empty());
+        assert!(t.current_files_for("feat-x").is_none());
+        assert_eq!(t.decision_record_count(), 0);
+    }
+
+    #[test]
+    fn detector_feedback_and_questions_carry_the_detector_id() {
+        let state = fresh_state();
+        delivery::publish_message(&state, &status_msg("feat-x", &[]));
+        emit_feedback(
+            &state,
+            "feat-x",
+            in_flight_conflict_error("feat-y", "src/a.rs"),
+        );
+        emit_question(
+            &state,
+            in_flight_escalation_question("feat-x", "feat-y", "src/a.rs", 5),
+        );
+
+        let (inbox, _) = delivery::poll_messages(&state, "feat-x", 0);
+        assert!(
+            inbox
+                .iter()
+                .any(|m| matches!(m, BrokerMessage::Feedback { payload, .. }
+            if payload.from == "conflict-detector"))
+        );
+        let questions = supervisor_questions(&state);
+        assert!(
+            matches!(&questions[..], [BrokerMessage::Question { agent_id, .. }]
+            if agent_id == "conflict-detector")
+        );
+        assert!(
+            !state.read().agents.contains_key("conflict-detector"),
+            "detector output mints no roster row"
+        );
+    }
+
+    #[test]
+    fn the_detector_skips_its_own_warning() {
+        let (state, mut t, cfg, now) =
+            setup_in_flight(vec![block("L82")], vec![block("L82")], "src/a.rs");
+        let own = BrokerMessage::Feedback {
+            agent_id: "feat-x".to_string(),
+            payload: FeedbackPayload {
+                from: CONFLICT_DETECTOR_SENDER.to_string(),
+                errors: vec![in_flight_conflict_error("feat-y", "src/a.rs")],
+            },
+        };
+        assert_eq!(process_message(&state, &mut t, &own, &cfg, now), 0);
+        let own_question = BrokerMessage::Question {
+            agent_id: CONFLICT_DETECTOR_SENDER.to_string(),
+            payload: QuestionPayload {
+                question: "[conflict-detector] q".to_string(),
+            },
+        };
+        assert_eq!(process_message(&state, &mut t, &own_question, &cfg, now), 0);
+    }
+
+    #[test]
+    fn an_acknowledgement_claiming_the_detector_id_is_ignored() {
+        let (state, mut t, cfg, now) =
+            setup_in_flight(vec![block("L82")], vec![block("L82")], "src/a.rs");
+        let forged = BrokerMessage::Feedback {
+            agent_id: "feat-x".to_string(),
+            payload: FeedbackPayload {
+                from: CONFLICT_DETECTOR_SENDER.to_string(),
+                errors: vec![format!("{CONFLICT_ACK_TAG} feat-x feat-y src/a.rs")],
+            },
+        };
+        process_message(&state, &mut t, &forged, &cfg, now);
+        assert_eq!(tick(&state, &mut t, &cfg, now + Duration::from_secs(10)), 1);
         assert_eq!(supervisor_questions(&state).len(), 1);
     }
 }

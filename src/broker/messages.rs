@@ -155,6 +155,9 @@ pub struct ArtifactPayload {
     /// Defaults to an empty vector when absent from the input JSON;
     /// serialisation still emits `[]` for an empty list.
     pub modified_files: Vec<String>,
+    /// The commit this artifact announces (the new tip for `rewritten`).
+    /// Omitted from the wire when absent.
+    pub sha: Option<String>,
 }
 
 /// Payload for `agent.blocked` messages.
@@ -995,6 +998,7 @@ mod tests {
                 status: status.to_string(),
                 exports: exports.iter().map(|s| (*s).to_string()).collect(),
                 modified_files: vec!["src/main.rs".to_string()],
+                sha: None,
             },
         }
     }
@@ -1572,12 +1576,40 @@ mod tests {
             status: "done".to_string(),
             exports: vec![],
             modified_files: vec![],
+            sha: None,
         };
         let json = wire_json(&payload).unwrap();
         assert_eq!(
             json,
             r#"{"status":"done","exports":[],"modified_files":[]}"#
         );
+    }
+
+    /// `broker-protocol` scenario "An artifact with sha round-trips".
+    #[test]
+    fn an_artifact_with_sha_round_trips() {
+        let json = r#"{"type":"agent.artifact","agent_id":"feat-x","payload":{"status":"committed","exports":[],"modified_files":["a.rs"],"sha":"abc123"}}"#;
+        let msg = BrokerMessage::from_json(json).unwrap();
+        let BrokerMessage::Artifact { payload, .. } = &msg else {
+            panic!("expected an artifact, got {msg:?}");
+        };
+        assert_eq!(payload.sha.as_deref(), Some("abc123"));
+        assert_eq!(wire_json(&msg).unwrap(), json);
+    }
+
+    /// `broker-protocol` scenario "An artifact without sha is unchanged":
+    /// an old-shape artifact decodes with no sha and re-encodes byte for byte.
+    #[test]
+    fn an_artifact_without_sha_is_unchanged() {
+        let json = r#"{"type":"agent.artifact","agent_id":"feat-x","payload":{"status":"committed","exports":[],"modified_files":["a.rs"]}}"#;
+        let msg = BrokerMessage::from_json(json).unwrap();
+        let BrokerMessage::Artifact { payload, .. } = &msg else {
+            panic!("expected an artifact, got {msg:?}");
+        };
+        assert_eq!(payload.sha, None);
+        let encoded = wire_json(&msg).unwrap();
+        assert!(!encoded.contains("\"sha\""), "{encoded}");
+        assert_eq!(encoded, json);
     }
 
     #[test]
@@ -2286,6 +2318,7 @@ mod tests {
                         status: "committed".to_string(),
                         exports: vec![],
                         modified_files: vec![],
+                        sha: None,
                     },
                 },
                 "agent.artifact",

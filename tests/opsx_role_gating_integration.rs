@@ -48,6 +48,7 @@ fn artifact(agent_id: &str, modified_files: &[&str]) -> BrokerMessage {
             status: "committed".to_string(),
             exports: vec![],
             modified_files: modified_files.iter().map(|s| (*s).to_string()).collect(),
+            sha: None,
         },
     }
 }

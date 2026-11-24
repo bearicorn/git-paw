@@ -504,7 +504,10 @@ impl LearningsAggregator {
         }
 
         let target = msg.agent_id().to_string();
-        self.register_agent(&target);
+        // A question's `agent_id` is the detector itself, not an agent.
+        if target != conflict::CONFLICT_DETECTOR_SENDER {
+            self.register_agent(&target);
+        }
         let others = self.other_agents_in_text(&text, &target);
         let file = extract_file_token(&text);
 
@@ -1452,6 +1455,7 @@ mod tests {
                 status: "done".to_string(),
                 exports: vec![],
                 modified_files: vec![],
+                sha: None,
             },
         }
     }

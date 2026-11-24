@@ -122,7 +122,9 @@ default one — agents are taught that `errors` are problems to fix, and a
 bare tag line would read as a cryptic error.
 
 While the acknowledgement stands, no further `agent.question` is emitted
-for that pair and file — but the detector **keeps tracking** the overlap
+for that pair and file, and neither agent is warned about it again — not
+even when the overlap leaves the in-flight view (an agent commits, say) and
+comes back. The detector **keeps tracking** the overlap
 rather than dropping it, so a later escalation can still be built on it.
 Acknowledging suppresses the question, not the fact. (No view currently
 renders the in-flight tracker, so "keeps tracking" means exactly that:
@@ -137,20 +139,23 @@ its peer's, or widening its claim from a named region to the whole file.
 An intent merely *expiring* is not a change — otherwise every settled
 conflict would re-open one TTL later.
 
-**What the orchestrator-only rule does and does not do.** The detector
-honours an acknowledgement only when the carrying `agent.feedback` has
-`from = "orchestrator"` (the deprecated spelling `supervisor` is rewritten to it at the broker's edge). That filter stops an agent's ordinary feedback
-from being mistaken for an adjudication. It is **not** an authentication
-boundary: the broker does not authenticate senders, `from` is
-self-asserted, and `sweep.sh` is present in every worktree — so an agent
-that set out to do so could publish `conflict-ack` for a conflict it is
-party to. What limits the damage is visibility, not prevention: an
-acknowledgement published through the helper reaches **both** named
-agents, and **every** acknowledgement — however it was published — stays
-in the broker message log. (The detector honours one whatever its
-envelope `agent_id`, so a hand-rolled one need not have been delivered to
-both; the log is what you audit.) Sender authentication is part of the
-v0.18.0 broker-authority work.
+**How long an acknowledgement lasts.** It does not age out while the
+overlap is absent: an acknowledged conflict that goes quiet for ten minutes
+and then recurs is still settled. It ends only when the declarations change
+materially (above), when either agent is removed from the session
+(`git paw remove` withdraws it from the detector), or when the broker stops.
+An acknowledgement made before the agents ever overlap still lets the first
+in-flight warning through.
+
+**What the orchestrator-only rule does.** The detector honours an
+acknowledgement only when the carrying `agent.feedback` has
+`from = "orchestrator"`, the root identity (the deprecated spelling
+`supervisor` is rewritten to it at the broker's edge); one claiming
+`from = "conflict-detector"` is ignored. Feedback from the root identity is a
+verdict, so the broker accepts it only with the session's authority
+credential, which `sweep.sh conflict-ack` attaches and a worker does not
+hold: a worker cannot forge an acknowledgement. Every acknowledgement also
+stays in the broker message log, where you can audit it.
 
 ### Ownership violation
 
@@ -189,7 +194,7 @@ Every auto-emitted `agent.feedback` from the detector carries a single
   "type": "agent.feedback",
   "agent_id": "feat-auth",
   "payload": {
-    "from": "orchestrator",
+    "from": "conflict-detector",
     "errors": [
       "[conflict-detector] forward conflict: agent feat-api also intends to modify: src/auth/middleware.rs"
     ]
@@ -210,17 +215,21 @@ it for you. The file path runs to the end of its `errors` entry, so the tag
 line carries nothing after the path — add any prose as a separate entry.
 The detector never emits `[conflict-ack]` itself.
 
-The detector publishes from the `"orchestrator"` agent ID (the `from` field
-in the payload) — same source as human-authored orchestrator feedback —
-because routing and display logic already specialise on the orchestrator
-identity. The tag, not the source, is the discriminator.
+The detector speaks for itself: its feedback carries
+`from = "conflict-detector"` and its questions carry
+`agent_id = "conflict-detector"`, so its warnings never read as the
+orchestrator's rulings. The id is reserved: `/publish` refuses any message
+that claims it with `400`, and it never appears as a row in the agent
+roster. The detector tells its own output apart by this id alone, and
+honours `[conflict-ack]` only from the root identity.
 
 ## Orchestrator Inbox Routing
 
 When an in-flight conflict has not resolved within `window_seconds` **and
 is classified a true collision** (see [In-flight conflict](#in-flight-conflict)),
 the detector escalates to the orchestrator by publishing an `agent.question`
-addressed to the *orchestrator* (not to either of the conflicting agents).
+with `agent_id = "conflict-detector"`, which lands in the *orchestrator*
+inbox like every question (not with either of the conflicting agents).
 Additive overlaps are downgraded to an `agent.feedback` and never land in
 this inbox. The orchestrator (your own agent session outside the tmux
 session) sees the question in its broker inbox and can:

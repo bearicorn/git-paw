@@ -1370,6 +1370,7 @@ mod tests {
                 status: "done".to_string(),
                 exports: vec![],
                 modified_files: vec!["src/error.rs".to_string(), "src/lib.rs".to_string()],
+                sha: None,
             },
         };
         assert_eq!(derive_summary(&msg), "done: src/error.rs");
@@ -1383,6 +1384,7 @@ mod tests {
                 status: "done".to_string(),
                 exports: vec!["PawError".to_string()],
                 modified_files: vec![],
+                sha: None,
             },
         };
         assert_eq!(derive_summary(&with_exports), "done: exports PawError");
@@ -1392,6 +1394,7 @@ mod tests {
                 status: "committed".to_string(),
                 exports: vec![],
                 modified_files: vec![],
+                sha: None,
             },
         };
         assert_eq!(derive_summary(&bare), "committed");

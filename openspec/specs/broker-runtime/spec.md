@@ -1521,3 +1521,26 @@ The bundled helpers SHALL discover the broker URL in this order, each only when 
 - **GIVEN** `[broker] port = 9200` with a loopback or unspecified `bind` in the config, and no `GIT_PAW_BROKER_URL`
 - **WHEN** a helper discovers the broker URL
 - **THEN** it SHALL use port 9200 without running `git paw __broker-url`
+
+### Requirement: Watch-target withdrawal endpoint
+
+The broker SHALL serve `DELETE /watch` with a JSON body naming a `worktree_path`. For a registered target it SHALL stop that target's watcher before answering, forget the target, and withdraw its agent from the conflict detector, then answer `204`. An unknown path SHALL answer `204` with no effect. The request SHALL carry the session's authority credential in `X-Paw-Authority`; without a valid one the broker SHALL answer `403` and change nothing.
+
+#### Scenario: A withdrawn worktree is no longer watched
+
+- **GIVEN** a registered watch target for `feat-x`
+- **WHEN** `DELETE /watch` names its worktree path and the worktree is then deleted
+- **THEN** no `agent.status` for `feat-x` SHALL be published after the `204` response
+
+#### Scenario: Withdrawing an unknown path is harmless
+
+- **GIVEN** no watch target at `/tmp/nowhere`
+- **WHEN** `DELETE /watch` names `/tmp/nowhere`
+- **THEN** the response SHALL be `204` and the broker state SHALL be unchanged
+
+#### Scenario: A worker cannot withdraw a peer
+
+- **GIVEN** a registered watch target for `feat-x`
+- **WHEN** `DELETE /watch` names its worktree path without a valid `X-Paw-Authority` credential
+- **THEN** the response SHALL be `403`
+- **AND** the target SHALL still be watched and the conflict detector SHALL keep `feat-x`

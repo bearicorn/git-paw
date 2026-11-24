@@ -449,6 +449,13 @@ Two reasons, both observed in dogfood:
    `git -C <path>` scopes the directory to the single command and leaves
    your shell's working directory untouched.
 
+Prefix every commit or rebase you make, in any worktree, with
+`GIT_PAW_ACTOR=orchestrator` (for example
+`GIT_PAW_ACTOR=orchestrator git -C <agent-worktree> commit ...`). The commit
+hooks then publish nothing, so your commit is never announced as the agent's
+own work or nudged for verification. Set it per command; never export it,
+because agent panes started from that shell would inherit it.
+
 ```bash
 git -C __FILL_IN_AGENT_WORKTREE__ status --porcelain     # inspect
 git -C __FILL_IN_AGENT_WORKTREE__ log --oneline -5        # review commits
@@ -1265,7 +1272,7 @@ would produce noise.
 Your role with respect to detector messages is limited to:
 
 1. **Apply human judgment to `agent.question` escalations from the
-   `[conflict-detector]` sender.** When an in-flight conflict has not
+   `conflict-detector` sender.** When an in-flight conflict has not
    resolved within the configured window, decide whether to pause one
    agent, reassign scope, or let them race to completion. The detector
    has no view into intent; you do.
@@ -1281,14 +1288,15 @@ Your role with respect to detector messages is limited to:
    one, since the agents read `agent.feedback` entries as problems to fix
    and a bare tag line would puzzle them.
 
-   The acknowledgement suppresses further escalation questions for that
-   pair and file; the detector keeps tracking the overlap rather than
-   dropping it. It is invalidated automatically if the two agents'
-   declared regions for that file later describe a materially different
-   overlap — including one side widening its claim to the whole file — so
-   a conflict that genuinely changes shape can reach you again. An
-   escalation you do not acknowledge is not re-asked either: the decision
-   survives the agents' commits.
+   The acknowledgement suppresses further escalation questions and repeat
+   in-flight warnings for that pair and file, and it does not age out while
+   the overlap is quiet; it ends when an agent is removed or the broker
+   stops. The detector keeps tracking the overlap rather than dropping it.
+   It is invalidated automatically if the two agents' declared regions for
+   that file later describe a materially different overlap — including one
+   side widening its claim to the whole file — so a conflict that genuinely
+   changes shape can reach you again. An escalation you do not acknowledge
+   is not re-asked either: the decision survives the agents' commits.
 
    The orchestrator-only rule is enforced, not just a filter: an
    acknowledgement is an `agent.feedback` from `"orchestrator"`, and the broker
@@ -1306,8 +1314,10 @@ Your role with respect to detector messages is limited to:
    `agent.intent` before editing — or escalate to the human if the
    pattern looks intentional.
 
-Auto-emitted messages use `payload.from = "orchestrator"` and every error
-or question text begins with the `[conflict-detector]` token. Use that
+Auto-emitted messages come from the sender id `conflict-detector`
+(`payload.from` on feedback, `agent_id` on a question, which still lands in
+your inbox), never from `orchestrator`, and every error or question text
+begins with the `[conflict-detector]` token. Use that
 token to distinguish detector output from human-typed feedback on the
 dashboard.
 

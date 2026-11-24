@@ -84,6 +84,7 @@ fn multiple_types_land_newest_first() {
                 status: "done".to_string(),
                 exports: vec![],
                 modified_files: vec!["src/lib.rs".to_string()],
+                sha: None,
             },
         },
     ); // seq 2

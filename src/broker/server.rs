@@ -7,6 +7,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use super::conflict::CONFLICT_DETECTOR_SENDER;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -213,7 +214,7 @@ const MAX_LOG_WAIT_SECONDS: u64 = 60;
 pub fn router(state: Arc<BrokerState>, bind_is_loopback: bool) -> Router {
     Router::new()
         .route("/publish", post(publish))
-        .route("/watch", post(watch))
+        .route("/watch", post(watch).delete(unwatch))
         .route("/messages/{agent_id}", get(messages))
         .route("/status", get(status))
         .route("/log", get(log))
@@ -326,6 +327,17 @@ async fn publish(
             // payload fields the supervisor skill's examples touch.
             if let Some(rejection) = check_placeholder_fields(&msg) {
                 return rejection;
+            }
+            // The conflict detector publishes in-process; nothing over HTTP
+            // may speak as it.
+            if delivery::sender_id(&msg) == CONFLICT_DETECTOR_SENDER {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(ErrorBody::new(format!(
+                        "'{CONFLICT_DETECTOR_SENDER}' is a reserved sender id"
+                    ))),
+                )
+                    .into_response();
             }
             // A verdict — `agent.verified`, or `agent.feedback` claiming the
             // root identity — needs the session's authority credential. The
@@ -488,10 +500,67 @@ async fn watch(
     if state.register_watch_target(&target)
         && let Some(rx) = state.watcher_shutdown_rx()
     {
-        tokio::spawn(watcher::watch_worktree(Arc::clone(&state), target, rx));
+        watcher::spawn_watcher(&state, target, rx);
     }
 
     StatusCode::ACCEPTED.into_response()
+}
+
+/// Request body for `DELETE /watch`.
+#[derive(Deserialize)]
+struct UnwatchRequest {
+    /// Worktree path of the watch target to withdraw.
+    worktree_path: String,
+}
+
+/// `DELETE /watch` — withdraws a watch target before its worktree is torn
+/// down: stops its watcher (waiting for it to finish), forgets the target and
+/// withdraws its agent from the conflict detector.
+///
+/// Root-side only: withdrawing a peer silences its conflict warnings, so the
+/// session's authority credential is required, as for a verdict.
+///
+/// - 403 without a valid `X-Paw-Authority` credential (nothing changes)
+/// - 415 if `Content-Type` is missing or not `application/json`
+/// - 400 if the body is empty or malformed
+/// - 204 otherwise, including for a path that is not watched (no effect)
+async fn unwatch(
+    State(state): State<Arc<BrokerState>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !state.authorizes(headers.get(AUTHORITY_HEADER).and_then(|v| v.to_str().ok())) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(ErrorBody::new("authority required")),
+        )
+            .into_response();
+    }
+    let content_type = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !content_type.starts_with("application/json") {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            axum::Json(ErrorBody::new("Content-Type must be application/json")),
+        )
+            .into_response();
+    }
+    let req: UnwatchRequest = match serde_json::from_str(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(ErrorBody::new(e.to_string())),
+            )
+                .into_response();
+        }
+    };
+    state
+        .withdraw_watch_target(std::path::Path::new(&req.worktree_path))
+        .await;
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// `GET /messages/:agent_id?since=N` — polls for messages destined to the given agent.
@@ -2054,6 +2123,7 @@ mod tests {
                     status: "committed".to_string(),
                     exports: vec![],
                     modified_files: vec!["src/lib.rs".to_string()],
+                    sha: None,
                 },
             },
         );
@@ -2754,5 +2824,143 @@ mod tests {
                 .is_some_and(|q| !q.is_empty()),
             "an in-process publish must be delivered"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // commit-event-truth — DELETE /watch and the reserved detector id
+    // -----------------------------------------------------------------------
+
+    async fn send(state: &Arc<BrokerState>, method: &str, uri: &str, body: String) -> StatusCode {
+        send_as(state, method, uri, body, None).await
+    }
+
+    async fn send_as(
+        state: &Arc<BrokerState>,
+        method: &str,
+        uri: &str,
+        body: String,
+        authority: Option<&str>,
+    ) -> StatusCode {
+        let mut request = loopback_request()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json");
+        if let Some(credential) = authority {
+            request = request.header(AUTHORITY_HEADER, credential);
+        }
+        router(Arc::clone(state), true)
+            .oneshot(request.body(Body::from(body)).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    const ROOT_CREDENTIAL: &str = "root-credential";
+
+    fn state_with_authority() -> Arc<BrokerState> {
+        Arc::new(BrokerState::new(None).with_authority(Some(ROOT_CREDENTIAL.to_string())))
+    }
+
+    /// Spec scenario "A withdrawn worktree is no longer watched".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delete_watch_stops_the_watcher_before_answering() {
+        use super::super::watcher::POLL_INTERVAL;
+        let tmp = tempfile::tempdir().unwrap();
+        init_test_repo_server(tmp.path());
+        let state = state_with_authority();
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        state.set_watcher_shutdown_rx(rx);
+        let path = tmp.path().display().to_string();
+        let body = format!(r#"{{"agent_id":"feat-gone","worktree_path":"{path}","cli":"claude"}}"#);
+        assert_eq!(
+            send(&state, "POST", "/watch", body).await,
+            StatusCode::ACCEPTED
+        );
+
+        let body = format!(r#"{{"worktree_path":"{path}"}}"#);
+        assert_eq!(
+            send_as(&state, "DELETE", "/watch", body, Some(ROOT_CREDENTIAL)).await,
+            StatusCode::NO_CONTENT
+        );
+        let logged = state.read().message_log.len();
+        assert!(!state.read().watched_paths.contains_key(tmp.path()));
+
+        // Tear the worktree down the way `remove` does: nothing is published.
+        std::fs::write(tmp.path().join("teardown.rs"), "x").unwrap();
+        tmp.close().unwrap();
+        tokio::time::sleep(POLL_INTERVAL * 2 + std::time::Duration::from_millis(500)).await;
+        assert_eq!(state.read().message_log.len(), logged);
+        assert_eq!(state.take_conflict_withdrawals().len(), 1);
+    }
+
+    /// A worker cannot withdraw a peer: without the session credential the
+    /// target stays watched and nothing is queued for the detector.
+    #[tokio::test]
+    async fn delete_watch_without_the_authority_credential_is_refused() {
+        let state = state_with_authority();
+        let target = super::super::WatchTarget {
+            agent_id: "feat-peer".to_string(),
+            cli: "claude".to_string(),
+            worktree_path: std::path::PathBuf::from("/tmp/peer"),
+        };
+        assert!(state.register_watch_target(&target));
+        let body = r#"{"worktree_path":"/tmp/peer"}"#;
+        for credential in [None, Some("wrong")] {
+            assert_eq!(
+                send_as(&state, "DELETE", "/watch", body.to_string(), credential).await,
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert!(
+            state
+                .read()
+                .watched_paths
+                .contains_key(std::path::Path::new("/tmp/peer"))
+        );
+        assert!(state.take_conflict_withdrawals().is_empty());
+    }
+
+    /// Spec scenario "Withdrawing an unknown path is harmless".
+    #[tokio::test]
+    async fn delete_watch_for_an_unknown_path_is_a_no_op() {
+        let state = state_with_authority();
+        let body = r#"{"worktree_path":"/tmp/nowhere"}"#.to_string();
+        assert_eq!(
+            send_as(&state, "DELETE", "/watch", body, Some(ROOT_CREDENTIAL)).await,
+            StatusCode::NO_CONTENT
+        );
+        assert!(state.read().message_log.is_empty());
+        assert!(state.take_conflict_withdrawals().is_empty());
+    }
+
+    /// Spec scenarios "A worker cannot pose as the detector" and "A question
+    /// claiming the detector id is refused".
+    #[tokio::test]
+    async fn publish_refuses_the_reserved_detector_id() {
+        let state = Arc::new(BrokerState::new(None));
+        let ok = r#"{"type":"agent.status","agent_id":"feat-y","payload":{"status":"idle","modified_files":[]}}"#;
+        assert_eq!(
+            send(&state, "POST", "/publish", ok.to_string()).await,
+            StatusCode::ACCEPTED
+        );
+        let logged = state.read().message_log.len();
+
+        let feedback = r#"{"type":"agent.feedback","agent_id":"feat-y","payload":{"from":"conflict-detector","errors":["[conflict-detector] in-flight conflict"]}}"#;
+        let question = r#"{"type":"agent.question","agent_id":"conflict-detector","payload":{"question":"[conflict-detector] q"}}"#;
+        for body in [feedback, question] {
+            assert_eq!(
+                send(&state, "POST", "/publish", body.to_string()).await,
+                StatusCode::BAD_REQUEST,
+                "{body}"
+            );
+        }
+        assert_eq!(state.read().message_log.len(), logged, "no state changed");
+        assert!(delivery::poll_messages(&state, "feat-y", 0).0.is_empty());
+        assert!(
+            delivery::poll_messages(&state, "orchestrator", 0)
+                .0
+                .is_empty()
+        );
+        assert!(!state.read().agents.contains_key("conflict-detector"));
     }
 }

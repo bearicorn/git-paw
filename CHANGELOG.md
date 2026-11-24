@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(supervisor)* The `--unattended` drive loop detects a host sleep (`[drive] wake_gap_seconds`, default 120) and re-engages: relaunches exited workers, nudges idle ones, and escalates busy ones to the orchestrator without interrupting them
 - *(config,agents)* Add the `accept-edits` approval level: it launches exactly what `auto` launched before (Claude `--permission-mode acceptEdits`, Codex `--sandbox workspace-write`). In a version-2 file `auto` now launches the CLI's own auto mode (Claude `--permission-mode auto`); an explicit version-1 `auto` (`agent_approval`, `[supervisor] approval`, a profile's `approval`, an `approval_args` key `auto`) loads as `accept-edits`, launches exactly as before, and warns once per file
 - *(start,doctor)* `git paw start --dry-run` prints each worker's `approval:` level and flags, and `git paw doctor` gains an `approval levels` check listing what every level launches per CLI and who runs at it
+- *(broker)* `agent.artifact` carries an optional `sha` naming the commit, and a finished rebase publishes one artifact with the new `rewritten` status (no verify nudge) from a new `post-rewrite` hook
+- *(broker)* `DELETE /watch` withdraws a worktree: it stops its watcher and drops its agent from the conflict detector; it needs the session's authority credential, and `git paw remove` calls it before tearing the worktree down
 
 ### Changed
 
@@ -30,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(session,cli)* Recover a stale session on start and keep unconfirmed dirty worktrees **Behaviour change**: `git paw start` (every path, including `--unattended`) recovers a session whose tmux session is gone on its existing worktrees instead of purging it; `git paw purge --stale` skips a stale session with uncommitted changes, and `purge --stale --force` now purges it, uncommitted changes included; the `purge` preview lists worktrees with uncommitted changes
 - *(supervisor)* End the drive loop when its tmux session is gone, stating the reason in the exit summary
+- *(broker)* Conflict-detector messages carry their own sender **Behaviour change**: detector feedback now has `from: "conflict-detector"` and detector questions `agent_id: "conflict-detector"` instead of `orchestrator`; match the new id or the `[conflict-detector]` tag. `/publish` refuses that reserved id with `400`
+- *(hooks)* Commits replayed by a rebase or `git am` no longer publish `committed` artifacts or verify nudges; the commit event lists exactly the commit's files without taking `index.lock`, and commits made with `GIT_PAW_ACTOR=orchestrator` (including git-paw's own rebases) publish nothing
+- *(broker)* The watcher never takes a worktree's `index.lock` and stays silent while a rebase, merge, cherry-pick or revert is in progress
+- *(broker)* An acknowledged conflict also stops repeat in-flight warnings and no longer ages out while the overlap is quiet
+- *(hooks)* The commit hooks give up on the broker after 3 seconds instead of hanging `git commit` or `git rebase`, run under a user hook's `set -u`, and a merge commit concluded with `git commit` lists its changes against the first parent
+- *(tmux)* Agent panes never inherit `GIT_PAW_ACTOR`, even when git-paw or the tmux server was started from a shell that exports it
 
 ## [0.20.0] - 2026-11-13
 

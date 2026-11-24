@@ -602,6 +602,7 @@ fn publish_terminal(url: &str, agent: &str, status: &str) {
             status: status.to_string(),
             exports: Vec::new(),
             modified_files: Vec::new(),
+            sha: None,
         },
     };
     let _ = publish_to_broker_http(url, &msg);
@@ -641,6 +642,7 @@ fn publish_verified_as_root(url: &str, repo: &Path, home: &Path, agent: &str) {
             status: "verified".to_string(),
             exports: Vec::new(),
             modified_files: Vec::new(),
+            sha: None,
         },
     };
     git_paw::broker::client::BrokerClient::new(url)
