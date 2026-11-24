@@ -177,6 +177,15 @@ impl CliProfile {
             .unwrap_or_else(|| self.family.provider().approval_flags(*level).to_string())
     }
 
+    /// Whether the flags for `level` come from a `[clis.<id>].approval_args`
+    /// override rather than the family's built-in row.
+    #[must_use]
+    pub fn approval_overridden(&self, level: &ApprovalLevel) -> bool {
+        self.entry
+            .as_ref()
+            .is_some_and(|e| e.approval_args.contains_key(level.kebab_name()))
+    }
+
     /// The declared sandbox mode, or `None` when the CLI declares none.
     /// Config load rejects an unknown value before it reaches here.
     #[must_use]
@@ -223,7 +232,7 @@ impl CliProfile {
     /// complete. Denied, with quotes stripped and both `flag value` and
     /// `flag=value` forms:
     ///
-    /// - any flag of the `auto` or `full-auto` approval rows (the
+    /// - any flag of the `accept-edits`, `auto` or `full-auto` approval rows (the
     ///   `approval_args` override included), any sandbox-disabling flag and
     ///   the family's own delegate denylist, whatever the value;
     /// - a config override (`-c key=value`) of a denied key;
@@ -232,7 +241,8 @@ impl CliProfile {
     #[must_use]
     pub fn widening_arg(&self, args: &str) -> Option<String> {
         let rows = format!(
-            "{} {}",
+            "{} {} {}",
+            self.approval_flags(&ApprovalLevel::AcceptEdits),
             self.approval_flags(&ApprovalLevel::Auto),
             self.approval_flags(&ApprovalLevel::FullAuto)
         );

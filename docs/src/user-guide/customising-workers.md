@@ -96,7 +96,7 @@ inherit_operator_config = true
   the worker folder's settings, plugins and skills load. Worker safety stays.
 
 `git paw start --dry-run` prints the exact launch line, for example
-`env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false /home/you/bin/claude-worker --permission-mode acceptEdits --session-id <id>`.
+`env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false /home/you/bin/claude-worker --permission-mode auto --session-id <id>`.
 
 ### 5. Point workers at it
 

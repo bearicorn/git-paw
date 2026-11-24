@@ -171,6 +171,57 @@ fn starting_a_session_writes_no_settings_file_and_no_record() {
 }
 
 // ---------------------------------------------------------------------------
+// Scenario: Running at auto writes no settings (`approval-level-truth`)
+// ---------------------------------------------------------------------------
+
+#[test]
+#[serial]
+fn starting_an_auto_claude_worker_writes_no_settings_file_and_no_record() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux unavailable");
+        return;
+    }
+    let tmux_env = tmux_test_env();
+    let test_repo = setup_test_repo();
+    let repo = test_repo.path().to_path_buf();
+    let home = repo.parent().expect("sandbox").join("home");
+    fs::create_dir_all(&home).expect("create home");
+    // A claude-family stand-in that ignores the launch flags and stays alive.
+    let stand_in = home.join("claude-stand-in");
+    fs::write(&stand_in, "#!/bin/sh\nexec cat\n").expect("write stand-in");
+    let mut perms = fs::metadata(&stand_in).expect("stat").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    fs::set_permissions(&stand_in, perms).expect("chmod");
+    let paw_dir = repo.join(".git-paw");
+    fs::create_dir_all(&paw_dir).expect("create .git-paw");
+    fs::write(
+        paw_dir.join("config.toml"),
+        format!(
+            "version = 2\ndefault_cli = \"claude\"\ndefault_mode = \"coordinated\"\n\n\
+             [orchestrator]\ncli = \"cat\"\n\n[workers]\napproval = \"auto\"\n\n\
+             [broker]\nenabled = false\n\n\
+             [clis.claude]\ncommand = \"{}\"\nfamily = \"claude\"\n",
+            stand_in.display()
+        ),
+    )
+    .expect("write config");
+
+    let session = start_session(&repo, &home, &tmux_env, "feat/a");
+
+    assert!(
+        !repo.join(".claude").exists(),
+        "a worker at auto must create no .claude directory"
+    );
+    let dirs = sandbox_vendor_dirs(&repo);
+    assert!(
+        dirs.is_empty(),
+        "no vendor settings directory, found: {dirs:?}"
+    );
+    assert!(!record_path(&repo).exists(), "no setup record");
+    kill_session(&session, &tmux_env);
+}
+
+// ---------------------------------------------------------------------------
 // Scenario: Pre-existing settings files are left untouched
 // ---------------------------------------------------------------------------
 

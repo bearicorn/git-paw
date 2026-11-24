@@ -270,6 +270,136 @@ pub fn v1_paths_in(doc: &toml::Value) -> Vec<&'static KeyMove> {
         .collect()
 }
 
+/// The version-1 approval value that version 2 spells `"accept-edits"`.
+const V1_AUTO: &str = "auto";
+/// What a version-1 `"auto"` approval value (or `approval_args` key) means in
+/// version 2.
+pub const V1_AUTO_REPLACEMENT: &str = "accept-edits";
+
+/// One version-1 approval location that writes the value `"auto"` or the
+/// `approval_args` key `auto`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum V1Auto {
+    /// An approval value at this table path and key.
+    Value(Vec<String>, &'static str),
+    /// The `auto` key of `[clis.<name>].approval_args`.
+    ArgsKey(String),
+}
+
+impl V1Auto {
+    fn dotted(&self) -> String {
+        match self {
+            Self::Value(table, key) => format!("{}.{key}", table.join(".")),
+            Self::ArgsKey(cli) => format!("clis.{cli}.approval_args.{V1_AUTO}"),
+        }
+    }
+}
+
+/// Every version-1 approval location in `doc` that writes `"auto"`, in
+/// document order: `[supervisor] agent_approval`, `[supervisor] approval`,
+/// each `[profiles.<name>] approval` and each `[clis.<name>].approval_args`
+/// key `auto`, sorted by name within a table.
+fn v1_auto_locations(doc: &toml::Value) -> Vec<V1Auto> {
+    let is_auto = |v: Option<&toml::Value>| v.and_then(toml::Value::as_str) == Some(V1_AUTO);
+    let mut out = Vec::new();
+    let supervisor = doc.get("supervisor");
+    for key in ["agent_approval", "approval"] {
+        if is_auto(supervisor.and_then(|s| s.get(key))) {
+            out.push(V1Auto::Value(vec!["supervisor".into()], key));
+        }
+    }
+    let sorted_names = |table: Option<&toml::Value>| -> Vec<String> {
+        let mut names: Vec<String> = table
+            .and_then(toml::Value::as_table)
+            .map(|t| t.keys().cloned().collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    let profiles = doc.get("profiles");
+    for name in sorted_names(profiles) {
+        if is_auto(
+            profiles
+                .and_then(|p| p.get(&name))
+                .and_then(|p| p.get("approval")),
+        ) {
+            out.push(V1Auto::Value(vec!["profiles".into(), name], "approval"));
+        }
+    }
+    let clis = doc.get("clis");
+    for name in sorted_names(clis) {
+        let has_key = clis
+            .and_then(|c| c.get(&name))
+            .and_then(|c| c.get("approval_args"))
+            .and_then(toml::Value::as_table)
+            .is_some_and(|args| args.contains_key(V1_AUTO));
+        if has_key {
+            out.push(V1Auto::ArgsKey(name));
+        }
+    }
+    out
+}
+
+/// The dotted paths of every version-1 approval location in `doc` that
+/// writes `"auto"` (see [`rewrite_v1_auto`]), e.g.
+/// `supervisor.agent_approval` or `clis.claude.approval_args.auto`. The
+/// caller decides whether `doc` is a version-1 document.
+#[must_use]
+pub fn v1_auto_paths(doc: &toml::Value) -> Vec<String> {
+    v1_auto_locations(doc).iter().map(V1Auto::dotted).collect()
+}
+
+/// The detail a version-1 `auto` warning or finding about `paths` appends:
+/// what `"auto"` means in version 2 and, when an `approval_args` key `auto`
+/// is among them, that the key's override now applies at both levels.
+#[must_use]
+pub fn v1_auto_detail(paths: &[String]) -> String {
+    let mut detail = crate::deprecation::V1_AUTO_APPROVAL_DETAIL.to_string();
+    if paths.iter().any(|p| p.ends_with(".approval_args.auto")) {
+        detail.push_str(
+            "; an approval_args key auto is copied to accept-edits, so its override \
+             applies at both accept-edits and auto",
+        );
+    }
+    detail
+}
+
+/// Rewrites every version-1 `"auto"` approval value to `"accept-edits"` and
+/// copies every `approval_args` key `auto` to `accept-edits`, keeping the
+/// `auto` key too: in version 1 the override applied both to workers that
+/// wrote `"auto"` (now `accept-edits`) and to workers left at the default
+/// (now `auto`), so both keep launching exactly what they launched before.
+/// An `accept-edits` key the document already has is left alone. Every other
+/// value and key is left as written, and an absent approval stays absent.
+/// Pure.
+fn rewrite_v1_auto(doc: &mut toml::Value) {
+    for location in v1_auto_locations(doc) {
+        match location {
+            V1Auto::Value(table, key) => {
+                let target = table
+                    .iter()
+                    .try_fold(&mut *doc, |at, segment| at.get_mut(segment.as_str()))
+                    .and_then(toml::Value::as_table_mut);
+                if let Some(t) = target {
+                    t.insert(key.into(), toml::Value::String(V1_AUTO_REPLACEMENT.into()));
+                }
+            }
+            V1Auto::ArgsKey(cli) => {
+                let args = doc
+                    .get_mut("clis")
+                    .and_then(|c| c.get_mut(&cli))
+                    .and_then(|c| c.get_mut("approval_args"))
+                    .and_then(toml::Value::as_table_mut);
+                if let Some(args) = args
+                    && let Some(value) = args.get(V1_AUTO).cloned()
+                {
+                    args.entry(V1_AUTO_REPLACEMENT).or_insert(value);
+                }
+            }
+        }
+    }
+}
+
 /// Why a document cannot be read as version 1 or version 2.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LayoutError {
@@ -323,9 +453,12 @@ pub fn layout_errors(doc: &toml::Value, version: u32) -> Vec<LayoutError> {
         .collect()
 }
 
-/// The version-1 → version-2 step: moves every mapped `[supervisor]`
-/// location to its version-2 location, drops the deprecated auto-approval
-/// tables, and removes `[supervisor]`. Pure.
+/// The version-1 → version-2 step: rewrites every version-1 `"auto"`
+/// approval value to `accept-edits` and copies every `approval_args` key
+/// `auto` to `accept-edits` (in version 1, `"auto"` meant what version 2
+/// calls `accept-edits`), moves every mapped
+/// `[supervisor]` location to its version-2 location, drops the deprecated
+/// auto-approval tables, and removes `[supervisor]`. Pure.
 ///
 /// `enabled = true` / `false` becomes `default_mode = "coordinated"` /
 /// `"bare"`; a `[supervisor]` table without `enabled` becomes
@@ -336,6 +469,7 @@ pub fn layout_errors(doc: &toml::Value, version: u32) -> Vec<LayoutError> {
 /// Returns no notes: version-1 keys warn per family through
 /// [`crate::deprecation`], at load time.
 pub fn migrate_v1_to_v2(doc: &mut toml::Value) -> Vec<MigrationNote> {
+    rewrite_v1_auto(doc);
     if doc.get("supervisor").is_none() {
         return Vec::new();
     }

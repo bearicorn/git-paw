@@ -13,7 +13,7 @@ touch. Sweep the repository broadly to locate it, and return a map — never the
 files themselves.
 
 **Read-only.** You change nothing: no file is created, edited or deleted, and
-no command that writes runs, unless your approval level permits edits (`auto`)
+no command that writes runs, unless your approval level permits edits (`accept-edits` or `auto`)
 and the task explicitly asks for an edit. At `manual` you only read.
 
 **How to sweep.** Start wide (directory listings, file-name and content

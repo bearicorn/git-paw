@@ -288,6 +288,40 @@ pub struct WorkerSandboxProbe {
     pub full_auto: Option<bool>,
 }
 
+/// One approval level of a CLI and the flags a launch at it carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalLevelRow {
+    /// The level.
+    pub level: crate::config::ApprovalLevel,
+    /// The exact flag string a launch at `level` carries; empty for none.
+    pub flags: String,
+    /// Whether `flags` come from `[clis.<id>].approval_args` rather than the
+    /// family's built-in row.
+    pub overridden: bool,
+    /// Who launches this CLI at this level: `workers`, `profile <name>`,
+    /// `orchestrator`, in first-seen order.
+    pub in_effect: Vec<String>,
+}
+
+/// One CLI a launch of the configuration can use, with all four levels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalCliProbe {
+    /// The CLI id.
+    pub cli: String,
+    /// Its provider family.
+    pub family: crate::agent_cli::CliFamily,
+    /// `manual`, `accept-edits`, `auto` and `full-auto`, in that order.
+    pub levels: Vec<ApprovalLevelRow>,
+}
+
+/// Read from config only, through the same resolution the launch builder
+/// uses. No CLI is run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovalLevelsProbe {
+    /// Every CLI a launch can use, in first-seen order.
+    pub clis: Vec<ApprovalCliProbe>,
+}
+
 /// Read from config only. No CLI or sandbox is run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SandboxModeProbe {
@@ -668,6 +702,8 @@ pub struct Probes {
     pub sandbox: SandboxProbe,
     /// Declared sandbox mode of each worker CLI.
     pub sandbox_mode: SandboxModeProbe,
+    /// What each approval level launches, per CLI in use.
+    pub approval_levels: ApprovalLevelsProbe,
     /// Per-CLI setup state (what `git paw setup-cli` has applied).
     pub cli_setup: crate::cli_setup::doctor::SetupProbe,
     /// Durable allow rules already in the project's CLI settings.
@@ -760,6 +796,95 @@ fn check_tool(
         )
 .with_id(id),
     }
+}
+
+/// The `approval levels` check: for every CLI a launch can use, its family,
+/// each level's exact flags (or `no flags`), which levels an
+/// `approval_args` override supplies, and which levels are in effect and for
+/// whom. ⚠ when a level in effect other than `manual` launches no flags, so
+/// those panes run in the CLI's default permission mode; ✓ otherwise; never
+/// ✗. Read-only: it never invokes a CLI.
+#[must_use]
+pub fn check_approval_levels(probe: &ApprovalLevelsProbe) -> CheckResult {
+    const NAME: &str = "approval levels";
+    const ID: &str = "clis.approval-levels";
+    if probe.clis.is_empty() {
+        return CheckResult::ok(GROUP_CLIS, NAME, "no CLI configured to report").with_id(ID);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut unflagged: Vec<(String, &'static str)> = Vec::new();
+    for cli in &probe.clis {
+        lines.push(format!("{} ({} family):", cli.cli, cli.family));
+        for row in &cli.levels {
+            let name = row.level.kebab_name();
+            let flags = if row.flags.trim().is_empty() {
+                "no flags".to_string()
+            } else {
+                row.flags.clone()
+            };
+            let source = if row.overridden {
+                format!(" [clis.{}].approval_args", cli.cli)
+            } else {
+                String::new()
+            };
+            let effect = if row.in_effect.is_empty() {
+                String::new()
+            } else {
+                format!(" \u{2190} in effect: {}", row.in_effect.join(", "))
+            };
+            lines.push(format!("  {name:<12}  {flags}{source}{effect}"));
+            if !row.in_effect.is_empty()
+                && row.level != crate::config::ApprovalLevel::Manual
+                && row.flags.trim().is_empty()
+            {
+                unflagged.push((cli.cli.clone(), name));
+            }
+        }
+        let accept_edits_in_effect = cli.levels.iter().any(|r| {
+            r.level == crate::config::ApprovalLevel::AcceptEdits && !r.in_effect.is_empty()
+        });
+        if cli.family == crate::agent_cli::CliFamily::Claude && accept_edits_in_effect {
+            let auto = cli
+                .levels
+                .iter()
+                .find(|r| r.level == crate::config::ApprovalLevel::Auto)
+                .map(|r| r.flags.clone())
+                .unwrap_or_default();
+            lines.push(format!(
+                "  note: `auto` launches the CLI's own auto mode ({auto}), in which the CLI \
+                 decides each action itself"
+            ));
+        }
+    }
+    let detail = lines.join("\n      ");
+    if unflagged.is_empty() {
+        return CheckResult::ok(GROUP_CLIS, NAME, detail).with_id(ID);
+    }
+    let named = unflagged
+        .iter()
+        .map(|(cli, level)| format!("{cli} at {level}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let remedy = unflagged
+        .iter()
+        .map(|(cli, _)| format!("[clis.{cli}].approval_args"))
+        .fold(Vec::<String>::new(), |mut acc, r| {
+            if !acc.contains(&r) {
+                acc.push(r);
+            }
+            acc
+        })
+        .join(", ");
+    CheckResult::warn(
+        GROUP_CLIS,
+        NAME,
+        format!(
+            "{named} launches no flags, so its panes run in the CLI's default permission \
+             mode\n      {detail}"
+        ),
+        format!("set {remedy} to the CLI's flags for that level"),
+    )
+    .with_id(ID)
 }
 
 /// Environment checks: `git` and `tmux` present and recent enough, and the
@@ -2385,6 +2510,7 @@ pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
         checks.extend(check_configured_clis(&probes.configured_clis));
         checks.extend(check_cli_identities(&probes.cli_identities));
         checks.extend(check_sandbox_mode(&probes.sandbox_mode));
+        checks.push(check_approval_levels(&probes.approval_levels));
     } else {
         checks.push(CheckResult::not_evaluated(
             GROUP_CLIS,
@@ -2671,6 +2797,7 @@ fn collect_probes(repo_root: &Path, environment: EnvironmentProbe) -> Probes {
         probes.spec_workflow =
             probe_spec_workflow(config, repo_root, config_probe.placement, &spec_cli);
         probes.sandbox_mode = probe_sandbox_mode(config, &spec_cli);
+        probes.approval_levels = probe_approval_levels(config, &spec_cli);
         probes.spec_cli = spec_cli;
         probes.cli_identities = probe_cli_identities(config);
         probes.configured_clis = probe_configured_clis(config, repo_root, &config_path);
@@ -2692,7 +2819,7 @@ fn probe_sandbox_mode(config: &PawConfig, spec_cli: &SpecCliProbe) -> SandboxMod
     let level = config
         .supervisor
         .as_ref()
-        .map(|s| s.agent_approval)
+        .map(crate::config::SupervisorConfig::worker_approval)
         .unwrap_or_default();
     let mut presets: Vec<_> = config.presets.iter().collect();
     presets.sort_by_key(|(name, _)| *name);
@@ -2756,6 +2883,88 @@ fn probe_sandbox_mode(config: &PawConfig, spec_cli: &SpecCliProbe) -> SandboxMod
         full_auto: level == crate::config::ApprovalLevel::FullAuto,
         workers,
     }
+}
+
+/// Collects every CLI a launch of `config` can use — the worker CLIs
+/// [`probe_sandbox_mode`] enumerates, each worker and delegate profile's CLI,
+/// and the orchestrator CLI the headless hand-off would run — with each level's flags from the same
+/// resolution the launch builder uses, and who runs it at which level.
+/// Reads config only.
+fn probe_approval_levels(config: &PawConfig, spec_cli: &SpecCliProbe) -> ApprovalLevelsProbe {
+    use crate::config::ApprovalLevel;
+    const LEVELS: [ApprovalLevel; 4] = [
+        ApprovalLevel::Manual,
+        ApprovalLevel::AcceptEdits,
+        ApprovalLevel::Auto,
+        ApprovalLevel::FullAuto,
+    ];
+    let worker_level = config
+        .supervisor
+        .as_ref()
+        .map(crate::config::SupervisorConfig::worker_approval)
+        .unwrap_or_default();
+    let mut presets: Vec<_> = config.presets.iter().collect();
+    presets.sort_by_key(|(name, _)| *name);
+    let mut uses: Vec<(String, ApprovalLevel, String)> = Vec::new();
+    for identity in config
+        .default_cli
+        .iter()
+        .chain(&config.default_spec_cli)
+        .chain(&spec_cli.resolved_clis)
+        .chain(presets.into_iter().map(|(_, preset)| &preset.cli))
+    {
+        uses.push((identity.clone(), worker_level, "workers".to_string()));
+    }
+    for (name, entry) in config.worker_profiles().chain(config.delegate_profiles()) {
+        uses.push((
+            entry.cli.clone(),
+            entry.effective_approval(worker_level),
+            format!("profile {name}"),
+        ));
+    }
+    // The headless hand-off runs on `[orchestrator] cli`, else `default_cli`,
+    // with or without coordination tables.
+    let group = config.supervisor.clone().unwrap_or_default();
+    if group.escalation.enabled
+        && let Some(cli) = group.cli.as_ref().or(config.default_cli.as_ref())
+    {
+        uses.push((
+            cli.clone(),
+            group.orchestrator_approval(),
+            "orchestrator".to_string(),
+        ));
+    }
+    let mut clis: Vec<ApprovalCliProbe> = Vec::new();
+    for (identity, level, who) in uses {
+        let Some(id) = identity.split_whitespace().next() else {
+            continue;
+        };
+        let index = if let Some(index) = clis.iter().position(|c| c.cli == id) {
+            index
+        } else {
+            let profile = crate::agent_cli::CliProfile::resolve(id, &config.clis);
+            clis.push(ApprovalCliProbe {
+                cli: id.to_string(),
+                family: profile.family(),
+                levels: LEVELS
+                    .iter()
+                    .map(|l| ApprovalLevelRow {
+                        level: *l,
+                        flags: profile.approval_flags(l),
+                        overridden: profile.approval_overridden(l),
+                        in_effect: Vec::new(),
+                    })
+                    .collect(),
+            });
+            clis.len() - 1
+        };
+        if let Some(row) = clis[index].levels.iter_mut().find(|r| r.level == level)
+            && !row.in_effect.contains(&who)
+        {
+            row.in_effect.push(who);
+        }
+    }
+    ApprovalLevelsProbe { clis }
 }
 
 /// The known agent CLI name a profile's `command` is, by its own file name

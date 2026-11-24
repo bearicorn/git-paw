@@ -763,12 +763,20 @@ fn migrate_existing_config(path: &Path) -> Result<ConfigMigration, PawError> {
 
     // A version-1 [supervisor] table is read through migration, never
     // rewritten; stamping `version = 2` onto it would make the file invalid.
+    // Nor is a file that writes the version-1 approval value `"auto"`:
+    // stamping it would turn its `accept-edits` into the wider `auto`.
     let version1_table = has_version1_table(&existing);
     if version1_table {
         missing_keys.retain(|(key, _)| key != "version");
         println!(
             "  Left .git-paw/config.toml unversioned: it uses the version-1 [supervisor] \
              table; run `git paw config check` to see each key's version-2 name"
+        );
+    } else if uses_version1_auto(&existing) {
+        missing_keys.retain(|(key, _)| key != "version");
+        println!(
+            "  Left .git-paw/config.toml unversioned: it uses the version-1 approval \
+             value \"auto\"; run `git paw config check` to see where and what it means"
         );
     }
 
@@ -1000,6 +1008,18 @@ fn has_version1_table(content: &str) -> bool {
         let trimmed = line.trim();
         trimmed == "[supervisor]" || trimmed.starts_with("[supervisor.")
     })
+}
+
+/// Returns `true` if `content` is a version-1 document that writes the
+/// approval value `"auto"` or an `approval_args` key `auto`, which version 2
+/// spells `accept-edits`.
+fn uses_version1_auto(content: &str) -> bool {
+    let Ok(table) = toml::from_str::<toml::Table>(content) else {
+        return false;
+    };
+    let doc = toml::Value::Table(table);
+    config::migrate::declared_version(&doc) == Ok(1)
+        && !config::migrate::v1_auto_paths(&doc).is_empty()
 }
 
 /// Writes the default config if the file doesn't already exist. Returns `true` if written.

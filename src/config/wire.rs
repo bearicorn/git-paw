@@ -550,8 +550,10 @@ pub struct GatesTable {
 /// `[workers]`: policy applied to worker panes and branches.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkersTable {
-    #[serde(default)]
-    pub approval: ApprovalLevel,
+    /// `None` when the file sets none, so a rewrite leaves it unset and a
+    /// merge never lets it override a set value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict_branch_guard: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

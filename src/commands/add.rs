@@ -314,7 +314,7 @@ fn resolve_add(ctx: &CommandContext, opts: &AddOptions) -> Result<AddPlan, PawEr
     let default_sup = SupervisorConfig::default();
     let supervisor_cfg = config.supervisor.as_ref().unwrap_or(&default_sup);
     let worker =
-        crate::worker::WorkerLaunch::resolve(&choice, &config, supervisor_cfg.agent_approval)?;
+        crate::worker::WorkerLaunch::resolve(&choice, &config, supervisor_cfg.worker_approval())?;
     let agent_cli = worker.cli.as_str();
 
     // 4.3 Validate the CLI against detected CLIs — before mutating anything.

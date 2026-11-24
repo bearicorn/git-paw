@@ -205,6 +205,7 @@ fn every_non_ok_check_carries_a_remedy() {
             available: true,
         },
         sandbox_mode: SandboxModeProbe::default(),
+        approval_levels: ApprovalLevelsProbe::default(),
         clis: Vec::new(),
         cli_identities: vec![CliIdentityProbe {
             id: "fast".into(),
@@ -2751,7 +2752,7 @@ fn profile_entry(
 fn a_full_auto_worker_profile_on_an_unsandboxed_cli_warns() {
     let mut config = PawConfig::default();
     config.supervisor = Some(crate::config::SupervisorConfig {
-        agent_approval: crate::config::ApprovalLevel::Manual,
+        agent_approval: Some(crate::config::ApprovalLevel::Manual),
         ..crate::config::SupervisorConfig::default()
     });
     config.profiles.insert(
@@ -2907,4 +2908,137 @@ fn unobserved_session_kinds_are_skipped_not_ok() {
         };
         assert_eq!(check.status, expected, "{check:?}");
     }
+}
+
+// --- approval levels (`approval-level-truth`) ---
+
+fn approval_cli(
+    cli: &str,
+    family: crate::agent_cli::CliFamily,
+    rows: &[(ApprovalLevel, &str, bool, &[&str])],
+) -> ApprovalCliProbe {
+    ApprovalCliProbe {
+        cli: cli.into(),
+        family,
+        levels: rows
+            .iter()
+            .map(|(level, flags, overridden, who)| ApprovalLevelRow {
+                level: *level,
+                flags: (*flags).into(),
+                overridden: *overridden,
+                in_effect: who.iter().map(|w| (*w).to_string()).collect(),
+            })
+            .collect(),
+    }
+}
+
+use crate::config::ApprovalLevel;
+
+/// Scenario "A level in effect with no flags warns": ⚠ naming the CLI and
+/// level with the `approval_args` remedy, and the warning exit code (0), not
+/// the failure one.
+#[test]
+fn an_unflagged_level_in_effect_warns_and_never_fails() {
+    let probe = ApprovalLevelsProbe {
+        clis: vec![approval_cli(
+            "qwen",
+            crate::agent_cli::CliFamily::Qwen,
+            &[
+                (ApprovalLevel::Manual, "", false, &[]),
+                (ApprovalLevel::AcceptEdits, "", false, &[]),
+                (ApprovalLevel::Auto, "", false, &["workers"]),
+                (ApprovalLevel::FullAuto, "--yolo", false, &[]),
+            ],
+        )],
+    };
+    let check = check_approval_levels(&probe);
+    assert_eq!(check.status, CheckStatus::Warn);
+    assert!(check.detail.contains("qwen at auto"), "{}", check.detail);
+    assert!(
+        check
+            .remedy
+            .as_deref()
+            .is_some_and(|r| r.contains("[clis.qwen].approval_args")),
+        "{check:?}"
+    );
+    assert_eq!(exit_code(&[check]), 0);
+}
+
+/// A `manual` level in effect with no flags is the CLI's own default and is
+/// ✓, and the Claude auto hint appears only for an `accept-edits` worker.
+#[test]
+fn manual_with_no_flags_is_ok_and_the_hint_needs_accept_edits() {
+    let claude = |who_accept: &'static [&'static str], who_manual: &'static [&'static str]| {
+        ApprovalLevelsProbe {
+            clis: vec![approval_cli(
+                "claude",
+                crate::agent_cli::CliFamily::Claude,
+                &[
+                    (ApprovalLevel::Manual, "", false, who_manual),
+                    (
+                        ApprovalLevel::AcceptEdits,
+                        "--permission-mode acceptEdits",
+                        false,
+                        who_accept,
+                    ),
+                    (ApprovalLevel::Auto, "--permission-mode auto", false, &[]),
+                    (
+                        ApprovalLevel::FullAuto,
+                        "--dangerously-skip-permissions",
+                        false,
+                        &[],
+                    ),
+                ],
+            )],
+        }
+    };
+    let manual = check_approval_levels(&claude(&[], &["workers"]));
+    assert_eq!(manual.status, CheckStatus::Ok);
+    assert!(
+        !manual.detail.contains("own auto mode"),
+        "{}",
+        manual.detail
+    );
+    let accept = check_approval_levels(&claude(&["workers"], &[]));
+    assert_eq!(accept.status, CheckStatus::Ok);
+    assert!(
+        accept
+            .detail
+            .contains("`auto` launches the CLI's own auto mode (--permission-mode auto)"),
+        "{}",
+        accept.detail
+    );
+}
+
+/// With no coordination tables, the headless hand-off still runs on
+/// `default_cli` at the inherited level, so the approval-levels probe marks
+/// the orchestrator there; with escalation off it does not.
+#[test]
+fn the_orchestrator_is_marked_without_coordination_tables() {
+    let in_effect = |text: &str| -> Vec<String> {
+        let config: PawConfig = crate::config::wire::test_support::parse_config(text).unwrap();
+        let probe = probe_approval_levels(&config, &SpecCliProbe::default());
+        let claude = probe
+            .clis
+            .iter()
+            .find(|c| c.cli == "claude")
+            .expect("claude row");
+        claude
+            .levels
+            .iter()
+            .find(|r| r.level == ApprovalLevel::Auto)
+            .expect("auto row")
+            .in_effect
+            .clone()
+    };
+    assert_eq!(
+        in_effect("version = 2\ndefault_cli = \"claude\"\n"),
+        ["workers", "orchestrator"]
+    );
+    assert_eq!(
+        in_effect(
+            "version = 2\ndefault_cli = \"claude\"\n[orchestrator.escalation]\nenabled = false\n"
+        ),
+        ["workers"]
+    );
 }

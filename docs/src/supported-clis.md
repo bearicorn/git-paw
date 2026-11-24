@@ -57,12 +57,28 @@ entry — resolves the `generic` family.
 
 | Family | Known CLI | Native approval flags | Session-id / resume | Headless form | MCP boot form |
 |--------|-----------|-----------------------|---------------------|---------------|---------------|
-| `claude` | `claude` | `auto`, `full-auto` | Yes | `-p` | Yes |
-| `codex` | `codex` | `auto`, `full-auto` | No | `exec` | Yes |
+| `claude` | `claude` | `accept-edits`, `auto`, `full-auto` | Yes | `-p` | Yes |
+| `codex` | `codex` | `accept-edits`, `auto`, `full-auto` | No | `exec` | Yes |
 | `agy` | `agy` | `full-auto` | No | No | Yes |
 | `qwen` | `qwen` | `full-auto` | No | No | No |
 | `cursor-agent` | `cursor-agent` | none | No | No | Yes |
 | `generic` | every other CLI | none | No | No | No |
+
+Per-family flags at each [approval level](configuration/README.md#workers)
+(`manual` launches no flags for every family). The `claude` rows were
+verified against Claude Code 2.1.328's `--permission-mode` enumeration on
+2026-11-19:
+
+| Family | `accept-edits` | `auto` | `full-auto` |
+|--------|----------------|--------|-------------|
+| `claude` | `--permission-mode acceptEdits` | `--permission-mode auto` (Claude Code's auto mode) | `--dangerously-skip-permissions` |
+| `codex` | `--sandbox workspace-write` | `--sandbox workspace-write` | `--dangerously-bypass-approvals-and-sandbox` |
+| `agy` | none | none | `--dangerously-skip-permissions` |
+| `qwen` | none | none | `--yolo` |
+| `cursor-agent`, `generic` | none | none | none |
+
+A level with no flags launches the CLI in its own default permission mode;
+supply flags with `[clis.<name>].approval_args`.
 
 `generic` is the fallback: git-paw launches the CLI and observes its terminal
 with the default prompt-shape profile, exactly as it treats any CLI it knows
@@ -80,7 +96,7 @@ facts are verified (the v0.23.0 per-CLI audit).
 | every other family | none | none |
 
 So a `claude` worker at `auto` launches as
-`env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model opus --setting-sources project,local --permission-mode acceptEdits --session-id <id>`.
+`env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model opus --setting-sources project,local --permission-mode auto --session-id <id>`.
 `git paw start --dry-run` prints the exact line.
 `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` turns off Claude Code's greyed
 prompt suggestion, so an idle worker's input box stays empty and a lone Enter

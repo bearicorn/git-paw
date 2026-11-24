@@ -43,8 +43,8 @@ pub struct CustomCli {
     /// Per-approval-level flag overrides, consulted BEFORE the built-in
     /// table by [`resolve_approval_flags`].
     ///
-    /// Keys are the kebab-case approval-level names (`"manual"`, `"auto"`,
-    /// `"full-auto"`); values are the flag string appended verbatim to the
+    /// Keys are the kebab-case approval-level names (`"manual"`,
+    /// `"accept-edits"`, `"auto"`, `"full-auto"`); values are the flag string appended verbatim to the
     /// CLI launch command. This is the seam for custom or variant CLIs
     /// (e.g. a claude-oss entry launched via `CLAUDE_CONFIG_DIR`) to get
     /// native permission flags without a built-in table row. Unknown level
@@ -167,18 +167,21 @@ pub struct Preset {
 }
 
 /// The one-line notice for a rewrite of `config_path` that changes its
-/// layout: `None` unless the file uses version-1 `[supervisor]` paths, which
-/// the rewrite saves under their version-2 names, dropping the deprecated
-/// auto-approval tables.
+/// layout: `None` unless the file is version 1 and uses `[supervisor]` paths,
+/// which the rewrite saves under their version-2 names (dropping the
+/// deprecated auto-approval tables), or writes the version-1 approval value
+/// `"auto"`, which the rewrite saves as `"accept-edits"`.
 fn version1_rewrite_notice(config_path: &Path) -> Option<String> {
     use super::migrate::{self, KeyTarget};
+    use std::fmt::Write as _;
     let raw = std::fs::read_to_string(config_path).ok()?;
     let doc = toml::Value::Table(toml::from_str::<toml::Table>(&raw).ok()?);
     if migrate::declared_version(&doc).ok()? != 1 {
         return None;
     }
     let paths = migrate::v1_paths_in(&doc);
-    if paths.is_empty() {
+    let auto_paths = migrate::v1_auto_paths(&doc);
+    if paths.is_empty() && auto_paths.is_empty() {
         return None;
     }
     let dropped: Vec<String> = paths
@@ -194,8 +197,35 @@ fn version1_rewrite_notice(config_path: &Path) -> Option<String> {
             dropped.join(", ")
         )
     };
+    let (keys, values): (Vec<&String>, Vec<&String>) = auto_paths
+        .iter()
+        .partition(|p| p.ends_with(".approval_args.auto"));
+    let join = |paths: &[&String]| {
+        paths
+            .iter()
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut renamed = String::new();
+    if !values.is_empty() {
+        let _ = write!(
+            renamed,
+            "; rewrote the version-1 approval \"auto\" as \"{}\" at {}",
+            migrate::V1_AUTO_REPLACEMENT,
+            join(&values)
+        );
+    }
+    if !keys.is_empty() {
+        let _ = write!(
+            renamed,
+            "; copied approval_args key auto to {} at {}",
+            migrate::V1_AUTO_REPLACEMENT,
+            join(&keys)
+        );
+    }
     let notice = format!(
-        "Rewrote {} with the version-2 configuration names{dropped}",
+        "Rewrote {} with the version-2 configuration names{dropped}{renamed}",
         config_path.display()
     );
     Some(notice)

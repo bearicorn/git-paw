@@ -20,7 +20,7 @@ kind = "worker"
 description = "Routine implementation"
 cli = "my-agent"
 args = "--model haiku"
-approval = "auto"
+approval = "accept-edits"
 
 [broker]
 enabled = true

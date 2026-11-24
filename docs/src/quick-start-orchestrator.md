@@ -8,7 +8,7 @@ Coordinated mode with a spec flag (`git paw start --coordinated --from-all-specs
 
 **The orchestrator runs outside the tmux session.** No orchestrator runs inside the session. The orchestrator is your own agent session (any agent CLI you like), run at the repository root and outside tmux. It loads the exported orchestrator skill and the per-session context, then drives the run through the bundled helpers (`.git-paw/skills/orchestrator/scripts/sweep.sh`, `broker.sh`) or git-paw's MCP server. It runs the configured `test_command` between merges, walks branches in topological order based on declared dependencies, and publishes a final summary status when the run is complete.
 
-It does **not** approve permission prompts. Whether a command runs without asking is your agent CLI's decision, and anything it prompts for is escalated to you. For a run that proceeds without stopping, pre-approve the commands in that CLI's own allow rules, or use `[workers] approval = "full-auto"` inside a [sandbox](user-guide/sandbox.md).
+It does **not** approve permission prompts. Whether a command runs without asking is your agent CLI's decision, and anything it prompts for is escalated to you. Workers run at `auto` by default, which for Claude is Claude Code's own auto mode: it runs routine commands (tests, `git add`, `git commit`, reads) without stopping and decides each action itself; it is not a sandbox. For tighter control set `[workers] approval = "accept-edits"` and pre-approve commands in that CLI's own allow rules; for no prompts at all use `[workers] approval = "full-auto"` inside a [sandbox](user-guide/sandbox.md).
 
 ## Prerequisites
 
@@ -188,7 +188,7 @@ The full reference lives in [Configuration → Coordinated mode](configuration/R
 | `default_mode` | `"coordinated"` starts in coordinated mode without passing `--coordinated`; `"bare"` without passing `--bare`. |
 | `[orchestrator] cli` | The orchestrator's CLI, named in its context (falls back to `default_cli`); also the coding agents' last CLI fallback. No pane runs it. |
 | `[orchestrator.gates] test_command` | Command run after each agent reports `done` and again after every merge. Rendered into the exported skill. |
-| `[workers] approval` | `"manual"`, `"auto"`, or `"full-auto"`. Translates into CLI permission flags for the coding agents. |
+| `[workers] approval` | `"manual"`, `"accept-edits"`, `"auto"` (the default) or `"full-auto"`. Translates into CLI permission flags for the coding agents. |
 | `[orchestrator] approval` | The orchestrator's **own** level, reserved for git-paw-initiated orchestrator invocations. Still parsed; it changes no pane command. |
 | `[drive] manual_approvals_log` | Records every prompt an `--unattended` run escalates, for `git paw approvals` to aggregate (default on). |
 

@@ -1407,7 +1407,7 @@ attempted or skipped:
 {"schema_version": 1, "session": "paw-my-project", "branch": "feat/x",
  "agent_id": "feat-x", "cli": "claude",
  "worktree_path": "/path/to/my-project-feat-x", "paused": false,
- "dry_run": false, "launch_command": "claude --permission-mode acceptEdits"}
+ "dry_run": false, "launch_command": "claude --permission-mode auto"}
 ```
 
 `agent_id` is the branch's broker id. `paused` is `true` when the agent joined a
@@ -1494,6 +1494,7 @@ configuration file keeps loading for the life of config version 2: see
 | `mode` (get_session_status output field) | output field | 0.21.0 | `session_mode` | 1.0.0 |
 | `--supervisor` | flag | 0.21.0 | `--coordinated` | 1.0.0 |
 | `--no-supervisor` | flag | 0.21.0 | `--bare` | 1.0.0 |
+| `"auto"` (version-1 approval value) | configuration value | 0.21.0 | `"accept-edits"` | read through migration |
 | `[supervisor] enabled` | configuration key | 0.21.0 | `default_mode` | read through migration |
 | `[supervisor] cli` | configuration key | 0.21.0 | `[orchestrator] cli` | read through migration |
 | `[supervisor] approval` | configuration key | 0.21.0 | `[orchestrator] approval` | read through migration |

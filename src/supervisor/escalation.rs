@@ -1209,6 +1209,40 @@ mod tests {
         assert!(argv(&r).contains(&"--dangerously-skip-permissions".to_string()));
     }
 
+    /// `approval-level-truth`: a version-1 `auto` hands off at
+    /// `accept-edits`, while a version-2 `auto`, or no approval at all, hands
+    /// off at Claude's own auto mode.
+    #[test]
+    fn the_hand_off_runs_at_the_level_the_file_means() {
+        for (case, cfg, flags) in [
+            (
+                "version-1 auto",
+                "[supervisor]\ncli = \"claude\"\nagent_approval = \"auto\"\n",
+                ["--permission-mode", "acceptEdits"],
+            ),
+            (
+                "version-2 accept-edits",
+                "version = 2\n[orchestrator]\ncli = \"claude\"\n\
+                 [workers]\napproval = \"accept-edits\"\n",
+                ["--permission-mode", "acceptEdits"],
+            ),
+            (
+                "version-2 auto",
+                "version = 2\n[orchestrator]\ncli = \"claude\"\n\
+                 [workers]\napproval = \"auto\"\n",
+                ["--permission-mode", "auto"],
+            ),
+            (
+                "no approval set",
+                "version = 2\n[orchestrator]\ncli = \"claude\"\n",
+                ["--permission-mode", "auto"],
+            ),
+        ] {
+            let r = resolve(&config(cfg));
+            assert_eq!(argv(&r), ["claude", flags[0], flags[1], "-p"], "{case}");
+        }
+    }
+
     /// Spec scenario "Full-auto with an unmapped CLI warns and degrades".
     #[test]
     fn full_auto_on_an_unmapped_cli_warns_and_runs_flagless() {

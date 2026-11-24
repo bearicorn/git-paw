@@ -199,13 +199,14 @@ impl RawProfileEntry {
         let approval = match self.approval.as_deref() {
             None => None,
             Some("manual") => Some(ApprovalLevel::Manual),
+            Some("accept-edits") => Some(ApprovalLevel::AcceptEdits),
             Some("auto") => Some(ApprovalLevel::Auto),
             Some("full-auto") => Some(ApprovalLevel::FullAuto),
             Some(other) => {
                 return Err(at(
                     "approval",
                     &format!(
-                        "has unknown value '{other}' (expected one of: manual, auto, full-auto)"
+                        "has unknown value '{other}' (expected one of: manual, accept-edits, auto, full-auto)"
                     ),
                 ));
             }

@@ -43,7 +43,9 @@ PawConfig {
             spec_validate_command: None,
             fmt_check_command: None,
             security_audit_command: None,
-            agent_approval: FullAuto,
+            agent_approval: Some(
+                FullAuto,
+            ),
             approval: None,
             conflict: ConflictConfig {
                 window_seconds: 300,

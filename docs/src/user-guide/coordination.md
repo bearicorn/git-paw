@@ -230,8 +230,11 @@ and git-paw grants nothing on your behalf. Two things are in play:
 
 - the agent CLI's **resolved permission mode**, set via `[workers] approval`
   (see [Configuration → Coordinated mode](../configuration/README.md#coordinated-mode)).
-  Under a mode that still prompts for shell commands, the boot publish *will*
-  prompt;
+  Under a mode that still prompts for shell commands (`accept-edits`), the
+  boot publish *will* prompt; under `auto` (the default) the CLI's own auto
+  mode decides. See [Choosing between `accept-edits` and
+  `auto`](supervisor.md#choosing-between-accept-edits-and-auto-for-an-unattended-wave)
+  for an unattended wave;
 - **your own allow rules in that CLI.** The boot block always invokes the
   helper at the single stable path `.git-paw/skills/coordination/scripts/broker.sh` (or the
   `bash .git-paw/skills/coordination/scripts/broker.sh` form), precisely so one permission rule

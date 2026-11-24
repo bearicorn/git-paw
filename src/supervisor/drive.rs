@@ -4718,6 +4718,28 @@ mod tests {
         );
     }
 
+    /// Spec scenario "A prompt left by auto mode is escalated"
+    /// (`approval-level-truth`): a worker at `auto` runs Claude's own auto
+    /// mode, which may still leave a prompt in place. The sweep reads only
+    /// the pane, never the level, so that prompt is escalated for a human
+    /// decision like any other, and no keystroke is dispatched.
+    #[test]
+    fn a_prompt_left_by_auto_mode_is_escalated_with_no_keystroke() {
+        let probe = sweep_probe(&live_safe_capture("git push origin main"), "feat-a", 2);
+        assert!(
+            probe.outcome.is_some(),
+            "expected an escalation, got {:?}",
+            probe.outcome
+        );
+        assert_eq!(probe.escalation().verdict, PERMISSION_PROMPT_VERDICT);
+        assert_eq!(probe.escalation().command, "git push origin main");
+        assert!(
+            probe.keys.is_empty(),
+            "no keystroke may be dispatched, got {:?}",
+            probe.keys
+        );
+    }
+
     /// Spec scenario "A file-edit prompt is escalated by its target path"
     /// (`supervisor-unattended-operation`): a write/edit prompt carries no
     /// `Bash command` header, so the escalation names the target path — the

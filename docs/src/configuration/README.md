@@ -726,7 +726,7 @@ submit_delay_ms = 1500
 settings_path = "~/.config/claude-variant/settings.json"
 # Per-approval-level flag overrides, consulted BEFORE git-paw's built-in
 # flag table when composing launch commands. Keys are the approval level
-# names ("manual" | "auto" | "full-auto"); values are appended verbatim to
+# names ("manual" | "accept-edits" | "auto" | "full-auto"); values are appended verbatim to
 # the launch command at that level. This is how a variant CLI with no
 # built-in table row gets native permission flags (e.g. full-auto for a
 # claude-oss variant). Unknown level keys fail the config load.
@@ -771,7 +771,7 @@ approval_markers = ["proceed? (y/n)"]
 | `args` | no | Arguments appended verbatim after `command` on every launch of this CLI (start, `add`, recovery, readiness relaunch), before the approval flags. In a pane, `args` is interpreted by the pane's shell, so it carries the same trust as `command`: quoting and expansion apply, and anyone who can edit the config can run anything there. The headless orchestrator hand-off splits `args` on whitespace instead (no shell, so quoting is not supported there). Put permission flags in `approval_args`, not here. Omitted when the config is written back. |
 | `submit_delay_ms` | no | Boot-prompt settle delay (ms) before the submit `Enter`; per-CLI so the launcher stays CLI-agnostic. |
 | `settings_path` | no | Path to the CLI's claude-format settings file. git-paw never reads or writes the file itself — not even [`git paw setup-cli`](../user-guide/cli-setup.md), whose only target is the main checkout's project-local settings file. Its **parent directory** locates a claude-family CLI's usage reports: [usage attribution](../user-guide/supervisor.md#usage-and-the-budget-guardrail) searches there first, then `CLAUDE_CONFIG_DIR`, then `~/.claude`. Only an absolute path (after `~` expansion) is used. |
-| `approval_args` | no | Map from approval-level name (`"manual"`, `"auto"`, `"full-auto"`) to the flags appended to the launch command at that level. Consulted **before** the [built-in flag table](#workers); an unknown level key is rejected at config load with an error naming the key. |
+| `approval_args` | no | Map from approval-level name (`"manual"`, `"accept-edits"`, `"auto"`, `"full-auto"`) to the flags appended to the launch command at that level. Consulted **before** the [built-in flag table](#workers); an unknown level key is rejected at config load with an error naming the key. |
 | `session_id_args` | no | Template (containing `{{SESSION_ID}}`) for the flag(s) that assign a fresh session identifier at launch. Consulted **before** the built-in table (`claude` only); a CLI resolving neither launches unchanged, with no id recorded. |
 | `resume_args` | no | Template (containing `{{SESSION_ID}}`) for the flag(s) that resume a previously assigned session. Appended on recovery when the worktree's recorded id and this CLI's resolved template are both present; a template omitting the placeholder is rejected at config load. |
 | `headless_args` | no | Arguments that make the CLI run one non-interactive turn reading its prompt from stdin, used for the drive loop's [headless orchestrator hand-off](../user-guide/supervisor.md#headless-hand-off-of-judgment-calls). Consulted **before** the built-in table (`claude` → `-p`, `codex` → `exec`); a CLI resolving neither has no headless form, and the hand-off is unavailable for it. An empty string is rejected at config load, naming the key. The hand-off spawns this entry's `command` directly, not through a shell, so it must name a single program (a path or a name on `PATH`); the headless arguments and approval flags are split on whitespace, so quoted arguments are not supported there. |
@@ -919,7 +919,7 @@ timeout_seconds = 300
 | `cli` | both | yes | a detected CLI id or a `[clis.<name>]` key; checked when the profile is used |
 | `args` | both | no | arguments appended right after the CLI's own `args` |
 | `skill` | both | delegate: yes | role skill, resolved like any skill (repository `.agents/skills/`, user config, bundled); never `orchestrator` / `supervisor` |
-| `approval` | both | no | `manual`, `auto` or `full-auto`; a worker defaults to `[workers] approval`, a delegate to `manual` and refuses `full-auto` |
+| `approval` | both | no | `manual`, `accept-edits`, `auto` or `full-auto`; a worker defaults to `[workers] approval`, a delegate to `manual` and refuses `full-auto` |
 | `timeout_seconds` | delegate only | no | run time limit, default `600`; `0` is refused |
 
 The profile name must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. Any invalid
@@ -1091,8 +1091,12 @@ it — see [Migrating from `[supervisor]`](#migrating-from-supervisor).
 The three tables **merge across files as one unit**: if the repository's
 `.git-paw/config.toml` sets any of `[orchestrator]`, `[workers]` or `[drive]`
 (or any of their sub-tables), the global file's three tables are ignored
-entirely; otherwise the global file's tables apply. `default_mode` merges like
-any other top-level key — see [Merging Rules](#merging-rules).
+entirely; otherwise the global file's tables apply. The two approvals are the
+exception: `[workers] approval` and `[orchestrator] approval` each merge per
+value, so the repository's value wins when it sets one and the global value
+applies when it does not — an unset approval never overrides a set one.
+`default_mode` merges like any other top-level key — see
+[Merging Rules](#merging-rules).
 
 ```toml
 version = 2
@@ -1133,7 +1137,7 @@ tmux. No pane runs it, so none of these keys changes a pane command.
 | Field | Default | Description |
 |-------|---------|-------------|
 | `cli` | (uses `default_cli`) | The orchestrator's CLI, named in its context (`.git-paw/AGENTS.local.md`); no pane runs it, and no orchestrator CLI is needed to launch. Also the workers' last CLI fallback (`--cli` > `default_cli` > `[orchestrator] cli`) |
-| `approval` | (unset) | The orchestrator's **own** permission level: `"manual"`, `"auto"`, or `"full-auto"`, distinct from [`[workers] approval`](#workers). It is the approval level of the drive loop's [headless orchestrator invocations](../user-guide/supervisor.md#headless-hand-off-of-judgment-calls), whose flags resolve for `(cli, approval)` and fall back to `[workers] approval` when unset. `full-auto` on a CLI with no flag row and no `approval_args` override warns and runs the invocation without flags. Workers resolve from `[workers] approval` alone |
+| `approval` | (unset) | The orchestrator's **own** permission level: `"manual"`, `"accept-edits"`, `"auto"` or `"full-auto"`, distinct from [`[workers] approval`](#workers). It is the approval level of the drive loop's [headless orchestrator invocations](../user-guide/supervisor.md#headless-hand-off-of-judgment-calls), whose flags resolve for `(cli, approval)` and fall back to `[workers] approval` when unset. `full-auto` on a CLI with no flag row and no `approval_args` override warns and runs the invocation without flags. Workers resolve from `[workers] approval` alone |
 | `verify_on_commit_nudge` | `true` | When on, the broker posts an `orchestrator.verify-now` message to the orchestrator's inbox (`/messages/orchestrator`) on every `agent.artifact { status: "committed" }`, so the orchestrator verifies each commit promptly on an explicit event instead of batching. Set `false` to fall back to sweep-cadence verification |
 | `auto_revert` | `false` | Used by [opsx role gating](#opsx-role-gating) in `block` mode: when `true`, the orchestrator reverts a coding agent's archive commit without first confirming with you. Default off — a revert always asks first |
 
@@ -1195,7 +1199,7 @@ invocation's permission level is [`[orchestrator] approval`](#orchestrator)
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `approval` | `"auto"` | Permission level for the workers (coding agents): `"manual"`, `"auto"`, or `"full-auto"` |
+| `approval` | `"auto"` | Permission level for the workers (coding agents): `"manual"`, `"accept-edits"`, `"auto"` or `"full-auto"`. `"auto"` is the default in every configuration version and with no configuration file |
 | `strict_branch_guard` | `true` | When `true`, a per-worktree **pre-commit** hook refuses any commit whose checked-out branch differs from the branch the worktree was created for, blocking cross-worktree contamination (linked worktrees share `.git/refs`, so a stray `cd` can otherwise advance the wrong branch). Set `false` to disable *enforcement* — the **post-commit** hook still publishes an `agent.feedback` + `agent.learning` record when it detects a mismatch (detection without enforcement) |
 | `resume_nudge` | `true` | When `true`, a worker that recovery resumes gets a short message once its pane is ready, telling it the session was restarted and to carry on; after a host sleep in an `--unattended` run, an idle worker gets a similar wake message. Set `false` to send neither. A worker that recovery starts fresh gets its launch prompt either way. See [Session lifecycle § What a recovered worker is sent](../user-guide/session-lifecycle.md#what-a-recovered-worker-is-sent) |
 | `resume_message` | the bundled text | The message a resumed worker receives in place of the bundled one, for example `"carry on"` |
@@ -1211,30 +1215,50 @@ drive loop's headless orchestrator invocation does. This resolution applies on
 add` alike. A launch with no `[workers]` table at all still resolves the
 approval against its default (`"auto"`).
 
-| CLI | `full-auto` | `auto` |
-|-----|-------------|--------|
-| `claude` | `--dangerously-skip-permissions` | `--permission-mode acceptEdits` |
-| `codex` | `--dangerously-bypass-approvals-and-sandbox` | `--sandbox workspace-write` |
-| `agy` | `--dangerously-skip-permissions` | (none) |
-| `qwen` | `--yolo` | (none) |
+| CLI | `manual` | `accept-edits` | `auto` | `full-auto` |
+|-----|----------|----------------|--------|-------------|
+| `claude` | (none) | `--permission-mode acceptEdits` | `--permission-mode auto` | `--dangerously-skip-permissions` |
+| `codex` | (none) | `--sandbox workspace-write` | `--sandbox workspace-write` | `--dangerously-bypass-approvals-and-sandbox` |
+| `agy` | (none) | (none) | (none) | `--dangerously-skip-permissions` |
+| `qwen` | (none) | (none) | (none) | `--yolo` |
 
-Any other CLI (or `manual` anywhere) resolves to no flags — use
-`approval_args` to supply native flags for CLIs not in the table.
+Any other CLI resolves to no flags at every level — use `approval_args` to
+supply native flags for CLIs not in the table. A level never borrows another
+level's row: `qwen` at `auto` launches no flags although its `full-auto` row
+is `--yolo`.
 
-`auto` resolves to a deterministic flag wherever the CLI has a low-friction
-"accept edits" mode distinct from `manual` and from full bypass, rather than
-the empty string — an `auto` pane no longer silently inherits whatever
-default its CLI's config directory happens to carry. For Claude,
-`--permission-mode acceptEdits` has the CLI accept file edits without asking;
-shell commands still raise a prompt.
-
-**Approval levels:**
+**Approval levels**, from narrowest to widest:
 
 | Level | Behavior |
 |-------|----------|
-| `manual` | Agents prompt for every action (safest, slowest) |
-| `auto` | Low-friction mode — the CLI's mapped `auto` flag from the table above (e.g. accept-edits for Claude); a CLI with no mapped flag keeps its default behavior |
-| `full-auto` | Skip all permission prompts (fastest, agents run unattended) |
+| `manual` | No flags: the CLI's own default permission mode. Agents prompt for every action (safest, slowest) |
+| `accept-edits` | The CLI's mode that applies file edits without a prompt; every other action its own rules do not allow still prompts. For Claude, `--permission-mode acceptEdits`. This is exactly what `auto` launched before 0.21.0 |
+| `auto` | **The default.** The CLI's own automatic permission mode, in which the agent CLI — not git-paw — decides each action. For Claude, `--permission-mode auto` (Claude Code's auto mode). Wider than `accept-edits`, and **not a sandbox**. A family with no such mode launches no flags here; set `approval_args` for it |
+| `full-auto` | The CLI's no-prompt mode (agents run unattended); it belongs inside a [sandbox](../user-guide/sandbox.md) |
+
+If the CLI's auto mode is unavailable to your account or model, the CLI may
+fall back to another mode without saying so. `git paw doctor` does not detect
+this: it never invokes the CLI.
+
+**`auto` in a version-1 file.** In a file with no `version` (version 1),
+`"auto"` means what is now called `accept-edits`, so an explicit version-1
+`"auto"` keeps launching exactly what it launched before: `agent_approval`,
+`[supervisor] approval`, `[profiles.<name>] approval` and an `approval_args`
+key `auto` all load as `accept-edits`, with one warning per file naming each
+path. An `approval_args` key `auto` is **copied** to `accept-edits`, keeping
+the `auto` key, so the override still reaches workers that wrote `"auto"` (now
+`accept-edits`) and workers left at the default (now `auto`), and every
+version-1 launch stays byte-identical. Only a value the file writes is
+rewritten: a file that sets no worker approval gets the default `auto`,
+whatever its version. An unset approval in one file never overrides a set
+one in another, even when that file has coordination tables of its own.
+
+> **Upgrading to 0.21.0.** A configuration that sets no worker approval moves
+> Claude workers from `acceptEdits` to Claude's auto mode (Codex, `agy` and
+> `qwen` launch the same flags as before). To keep the old behaviour, set
+> `[workers] approval = "accept-edits"`, or `[supervisor] agent_approval =
+> "accept-edits"` in a version-1 file. `git paw start --dry-run` prints each
+> worker's level and flags, and `git paw doctor` lists every level per CLI.
 
 These resolved flags are git-paw's only **automatic** influence on what an
 agent runs without a prompt. git-paw approves no prompt itself: anything the
@@ -1432,8 +1456,12 @@ and `[drive]`. A version-1 file keeps working:
 - `git paw config check` lists each version-1 key in a file with its version-2
   name, and `git paw doctor` shows the same findings.
 - `git paw add-cli` / `git paw remove-cli` rewrite the global file they edit
-  with the version-2 names and print one line saying so. `git paw init` never
-  rewrites a `[supervisor]` table and leaves such a file unversioned.
+  with the version-2 names and print one line saying so, naming each
+  version-1 `"auto"` they wrote as `"accept-edits"`; an unset worker approval
+  stays unset. `git paw init` never rewrites a `[supervisor]` table and leaves
+  such a file unversioned. It also leaves unversioned a file that writes the
+  version-1 approval value `"auto"`, because stamping `version = 2` on it would
+  widen that `accept-edits` to `auto`.
 
 | Version-1 path | Version-2 path |
 |---|---|
@@ -1471,6 +1499,12 @@ and `[drive]`. A version-1 file keeps working:
 | `[supervisor] blocked_on_supervisor_window_seconds` | `[drive] blocked_on_orchestrator_window_seconds` |
 
 A sub-table row moves the whole table with its keys unchanged.
+
+One value changes meaning as well as place: the approval value `"auto"` — at
+`agent_approval`, `[supervisor] approval` or `[profiles.<name>] approval` —
+loads as `"accept-edits"` in a version-1 file, and an `approval_args` key
+`auto` is copied to `accept-edits` so its override applies at both levels
+(see [Workers](#workers)). The file warns once, naming each path.
 `[supervisor] enabled = true` becomes `default_mode = "coordinated"` and
 `enabled = false` becomes `default_mode = "bare"`; a `[supervisor]` table
 without `enabled` also means `default_mode = "bare"`. Every key keeps its
@@ -1777,7 +1811,7 @@ When both global and repo configs exist, they merge with these rules:
 | `logging` | Repo wins |
 | `broker` | Repo wins |
 | `default_mode` | Repo wins |
-| `orchestrator`, `workers`, `drive` | One unit: if the repo file sets any of the three tables (or a sub-table), the global file's three tables are ignored; otherwise the global ones apply. A version-1 `[supervisor]` table is migrated first, so it counts as setting them |
+| `orchestrator`, `workers`, `drive` | One unit: if the repo file sets any of the three tables (or a sub-table), the global file's three tables are ignored; otherwise the global ones apply. A version-1 `[supervisor]` table is migrated first, so it counts as setting them. Exception: `[workers] approval` and `[orchestrator] approval` merge per value (repo wins when set, else global), so an unset approval never overrides a set one |
 | `dashboard` | Repo wins |
 | `governance` | Per-field merge (repo wins on each set field, unset fields fall back to global) |
 | `layout` | Repo wins |
