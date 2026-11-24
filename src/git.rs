@@ -391,6 +391,24 @@ pub(crate) fn rebase_branch_onto_default_with(
     branch: &str,
 ) -> Result<(), PawError> {
     let default = default_branch_with(runner, repo_root)?;
+    rebase_branch_onto_with(runner, repo_root, branch, &default)
+}
+
+/// Rebases `branch` onto `target`, with the mechanics of
+/// [`rebase_branch_onto_default_with`]: inside the worktree holding `branch`
+/// (or the main repo, switched and restored), `git rebase --abort` on failure
+/// and a [`REBASE_FAILED`] error leaving `branch` at its pre-rebase tip.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if the rebase fails or git cannot be
+/// spawned.
+pub(crate) fn rebase_branch_onto_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    branch: &str,
+    target: &str,
+) -> Result<(), PawError> {
+    let default = target.to_string();
     let repo_cwd = repo_root.to_string_lossy();
 
     let occupied_at = worktree_for_branch_with(runner, repo_root, branch)?;
@@ -460,6 +478,227 @@ pub(crate) fn rebase_branch_onto_default_with(
 /// default branch cannot be resolved.
 pub(crate) fn rebase_branch_onto_default(repo_root: &Path, branch: &str) -> Result<(), PawError> {
     rebase_branch_onto_default_with(&RealCommandRunner, repo_root, branch)
+}
+
+/// Paths changed between `base` and branch `side` —
+/// `git diff --name-only -z <base>..refs/heads/<side>` — so a path with a
+/// newline stays one entry.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if git cannot be spawned or fails.
+pub(crate) fn changed_paths_since_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    base: &str,
+    side: &str,
+) -> Result<Vec<String>, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let range = format!("{base}..{}", heads_ref(side));
+    let output = runner
+        .run("git", &["-C", &cwd, "diff", "--name-only", "-z", &range])
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git diff: {e}")))?;
+    if !output.success {
+        return Err(PawError::WorktreeError(format!(
+            "git diff --name-only {range} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Rebases the branch checked out in `worktree` onto branch `target` for the
+/// finish queue: `git -c rebase.autoStash=false -c rebase.updateRefs=false
+/// rebase refs/heads/<target>`, so user config can neither stash uncommitted
+/// work into the rebase nor move other local branches, and a same-named tag
+/// cannot stand in for the target. A failed rebase is aborted, leaving the
+/// branch at its pre-rebase tip.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] with git's first error line when the
+/// rebase fails or git cannot be spawned.
+pub(crate) fn rebase_worktree_onto_with(
+    runner: &dyn CommandRunner,
+    worktree: &Path,
+    target: &str,
+) -> Result<(), PawError> {
+    let cwd = worktree.to_string_lossy();
+    let target_ref = heads_ref(target);
+    let output = runner
+        .run(
+            "git",
+            &[
+                "-C",
+                &cwd,
+                "-c",
+                "rebase.autoStash=false",
+                "-c",
+                "rebase.updateRefs=false",
+                "rebase",
+                &target_ref,
+            ],
+        )
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git rebase: {e}")))?;
+    if output.success {
+        return Ok(());
+    }
+    let _ = runner.run("git", &["-C", &cwd, "rebase", "--abort"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let why = stderr
+        .lines()
+        .chain(stdout.lines())
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("git rebase exited non-zero")
+        .trim()
+        .to_string();
+    Err(PawError::WorktreeError(why))
+}
+
+/// Returns `branch`, checked out in `worktree`, from `after` (the tip a
+/// rebase produced) to `before`. A rebase left in progress is aborted first.
+/// Nothing is reset unless the worktree is on `branch` at exactly `after`
+/// with no uncommitted tracked changes, so the reset cannot discard work; a
+/// branch already back at `before` is left alone.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] naming `before` when the worktree is
+/// not in a state that can be reset safely, or the reset fails.
+pub(crate) fn restore_branch_tip_with(
+    runner: &dyn CommandRunner,
+    worktree: &Path,
+    branch: &str,
+    before: &str,
+    after: &str,
+) -> Result<(), PawError> {
+    let cwd = worktree.to_string_lossy();
+    if let Ok(Some(git_dir)) = worktree_git_dir(runner, worktree)
+        && REBASE_STATE_DIRS.iter().any(|d| git_dir.join(d).exists())
+    {
+        let _ = runner.run("git", &["-C", &cwd, "rebase", "--abort"]);
+    }
+    let undo = format!(
+        "restore it by hand with `git -C {} reset --hard {before}` once the worktree is safe to reset",
+        worktree.display()
+    );
+    let head = runner
+        .run("git", &["-C", &cwd, "rev-parse", "HEAD"])
+        .ok()
+        .filter(|o| o.success)
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let on_branch = runner
+        .run(
+            "git",
+            &["-C", &cwd, "symbolic-ref", "--short", "-q", "HEAD"],
+        )
+        .ok()
+        .filter(|o| o.success)
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == branch);
+    if on_branch && head.as_deref() == Some(before) {
+        return Ok(());
+    }
+    if !on_branch || head.as_deref() != Some(after) {
+        return Err(PawError::WorktreeError(format!(
+            "'{branch}' was rebased but its worktree is no longer on it at {after}; {undo}"
+        )));
+    }
+    let tracked = tracked_changes_with(runner, worktree)?;
+    if !tracked.is_empty() {
+        return Err(PawError::WorktreeError(format!(
+            "'{branch}' was rebased to {after}, but its worktree now has uncommitted tracked \
+             changes ({}), so it was not reset; {undo}",
+            tracked.join(", ")
+        )));
+    }
+    let output = runner
+        .run("git", &["-C", &cwd, "reset", "--hard", "-q", before])
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git reset: {e}")))?;
+    if !output.success {
+        return Err(PawError::WorktreeError(format!(
+            "could not restore '{branch}' to {before}: {}; {undo}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `branch` has been published: it has an upstream, or any of its
+/// commits since `base` is reachable from a remote-tracking ref. Rebasing it
+/// would rewrite history someone else may have.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if git cannot be spawned or fails.
+pub(crate) fn is_published_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    branch: &str,
+    base: &str,
+) -> Result<bool, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let branch_ref = heads_ref(branch);
+    let query = |args: &[&str]| -> Result<String, PawError> {
+        let output = runner
+            .run("git", args)
+            .map_err(|e| PawError::WorktreeError(format!("failed to run git: {e}")))?;
+        if !output.success {
+            return Err(PawError::WorktreeError(format!(
+                "git {} failed: {}",
+                args.get(2).copied().unwrap_or_default(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let upstream = query(&[
+        "-C",
+        &cwd,
+        "for-each-ref",
+        "--format=%(upstream)",
+        &branch_ref,
+    ])?;
+    if !upstream.is_empty() {
+        return Ok(true);
+    }
+    let range = format!("{base}..{branch_ref}");
+    let own = query(&["-C", &cwd, "rev-list", "--count", &range])?;
+    let unpushed = query(&[
+        "-C",
+        &cwd,
+        "rev-list",
+        "--count",
+        &range,
+        "--not",
+        "--remotes",
+    ])?;
+    Ok(own != unpushed)
+}
+
+/// Fast-forwards the branch checked out in `worktree` to exactly `sha` —
+/// `git merge --ff-only <sha>` — so what lands is the commit that was
+/// checked, whatever the source branch points at by now.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] when the fast-forward fails.
+pub(crate) fn fast_forward_in_worktree_with(
+    runner: &dyn CommandRunner,
+    worktree: &Path,
+    sha: &str,
+) -> Result<(), PawError> {
+    let cwd = worktree.to_string_lossy();
+    let output = runner
+        .run("git", &["-C", &cwd, "merge", "--ff-only", "-q", sha])
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git merge: {e}")))?;
+    if output.success {
+        return Ok(());
+    }
+    Err(PawError::WorktreeError(format!(
+        "git merge --ff-only {sha} in {} failed: {}",
+        worktree.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    )))
 }
 
 /// Predicts whether rebasing `branch` onto `default_branch` would conflict,
@@ -1943,8 +2182,6 @@ pub(crate) fn tracked_changes_with(
 /// How [`merge_in_worktree_with`] integrates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorktreeMerge {
-    /// `git merge --ff-only`.
-    FastForward,
     /// `git merge --no-ff --no-edit -m <message>`.
     MergeCommit,
 }
@@ -1968,7 +2205,6 @@ pub(crate) fn merge_in_worktree_with(
     let branch_ref = heads_ref(branch);
     let mut argv: Vec<&str> = vec!["-C", &cwd, "merge"];
     match how {
-        WorktreeMerge::FastForward => argv.extend(["--ff-only", &branch_ref]),
         WorktreeMerge::MergeCommit => {
             argv.extend(["--no-ff", "--no-edit", "-m", message, &branch_ref]);
         }
@@ -4424,8 +4660,10 @@ mod finish_helper_tests {
     use tempfile::TempDir;
 
     use super::{
-        MergeTree, WorktreeMerge, check_ref_format_branch_with, is_ancestor_with,
+        MergeTree, WorktreeMerge, changed_paths_since_with, check_ref_format_branch_with,
+        fast_forward_in_worktree_with, is_ancestor_with, is_published_with, merge_base_with,
         merge_commit_without_checkout_with, merge_in_worktree_with, merge_tree_with,
+        rebase_branch_onto_with, rebase_worktree_onto_with, restore_branch_tip_with,
         update_ref_cas_with, worktree_for_branch_with,
     };
     use crate::command_runner::RealCommandRunner;
@@ -4561,7 +4799,8 @@ mod finish_helper_tests {
     #[test]
     fn merge_in_worktree_fast_forwards_the_checkout() {
         let (_s, repo) = repo();
-        merge_in_worktree_with(&R, &repo, "feat/x", WorktreeMerge::FastForward, "unused").unwrap();
+        let tipx = tip(&repo, "feat/x");
+        fast_forward_in_worktree_with(&R, &repo, &tipx).unwrap();
         assert_eq!(tip(&repo, "main"), tip(&repo, "feat/x"));
         assert!(repo.join("x.txt").exists(), "the checkout follows the ref");
         assert_eq!(git(&repo, &["status", "--porcelain"]), "");
@@ -4653,5 +4892,213 @@ mod finish_helper_tests {
 
         assert!(matches!(&err, PawError::IntegrationRefused(m) if m.contains("x.txt")));
         assert_eq!(tip(&repo, "release"), release_before);
+    }
+
+    /// `feat/x` checked out in a linked worktree, and `release` cut from
+    /// `main` with one commit of `r.txt`.
+    fn repo_with_worktree() -> (TempDir, PathBuf, PathBuf) {
+        let (sandbox, repo) = repo();
+        let wt = sandbox.path().join("wt-x");
+        git(
+            &repo,
+            &["worktree", "add", "-q", &wt.to_string_lossy(), "feat/x"],
+        );
+        git(&repo, &["branch", "release", "main"]);
+        git(&repo, &["checkout", "-q", "release"]);
+        commit_file(&repo, "r.txt", "r\n");
+        git(&repo, &["checkout", "-q", "main"]);
+        (sandbox, repo, wt)
+    }
+
+    #[test]
+    fn changed_paths_since_lists_each_side_from_the_merge_base() {
+        let (_s, repo, _wt) = repo_with_worktree();
+        let base = merge_base_with(&R, &repo, "release", "feat/x").unwrap();
+        assert_eq!(base, tip(&repo, "main"));
+
+        assert_eq!(
+            changed_paths_since_with(&R, &repo, &base, "feat/x").unwrap(),
+            vec!["x.txt".to_string()]
+        );
+        assert_eq!(
+            changed_paths_since_with(&R, &repo, &base, "release").unwrap(),
+            vec!["r.txt".to_string()]
+        );
+        assert!(
+            changed_paths_since_with(&R, &repo, &base, "main")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(changed_paths_since_with(&R, &repo, &base, "ghost").is_err());
+    }
+
+    #[test]
+    fn rebase_onto_a_target_runs_in_the_worktree_and_leaves_main_alone() {
+        let (_s, repo, wt) = repo_with_worktree();
+        let main_before = tip(&repo, "main");
+
+        rebase_branch_onto_with(&R, &repo, "feat/x", "release").unwrap();
+
+        assert!(is_ancestor_with(&R, &repo, "refs/heads/release", "refs/heads/feat/x").unwrap());
+        assert_eq!(git(&wt, &["branch", "--show-current"]), "feat/x");
+        assert_eq!(tip(&repo, "main"), main_before);
+        assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+    }
+
+    #[test]
+    fn a_failed_rebase_onto_a_target_is_aborted_at_the_old_tip() {
+        let (_s, repo, wt) = repo_with_worktree();
+        git(&repo, &["checkout", "-q", "release"]);
+        commit_file(&repo, "x.txt", "release's x\n");
+        git(&repo, &["checkout", "-q", "main"]);
+        let before = tip(&repo, "feat/x");
+
+        let err = rebase_branch_onto_with(&R, &repo, "feat/x", "release").unwrap_err();
+
+        assert!(matches!(&err, PawError::WorktreeError(m) if m.starts_with(super::REBASE_FAILED)));
+        assert_eq!(tip(&repo, "feat/x"), before);
+        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn restore_branch_tip_undoes_a_rebase_and_one_left_in_progress() {
+        let (_s, repo, wt) = repo_with_worktree();
+        let before = tip(&repo, "feat/x");
+        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        let after = tip(&repo, "feat/x");
+        assert_ne!(after, before);
+
+        restore_branch_tip_with(&R, &wt, "feat/x", &before, &after).unwrap();
+        assert_eq!(tip(&repo, "feat/x"), before);
+        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+
+        // A conflicting rebase left stopped in the worktree.
+        git(&repo, &["checkout", "-q", "release"]);
+        commit_file(&repo, "x.txt", "release's x\n");
+        git(&repo, &["checkout", "-q", "main"]);
+        let stopped = Command::new("git")
+            .current_dir(&wt)
+            .args(["rebase", "release"])
+            .output()
+            .expect("git rebase");
+        assert!(!stopped.status.success());
+
+        restore_branch_tip_with(&R, &wt, "feat/x", &before, "unused").unwrap();
+        assert_eq!(tip(&repo, "feat/x"), before);
+        assert_eq!(git(&wt, &["branch", "--show-current"]), "feat/x");
+        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn restore_refuses_to_reset_over_uncommitted_tracked_work() {
+        let (_s, repo, wt) = repo_with_worktree();
+        let before = tip(&repo, "feat/x");
+        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        let after = tip(&repo, "feat/x");
+        std::fs::write(wt.join("x.txt"), "work in progress\n").unwrap();
+
+        let err = restore_branch_tip_with(&R, &wt, "feat/x", &before, &after).unwrap_err();
+
+        assert!(err.to_string().contains(&before), "{err}");
+        assert_eq!(tip(&repo, "feat/x"), after, "nothing was reset");
+        assert_eq!(
+            std::fs::read_to_string(wt.join("x.txt")).unwrap(),
+            "work in progress\n"
+        );
+    }
+
+    #[test]
+    fn restore_refuses_a_worktree_moved_past_the_rebased_tip() {
+        let (_s, repo, wt) = repo_with_worktree();
+        let before = tip(&repo, "feat/x");
+        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        let after = tip(&repo, "feat/x");
+        commit_file(&wt, "later.txt", "later\n");
+
+        assert!(restore_branch_tip_with(&R, &wt, "feat/x", &before, &after).is_err());
+        assert_ne!(tip(&repo, "feat/x"), before);
+    }
+
+    #[test]
+    fn queue_rebase_ignores_autostash_and_update_refs_config() {
+        let (_s, repo, wt) = repo_with_worktree();
+        git(&repo, &["config", "rebase.autoStash", "true"]);
+        git(&repo, &["config", "rebase.updateRefs", "true"]);
+        // A stacked local branch at feat/x's tip that updateRefs would move.
+        git(&repo, &["branch", "stacked", "feat/x"]);
+        let stacked = tip(&repo, "stacked");
+        let before = tip(&repo, "feat/x");
+        std::fs::write(wt.join("x.txt"), "uncommitted\n").unwrap();
+
+        assert!(
+            rebase_worktree_onto_with(&R, &wt, "release").is_err(),
+            "autoStash is off: unstaged changes refuse the rebase"
+        );
+        assert_eq!(tip(&repo, "feat/x"), before);
+        assert_eq!(
+            std::fs::read_to_string(wt.join("x.txt")).unwrap(),
+            "uncommitted\n"
+        );
+
+        git(&wt, &["checkout", "--", "x.txt"]);
+        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        assert_eq!(tip(&repo, "stacked"), stacked, "updateRefs is off");
+    }
+
+    #[test]
+    fn queue_rebase_targets_the_branch_not_a_same_named_tag() {
+        let (_s, repo, wt) = repo_with_worktree();
+        git(&repo, &["tag", "release", "main"]);
+        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        assert!(is_ancestor_with(&R, &repo, "refs/heads/release", "refs/heads/feat/x").unwrap());
+    }
+
+    #[test]
+    fn a_branch_with_an_upstream_or_any_commit_on_a_remote_is_published() {
+        let (_s, repo, wt) = repo_with_worktree();
+        let base = tip(&repo, "main");
+        assert!(!is_published_with(&R, &repo, "feat/x", &base).unwrap());
+
+        // Only the older of two commits was pushed.
+        let pushed = tip(&repo, "feat/x");
+        commit_file(&wt, "y.txt", "y\n");
+        git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/feat/x", &pushed],
+        );
+        assert!(is_published_with(&R, &repo, "feat/x", &base).unwrap());
+
+        // A remote holding only the base does not count.
+        git(&repo, &["update-ref", "refs/remotes/origin/feat/x", &base]);
+        assert!(!is_published_with(&R, &repo, "feat/x", &base).unwrap());
+
+        git(&repo, &["update-ref", "-d", "refs/remotes/origin/feat/x"]);
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.invalid/repo.git",
+            ],
+        );
+        git(&repo, &["config", "branch.feat/x.remote", "origin"]);
+        git(
+            &repo,
+            &["config", "branch.feat/x.merge", "refs/heads/feat/x"],
+        );
+        assert!(is_published_with(&R, &repo, "feat/x", &base).unwrap());
+    }
+
+    #[test]
+    fn fast_forward_to_a_sha_lands_that_commit_not_the_branch_tip() {
+        let (_s, repo, wt) = repo_with_worktree();
+        let tested = tip(&repo, "feat/x");
+        commit_file(&wt, "later.txt", "later\n");
+
+        fast_forward_in_worktree_with(&R, &repo, &tested).unwrap();
+
+        assert_eq!(tip(&repo, "main"), tested);
+        assert_ne!(tip(&repo, "main"), tip(&repo, "feat/x"));
     }
 }

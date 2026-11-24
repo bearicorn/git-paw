@@ -7280,9 +7280,10 @@ Your role this session is escalation-driven, in this order each cycle:\n\
         );
     }
 
-    /// 8.6 — merge orchestration uses `git merge --ff-only`.
+    /// 8.6 — merge orchestration integrates through the `git paw finish`
+    /// queue, not a raw `git merge --ff-only` on the target.
     #[test]
-    fn supervisor_skill_merge_uses_ff_only() {
+    fn supervisor_skill_merge_uses_the_finish_queue() {
         let tmpl = resolve_embedded("supervisor").unwrap();
         let start = tmpl
             .content
@@ -7290,14 +7291,19 @@ Your role this session is escalation-driven, in this order each cycle:\n\
             .expect("merge orchestration section present");
         let window = &tmpl.content[start..];
         assert!(
-            window.contains("git merge --ff-only"),
-            "merge orchestration should specify git merge --ff-only"
+            window.contains("git paw finish --rebase"),
+            "merge orchestration should integrate with git paw finish --rebase"
+        );
+        assert!(
+            !window.contains("git merge --ff-only"),
+            "merge orchestration should not drive git merge --ff-only itself"
         );
     }
 
-    /// revert.
+    /// A regression is handled inside the queue: the re-test runs before the
+    /// target moves, so the skill never reverts the target.
     #[test]
-    fn supervisor_skill_merge_reverts_via_reset_hard() {
+    fn supervisor_skill_merge_never_resets_the_target() {
         let tmpl = resolve_embedded("supervisor").unwrap();
         let start = tmpl
             .content
@@ -7305,8 +7311,12 @@ Your role this session is escalation-driven, in this order each cycle:\n\
             .expect("merge orchestration section present");
         let window = &tmpl.content[start..];
         assert!(
-            window.contains("git reset --hard"),
-            "merge orchestration should describe regression revert via git reset --hard"
+            !window.contains("git reset --hard"),
+            "merge orchestration should not revert the target with git reset --hard"
+        );
+        assert!(
+            window.contains("tests failed after rebase"),
+            "merge orchestration should name the re-test failure as a skip reason"
         );
     }
 

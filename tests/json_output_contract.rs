@@ -235,6 +235,8 @@ const FINISH_KEYS: &[(&str, Ty)] = &[
     ("strategy", Ty::Str),
     ("broker_notified", Ty::Bool),
     ("branches", Ty::Arr),
+    ("directives", Ty::Arr),
+    ("error", Ty::StrOrNull),
 ];
 const FINISH_BRANCH_KEYS: &[(&str, Ty)] = &[
     ("branch", Ty::Str),

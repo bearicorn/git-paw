@@ -61,9 +61,9 @@ pub fn claim_path(repo_root: &Path, pane_index: usize) -> PathBuf {
 #[derive(Debug)]
 pub struct PaneClaim {
     path: PathBuf,
-    // Held only so the underlying handle lives as long as the guard; the file
-    // is removed on drop via `path` (mirrors `crate::lock::SessionLock`).
-    _file: File,
+    // The open handle; [`PaneClaim::hold_while`] refreshes its mtime. The
+    // file is removed on drop via `path` (mirrors `crate::lock::SessionLock`).
+    file: File,
 }
 
 impl PaneClaim {
@@ -84,7 +84,7 @@ impl PaneClaim {
         fs::create_dir_all(path.parent()?).ok()?;
 
         match create_new(&path) {
-            Ok(file) => return Some(Self { path, _file: file }),
+            Ok(file) => return Some(Self { path, file }),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(_) => return None,
         }
@@ -96,10 +96,73 @@ impl PaneClaim {
         // `create_new` fails again and this returns `None` — the non-blocking
         // skip, never a spin.
         fs::remove_file(&path).ok()?;
-        create_new(&path)
-            .ok()
-            .map(|file| Self { path, _file: file })
+        create_new(&path).ok().map(|file| Self { path, file })
     }
+}
+
+impl PaneClaim {
+    /// Runs `work` while keeping this claim fresh, so a window longer than
+    /// [`CLAIM_TTL`] (a rebase and a test run) is never taken for abandoned.
+    pub fn hold_while<T>(&self, work: impl FnOnce() -> T) -> T {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        /// Stops the keepalive however `work` ends, a panic included, so the
+        /// scope can join it.
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let tick = CLAIM_TTL / 4;
+                let step = Duration::from_millis(50);
+                let mut since = Duration::ZERO;
+                while !done.load(Ordering::Relaxed) {
+                    std::thread::sleep(step);
+                    since += step;
+                    if since >= tick {
+                        let _ = self.file.set_modified(std::time::SystemTime::now());
+                        since = Duration::ZERO;
+                    }
+                }
+            });
+            let _done = Done(&done);
+            work()
+        })
+    }
+}
+
+/// Why a live agent's surface could not be held idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceBusy {
+    /// Another holder has the surface's claim.
+    Claimed,
+    /// A fresh capture shows the agent mid-response.
+    MidResponse,
+}
+
+/// The `supervisor-branch-refresh` idleness precondition as a probe: takes
+/// `pane_index`'s claim, then checks a capture taken under it is not
+/// mid-response. On success the claim is returned held, so the caller keeps
+/// the surface for as long as it holds the guard.
+///
+/// # Errors
+/// Returns the [`SurfaceBusy`] reason; no claim is left behind.
+pub fn claim_idle_surface(
+    capturer: &dyn super::drive::PaneCapture,
+    repo_root: &Path,
+    session: &crate::domain::SessionName,
+    pane_index: usize,
+    profile: &crate::config::CompiledPromptProfile,
+) -> Result<PaneClaim, SurfaceBusy> {
+    let claim = PaneClaim::try_acquire(repo_root, pane_index).ok_or(SurfaceBusy::Claimed)?;
+    let capture = capturer.capture(session, pane_index);
+    if super::drive::pane_is_mid_response(&capture, profile) {
+        return Err(SurfaceBusy::MidResponse);
+    }
+    Ok(claim)
 }
 
 impl Drop for PaneClaim {
@@ -277,5 +340,69 @@ mod tests {
             stolen.is_some(),
             "a claim older than the {CLAIM_TTL:?} TTL is abandoned and may be stolen"
         );
+    }
+
+    struct Screen(&'static str);
+    impl crate::supervisor::drive::PaneCapture for Screen {
+        fn capture(&self, _: &crate::domain::SessionName, _: usize) -> String {
+            self.0.to_string()
+        }
+    }
+
+    fn probe(repo: &Path, screen: &'static str) -> Result<PaneClaim, SurfaceBusy> {
+        let profile =
+            crate::agent_cli::CliProfile::resolve("claude", &std::collections::HashMap::new())
+                .compiled_prompt_profile()
+                .expect("profile");
+        let session = crate::domain::SessionName::from_recorded("paw-x".to_string());
+        claim_idle_surface(&Screen(screen), repo, &session, 2, &profile)
+    }
+
+    #[test]
+    fn an_idle_surface_is_returned_claimed() {
+        let repo = TempDir::new().unwrap();
+        let claim = probe(repo.path(), "> ").expect("idle");
+        assert!(claim_path(repo.path(), 2).exists(), "the claim is held");
+        drop(claim);
+        assert!(!claim_path(repo.path(), 2).exists());
+    }
+
+    #[test]
+    fn a_mid_response_surface_is_busy_and_leaves_no_claim() {
+        let repo = TempDir::new().unwrap();
+        let busy = probe(repo.path(), "Thinking… (esc to interrupt)").unwrap_err();
+        assert_eq!(busy, SurfaceBusy::MidResponse);
+        assert!(!claim_path(repo.path(), 2).exists());
+    }
+
+    #[test]
+    fn a_surface_claimed_elsewhere_is_busy() {
+        let repo = TempDir::new().unwrap();
+        let _held = PaneClaim::try_acquire(repo.path(), 2).expect("acquire");
+        assert_eq!(probe(repo.path(), "> ").unwrap_err(), SurfaceBusy::Claimed);
+    }
+
+    #[test]
+    fn a_panic_while_holding_a_claim_unwinds_instead_of_hanging() {
+        let repo = TempDir::new().unwrap();
+        let claim = PaneClaim::try_acquire(repo.path(), 2).expect("acquire");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            claim.hold_while(|| panic!("work failed"));
+        }));
+        assert!(panicked.is_err());
+    }
+
+    #[test]
+    fn a_claim_held_past_its_ttl_while_working_is_not_stolen() {
+        let repo = TempDir::new().unwrap();
+        let claim = PaneClaim::try_acquire(repo.path(), 2).expect("acquire");
+        claim.hold_while(|| {
+            backdate(&claim_path(repo.path(), 2), CLAIM_TTL * 2);
+            std::thread::sleep(CLAIM_TTL / 2);
+            assert!(
+                PaneClaim::try_acquire(repo.path(), 2).is_none(),
+                "the held claim was refreshed"
+            );
+        });
     }
 }
