@@ -318,7 +318,7 @@ pub(crate) fn recover_session_detached(
         .supervisor
         .as_ref()
         .unwrap_or(&default_sup)
-        .agent_approval;
+        .worker_approval();
 
     let (plan, layout, relaunches) = match mode {
         SessionMode::Coordinated => recover_supervisor_session(
@@ -818,7 +818,7 @@ fn relaunch_worker_in(
         .supervisor
         .as_ref()
         .unwrap_or(&default_sup)
-        .agent_approval;
+        .worker_approval();
     let relaunch = cli_command_for_recovery(
         &entry,
         approval,
@@ -1060,7 +1060,7 @@ fn recover_supervisor_session(
         .map(|entry| {
             let relaunch = cli_command_for_recovery(
                 entry,
-                supervisor_cfg.agent_approval,
+                supervisor_cfg.worker_approval(),
                 &config.clis,
                 &config.profiles,
                 repo_root,
@@ -1831,7 +1831,7 @@ mod tests {
         let clis = HashMap::new();
         assert_eq!(
             recovery_command(&e, ApprovalLevel::Auto, &clis),
-            "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --setting-sources project,local --permission-mode acceptEdits"
+            "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --setting-sources project,local --permission-mode auto"
         );
     }
 
@@ -1874,7 +1874,7 @@ mod tests {
         let e = entry("claude", Some("abc-123"));
         assert_eq!(
             recovery_command(&e, ApprovalLevel::Auto, &HashMap::new()),
-            "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --setting-sources project,local --permission-mode acceptEdits --resume abc-123"
+            "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --setting-sources project,local --permission-mode auto --resume abc-123"
         );
     }
 
@@ -1893,7 +1893,7 @@ mod tests {
         )]);
         assert_eq!(
             recovery_command(&e, ApprovalLevel::Auto, &clis),
-            "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model sonnet --setting-sources project,local --permission-mode acceptEdits --resume abc-123"
+            "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model sonnet --setting-sources project,local --permission-mode auto --resume abc-123"
         );
     }
 

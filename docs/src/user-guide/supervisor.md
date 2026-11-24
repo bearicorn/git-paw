@@ -690,7 +690,7 @@ timeout_seconds = 1800      # default; 0 is rejected
 
 **What a one-shot can do depends on `[orchestrator] approval`.** Nobody answers
 the one-shot's own permission prompts, so it can do exactly what its approval
-level and the CLI's own allow rules permit. Under `auto` with the
+level and the CLI's own allow rules permit. Under `accept-edits` with the
 [`git paw setup-cli`](#per-cli-setup-consent-only) grants it can read state and
 answer a question through the broker helper, but it **cannot publish a
 verdict or merge**: `sweep.sh verified`, `sweep.sh feedback-gate` and
@@ -863,21 +863,42 @@ one-shot without flags. Coding agents resolve their flags from
 
 ### `auto` resolves to a deterministic permission mode
 
-`[workers] approval` accepts three levels: `manual`, `auto`, and `full-auto`.
+`[workers] approval` accepts four levels: `manual`, `accept-edits`, `auto`
+(the default) and `full-auto`.
 `full-auto` maps to the CLI's native skip-permissions flag (for example
 `claude --dangerously-skip-permissions`); `manual` appends no flags at all. Previously `auto` also appended no
 flags, so an `auto` pane silently inherited whatever default its CLI's config
 directory happened to carry — sometimes manual approval, sometimes something
 else, depending on machine state outside git-paw's control.
 
-`auto` now resolves to an explicit, deterministic flag per CLI wherever one
-exists: for Claude this is `--permission-mode acceptEdits` — file edits are
-accepted by the CLI without asking, while shell commands still raise a prompt,
-which git-paw escalates for you. Codex's `auto` already resolved to
-`--sandbox workspace-write`. A CLI with no such mode keeps the empty string and
-runs at whatever its own default is, unless you supply a
+`accept-edits` and `auto` resolve to an explicit, deterministic flag per CLI
+wherever one exists. For Claude, `accept-edits` is `--permission-mode
+acceptEdits` — file edits are accepted by the CLI without asking, while shell
+commands still raise a prompt, which git-paw escalates for you — and `auto` is
+`--permission-mode auto`, Claude Code's own auto mode, in which the CLI itself
+decides each action. Codex resolves both to `--sandbox workspace-write`. A CLI
+with no such mode keeps the empty string and runs at whatever its own default
+is, unless you supply a
 [`[clis.<name>] approval_args`](../configuration/README.md#custom-clis)
-override.
+override. A version-1 file's explicit `"auto"` loads as `accept-edits`, so it
+launches what it launched before 0.21.0.
+
+#### Choosing between `accept-edits` and `auto` for an unattended wave
+
+Under `git paw start --unattended`, every prompt the chosen mode leaves in
+place waits on a human. At `accept-edits`, a Claude worker stops on its test
+command, `git add`, `git commit` and many reads, so a wave stalls on routine
+work. At `auto` (the default), Claude Code decides those itself and the wave
+keeps moving; whatever its auto mode still asks about is escalated to you
+exactly as before, and git-paw sends no keystroke.
+
+Choose `auto` for a wave of routine implementation you would approve anyway.
+Choose `accept-edits` when you want to see every shell command before it runs,
+or when Claude's auto mode is not available to your account or model (it may
+then fall back to another mode without saying so). `auto` is the agent CLI's
+judgement, not git-paw's, and it is not a sandbox: for confinement, use the
+[sandbox](sandbox.md). `git paw start --dry-run` prints each worker's level and
+flags.
 
 These resolved flags are **git-paw's only influence** on what an agent may run
 without asking. Everything the chosen mode leaves prompting stays prompting:

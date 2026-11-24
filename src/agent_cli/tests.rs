@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::config::{CustomCli, claude_prompt_profile};
 
-const LEVELS: [ApprovalLevel; 3] = [
+const LEVELS: [ApprovalLevel; 4] = [
     ApprovalLevel::Manual,
+    ApprovalLevel::AcceptEdits,
     ApprovalLevel::Auto,
     ApprovalLevel::FullAuto,
 ];
@@ -58,8 +59,9 @@ fn write_exe(path: &Path) {
 }
 
 /// The built-in approval table exactly as `config::approval_flags` encoded it
-/// before the rows moved into the providers.
-fn pre_provider_approval_flags(cli: &str, level: ApprovalLevel) -> &'static str {
+/// before the rows moved into the providers, frozen as version 1 had it:
+/// its `Auto` rows are what `AcceptEdits` launches now.
+fn version1_approval_flags(cli: &str, level: ApprovalLevel) -> &'static str {
     match (cli, level) {
         ("claude" | "agy", ApprovalLevel::FullAuto) => "--dangerously-skip-permissions",
         ("claude", ApprovalLevel::Auto) => "--permission-mode acceptEdits",
@@ -67,6 +69,17 @@ fn pre_provider_approval_flags(cli: &str, level: ApprovalLevel) -> &'static str 
         ("codex", ApprovalLevel::Auto) => "--sandbox workspace-write",
         ("qwen", ApprovalLevel::FullAuto) => "--yolo",
         _ => "",
+    }
+}
+
+/// The built-in table today: `AcceptEdits` is the frozen version-1 `Auto`
+/// row, Claude's `Auto` is its own auto mode, and every other row is
+/// unchanged.
+fn current_approval_flags(cli: &str, level: ApprovalLevel) -> &'static str {
+    match (cli, level) {
+        (_, ApprovalLevel::AcceptEdits) => version1_approval_flags(cli, ApprovalLevel::Auto),
+        ("claude", ApprovalLevel::Auto) => "--permission-mode auto",
+        _ => version1_approval_flags(cli, level),
     }
 }
 
@@ -85,12 +98,12 @@ fn provider_rows_equal_the_pre_provider_tables_for_every_known_cli_and_level() {
         for level in LEVELS {
             assert_eq!(
                 profile.approval_flags(&level),
-                pre_provider_approval_flags(name, level),
+                current_approval_flags(name, level),
                 "approval flags for ({name:?}, {level:?})"
             );
             assert_eq!(
                 crate::config::approval_flags(name, &level),
-                pre_provider_approval_flags(name, level),
+                current_approval_flags(name, level),
                 "config::approval_flags({name:?}, {level:?})"
             );
         }
@@ -303,8 +316,12 @@ fn a_declared_variant_resolves_its_family_rows() {
         "--dangerously-skip-permissions"
     );
     assert_eq!(
-        profile.approval_flags(&ApprovalLevel::Auto),
+        profile.approval_flags(&ApprovalLevel::AcceptEdits),
         "--permission-mode acceptEdits"
+    );
+    assert_eq!(
+        profile.approval_flags(&ApprovalLevel::Auto),
+        "--permission-mode auto"
     );
     assert_eq!(
         profile.session_id_args("<id>").as_deref(),
@@ -317,7 +334,7 @@ fn a_declared_variant_resolves_its_family_rows() {
     );
     assert_eq!(
         crate::config::resolve_approval_flags("claude-oss", &ApprovalLevel::Auto, &map),
-        "--permission-mode acceptEdits"
+        "--permission-mode auto"
     );
 }
 
@@ -417,7 +434,7 @@ fn launch_command_orders_executable_args_flags_then_session_args() {
             "claude",
             ApprovalLevel::Auto,
             LaunchSession::Resume("u1"),
-            "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --setting-sources project,local --permission-mode acceptEdits --resume u1",
+            "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --setting-sources project,local --permission-mode auto --resume u1",
         ),
         (
             "codex",
@@ -531,7 +548,7 @@ fn recovery_carries_approval_flags_then_resume_args() {
     let sources = cmd
         .find("--setting-sources project,local")
         .expect("sources");
-    let flags = cmd.find("--permission-mode acceptEdits").expect("flags");
+    let flags = cmd.find("--permission-mode auto").expect("flags");
     let resume = cmd.find("--resume abc").expect("resume");
     assert!(sources < flags && flags < resume, "{cmd}");
 }
@@ -599,7 +616,7 @@ fn a_claude_worker_is_launched_isolated() {
         CliProfile::resolve("opus", &map)
             .launch_command(&ApprovalLevel::Auto, LaunchSession::Assign("abc")),
         "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model opus \
-         --setting-sources project,local --permission-mode acceptEdits --session-id abc"
+         --setting-sources project,local --permission-mode auto --session-id abc"
     );
 }
 
@@ -817,7 +834,7 @@ fn native_sandbox_arguments_sit_after_args_and_before_approval_flags() {
             &map,
             ApprovalLevel::Auto,
             "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model opus \
-             --setting-sources project,local --confine . --permission-mode acceptEdits",
+             --setting-sources project,local --confine . --permission-mode auto",
         ),
         (
             "codex",
@@ -894,7 +911,7 @@ fn a_wrapper_declaration_changes_neither_the_command_nor_the_level() {
     }
     let auto = CliProfile::resolve("sbx", &declared)
         .launch_command(&ApprovalLevel::Auto, LaunchSession::None);
-    assert!(auto.ends_with("--permission-mode acceptEdits"), "{auto}");
+    assert!(auto.ends_with("--permission-mode auto"), "{auto}");
     assert!(!auto.contains("--dangerously-skip-permissions"), "{auto}");
     let full = CliProfile::resolve("sbx", &declared)
         .launch_command(&ApprovalLevel::FullAuto, LaunchSession::None);

@@ -53,7 +53,7 @@ PawConfig {
             ),
             fmt_check_command: None,
             security_audit_command: None,
-            agent_approval: Auto,
+            agent_approval: None,
             approval: None,
             conflict: ConflictConfig {
                 window_seconds: 120,

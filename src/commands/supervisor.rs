@@ -633,7 +633,7 @@ pub fn supervisor(
     // Coding agents resolve their flags from `agent_approval` alone.
     // `[supervisor].approval` is the orchestrator's own level and no pane runs
     // an orchestrator, so it shapes no command here.
-    let agent_approval = &supervisor_cfg.agent_approval;
+    let agent_approval = &supervisor_cfg.worker_approval();
 
     // Resolves the worker `branch` launches with: its per-branch override
     // when one was resolved — the spec-driven priority chain (GP-10) or the

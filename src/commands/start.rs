@@ -225,7 +225,11 @@ pub fn start(
         selection.mappings.iter().map(|(_, choice)| choice),
         available,
     )?;
-    let worker_default_level = config.supervisor.clone().unwrap_or_default().agent_approval;
+    let worker_default_level = config
+        .supervisor
+        .clone()
+        .unwrap_or_default()
+        .worker_approval();
     let workers = selection
         .mappings
         .iter()
@@ -753,7 +757,11 @@ pub fn start_with_specs(
         choices.iter().map(|(_, choice)| choice),
         |cli: &str| detected.iter().any(|c| c.binary_name == cli),
     )?;
-    let worker_default_level = config.supervisor.clone().unwrap_or_default().agent_approval;
+    let worker_default_level = config
+        .supervisor
+        .clone()
+        .unwrap_or_default()
+        .worker_approval();
     let mappings = choices
         .into_iter()
         .map(|(branch, choice)| {
@@ -1693,7 +1701,7 @@ fn submit_held_boot_prompts(
         .supervisor
         .as_ref()
         .unwrap_or(&default_sup)
-        .agent_approval;
+        .worker_approval();
     let mut blocked: Vec<String> = Vec::new();
     let mut pending_entry_points: Vec<PendingEntryPoint> = Vec::new();
     let mut warnings = LaunchWarnings::default();

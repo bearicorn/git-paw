@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(specs)* Use `specs/` as Spec Kit's conventional directory, falling back to `.specify/specs` when only it exists
 - *(session)* Recovery resumes a worker only when its conversation exists, otherwise relaunches it fresh under a new recorded session id, and falls back once when a resume exits **Behaviour change**: recovery now types into worker panes once they are ready — a short resume message to each resumed worker (`[workers] resume_message`, off with `[workers] resume_nudge = false`) and the launch prompt to each worker started fresh — see [Session lifecycle](https://bearicorn.github.io/git-paw/user-guide/session-lifecycle.html#resume-or-start-fresh)
 - *(supervisor)* The `--unattended` drive loop detects a host sleep (`[drive] wake_gap_seconds`, default 120) and re-engages: relaunches exited workers, nudges idle ones, and escalates busy ones to the orchestrator without interrupting them
+- *(config,agents)* Add the `accept-edits` approval level: it launches exactly what `auto` launched before (Claude `--permission-mode acceptEdits`, Codex `--sandbox workspace-write`). In a version-2 file `auto` now launches the CLI's own auto mode (Claude `--permission-mode auto`); an explicit version-1 `auto` (`agent_approval`, `[supervisor] approval`, a profile's `approval`, an `approval_args` key `auto`) loads as `accept-edits`, launches exactly as before, and warns once per file
+- *(start,doctor)* `git paw start --dry-run` prints each worker's `approval:` level and flags, and `git paw doctor` gains an `approval levels` check listing what every level launches per CLI and who runs at it
+
+### Changed
+
+- *(config)* `auto` is now the default worker approval in every configuration version, and with no configuration file **Behaviour change**: upgrading users who never set an approval get Claude workers in Claude Code's auto mode (`--permission-mode auto`) instead of `acceptEdits`; an unset orchestrator approval follows it. Codex, `agy` and `qwen` launch the same flags as before. To keep the old behaviour set `[workers] approval = "accept-edits"`, or `[supervisor] agent_approval = "accept-edits"` in a version-1 file
+- *(supervisor)* The default headless orchestrator one-shot now runs `claude --permission-mode auto -p` **Behaviour change**: with no `[orchestrator] approval` it inherits the new `auto` default, so Claude Code's auto mode, not a denied prompt, decides whether it may run a verdict verb (`sweep.sh verified`, `feedback-gate`, `conflict-ack`) or a merge; set `[orchestrator] approval = "accept-edits"` to keep it unable to sign off work
 
 ### Bug Fixes
 

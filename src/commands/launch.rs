@@ -380,7 +380,9 @@ pub(crate) fn attach_agent(
     })
 }
 
-/// The dry-run plan line naming the exact command a worker pane would run.
+/// The dry-run plan lines naming the exact command a worker pane would run
+/// and, below it, the approval level and the flags that command carries for
+/// it (see [`approval_line`]).
 ///
 /// # Errors
 ///
@@ -392,7 +394,35 @@ pub(crate) fn dry_run_launch_line(
     warnings: &mut LaunchWarnings,
     out: &mut dyn Output,
 ) -> Result<String, PawError> {
-    dry_run_launch_command(worker, clis, cwd, warnings, out).map(|command| runs_line(&command))
+    let profile = dry_run_profile(worker, clis, cwd, warnings, out)?;
+    let command = profile.launch_command(&worker.approval, LaunchSession::None);
+    Ok(format!(
+        "{}\n{}",
+        runs_line(&command),
+        approval_line(&profile, worker.approval)
+    ))
+}
+
+/// A dry-run plan's `approval:` line: `level → flags`, from the same
+/// resolution the pane command uses. Empty flags read as the CLI's default
+/// permission mode, and flags from a `[clis.<id>].approval_args` override
+/// name it.
+pub(crate) fn approval_line(profile: &CliProfile, level: config::ApprovalLevel) -> String {
+    let flags = profile.approval_flags(&level);
+    let flags = if flags.trim().is_empty() {
+        "no flags (the CLI's default permission mode)".to_string()
+    } else {
+        flags
+    };
+    let source = if profile.approval_overridden(&level) {
+        format!(" ([clis.{}].approval_args)", profile.id())
+    } else {
+        String::new()
+    };
+    format!(
+        "      approval: {} \u{2192} {flags}{source}",
+        level.kebab_name()
+    )
 }
 
 /// The command a dry-run `runs:` line shows for `worker`, without the prefix.
@@ -407,9 +437,21 @@ pub(crate) fn dry_run_launch_command(
     warnings: &mut LaunchWarnings,
     out: &mut dyn Output,
 ) -> Result<String, PawError> {
+    dry_run_profile(worker, clis, cwd, warnings, out)
+        .map(|profile| profile.launch_command(&worker.approval, LaunchSession::None))
+}
+
+/// The resolved, admitted CLI a dry run of `worker` shows, refusing exactly
+/// where the real launch would.
+fn dry_run_profile(
+    worker: &crate::worker::WorkerLaunch,
+    clis: &std::collections::HashMap<String, config::CustomCli>,
+    cwd: &Path,
+    warnings: &mut LaunchWarnings,
+    out: &mut dyn Output,
+) -> Result<CliProfile, PawError> {
     let resolved = worker.resolve_for_launch(clis, cwd)?;
-    let profile = warnings.admit(resolved, out);
-    Ok(profile.launch_command(&worker.approval, LaunchSession::None))
+    Ok(warnings.admit(resolved, out))
 }
 
 /// A dry-run plan's `runs:` line for `command`.
@@ -1910,6 +1952,13 @@ mod permission_seeding_removed_tests {
 
         assert_eq!(
             start_command,
+            "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model sonnet --setting-sources project,local --permission-mode auto"
+        );
+        // A version-1 `auto` loads as `accept-edits`, which launches the
+        // command v0.20.0 built for `auto`, byte for byte.
+        assert_eq!(
+            CliProfile::resolve("claude", &clis)
+                .launch_command(&ApprovalLevel::AcceptEdits, LaunchSession::None),
             "env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_PLUGIN_DIRS= CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model sonnet --setting-sources project,local --permission-mode acceptEdits"
         );
         assert_eq!(

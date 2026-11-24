@@ -122,7 +122,7 @@ safe."
 
 | Control | What it does | What it does **not** do |
 |---|---|---|
-| **The agent CLI's permission system** | The `[workers] approval` level maps to each coding agent's own launch flags (`manual`, `auto`, `full-auto`), and the CLI then applies its own allow and deny rules to decide what runs without asking. This is the only thing deciding whether a command needs approval. | It is **the CLI's** guarantee, not git-paw's, and it is only as narrow as the rules you wrote: an allow rule for a command prefix permits everything that prefix permits. A `full-auto` level **skips the prompts entirely**, so no rule is consulted and nothing is escalated. Path-scope your rules; never grant `curl *` / `cd *`. |
+| **The agent CLI's permission system** | The `[workers] approval` level maps to each coding agent's own launch flags (`manual`, `accept-edits`, `auto`, `full-auto`), and the CLI then applies its own allow and deny rules to decide what runs without asking. This is the only thing deciding whether a command needs approval. | It is **the CLI's** guarantee, not git-paw's, and it is only as narrow as the rules you wrote: an allow rule for a command prefix permits everything that prefix permits. A `full-auto` level **skips the prompts entirely**, so no rule is consulted and nothing is escalated. Path-scope your rules; never grant `curl *` / `cd *`. |
 | **FS-scoped sandbox** (optional, you configure it) | When you wrap an agent CLI in `sandbox-exec`/`bwrap`, the **kernel** confines the agent's *writes* to its worktree — `rm -rf ~`, dotfile corruption, and planted git hooks are blocked at the syscall level. This is the only control here that is kernel-enforced. | It protects the machine **around** the work area, not the work area (the worktree, including uncommitted work, stays destroyable by design). The default profile does **not** restrict *reads*, so it protects write-integrity and **not the confidentiality** of host secrets unless you add read-hardening. It does not cover network, resource-exhaustion, or exposed-socket vectors unless you add rules. See [Sandbox](./sandbox.md). |
 | **Broker Host/Origin guard** | Refuses browser-shaped requests (a non-loopback or `null` `Origin`) and, on a loopback bind, requests whose `Host` is not loopback — closing the DNS-rebinding path into the unauthenticated coordination bus. See [Browser exposure](#browser-exposure--the-brokers-host-and-origin-guard). | It is **not authentication**: any local process can still reach the broker, read the whole log, and publish any message. A non-loopback `[broker] bind` disables the `Host` half entirely. |
 | **Remote control** ([documented workflow](./remote-control.md)) | Lets you drive a session from elsewhere by remote-controlling your own driving agent session through its CLI's native remote control. | Exposing a session to remote control extends the blast radius to whoever reaches that channel; secure the channel yourself. |
@@ -136,10 +136,37 @@ classifier approving such a write; with nothing approving automatically, those
 prompts reach you like any other. To enforce those boundaries mechanically, use
 deny rules in the agent CLI's own settings, or the sandbox.
 
+## The `auto` level is the agent CLI's judgement
+
+`auto` is the **default** worker approval in every configuration version. It
+launches the agent CLI's own automatic permission mode — for Claude,
+`--permission-mode auto` — and from then on **the CLI, not git-paw, decides
+each action**. git-paw adds no rule, allow list, settings file or tool grant of
+its own at `auto`, and writes nothing into any CLI settings file because a
+worker runs there.
+
+- **It is wider than `accept-edits`.** `accept-edits` (Claude's
+  `--permission-mode acceptEdits`) applies file edits without a prompt and
+  leaves every other action the CLI's rules do not allow to a prompt; `auto`
+  lets the CLI run commands it judges safe too.
+- **It is not a sandbox.** Nothing confines what an `auto` worker runs except
+  the CLI's own judgement and rules. Use the [sandbox](./sandbox.md) for
+  confinement.
+- **It changed in 0.21.0.** A configuration that sets no worker approval moved
+  from `accept-edits` (what `auto` launched before) to `auto`. A version-1 file
+  that writes `"auto"` keeps `accept-edits`. To keep the old behaviour, set
+  `[workers] approval = "accept-edits"`.
+- **It can fall back silently.** When the CLI's auto mode is unavailable to
+  your account or model, the CLI may fall back to another mode without saying
+  so. `git paw doctor` does not detect this, because it never invokes the CLI.
+- **git-paw still answers no prompt.** A prompt the CLI's auto mode leaves in
+  place is escalated for a human decision like any other, and no keystroke is
+  sent to the pane.
+
 ## Sandboxed full-auto workers
 
-Because git-paw approves no permission prompt on its own, a worker at `auto`
-still stops on every command its CLI asks about, and under
+Because git-paw approves no permission prompt on its own, a worker at
+`accept-edits` or `auto` still stops on every command its CLI asks about, and under
 `git paw start --unattended` each of those prompts waits on a human. There are
 two ways to run an `--unattended` wave without its prompts waiting on a human:
 the agent CLI's own allow rules, and **sandboxed `full-auto`** — workers at
@@ -555,13 +582,22 @@ root**. Its permission level is `[orchestrator] approval` (falling back to
   is then the only guard — an instruction, not a control. Permission prompts
   never enter its context: the loop never hands one off, so the one-shot has
   no prompt in front of it to be talked into approving.
-- **Under `auto` it cannot sign off work — with the built-in mapping.** For
-  `claude`, `auto` resolves to `--permission-mode acceptEdits`; with the
-  `setup-cli` grants the verdict verbs (`sweep.sh verified`, `feedback-gate`,
-  `conflict-ack`) are never granted, so a non-interactive turn is denied them
-  and a merge decision stays on the broker for you. This does not hold for a
-  custom CLI or wrapper that pins its own permission mode: its one-shot can do
-  whatever that mode allows.
+- **By default it runs in Claude Code's auto mode, which may sign off
+  work.** An unset `[orchestrator] approval` inherits the worker approval,
+  which is `auto` by default, so the default one-shot is `claude
+  --permission-mode auto -p`. The verdict verbs (`sweep.sh verified`,
+  `feedback-gate`, `conflict-ack`) are never granted, but they are not pinned
+  to `ask` either, so under auto mode **Claude Code's own classifier is what
+  stands between worker-written text and a sign-off or merge** — not
+  git-paw.
+- **Under `accept-edits` it cannot sign off work — with the built-in
+  mapping.** For `claude`, `accept-edits` resolves to `--permission-mode
+  acceptEdits`; the verdict verbs are not granted, so a non-interactive turn
+  is denied them and a merge decision stays on the broker for you. Set
+  `[orchestrator] approval = "accept-edits"` to keep that guarantee (it was
+  the default before 0.21.0). This does not hold for a custom CLI or wrapper
+  that pins its own permission mode: its one-shot can do whatever that mode
+  allows.
 - **Prompt injection from worker-written text is the residual risk.** A
   question, artifact status or branch detail is text a coding agent wrote, and
   the context quotes it. It is fenced between markers as data, and the
@@ -609,7 +645,8 @@ repository's main working tree (see [Agent Profiles](agent-profiles.md)). It is
 an agent with execution power started on another agent's request, outside
 every worktree, with no pane anyone watches. What bounds it:
 
-- **Its approval level.** `manual` unless the profile sets `auto`; git-paw
+- **Its approval level.** `manual` unless the profile sets `accept-edits` or
+  `auto`; git-paw
   passes no permission-widening flag at `manual`, so the CLI's own
   non-interactive mode decides what may run. `full-auto` is refused at config
   load, so an orchestrator cannot launder full execution power through a
@@ -617,8 +654,8 @@ every worktree, with no pane anyone watches. What bounds it:
 - **Where it may start.** Only when the caller's working directory is the
   main working tree — the guard checks only that, so a worker able to run
   shell commands can `cd` into the main checkout and pass it — never inside
-  another delegate run, at most four `manual` runs at once and an `auto` run
-  alone, for at most `timeout_seconds` before its whole process group is
+  another delegate run, at most four `manual` runs at once and an
+  `accept-edits` or `auto` run alone, for at most `timeout_seconds` before its whole process group is
   killed. The group is recorded with its deadline: an interrupted
   `git paw delegate` kills it, and an orphaned one is killed at the next
   admission once overdue, counting toward the limits until then.

@@ -105,12 +105,27 @@ pub const SUPERVISOR_SKILL_OVERRIDE: Deprecation = Deprecation {
     removed_in: Some("1.0.0"),
 };
 
+/// The version-1 approval value `"auto"`, which version 2 spells
+/// `"accept-edits"`. Read through migration, so it is never removed.
+pub const V1_AUTO_APPROVAL: Deprecation = Deprecation {
+    item: "\"auto\" (version-1 approval value)",
+    kind: DeprecationKind::ConfigValue,
+    since: "0.21.0",
+    replacement: Replacement::Use("\"accept-edits\""),
+    removed_in: None,
+};
+
+/// What a version-1 `"auto"` means once a file declares version 2.
+pub const V1_AUTO_APPROVAL_DETAIL: &str =
+    "in config version 2, \"auto\" launches the agent CLI's own auto mode";
+
 /// The deprecated items that are not generated from another table.
 pub static REGISTRY: &[Deprecation] = &[
     ROOT_IDENTITY,
     VERIFY_NOW_TYPE,
     SUPERVISOR_SKILL_NAME,
     SUPERVISOR_SKILL_OVERRIDE,
+    V1_AUTO_APPROVAL,
     Deprecation {
         item: "mode (get_session_status output field)",
         kind: DeprecationKind::OutputField,
@@ -182,10 +197,15 @@ pub fn notice(dep: &Deprecation, context: Option<&str>) -> String {
 /// version-1 key family, the deprecated auto-approval tables).
 #[must_use]
 pub fn notice_for(deps: &[&Deprecation], context: Option<&str>) -> String {
+    let items = deps.iter().map(|d| d.item).collect::<Vec<_>>().join(", ");
+    notice_line(deps, &items, context)
+}
+
+/// The warning line for `deps`, naming them as `items`.
+fn notice_line(deps: &[&Deprecation], items: &str, context: Option<&str>) -> String {
     let Some(first) = deps.first() else {
         return String::new();
     };
-    let items = deps.iter().map(|d| d.item).collect::<Vec<_>>().join(", ");
     let verb = if deps.len() == 1 { "is" } else { "are" };
     let context = context.map(|ctx| format!("{ctx}: ")).unwrap_or_default();
     let removal = first
@@ -209,6 +229,37 @@ pub fn notice_for(deps: &[&Deprecation], context: Option<&str>) -> String {
         "warning: {context}{items} {verb} deprecated since {}{removal}; {advice}",
         first.since
     )
+}
+
+/// One warning line for `dep` used at each of `paths` in `context`, with
+/// `detail` appended, e.g. `warning: <file>: "auto" (version-1 approval
+/// value) at supervisor.agent_approval, profiles.routine.approval is
+/// deprecated since 0.21.0; use "accept-edits" instead — <detail>`.
+#[must_use]
+pub fn notice_at(
+    dep: &Deprecation,
+    paths: &[String],
+    context: Option<&str>,
+    detail: &str,
+) -> String {
+    let items = format!("{} at {}", dep.item, paths.join(", "));
+    format!("{} — {detail}", notice_line(&[dep], &items, context))
+}
+
+/// Warns once per process for `dep` used at `paths` in `context`, as one line
+/// (see [`notice_at`]). Prints nothing when `paths` is empty. Returns whether
+/// a line was printed.
+pub fn warn_at(dep: &Deprecation, paths: &[String], context: Option<&str>, detail: &str) -> bool {
+    if paths.is_empty() || dep.kind == DeprecationKind::OutputField {
+        return false;
+    }
+    let key = format!(
+        "{}\u{1e}{}\u{1e}{}",
+        context.unwrap_or(""),
+        dep.item,
+        paths.join("\u{1f}")
+    );
+    warn_once(key, &notice_at(dep, paths, context, detail))
 }
 
 fn already_warned() -> &'static Mutex<HashSet<String>> {

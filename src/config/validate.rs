@@ -129,6 +129,11 @@ pub fn validate_file(kind: ConfigKind, path: &Path, raw: &str) -> Vec<ConfigFind
                 .into_iter()
                 .filter_map(|m| version1_finding(path, m)),
         );
+        out.extend(
+            migrate::v1_auto_paths(&doc)
+                .iter()
+                .map(|key| v1_auto_finding(path, key)),
+        );
     }
 
     let layout = migrate::layout_errors(&doc, from);
@@ -197,6 +202,43 @@ fn version1_finding(path: &Path, m: &migrate::KeyMove) -> Option<ConfigFinding> 
         message,
         remedy,
     ))
+}
+
+/// The finding for one version-1 approval location that writes `"auto"`,
+/// worded from its registry entry.
+fn v1_auto_finding(path: &Path, key: &str) -> ConfigFinding {
+    let dep = &crate::deprecation::V1_AUTO_APPROVAL;
+    let new = match dep.replacement {
+        crate::deprecation::Replacement::Use(new) => new,
+        crate::deprecation::Replacement::NoEffect => "",
+    };
+    let (what, remedy) = if key.ends_with(".approval_args.auto") {
+        (
+            format!("the approval_args key `auto` at {key}"),
+            format!(
+                "migrate {} to version 2 and give the key {new} the same flags as auto, \
+                 so both levels keep this override",
+                path.display()
+            ),
+        )
+    } else {
+        (
+            format!("{key} = \"auto\""),
+            format!("write {key} = {new} in {}", path.display()),
+        )
+    };
+    ConfigFinding::new(
+        path,
+        Some(key),
+        Severity::Warning,
+        format!(
+            "{what} is a version-1 approval value, deprecated since {}; it loads as {new} \
+             ({})",
+            dep.since,
+            migrate::v1_auto_detail(&[key.to_string()])
+        ),
+        remedy,
+    )
 }
 
 /// Findings about the values of a file that loaded: load-time rejections,
@@ -293,7 +335,7 @@ fn typed(raw: &str, doc: toml::Value, from: u32) -> Result<PawConfig, TypeError>
                 message: format!("invalid value{}: {}", at(raw, &e), e.message().trim()),
             });
     }
-    if doc.get("supervisor").is_none() {
+    if doc.get("supervisor").is_none() && migrate::v1_auto_paths(&doc).is_empty() {
         return toml::from_str::<wire::ConfigFile>(raw)
             .map(PawConfig::from)
             .map_err(|e| TypeError {

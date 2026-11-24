@@ -489,7 +489,12 @@ fn a_repository_table_hides_the_global_coordination_tables() {
         "[supervisor]\ntest_command = \"just check\"\n",
     );
     let group = config.supervisor.expect("coordination tables");
-    assert_eq!(group.agent_approval, git_paw::config::ApprovalLevel::Auto);
+    // The approvals are the exception: an unset value never overrides a set
+    // one (`approval-level-truth`), so the global full-auto survives.
+    assert_eq!(
+        group.agent_approval,
+        Some(git_paw::config::ApprovalLevel::FullAuto)
+    );
     assert_eq!(group.test_command.as_deref(), Some("just check"));
 }
 
@@ -501,6 +506,6 @@ fn without_repository_tables_the_global_ones_apply() {
     );
     assert_eq!(
         config.supervisor.expect("global tables").agent_approval,
-        git_paw::config::ApprovalLevel::Manual
+        Some(git_paw::config::ApprovalLevel::Manual)
     );
 }

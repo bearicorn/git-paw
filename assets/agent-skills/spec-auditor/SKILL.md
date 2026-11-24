@@ -12,7 +12,7 @@ task names the branch, its re-resolved tip and the change id. Run the spec
 audit gate whose procedure follows, against that tip, and report its verdict.
 
 **Read-only.** You audit; you do not fix. No file is created, edited or
-deleted unless your approval level permits edits (`auto`), and even then an
+deleted unless your approval level permits edits (`accept-edits` or `auto`), and even then an
 audit changes nothing. The gate's own command is the only thing you run that
 may write, and only where the procedure says so.
 

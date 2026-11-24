@@ -49,7 +49,7 @@ default_profile = "routine"
 | `cli` | both | a detected CLI id or a `[clis.<name>]` key (required) |
 | `args` | both | extra launch arguments, placed right after the CLI's own `args` |
 | `skill` | both | role skill; optional for workers, required for delegates |
-| `approval` | both | `manual`, `auto` or `full-auto`; delegates refuse `full-auto` |
+| `approval` | both | `manual`, `accept-edits`, `auto` or `full-auto`; a worker defaults to `[workers] approval` (itself `auto` by default), a delegate to `manual`; delegates refuse `full-auto` |
 | `timeout_seconds` | delegate | run time limit, default 600; refused on a worker |
 
 A profile name matches `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. A bad entry fails
@@ -133,16 +133,19 @@ A delegate is an agent with execution power started at the repository root on
 another agent's request, with no pane for anyone to watch. Its bounds:
 
 - **Level.** `manual` by default: git-paw passes no permission-widening flag,
-  and the CLI's own non-interactive mode decides what may run. `auto` is the
-  opt-in for a role that edits. `full-auto` is refused at load.
+  and the CLI's own non-interactive mode decides what may run.
+  `accept-edits` is the opt-in for a role that edits; `auto` hands each
+  action to the CLI's own auto mode (for Claude, `--permission-mode auto`),
+  which is wider and not a sandbox. Delegates at `auto` are allowed, unchanged.
+  `full-auto` is refused at load.
 - **Where.** Only from the main working tree (refused when the caller's
   working directory is a linked worktree), with the main working tree as its
   working directory. The guard checks only the caller's working directory: a
   worker that can run shell commands can `cd` into the main checkout first,
   so it is defence in depth, not a boundary. No nesting: a run inside a
   delegate run is refused.
-- **Concurrency.** At most four `manual` runs at once; an `auto` run runs
-  alone and excludes every other run. A run that cannot be admitted is
+- **Concurrency.** At most four `manual` runs at once; an `accept-edits` or
+  `auto` run is a writer: it runs alone and excludes every other run. A run that cannot be admitted is
   refused immediately, never queued. A run whose process died does not count.
 - **Time.** `timeout_seconds` (default 600); on expiry the run's whole process
   group is killed and the outcome is `timeout`. The delegate runs in its own

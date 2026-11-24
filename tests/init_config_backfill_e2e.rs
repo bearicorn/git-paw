@@ -290,3 +290,41 @@ fn second_init_does_not_duplicate_the_backfilled_key() {
         "the backfilled key must appear exactly once; got:\n{second}"
     );
 }
+
+/// Scenario: Init does not widen a profile by stamping the version — a
+/// version-1 file with no `[supervisor]` table that writes the approval value
+/// `"auto"` stays unversioned, so its `auto` keeps meaning `accept-edits`,
+/// and stdout carries one pointer at `git paw config check`.
+#[test]
+fn init_does_not_stamp_a_file_that_writes_a_version1_auto() {
+    let fx = Fixture::new();
+    fs::write(
+        &fx.config_path,
+        "[profiles.routine]\nkind = \"worker\"\ndescription = \"Routine\"\n\
+         cli = \"claude\"\napproval = \"auto\"\n",
+    )
+    .expect("write config");
+
+    let out = fx.run_init();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+
+    let (after, parsed) = fx.parsed_config();
+    assert!(
+        !after.lines().any(|l| l.starts_with("version")),
+        "init must leave the file unversioned; got:\n{after}"
+    );
+    let routine = parsed.profiles.values().next().expect("routine profile");
+    assert_eq!(
+        routine.approval,
+        Some(git_paw::config::ApprovalLevel::AcceptEdits),
+        "{after}"
+    );
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|l| l.contains("git paw config check"))
+            .count(),
+        1,
+        "stdout:\n{stdout}"
+    );
+}

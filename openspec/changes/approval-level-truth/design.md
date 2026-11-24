@@ -148,10 +148,23 @@ defines. They run on documents that declare `version = 1` or no version:
 - `[supervisor] agent_approval = "auto"` becomes `[workers] approval = "accept-edits"`.
 - `[supervisor] approval = "auto"` becomes `[orchestrator] approval = "accept-edits"`.
 - `[profiles.*] approval = "auto"` becomes `"accept-edits"`.
-- every `[clis.*].approval_args` key `auto` is renamed to `accept-edits`, keeping its value.
+- every `[clis.*].approval_args` key `auto` is **copied** to `accept-edits`, keeping both keys
+  with the same value (orchestrator decision, 2026-11-19). In version 1 that override applied to
+  every worker at `auto`, explicit or by default. After the upgrade the explicit ones load as
+  `accept-edits` and the default ones run at `auto`, so only a copy keeps every version-1 launch
+  byte-identical. A rename would drop a restricting override (say `--permission-mode acceptEdits
+  --disallowedTools …`) for workers left at the default, and a family-less custom CLI would launch
+  no flags. An `accept-edits` key the document already has is left alone.
 
 The step stays pure and in memory, and never touches the file. It rewrites only values a document
 writes. An unset worker approval is not rewritten: it takes the default `auto` (D3).
+
+**Merging.** The coordination tables still merge across files as one unit, except the worker and
+orchestrator approvals, which merge per value: an unset approval in one file never overrides a
+set one in another (for example a repository file whose only coordination table is
+`[orchestrator.gates]`, or a version-1 `[supervisor]` table, over a global `[workers] approval`).
+The model therefore keeps the worker approval as set or unset and applies the default only when
+it resolves.
 
 This keeps the vocabulary split's "unchanged meaning" promise. A version-1 *value* `auto` meant
 `acceptEdits`, and it still launches `acceptEdits`. One reading rule is added so that existing
@@ -230,7 +243,7 @@ before and after the stamp (D3). Therefore:
   `git paw config check`. Any other file follows `supervisor-vocabulary-split`'s backfill rule.
 - `add-cli` and `remove-cli` serialize the in-memory model, so the global file they rewrite says
   `accept-edits` where the version-1 file said `auto`, and the launch is unchanged. Their existing
-  one-line rewrite notice also names the approval values it renamed. An unset worker approval
+  one-line rewrite notice also names the approval values it rewrote and the keys it copied. An unset worker approval
   stays unset.
 
 ### D5 — Show the truth: dry-run line and doctor check (alternative C)

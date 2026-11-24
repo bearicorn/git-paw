@@ -7,7 +7,7 @@ The system SHALL define a `SupervisorConfig` struct with the following fields:
 - `enabled: bool` — defaults to `false` when the field or section is absent
 - `cli: Option<String>` — defaults to `None` when absent. Names the orchestrator CLI used for headless escalation invocations and for seeding the roster's `supervisor` row; not required to launch a session.
 - `test_command: Option<String>` — defaults to `None` when absent
-- `agent_approval: ApprovalLevel` — defaults to `Auto` when absent, whatever the configuration's version and when no configuration file exists. `Auto` launches the CLI's own auto mode (*Permission flag mapping*). An explicit version-1 value `"auto"` is a written value, not an absent one, and loads as `AcceptEdits` per `core-configuration`'s *Version-1 `auto` approval values load as `accept-edits`*.
+- `agent_approval: Option<ApprovalLevel>` — `None` when absent, so an unset value never overrides a set one when configurations merge; it resolves to `Auto` (`worker_approval()`) whatever the configuration's version and when no configuration file exists. `Auto` launches the CLI's own auto mode (*Permission flag mapping*). An explicit version-1 value `"auto"` is a written value, not an absent one, and loads as `AcceptEdits` per `core-configuration`'s *Version-1 `auto` approval values load as `accept-edits`*.
 - `approval: Option<ApprovalLevel>` — defaults to `None` when absent. The orchestrator's own approval level, applied to git-paw-initiated headless orchestrator invocations. When `None`, those invocations inherit `agent_approval`. The field SHALL be annotated `#[serde(default, skip_serializing_if = "Option::is_none")]` so older TOMLs parse unchanged and unset values omit on round-trip.
 
 The `ApprovalLevel` enum SHALL have four variants, ordered from narrowest to widest: `Manual`, `AcceptEdits`, `Auto`, `FullAuto`, serialized as kebab-case (`"manual"`, `"accept-edits"`, `"auto"`, `"full-auto"`). An invalid value SHALL fail loading with an error naming the value and listing all four names. The meaning of each level is defined by *Permission flag mapping*; how a version-1 file's `"auto"` is read is defined by `core-configuration`'s *Version-1 `auto` approval values load as `accept-edits`*.
@@ -30,7 +30,7 @@ The `ApprovalLevel` enum SHALL have four variants, ordered from narrowest to wid
 - **WHEN** the config is loaded
 - **THEN** `enabled` SHALL be `true`
 - **AND** `cli`, `test_command` SHALL be `None`
-- **AND** `agent_approval` SHALL be `Auto`, the default
+- **AND** `agent_approval` SHALL be `None` and the worker approval SHALL resolve to `Auto`, the default
 - **AND** `approval` SHALL be `None`
 
 #### Scenario: The default is auto in every version
@@ -223,7 +223,7 @@ The built-in rows SHALL be verified against each CLI's upstream documentation at
 
 ### Requirement: CustomCli approval_args override field
 
-The `CustomCli` struct (`[clis.<name>]`) SHALL gain an optional `approval_args` map from kebab-case approval-level names (`"manual"`, `"accept-edits"`, `"auto"`, `"full-auto"`) to flag strings. The field SHALL default to absent (`#[serde(default)]`, omitted on round-trip when empty), so existing configs parse unchanged. Unknown level keys SHALL be rejected at config load with an error naming the invalid key and listing the four accepted keys. In a version-1 file the key `auto` SHALL be read as `accept-edits` (per `core-configuration`), so an existing override keeps applying to the same workers.
+The `CustomCli` struct (`[clis.<name>]`) SHALL gain an optional `approval_args` map from kebab-case approval-level names (`"manual"`, `"accept-edits"`, `"auto"`, `"full-auto"`) to flag strings. The field SHALL default to absent (`#[serde(default)]`, omitted on round-trip when empty), so existing configs parse unchanged. Unknown level keys SHALL be rejected at config load with an error naming the invalid key and listing the four accepted keys. In a version-1 file the key `auto` SHALL also be read as `accept-edits` (it is copied, per `core-configuration`), so an existing override keeps applying to the same workers.
 
 #### Scenario: approval_args parses and round-trips
 

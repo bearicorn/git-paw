@@ -1200,7 +1200,7 @@ fn parses_full_supervisor_section() {
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.cli.as_deref(), Some("claude"));
     assert_eq!(supervisor.test_command.as_deref(), Some("just check"));
-    assert_eq!(supervisor.agent_approval, ApprovalLevel::FullAuto);
+    assert_eq!(supervisor.agent_approval, Some(ApprovalLevel::FullAuto));
 }
 
 #[test]
@@ -1214,7 +1214,7 @@ fn parses_partial_supervisor_section() {
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.cli, None);
     assert_eq!(supervisor.test_command, None);
-    assert_eq!(supervisor.agent_approval, ApprovalLevel::Auto);
+    assert_eq!(supervisor.worker_approval(), ApprovalLevel::Auto);
     assert_eq!(supervisor.approval, None);
 }
 
@@ -1289,9 +1289,10 @@ fn rejects_invalid_approval_level() {
 #[test]
 fn supervisor_approval_parses_all_three_levels() {
     let tmp = TempDir::new().unwrap();
+    // A version-1 file: its `"auto"` loads as `accept-edits`.
     for (value, expected) in [
         ("manual", ApprovalLevel::Manual),
-        ("auto", ApprovalLevel::Auto),
+        ("auto", ApprovalLevel::AcceptEdits),
         ("full-auto", ApprovalLevel::FullAuto),
     ] {
         let path = tmp.path().join(format!("config-{value}.toml"));
@@ -1355,7 +1356,7 @@ fn supervisor_round_trips_through_save_and_load() {
             spec_validate_command: None,
             fmt_check_command: None,
             security_audit_command: None,
-            agent_approval: ApprovalLevel::FullAuto,
+            agent_approval: Some(ApprovalLevel::FullAuto),
             approval: Some(ApprovalLevel::FullAuto),
             conflict: ConflictConfig::default(),
             learnings: false,
@@ -2015,20 +2016,31 @@ fn approval_flags_maps_each_cli_and_level() {
     // One row per built-in (cli, level) -> native-flag mapping. `Manual`
     // and unrecognised CLIs resolve to the empty string; `agy`
     // (Antigravity) shares Claude's flag; the retired `gemini` has no
-    // built-in row; `qwen` keeps `--yolo`; Claude's `Auto` resolves to an
-    // explicit `acceptEdits` permission mode rather than no flag.
+    // built-in row; `qwen` keeps `--yolo`; Claude's `Auto` is its own auto
+    // mode and `AcceptEdits` an explicit `acceptEdits` mode, never no flag; a
+    // level never borrows another level's row.
     for (cli, level, expected) in [
         (
             "claude",
             ApprovalLevel::FullAuto,
             "--dangerously-skip-permissions",
         ),
+        ("claude", ApprovalLevel::Auto, "--permission-mode auto"),
         (
             "claude",
-            ApprovalLevel::Auto,
+            ApprovalLevel::AcceptEdits,
             "--permission-mode acceptEdits",
         ),
         ("codex", ApprovalLevel::Auto, "--sandbox workspace-write"),
+        (
+            "codex",
+            ApprovalLevel::AcceptEdits,
+            "--sandbox workspace-write",
+        ),
+        ("qwen", ApprovalLevel::AcceptEdits, ""),
+        ("qwen", ApprovalLevel::Auto, ""),
+        ("agy", ApprovalLevel::AcceptEdits, ""),
+        ("agy", ApprovalLevel::Auto, ""),
         (
             "codex",
             ApprovalLevel::FullAuto,
@@ -2248,7 +2260,7 @@ fn supervisor_merge_repo_wins() {
     let config = load_config_from(&global_path, &repo_root).unwrap();
     assert!(config.coordinated_by_default());
     let supervisor = config.supervisor.unwrap();
-    assert_eq!(supervisor.agent_approval, ApprovalLevel::FullAuto);
+    assert_eq!(supervisor.agent_approval, Some(ApprovalLevel::FullAuto));
 }
 
 #[test]

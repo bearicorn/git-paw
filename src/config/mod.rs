@@ -26,6 +26,8 @@ pub mod validate;
 pub(crate) mod wire;
 
 #[cfg(test)]
+mod approval_level_tests;
+#[cfg(test)]
 mod tests;
 
 pub use broker::{BrokerConfig, PortSource, WatcherConfig, client_host, derived_port};
@@ -533,10 +535,7 @@ impl PawConfig {
                     ..overlay.broker.clone()
                 }
             },
-            supervisor: overlay
-                .supervisor
-                .clone()
-                .or_else(|| self.supervisor.clone()),
+            supervisor: merge_coordination(self.supervisor.as_ref(), overlay.supervisor.as_ref()),
             governance: GovernanceConfig {
                 adr: overlay
                     .governance
@@ -693,6 +692,23 @@ impl PawConfig {
     }
 }
 
+/// Merges the coordination group: `overlay`'s group replaces `base`'s as one
+/// unit, except the worker and orchestrator approvals, which merge per value
+/// so an unset approval never overrides a set one.
+fn merge_coordination(
+    base: Option<&SupervisorConfig>,
+    overlay: Option<&SupervisorConfig>,
+) -> Option<SupervisorConfig> {
+    match (base, overlay) {
+        (Some(base), Some(overlay)) => Some(SupervisorConfig {
+            agent_approval: overlay.agent_approval.or(base.agent_approval),
+            approval: overlay.approval.or(base.approval),
+            ..overlay.clone()
+        }),
+        (base, overlay) => overlay.or(base).cloned(),
+    }
+}
+
 /// Returns the path to the global config file (`~/.config/git-paw/config.toml`).
 pub fn global_config_path() -> Result<PathBuf, PawError> {
     crate::dirs::config_dir()
@@ -721,6 +737,12 @@ pub(crate) fn load_config_file(path: &Path) -> Result<Option<PawConfig>, PawErro
                 eprintln!("warning: {}: {warning}", path.display());
             }
             warn_version1_paths(path, &parsed.version1_paths);
+            crate::deprecation::warn_at(
+                &crate::deprecation::V1_AUTO_APPROVAL,
+                &parsed.v1_auto_paths,
+                Some(&path.display().to_string()),
+                &migrate::v1_auto_detail(&parsed.v1_auto_paths),
+            );
             Ok(Some(parsed.config))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -761,10 +783,20 @@ pub fn version1_warnings(path: &Path, raw: &str) -> Vec<String> {
         return Vec::new();
     }
     let context = path.display().to_string();
-    version1_warning_groups(&migrate::v1_paths_in(&doc))
+    let mut lines: Vec<String> = version1_warning_groups(&migrate::v1_paths_in(&doc))
         .iter()
         .map(|deps| crate::deprecation::notice_for(deps, Some(&context)))
-        .collect()
+        .collect();
+    let auto_paths = migrate::v1_auto_paths(&doc);
+    if !auto_paths.is_empty() {
+        lines.push(crate::deprecation::notice_at(
+            &crate::deprecation::V1_AUTO_APPROVAL,
+            &auto_paths,
+            Some(&context),
+            &migrate::v1_auto_detail(&auto_paths),
+        ));
+    }
+    lines
 }
 
 /// Prints, once per file per process, one deprecation line per version-2
@@ -783,6 +815,8 @@ struct ParsedConfig {
     notes: Vec<migrate::MigrationNote>,
     /// The version-1 locations the document set, in mapping order.
     version1_paths: Vec<&'static migrate::KeyMove>,
+    /// The dotted version-1 approval locations that wrote `"auto"`.
+    v1_auto_paths: Vec<String>,
 }
 
 /// Parses config text through the load pipeline: generic TOML document,
@@ -799,17 +833,18 @@ fn parse_config_str(contents: &str) -> Result<ParsedConfig, String> {
     if let Some(error) = migrate::layout_errors(&doc, from).into_iter().next() {
         return Err(error.to_string());
     }
-    let version1_paths = if from == 1 {
-        migrate::v1_paths_in(&doc)
+    let (version1_paths, v1_auto_paths) = if from == 1 {
+        (migrate::v1_paths_in(&doc), migrate::v1_auto_paths(&doc))
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
-    if doc.get("supervisor").is_none() {
+    if doc.get("supervisor").is_none() && v1_auto_paths.is_empty() {
         let file = toml::from_str::<wire::ConfigFile>(contents).map_err(|e| e.to_string())?;
         return Ok(ParsedConfig {
             config: file.into(),
             notes: Vec::new(),
             version1_paths,
+            v1_auto_paths,
         });
     }
     check_dropped_tables(&doc)?;
@@ -821,6 +856,7 @@ fn parse_config_str(contents: &str) -> Result<ParsedConfig, String> {
         config: file.into(),
         notes,
         version1_paths,
+        v1_auto_paths,
     })
 }
 
@@ -951,7 +987,7 @@ fn cli_command_rejections(config: &PawConfig) -> Vec<LoadRejection> {
 }
 
 /// Rejects `[clis.<name>].approval_args` maps whose keys are not one of the
-/// three kebab-case approval-level names.
+/// four kebab-case approval-level names.
 ///
 /// A typo'd level key would otherwise be silently ignored at flag
 /// resolution, downgrading the security posture the operator explicitly
@@ -967,7 +1003,7 @@ fn approval_args_rejections(config: &PawConfig) -> Vec<LoadRejection> {
                     format!("clis.{name}.approval_args"),
                     format!(
                         "[clis.{name}] approval_args has invalid level key '{key}' \
-                         (expected one of: \"manual\", \"auto\", \"full-auto\")"
+                         (expected one of: \"manual\", \"accept-edits\", \"auto\", \"full-auto\")"
                     ),
                 ));
             }
@@ -1468,7 +1504,10 @@ worktree_placement = "child"
 
 # Policy applied to worker panes and branches.
 # [workers]
-# approval = "auto"            # one of: "manual", "auto", "full-auto"
+# approval = "auto"            # one of: "manual", "accept-edits", "auto" (default), "full-auto"
+#                              # Claude: "accept-edits" launches --permission-mode acceptEdits
+#                              # (edits without a prompt); "auto" launches --permission-mode auto
+#                              # (Claude decides each action itself; wider, and not a sandbox)
 # strict_branch_guard = true   # the pre-commit hook refuses commits to another branch (default true)
 # resume_nudge = true          # after a recovery or a host sleep, tell resumed and idle workers to carry on (default true)
 # resume_message = "..."       # the text a resumed worker receives (default: a bundled message)

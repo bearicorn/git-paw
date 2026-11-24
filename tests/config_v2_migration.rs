@@ -134,7 +134,7 @@ fn unrelated_old_and_new_keys_coexist() {
     let config = parse("[supervisor]\ntest_command = \"a\"\n[workers]\napproval = \"manual\"\n");
     let group = config.supervisor.expect("coordination tables");
     assert_eq!(group.test_command.as_deref(), Some("a"));
-    assert_eq!(group.agent_approval, ApprovalLevel::Manual);
+    assert_eq!(group.agent_approval, Some(ApprovalLevel::Manual));
 }
 
 #[test]

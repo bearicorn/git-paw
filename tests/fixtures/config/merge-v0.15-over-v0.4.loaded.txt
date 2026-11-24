@@ -45,7 +45,7 @@ PawConfig {
             ),
             skill: None,
             approval: Some(
-                Auto,
+                AcceptEdits,
             ),
             timeout_seconds: None,
         },
@@ -84,7 +84,7 @@ PawConfig {
             spec_validate_command: None,
             fmt_check_command: None,
             security_audit_command: None,
-            agent_approval: Auto,
+            agent_approval: None,
             approval: None,
             conflict: ConflictConfig {
                 window_seconds: 120,

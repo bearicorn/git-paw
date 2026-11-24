@@ -314,7 +314,7 @@ fn every_field() -> wire::ConfigFile {
             },
         }),
         workers: Some(wire::WorkersTable {
-            approval: ApprovalLevel::Manual,
+            approval: Some(ApprovalLevel::Manual),
             strict_branch_guard: Some(true),
             resume_nudge: Some(true),
             resume_message: Some("x".into()),

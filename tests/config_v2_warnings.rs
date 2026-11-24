@@ -61,7 +61,7 @@ fn two_families_print_two_warnings_once_each() {
     let home = tempfile::tempdir().unwrap();
     write_repo_config(
         repo.path(),
-        "[supervisor]\ncli = \"claude\"\napproval = \"auto\"\ntest_command = \"just check\"\n",
+        "[supervisor]\ncli = \"claude\"\napproval = \"full-auto\"\ntest_command = \"just check\"\n",
     );
 
     let out = git_paw(repo.path(), home.path(), &["list-clis"]);
@@ -189,7 +189,7 @@ fn add_cli_rewrites_a_global_supervisor_table_in_the_version2_layout() {
     let parsed: git_paw::config::PawConfig = saved.parse().unwrap();
     assert_eq!(
         parsed.supervisor.unwrap().agent_approval,
-        git_paw::config::ApprovalLevel::Manual
+        Some(git_paw::config::ApprovalLevel::Manual)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let notices: Vec<_> = stdout.lines().filter(|l| l.contains("version-2")).collect();

@@ -41,7 +41,7 @@ rules, and Claude Code's auto mode is exactly that: the CLI's own judgement.
 - **An explicit `auto` keeps its meaning on upgrade.**
   - The version-1 to version-2 configuration migration, added in this release by
     `supervisor-vocabulary-split`, rewrites every version-1 approval value `"auto"` to
-    `"accept-edits"` and every `approval_args` key `auto` to `accept-edits`, in memory. A config
+    `"accept-edits"` and copies every `approval_args` key `auto` to `accept-edits`, in memory. A config
     that wrote `auto` therefore launches byte-identical commands.
   - A version-1 file that uses `auto` warns once through the shared deprecation helper
     (`core-deprecation`), filed under a new `configuration value` kind.

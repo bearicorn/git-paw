@@ -15,8 +15,13 @@ use super::CustomCli;
 ///
 /// - `Manual` — the agent must ask the user to approve every file write or
 ///   shell command. Safest, but slowest.
-/// - `Auto` — the agent may perform routine edits without asking, but still
-///   defers for destructive or privileged operations. This is the default.
+/// - `AcceptEdits` — the CLI's mode that applies file edits without a
+///   prompt and leaves every other action its own rules do not allow to a
+///   prompt (Claude's `acceptEdits`). This is what `Auto` launched before
+///   0.21.0; a version-1 file's `"auto"` loads as this level.
+/// - `Auto` — the CLI's own automatic permission mode, in which the CLI
+///   itself decides each action (Claude's auto mode). This is the default in
+///   every configuration version.
 /// - `FullAuto` — the agent is granted full unattended permissions,
 ///   bypassing per-action approval. Only appropriate for trusted sandboxes.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -24,7 +29,10 @@ use super::CustomCli;
 pub enum ApprovalLevel {
     /// Prompt the user for every write or command.
     Manual,
-    /// Allow routine edits without prompting, defer for destructive ops.
+    /// Apply file edits without prompting; every other action the CLI's own
+    /// rules do not allow still prompts.
+    AcceptEdits,
+    /// The CLI's own automatic permission mode: the CLI decides each action.
     #[default]
     Auto,
     /// Grant full unattended permissions (skip approvals entirely).
@@ -34,15 +42,16 @@ pub enum ApprovalLevel {
 impl ApprovalLevel {
     /// The valid kebab-case level names — the accepted key set of
     /// [`CustomCli::approval_args`].
-    pub const KEBAB_NAMES: [&'static str; 3] = ["manual", "auto", "full-auto"];
+    pub const KEBAB_NAMES: [&'static str; 4] = ["manual", "accept-edits", "auto", "full-auto"];
 
-    /// Returns this level's kebab-case wire name (`"manual"`, `"auto"`,
-    /// `"full-auto"`), matching the serde serialization and the key format
+    /// Returns this level's kebab-case wire name (`"manual"`,
+    /// `"accept-edits"`, `"auto"`, `"full-auto"`), matching the serde serialization and the key format
     /// of [`CustomCli::approval_args`].
     #[must_use]
     pub fn kebab_name(&self) -> &'static str {
         match self {
             Self::Manual => "manual",
+            Self::AcceptEdits => "accept-edits",
             Self::Auto => "auto",
             Self::FullAuto => "full-auto",
         }
@@ -153,8 +162,11 @@ pub struct SupervisorConfig {
     /// and the supervisor agent skips the tooling invocation; the manual
     /// OWASP-category diff review still applies.
     pub security_audit_command: Option<String>,
-    /// Approval policy applied to agent actions.
-    pub agent_approval: ApprovalLevel,
+    /// The worker approval as the configuration wrote it; `None` when no
+    /// loaded file sets it. Read it through [`Self::worker_approval`], which
+    /// applies the default (`auto`) only at resolution, so an unset value
+    /// never overrides a set one when configurations merge.
+    pub agent_approval: Option<ApprovalLevel>,
     /// The orchestrator's own approval level, decoupled from
     /// [`Self::agent_approval`].
     ///
@@ -566,12 +578,19 @@ impl TellConfig {
 }
 
 impl SupervisorConfig {
+    /// The workers' effective approval level: [`Self::agent_approval`] when
+    /// set, otherwise the default (`auto`).
+    #[must_use]
+    pub fn worker_approval(&self) -> ApprovalLevel {
+        self.agent_approval.unwrap_or_default()
+    }
+
     /// The orchestrator's effective approval level: [`Self::approval`] when
-    /// set, otherwise [`Self::agent_approval`]. Applied to the drive loop's
+    /// set, otherwise [`Self::worker_approval`]. Applied to the drive loop's
     /// headless orchestrator invocations; coding-agent panes never read it.
     #[must_use]
     pub fn orchestrator_approval(&self) -> ApprovalLevel {
-        self.approval.unwrap_or(self.agent_approval)
+        self.approval.unwrap_or_else(|| self.worker_approval())
     }
 
     /// Resolves whether the pre-commit branch guard enforces (blocks) on a
@@ -799,8 +818,16 @@ pub enum ApprovalLevelPreset {
 ///     "--dangerously-skip-permissions",
 /// );
 /// assert_eq!(
-///     approval_flags("claude", &ApprovalLevel::Auto),
+///     approval_flags("claude", &ApprovalLevel::AcceptEdits),
 ///     "--permission-mode acceptEdits",
+/// );
+/// assert_eq!(
+///     approval_flags("claude", &ApprovalLevel::Auto),
+///     "--permission-mode auto",
+/// );
+/// assert_eq!(
+///     approval_flags("codex", &ApprovalLevel::AcceptEdits),
+///     "--sandbox workspace-write",
 /// );
 /// assert_eq!(
 ///     approval_flags("codex", &ApprovalLevel::Auto),

@@ -408,7 +408,14 @@ pub const DEFAULT_DIALOG_MARKERS: &[DialogMarker] = &[
 ];
 
 /// Claude Code. Approval rows verified against upstream 2026-07-15 and the
-/// live `--permission-mode` enumeration 2026-09-04; session-id / resume flags
+/// live `--permission-mode` enumeration 2026-09-04; the `AcceptEdits` and
+/// `Auto` rows re-verified against that enumeration on Claude Code 2.1.328,
+/// 2026-11-19 (`acceptEdits` / `auto` / `bypassPermissions` / `manual` /
+/// `dontAsk` / `plan`). The `Auto` row's behaviour check (`approval-level-truth`
+/// design D6) is partial: a worker session at `--permission-mode auto` ran
+/// its tests, `git add`, `git commit` and reads without a prompt, but it was
+/// not launched exactly as git-paw launches one; the full check is pending
+/// (tasks 0.2); session-id / resume flags
 /// 2026-09-15; `-p` headless form 2026-10-29.
 struct ClaudeProvider;
 
@@ -419,7 +426,8 @@ impl CliProvider for ClaudeProvider {
     fn approval_flags(&self, level: ApprovalLevel) -> &'static str {
         match level {
             ApprovalLevel::FullAuto => "--dangerously-skip-permissions",
-            ApprovalLevel::Auto => "--permission-mode acceptEdits",
+            ApprovalLevel::Auto => "--permission-mode auto",
+            ApprovalLevel::AcceptEdits => "--permission-mode acceptEdits",
             ApprovalLevel::Manual => "",
         }
     }
@@ -497,7 +505,9 @@ impl CliProvider for CodexProvider {
     fn approval_flags(&self, level: ApprovalLevel) -> &'static str {
         match level {
             ApprovalLevel::FullAuto => "--dangerously-bypass-approvals-and-sandbox",
-            ApprovalLevel::Auto => "--sandbox workspace-write",
+            // Codex has no verified edits-only mode distinct from its
+            // workspace-write sandbox, so `AcceptEdits` shares the `Auto` row.
+            ApprovalLevel::Auto | ApprovalLevel::AcceptEdits => "--sandbox workspace-write",
             ApprovalLevel::Manual => "",
         }
     }
@@ -550,7 +560,7 @@ impl CliProvider for AntigravityProvider {
     fn approval_flags(&self, level: ApprovalLevel) -> &'static str {
         match level {
             ApprovalLevel::FullAuto => "--dangerously-skip-permissions",
-            ApprovalLevel::Auto | ApprovalLevel::Manual => "",
+            ApprovalLevel::AcceptEdits | ApprovalLevel::Auto | ApprovalLevel::Manual => "",
         }
     }
     fn mcp_capable(&self) -> bool {
@@ -568,7 +578,7 @@ impl CliProvider for QwenProvider {
     fn approval_flags(&self, level: ApprovalLevel) -> &'static str {
         match level {
             ApprovalLevel::FullAuto => "--yolo",
-            ApprovalLevel::Auto | ApprovalLevel::Manual => "",
+            ApprovalLevel::AcceptEdits | ApprovalLevel::Auto | ApprovalLevel::Manual => "",
         }
     }
     fn delegate_denied_flags(&self) -> &'static [&'static str] {

@@ -25,7 +25,6 @@ verify_on_commit_nudge = false
 spec_validate_command = "openspec validate {{CHANGE_ID}} --strict"
 
 [workers]
-approval = "auto"
 strict_branch_guard = true
 
 [workers.tell]

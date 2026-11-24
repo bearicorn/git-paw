@@ -898,6 +898,7 @@ fn spec_driven_launch_applies_resolved_approval_flags() {
     fs::create_dir_all(&paw_dir).expect("create .git-paw");
     let config = format!(
         r#"
+version = 2
 default_cli = "echo"
 
 [specs]
@@ -966,6 +967,8 @@ fn bare_launch_applies_resolved_approval_flags() {
     fs::create_dir_all(&paw_dir).expect("create .git-paw");
     let config = format!(
         r#"
+version = 2
+
 [clis.echo]
 command = "echo"
 approval_args = {{ "auto" = "{SENTINEL_FLAG}" }}
