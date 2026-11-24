@@ -472,19 +472,25 @@ Closes the manual loop `init → start → work → finish`: checks that the bra
 - **Other checkouts.** When the target is checked out (normally at the repository root) the merge runs in that checkout, which must have no uncommitted changes to tracked files, so its files follow the ref. Otherwise the ref moves by compare-and-swap; if it moved meanwhile, finish aborts with nothing changed. Finish never switches a checkout, never force-updates a ref and never pushes.
 - **Teardown.** Only worktrees recorded in the session are removed; a branch checked out in any other worktree is integrated and its worktree left in place with a note. The branch is deleted only when git-paw created it and the target now contains it. After closing the agent's pane, finish checks the worktree again: if the agent wrote anything after the first check, the worktree and its session entry are kept and the files are listed, so no late work is lost (the integration itself stands; run `git paw remove` once the changes are dealt with).
 - **Broker.** When the default branch moves and the session's broker answers, finish publishes one `agent.advanced-main`. No reachable broker is one warning line; the exit status is unaffected.
+- **Queue.** Several branches are integrated strictly in the order given, each through the same preconditions, policy and teardown, against the target as the branches before it left it. In a queue, a branch whose worktree has uncommitted changes is skipped untouched instead of stopping the queue. `--verified` (instead of branch names) queues every agent of the live session whose broker status is `verified`, in session order; it needs a reachable broker, and without one it exits 1 and changes nothing. The queue prints one line per branch: `integrated`, `integrated after rebase`, `already integrated`, or `skipped: <reason>`.
+- **`--rebase`.** A queued branch the target cannot fast-forward to is rebased onto the target by git-paw only when **all** of these hold: no path changed on the branch since its merge base with the target was also changed on the target (a shared `CHANGELOG.md` or lockfile counts, even when the edits would merge cleanly); `git merge-tree` reports no conflict; the branch is checked out in a worktree with no uncommitted change to any tracked file; it is not published (no upstream, and no remote-tracking ref holds any of its commits); a live agent's surface is readable and not mid-response, and git-paw holds its claim until the branch is integrated or restored; and `[orchestrator.gates] test_command` is set. The rebase ignores `rebase.autoStash` and `rebase.updateRefs`. The test command then runs in the branch's worktree (killed after 30 minutes), and the target is fast-forwarded to exactly the tested tip. Any failure after the rebase starts — the rebase or tests failing, the branch or target moving meanwhile, the fast-forward failing — returns the branch to its pre-rebase tip with no rebase in progress. Ctrl-C (or SIGTERM/SIGHUP) during the rebase and re-test kills the test command, restores the branch and exits 130 (143, 129); the pre-rebase tip is printed first, so a run killed outright can be undone by hand. Finish never resets a worktree that gained uncommitted tracked changes or moved past the rebased tip; it stops with an error naming the tip instead — so the test command must not modify tracked files or commit, or a failing run stops the queue instead of skipping the branch. Any other branch is skipped untouched.
+- **Rebase directives.** Only for a queue: after the whole queue, each skipped branch whose agent has a live surface receives exactly one `agent.feedback` from the root identity — `rebase <branch> onto <target> @ <tip>: <reason>` — so every directive names the target's final tip. Without a reachable broker the directives are printed instead.
+- **Merging stays a decision.** The unattended drive loop never runs the queue or moves a target; the orchestrator or you decide when to integrate.
 
 ```
-Usage: git-paw finish [OPTIONS] <BRANCH>
+Usage: git-paw finish [OPTIONS] [BRANCH]...
 
 Arguments:
-  <BRANCH>  Branch to integrate
+  [BRANCH]...  Branches to integrate, in this order
 
 Options:
+      --verified       Queue every agent of the live session whose broker status is verified, in session order
+      --rebase         Rebase a non-fast-forwardable branch onto the target when it is provably disjoint, re-test it, then integrate it
       --into <TARGET>  Branch to integrate into (default: the repository's default branch); created at the branch tip when missing
       --merge-commit   Create a merge commit when the target cannot be fast-forwarded (overrides [finish] strategy)
       --ff-only        Integrate by fast-forward only (overrides [finish] strategy)
       --json           Emit machine-readable JSON
-  -h, --help           Print help
+  -h, --help           Print help (see more with '--help')
 ```
 
 **Examples:**
@@ -493,11 +499,14 @@ git paw finish feat/export
 git paw finish feat/export --into pr/export
 git paw finish feat/export --merge-commit
 git paw finish feat/export --json    # report the result as JSON
+git paw finish feat/a feat/b feat/c  # a queue, in this order
+git paw finish --rebase feat/a feat/b  # rebase disjoint branches
+git paw finish --verified --rebase   # every verified agent
 ```
 
-**Exit codes:** `0` integrated (or already integrated) and torn down; `1` a precondition or git failure, nothing changed; `2` a usage error (both policy flags); `3` refused by the merge policy, nothing changed.
+**Exit codes:** `0` every branch integrated (or already integrated) and torn down; `1` a precondition or git failure — a queue stops at that branch and keeps the integrations already made; `2` a usage error (both policy flags, or `--verified` with branch names); `3` a branch refused by the merge policy or skipped by the queue, nothing changed for it.
 
-With `--json`, `finish` prints the [`finish` document](#git-paw-finish---json) — also on a refusal (exit 3). Any other failure leaves stdout empty.
+With `--json`, `finish` prints the [`finish` document](#git-paw-finish---json) — also on a refusal (exit 3), and on an error (exit 1) after the queue processed at least one branch. An error before any branch was processed leaves stdout empty.
 
 ## `git paw pause`
 
@@ -1463,17 +1472,23 @@ syntax error. `severity` is `error` or `warning`.
  "strategy": "ff-only", "broker_notified": true,
  "branches": [{"branch": "feat/x", "outcome": "integrated", "reason": null,
    "target_tip": "4f1c2a9e0b7d3c5a8e6f1b2d4c7a9e0f3b5d8c1a",
-   "worktree_removed": true, "branch_deleted": true}]}
+   "worktree_removed": true, "branch_deleted": true}],
+ "directives": [], "error": null}
 ```
 
 `target_created` is `true` when finish created the target. `strategy` is
 `ff-only` or `merge-commit`. `broker_notified` is `true` when an
-`agent.advanced-main` was published. `branches` holds one entry per finished
-branch: `outcome` is `integrated`, `already_integrated` or `refused`; `reason`
-says why for `refused` and is `null` otherwise; `target_tip` is the target's
-full SHA after the branch was processed. A refusal (exit 3) still prints the
-document, with that branch's `outcome` `refused`; every other failure leaves
-stdout empty.
+`agent.advanced-main` was published. `branches` holds one entry per processed
+branch, in processing order: `outcome` is `integrated`,
+`integrated_after_rebase`, `already_integrated` or `refused` (a branch the
+queue skipped); `reason` says why for `refused` and is `null` otherwise;
+`target_tip` is the target's full SHA after the branch was processed.
+`directives` lists each rebase directive a queue published (or, without a
+broker, printed), with its `branch` and `message`. `error` is `null`, or the
+message of the error that stopped the queue. A refusal (exit 3) still prints
+the document, with that branch's `outcome` `refused`; an error (exit 1) prints
+it when at least one branch was processed; every other failure leaves stdout
+empty.
 
 ## Deprecations
 

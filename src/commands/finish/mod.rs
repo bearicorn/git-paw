@@ -1,42 +1,55 @@
-//! `git paw finish <branch>` — integrate a branch into a target branch, then
-//! tear its agent down (capability `git-branch-finish`).
+//! `git paw finish <branch>…` — integrate one or more branches into a target
+//! branch in order, tearing each agent down (capability `git-branch-finish`).
 //!
 //! The use case observes facts through git, decides with the pure
 //! [`plan`] core, applies the plan, and tears down through the same
-//! per-worktree steps `git paw remove` uses.
+//! per-worktree steps `git paw remove` uses. Several branches form a queue:
+//! each goes through the same pipeline against the target as the branches
+//! before it advanced it, and with `--rebase` a provably disjoint branch is
+//! rebased, re-tested and integrated (see [`try_rebase`]).
 
 pub mod plan;
+mod rebase;
 
 use std::path::{Path, PathBuf};
 
 use crate::agents;
 use crate::broker::client::BrokerClient;
-use crate::broker::messages::{AdvancedMainPayload, BrokerMessage};
+use crate::broker::messages::{AdvancedMainPayload, BrokerMessage, FeedbackPayload};
 use crate::command_runner::RealCommandRunner;
 use crate::config::FinishStrategy;
 use crate::error::PawError;
 use crate::git::{self, MergeTree, WorktreeMerge};
-use crate::output::{self, FinishBranchReport, FinishReport};
+use crate::output::{self, FinishBranchReport, FinishDirectiveReport, FinishReport};
 use crate::session::{self, Session, WorktreeEntry};
 use crate::surface::SessionLayout;
+use crate::terminal::TerminalBackend;
 
 use super::helpers::legacy_tiled_layout_unsupported;
 use super::purge::{BranchFate, detach_worktree};
 use super::remove::{close_agent_surface, drop_session_entry};
 use super::{CommandContext, Output};
 
+pub use plan::BranchOutcome;
 use plan::{
-    BranchCheckout, IntegrationFacts, IntegrationPlan, PreconditionFacts, check_preconditions,
-    decide_integration, refusal_message,
+    BranchCheckout, IntegrationFacts, IntegrationPlan, PreconditionFacts, Refusal,
+    check_preconditions, decide_integration, queue_exit_status, queue_line, refusal_message,
 };
+pub use rebase::guard_interrupts;
 
 const RUNNER: RealCommandRunner = RealCommandRunner;
 
 /// Options for [`finish`]: the `git paw finish` arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // one per flag
 pub struct FinishOptions {
-    /// The branch to integrate.
-    pub branch: String,
+    /// The branches to integrate, in order.
+    pub branches: Vec<String>,
+    /// `--verified`: queue every verified agent of the live session instead.
+    pub verified: bool,
+    /// `--rebase`: rebase provably disjoint branches the target cannot
+    /// fast-forward to.
+    pub rebase: bool,
     /// `--into`: the target branch; the default branch when `None`.
     pub into: Option<String>,
     /// `--merge-commit` / `--ff-only`: overrides `[finish] strategy`.
@@ -45,44 +58,22 @@ pub struct FinishOptions {
     pub json: bool,
 }
 
-/// What happened to the finished branch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchOutcome {
-    /// The target moved (fast-forward, merge commit, or created).
-    Integrated,
-    /// The branch was already contained in the target.
-    AlreadyIntegrated,
-    /// The merge policy refused it; nothing changed.
-    Refused,
-}
-
-impl BranchOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Integrated => "integrated",
-            Self::AlreadyIntegrated => "already_integrated",
-            Self::Refused => "refused",
-        }
+impl FinishOptions {
+    /// Whether this run is a queue (several branches or `--verified`) rather
+    /// than a single-branch finish.
+    fn is_queue(&self) -> bool {
+        self.verified || self.branches.len() > 1
     }
 }
 
-/// What [`finish`] did.
+/// What happened to one branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // the flags the --json document reports
-pub struct FinishOutcome {
-    /// The integration target.
-    pub target: String,
-    /// Whether finish created the target.
-    pub target_created: bool,
-    /// The merge policy in effect.
-    pub strategy: FinishStrategy,
-    /// Whether an `agent.advanced-main` was published.
-    pub broker_notified: bool,
+pub struct BranchResult {
     /// The branch.
     pub branch: String,
     /// What happened to it.
     pub outcome: BranchOutcome,
-    /// Why it was refused, for [`BranchOutcome::Refused`].
+    /// Why it was refused (skipped), for [`BranchOutcome::Refused`].
     pub reason: Option<String>,
     /// The target's tip after the branch was processed.
     pub target_tip: String,
@@ -95,6 +86,36 @@ pub struct FinishOutcome {
     pub worktree_left: Option<PathBuf>,
 }
 
+/// A rebase directive for a skipped live agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Directive {
+    /// The skipped branch.
+    pub branch: String,
+    /// The directive text.
+    pub message: String,
+    /// Whether it was published to the broker (printed otherwise).
+    pub published: bool,
+}
+
+/// What [`finish`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishOutcome {
+    /// The integration target.
+    pub target: String,
+    /// Whether finish created the target.
+    pub target_created: bool,
+    /// The merge policy in effect.
+    pub strategy: FinishStrategy,
+    /// Whether an `agent.advanced-main` was published.
+    pub broker_notified: bool,
+    /// One entry per processed branch, in processing order.
+    pub branches: Vec<BranchResult>,
+    /// The rebase directives sent (or printed) after the pass.
+    pub directives: Vec<Directive>,
+    /// The error that stopped the queue, if one did.
+    pub error: Option<String>,
+}
+
 impl FinishOutcome {
     fn report(&self) -> FinishReport {
         FinishReport {
@@ -103,47 +124,112 @@ impl FinishOutcome {
             target_created: self.target_created,
             strategy: self.strategy.as_str().to_string(),
             broker_notified: self.broker_notified,
-            branches: vec![FinishBranchReport {
-                branch: self.branch.clone(),
-                outcome: self.outcome.as_str().to_string(),
-                reason: self.reason.clone(),
-                target_tip: self.target_tip.clone(),
-                worktree_removed: self.worktree_removed,
-                branch_deleted: self.branch_deleted,
-            }],
+            branches: self
+                .branches
+                .iter()
+                .map(|b| FinishBranchReport {
+                    branch: b.branch.clone(),
+                    outcome: b.outcome.as_str().to_string(),
+                    reason: b.reason.clone(),
+                    target_tip: b.target_tip.clone(),
+                    worktree_removed: b.worktree_removed,
+                    branch_deleted: b.branch_deleted,
+                })
+                .collect(),
+            directives: self
+                .directives
+                .iter()
+                .map(|d| FinishDirectiveReport {
+                    branch: d.branch.clone(),
+                    message: d.message.clone(),
+                })
+                .collect(),
+            error: self.error.clone(),
         }
     }
 }
 
-/// `git paw finish <branch>`.
-///
-/// With `--json` the human lines go to stderr and a [`FinishReport`] is
-/// printed — also when the integration is refused.
+/// `git paw finish <branch>…` against the session's tmux surfaces.
 ///
 /// # Errors
-///
-/// [`PawError::IntegrationRefused`] (exit 3) when the merge policy refuses the
-/// integration; any other error when a precondition fails or git fails, with
-/// nothing printed on stdout.
+/// As [`finish_with`].
 pub fn finish(
     ctx: &CommandContext,
     opts: FinishOptions,
     out: &mut dyn Output,
 ) -> Result<FinishOutcome, PawError> {
+    finish_with(ctx, opts, &crate::terminal::tmux::TmuxBackend::new(), out)
+}
+
+/// `git paw finish <branch>…`, reading live agents' surfaces through
+/// `backend`.
+///
+/// A queue prints one line per processed branch. With `--json` the human
+/// lines go to stderr and a [`FinishReport`] is printed — also when a branch
+/// is refused, and when the queue stops on an error after processing a
+/// branch.
+///
+/// # Errors
+///
+/// [`PawError::IntegrationRefused`] (exit 3) when a branch was refused or
+/// skipped and no error occurred; the error that stopped the queue
+/// otherwise. An error before any branch was processed prints nothing on
+/// stdout.
+pub fn finish_with<B: TerminalBackend>(
+    ctx: &CommandContext,
+    opts: FinishOptions,
+    backend: &B,
+    out: &mut dyn Output,
+) -> Result<FinishOutcome, PawError> {
     let json = opts.json;
-    let outcome = if json {
-        let outcome = run(ctx, opts, &mut output::ProgressToStderr(out))?;
-        output::print_json(out, &outcome.report(), true)?;
-        outcome
+    let queue = opts.is_queue();
+    let (outcome, error) = if json {
+        run(ctx, opts, backend, &mut output::ProgressToStderr(out))?
     } else {
-        run(ctx, opts, out)?
+        run(ctx, opts, backend, out)?
     };
-    if outcome.outcome == BranchOutcome::Refused {
-        return Err(PawError::IntegrationRefused(
-            outcome.reason.clone().unwrap_or_default(),
-        ));
+    if let Some(e) = error {
+        if !outcome.branches.is_empty() {
+            report(&outcome, queue, json, out)?;
+        }
+        return Err(e);
+    }
+    report(&outcome, queue, json, out)?;
+    let outcomes: Vec<BranchOutcome> = outcome.branches.iter().map(|b| b.outcome).collect();
+    if queue_exit_status(&outcomes, false) == 3 {
+        let message = if queue {
+            let skipped = outcomes
+                .iter()
+                .filter(|o| **o == BranchOutcome::Refused)
+                .count();
+            format!(
+                "{skipped} of {} branches skipped; see the report above",
+                outcomes.len()
+            )
+        } else {
+            outcome.branches[0].reason.clone().unwrap_or_default()
+        };
+        return Err(PawError::IntegrationRefused(message));
     }
     Ok(outcome)
+}
+
+/// Prints the queue lines (human) or the document (`--json`).
+fn report(
+    outcome: &FinishOutcome,
+    queue: bool,
+    json: bool,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
+    if json {
+        return output::print_json(out, &outcome.report(), true);
+    }
+    if queue {
+        for b in &outcome.branches {
+            out.line(&queue_line(&b.branch, b.outcome, b.reason.as_deref()));
+        }
+    }
+    Ok(())
 }
 
 /// Where `<branch>` is checked out, and whether git-paw manages it.
@@ -152,20 +238,58 @@ struct Checkout {
     entry: Option<WorktreeEntry>,
 }
 
-#[allow(clippy::too_many_lines)]
-fn run(
+/// What every branch of a run shares.
+struct Env<'a, B: TerminalBackend> {
+    ctx: &'a CommandContext,
+    backend: &'a B,
+    repo_root: PathBuf,
+    existing: Option<Session>,
+    target: String,
+    into: Option<(String, bool)>,
+    main_worktree: PathBuf,
+    default_branch: Option<String>,
+    strategy: FinishStrategy,
+    rebase: bool,
+    queue: bool,
+    test_command: Option<String>,
+}
+
+impl<B: TerminalBackend> Env<'_, B> {
+    /// The report entry for a branch the queue changed and could not put
+    /// back before it stopped.
+    fn unrestored(&self, branch: &str, reason: String) -> BranchResult {
+        BranchResult {
+            branch: branch.to_string(),
+            outcome: BranchOutcome::Refused,
+            reason: Some(reason),
+            target_tip: git::branch_tip(&self.repo_root, &self.target).unwrap_or_default(),
+            worktree_removed: false,
+            branch_deleted: false,
+            worktree_left: None,
+        }
+    }
+}
+
+/// Runs the queue. The outer error is one raised before any branch was
+/// processed; an error while processing a branch stops the queue and comes
+/// back beside the outcome of the branches before it.
+fn run<B: TerminalBackend>(
     ctx: &CommandContext,
     opts: FinishOptions,
+    backend: &B,
     out: &mut dyn Output,
-) -> Result<FinishOutcome, PawError> {
+) -> Result<(FinishOutcome, Option<PawError>), PawError> {
+    let queue = opts.is_queue();
     let FinishOptions {
-        branch,
+        branches,
+        verified,
+        rebase,
         into: into_flag,
         strategy: strategy_flag,
         ..
     } = opts;
     let repo_root = ctx.repo_root().to_path_buf();
-    let branch = branch.as_str();
+    let first = branches.first().cloned().unwrap_or_default();
 
     // Fail closed: without the main working tree, finish cannot tell whether
     // it runs inside an agent worktree.
@@ -180,7 +304,7 @@ fn run(
     // observing anything else.
     if in_linked_worktree {
         check_preconditions(&PreconditionFacts {
-            branch: branch.to_string(),
+            branch: first,
             main_worktree: main_worktree.clone(),
             in_linked_worktree,
             branch_exists: true,
@@ -190,7 +314,11 @@ fn run(
     }
 
     let existing = session::find_session_for_repo(&repo_root)?;
-    let checkout = observe_checkout(&repo_root, existing.as_ref(), branch)?;
+    let branches = if verified {
+        verified_branches(existing.as_ref())?
+    } else {
+        branches
+    };
     let into = match &into_flag {
         Some(name) => Some((
             name.clone(),
@@ -198,72 +326,296 @@ fn run(
         )),
         None => None,
     };
-    check_preconditions(&PreconditionFacts {
-        branch: branch.to_string(),
-        main_worktree,
-        in_linked_worktree,
-        branch_exists: git::branch_tip(&repo_root, branch).is_ok(),
-        into,
-        checkout: checkout.as_ref().map(|c| c.facts.clone()),
-    })?;
-
-    if let Some(existing) = &existing
-        && checkout.as_ref().is_some_and(|c| c.entry.is_some())
-        && SessionLayout::of(existing).is_legacy_tiled()
-    {
-        return Err(legacy_tiled_layout_unsupported(
-            &existing.session_name,
-            "finish",
-        ));
-    }
-
     let default_branch = git::default_branch(&repo_root).ok();
-    let target = match &into_flag {
-        Some(t) => t.clone(),
-        None => default_branch.clone().ok_or_else(|| {
-            PawError::BranchError(
-                "cannot resolve the default branch; pass --into <target>.".to_string(),
-            )
-        })?,
+    let config = ctx.config_or_default();
+    let env = Env {
+        ctx,
+        backend,
+        target: match &into_flag {
+            Some(t) => t.clone(),
+            None => default_branch.clone().ok_or_else(|| {
+                PawError::BranchError(
+                    "cannot resolve the default branch; pass --into <target>.".to_string(),
+                )
+            })?,
+        },
+        strategy: strategy_flag.unwrap_or_else(|| config.finish_strategy()),
+        test_command: config
+            .supervisor
+            .as_ref()
+            .and_then(|s| s.test_command.clone())
+            .filter(|c| !c.trim().is_empty()),
+        repo_root,
+        existing,
+        into,
+        main_worktree,
+        default_branch,
+        rebase,
+        queue,
     };
-    let strategy = strategy_flag.unwrap_or_else(|| ctx.config_or_default().finish_strategy());
-
-    let facts = observe_integration(&repo_root, branch, &target, strategy)?;
-    let plan = decide_integration(&facts, strategy);
 
     let mut outcome = FinishOutcome {
-        target: target.clone(),
+        target: env.target.clone(),
         target_created: false,
-        strategy,
+        strategy: env.strategy,
         broker_notified: false,
+        branches: Vec::new(),
+        directives: Vec::new(),
+        error: None,
+    };
+    if verified && branches.is_empty() {
+        out.line("No verified agents to finish.");
+    }
+    let mut error = None;
+    for branch in &branches {
+        match finish_branch(&env, branch, &mut outcome, out) {
+            Ok(result) => outcome.branches.push(result),
+            Err(Stopped { error: e, partial }) => {
+                if let Some(reason) = partial {
+                    outcome.branches.push(env.unrestored(branch, reason));
+                }
+                outcome.error = Some(e.to_string());
+                error = Some(e);
+                break;
+            }
+        }
+    }
+    if env.queue {
+        outcome.directives = send_directives(&env, &outcome, out);
+    }
+    Ok((outcome, error))
+}
+
+/// The live session's agents whose broker status is verified, in session
+/// order.
+fn verified_branches(existing: Option<&Session>) -> Result<Vec<String>, PawError> {
+    let Some(existing) = existing else {
+        return Err(PawError::SessionError(
+            "--verified needs a git-paw session for this repository.".to_string(),
+        ));
+    };
+    let url = crate::mcp::broker_url_from_session(existing).ok_or_else(|| {
+        PawError::SessionError(
+            "--verified needs a reachable broker; the session records none. Name the \
+             branches instead."
+                .to_string(),
+        )
+    })?;
+    let status = BrokerClient::new(url).status().map_err(|e| {
+        PawError::SessionError(format!(
+            "--verified needs a reachable broker: {e}. Name the branches instead."
+        ))
+    })?;
+    Ok(existing
+        .worktrees
+        .iter()
+        .filter(|w| {
+            let id = crate::domain::BranchName::new(&w.branch).agent_id();
+            status.agents.iter().any(|a| {
+                a.agent_id == id.as_str()
+                    && crate::supervisor::drive::WorkerPhase::from_status(&a.status)
+                        == crate::supervisor::drive::WorkerPhase::Verified
+            })
+        })
+        .map(|w| w.branch.clone())
+        .collect())
+}
+
+/// An error that stopped the queue at a branch. `partial` is the skip reason
+/// to record for that branch when it was changed and could not be put back,
+/// so the report still shows it.
+struct Stopped {
+    error: PawError,
+    partial: Option<String>,
+}
+
+impl From<PawError> for Stopped {
+    fn from(error: PawError) -> Self {
+        Self {
+            error,
+            partial: None,
+        }
+    }
+}
+
+/// One branch through the `finish-command` pipeline, plus the queue's
+/// mechanical rebase when `--rebase` is set.
+fn finish_branch<B: TerminalBackend>(
+    env: &Env<'_, B>,
+    branch: &str,
+    run: &mut FinishOutcome,
+    out: &mut dyn Output,
+) -> Result<BranchResult, Stopped> {
+    let repo_root = env.repo_root.as_path();
+    let target = env.target.as_str();
+    let checkout = observe_checkout(repo_root, env.existing.as_ref(), branch)?;
+    let mut result = BranchResult {
         branch: branch.to_string(),
-        outcome: BranchOutcome::Integrated,
+        outcome: BranchOutcome::Refused,
         reason: None,
-        target_tip: facts.target_tip.clone().unwrap_or_default(),
+        target_tip: git::branch_tip(repo_root, target).unwrap_or_default(),
         worktree_removed: false,
         branch_deleted: false,
         worktree_left: None,
     };
+    // In a queue, uncommitted work skips its branch untouched instead of
+    // stopping every branch behind it.
+    if env.queue
+        && let Some(c) = &checkout
+        && !c.facts.dirty.is_empty()
+        && c.facts.head.as_deref() == Some(branch)
+    {
+        let reason = format!(
+            "its worktree has uncommitted changes ({}); skipped untouched",
+            c.facts.dirty.join(", ")
+        );
+        out.line(&format!("Skipped '{branch}': {reason}."));
+        result.reason = Some(reason);
+        return Ok(result);
+    }
+    check_preconditions(&PreconditionFacts {
+        branch: branch.to_string(),
+        main_worktree: env.main_worktree.clone(),
+        in_linked_worktree: false,
+        branch_exists: git::branch_tip(repo_root, branch).is_ok(),
+        into: env.into.clone(),
+        checkout: checkout.as_ref().map(|c| c.facts.clone()),
+    })?;
 
-    match integrate(&repo_root, &plan, branch, &target, out)? {
-        Integration::Refused(reason) => {
-            outcome.outcome = BranchOutcome::Refused;
-            outcome.reason = Some(reason);
-            return Ok(outcome);
+    if let Some(existing) = &env.existing
+        && checkout.as_ref().is_some_and(|c| c.entry.is_some())
+        && SessionLayout::of(existing).is_legacy_tiled()
+    {
+        return Err(legacy_tiled_layout_unsupported(&existing.session_name, "finish").into());
+    }
+    // A dirty target checkout stops a queue before this branch is touched.
+    if env.queue {
+        target_checkout(repo_root, target)?;
+    }
+
+    let facts = observe_integration(repo_root, branch, target, env.strategy)?;
+    let plan = decide_integration(&facts, env.strategy);
+    result.outcome = BranchOutcome::Integrated;
+
+    let rebasing = env.rebase
+        && matches!(
+            plan,
+            IntegrationPlan::Refuse(Refusal::NotFastForward { .. })
+        );
+    if rebasing {
+        let rebased = rebase::rebase_and_integrate(env, branch, checkout.as_ref(), out)?;
+        if let rebase::Rebased::Skipped(reason) = rebased {
+            out.line(&format!("Skipped '{branch}': {reason}."));
+            result.outcome = BranchOutcome::Refused;
+            result.reason = Some(reason);
+            return Ok(result);
         }
-        Integration::AlreadyIntegrated => outcome.outcome = BranchOutcome::AlreadyIntegrated,
-        Integration::Created => outcome.target_created = true,
-        Integration::Moved => {}
+        result.outcome = BranchOutcome::IntegratedAfterRebase;
+    } else {
+        match integrate(repo_root, &plan, branch, target, out)? {
+            Integration::Refused(reason) => {
+                result.outcome = BranchOutcome::Refused;
+                result.reason = Some(reason);
+                return Ok(result);
+            }
+            Integration::AlreadyIntegrated => result.outcome = BranchOutcome::AlreadyIntegrated,
+            Integration::Created => run.target_created = true,
+            Integration::Moved => {}
+        }
     }
-    outcome.target_tip = git::branch_tip(&repo_root, &target)?;
+    result.target_tip = git::branch_tip(repo_root, target)?;
 
-    let moved = !matches!(plan, IntegrationPlan::AlreadyIntegrated);
-    if moved && default_branch.as_deref() == Some(target.as_str()) {
-        outcome.broker_notified = announce(existing.as_ref(), branch, &target, &outcome, out);
+    let moved = rebasing || !matches!(plan, IntegrationPlan::AlreadyIntegrated);
+    if moved && env.default_branch.as_deref() == Some(target) {
+        run.broker_notified |= announce(env.existing.as_ref(), branch, target, &result, out);
     }
 
-    teardown(ctx, existing.as_ref(), checkout, &target, &mut outcome, out)?;
-    Ok(outcome)
+    teardown(
+        env.ctx,
+        env.existing.as_ref(),
+        checkout,
+        target,
+        &mut result,
+        out,
+    )?;
+    Ok(result)
+}
+
+/// Sends one `agent.feedback` rebase directive to each skipped branch's live
+/// agent, after the whole pass so every directive names the final target
+/// tip. Without a broker the directives are printed instead.
+fn send_directives<B: TerminalBackend>(
+    env: &Env<'_, B>,
+    outcome: &FinishOutcome,
+    out: &mut dyn Output,
+) -> Vec<Directive> {
+    let skipped: Vec<&BranchResult> = outcome
+        .branches
+        .iter()
+        .filter(|b| b.outcome == BranchOutcome::Refused)
+        .collect();
+    if skipped.is_empty() {
+        return Vec::new();
+    }
+    let tip = git::branch_tip(&env.repo_root, &env.target).unwrap_or_default();
+    let existing = env.existing.as_ref();
+    let url = existing.and_then(crate::mcp::broker_url_from_session);
+    let authority = existing.and_then(|s| s.broker_authority.as_deref());
+    let mut directives = Vec::new();
+    for b in skipped {
+        // A branch left rebased is the operator's to sort out first.
+        if b.reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with(rebase::UNRESTORED))
+        {
+            continue;
+        }
+        let entry = existing.and_then(|s| s.worktrees.iter().find(|w| w.branch == b.branch));
+        if matches!(
+            rebase::surface_state(env, entry),
+            rebase::SurfaceState::NotLive
+        ) {
+            continue;
+        }
+        let message = format!(
+            "rebase {} onto {} @ {}: {}",
+            b.branch,
+            env.target,
+            short(&tip),
+            b.reason.as_deref().unwrap_or("refused by the merge policy")
+        );
+        let agent_id = crate::domain::BranchName::new(&b.branch)
+            .agent_id()
+            .into_string();
+        let published = url.as_ref().is_some_and(|url| {
+            let msg = BrokerMessage::Feedback {
+                agent_id,
+                payload: FeedbackPayload {
+                    from: crate::surface::ROOT_AGENT_ID.to_string(),
+                    errors: vec![message.clone()],
+                },
+            };
+            match BrokerClient::new(url.clone()).publish_with_authority(&msg, authority) {
+                Ok(()) => true,
+                Err(e) => {
+                    out.warn(&format!(
+                        "warning: could not send the rebase directive for '{}': {e}",
+                        b.branch
+                    ));
+                    false
+                }
+            }
+        });
+        if !published {
+            out.line(&format!("Rebase directive for '{}': {message}", b.branch));
+        }
+        directives.push(Directive {
+            branch: b.branch.clone(),
+            message,
+            published,
+        });
+    }
+    directives
 }
 
 /// What applying an [`IntegrationPlan`] did.
@@ -309,16 +661,7 @@ fn integrate(
             Ok(Integration::Created)
         }
         IntegrationPlan::FastForward { from, to } => {
-            match target_checkout(repo_root, target)? {
-                Some(w) => git::merge_in_worktree_with(
-                    &RUNNER,
-                    &w,
-                    branch,
-                    WorktreeMerge::FastForward,
-                    &message,
-                )?,
-                None => git::update_ref_cas_with(&RUNNER, repo_root, target, to, from)?,
-            }
+            fast_forward(repo_root, target, from, to)?;
             out.line(&format!(
                 "Fast-forwarded '{target}' to '{branch}' ({}).",
                 short(to)
@@ -431,6 +774,15 @@ fn observe_integration(
     Ok(facts)
 }
 
+/// Moves `target` from `from` to exactly `to`: in its checkout when it has
+/// one, otherwise by compare-and-swap.
+fn fast_forward(repo_root: &Path, target: &str, from: &str, to: &str) -> Result<(), PawError> {
+    match target_checkout(repo_root, target)? {
+        Some(w) => git::fast_forward_in_worktree_with(&RUNNER, &w, to),
+        None => git::update_ref_cas_with(&RUNNER, repo_root, target, to, from),
+    }
+}
+
 /// The worktree `target` is checked out in, refusing when it has
 /// uncommitted changes to tracked files.
 fn target_checkout(repo_root: &Path, target: &str) -> Result<Option<PathBuf>, PawError> {
@@ -459,7 +811,7 @@ fn announce(
     existing: Option<&Session>,
     branch: &str,
     target: &str,
-    outcome: &FinishOutcome,
+    outcome: &BranchResult,
     out: &mut dyn Output,
 ) -> bool {
     let Some(url) = existing.and_then(crate::mcp::broker_url_from_session) else {
@@ -496,7 +848,7 @@ fn teardown(
     existing: Option<&Session>,
     checkout: Option<Checkout>,
     target: &str,
-    outcome: &mut FinishOutcome,
+    outcome: &mut BranchResult,
     out: &mut dyn Output,
 ) -> Result<(), PawError> {
     let repo_root = ctx.repo_root();
@@ -573,7 +925,6 @@ mod tests {
     use super::*;
     use crate::commands::CaptureOutput;
     use crate::config::PawConfig;
-    use plan::Refusal;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
@@ -654,6 +1005,35 @@ mod tests {
         assert!(matches!(applied, Integration::Refused(r) if r.contains("1 commit")));
     }
 
+    /// A fast-forward lands the commit the plan names, not whatever the
+    /// branch points at by the time it runs — also in a checkout of the
+    /// target.
+    #[test]
+    fn a_fast_forward_lands_the_planned_commit_even_if_the_branch_moved() {
+        let dir = conflicting_repo();
+        let repo = dir.path();
+        let main = git(repo, &["rev-parse", "refs/heads/main"]);
+        git(repo, &["checkout", "-q", "-b", "feat/y", "main"]);
+        let planned = commit(repo, "y.txt", "y\n");
+        commit(repo, "later.txt", "later\n");
+        git(repo, &["checkout", "-q", "main"]);
+
+        let applied = integrate(
+            repo,
+            &IntegrationPlan::FastForward {
+                from: main,
+                to: planned.clone(),
+            },
+            "feat/y",
+            "main",
+            &mut CaptureOutput::default(),
+        )
+        .expect("fast-forward");
+
+        assert_eq!(applied, Integration::Moved);
+        assert_eq!(git(repo, &["rev-parse", "refs/heads/main"]), planned);
+    }
+
     /// Without a main working tree finish cannot tell whether it runs in an
     /// agent worktree, so it refuses instead of assuming it does not.
     #[test]
@@ -665,7 +1045,7 @@ mod tests {
         let err = finish(
             &ctx,
             FinishOptions {
-                branch: "feat/x".into(),
+                branches: vec!["feat/x".into()],
                 ..FinishOptions::default()
             },
             &mut CaptureOutput::default(),

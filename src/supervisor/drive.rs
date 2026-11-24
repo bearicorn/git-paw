@@ -356,7 +356,7 @@ impl DedupWindow {
 /// broker's status vocabulary is open, and an unrecognized status must never be
 /// mistaken for a phase the loop acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WorkerPhase {
+pub(crate) enum WorkerPhase {
     /// `working` — the worker is actively progressing its task.
     Working,
     /// `idle` — the worker is alive but not progressing.
@@ -378,7 +378,7 @@ impl WorkerPhase {
     ///
     /// This is the loop's only status→phase mapping; anything unrecognized is
     /// [`WorkerPhase::Other`].
-    fn from_status(status: &str) -> Self {
+    pub(crate) fn from_status(status: &str) -> Self {
         match status {
             "working" => Self::Working,
             "idle" => Self::Idle,
@@ -2955,7 +2955,7 @@ fn submit_buffered_input(
 /// conservative: an unrecognised CLI matches nothing and is treated as idle,
 /// which at worst reproduces the injection behaviour of a pane whose state
 /// the loop cannot read.
-fn pane_is_mid_response(capture: &str, profile: &CompiledPromptProfile) -> bool {
+pub(crate) fn pane_is_mid_response(capture: &str, profile: &CompiledPromptProfile) -> bool {
     let lowered = capture.to_ascii_lowercase();
     profile
         .mid_response_markers
@@ -10696,6 +10696,73 @@ mod tests {
         assert!(
             refresher.rebase_calls.is_empty(),
             "a verified-awaiting-merge branch must never be refreshed"
+        );
+    }
+
+    /// `git-branch-finish` "All workers verified does not trigger
+    /// integration": an unattended sweep that sees every worker verified —
+    /// and the default branch advancing — rebases nothing and never types a
+    /// finish command; integrating stays the orchestrator's decision.
+    #[test]
+    fn all_workers_verified_does_not_trigger_integration() {
+        let agents = two_agents();
+        let enumerator = FakeEnumerator {
+            panes: vec![
+                PaneInfo {
+                    pane_index: 2,
+                    owner: "/repo-feat-a".to_string(),
+                },
+                PaneInfo {
+                    pane_index: 3,
+                    owner: "/repo-feat-b".to_string(),
+                },
+            ],
+        };
+        let capturer = FakeCapturer::new(&[(2, IDLE_PANE), (3, IDLE_PANE)]);
+        let dispatcher = RecordingDispatcher::default();
+        let verified = vec![
+            row_with_modified_files("feat-a", "verified", &[]),
+            row_with_modified_files("feat-b", "verified", &[]),
+        ];
+        let status = ScriptedStatus::new(vec![verified.clone(), verified]);
+        let messages = ScriptedMessages::new(vec![vec![advanced_main("main")]]);
+        let clock = FakeClock::new();
+        let mut alerts = RecordingAlerts::default();
+        let mut learnings = RecordingLearnings::default();
+        let mut manual_decisions = NoopManualDecisions;
+        let mut refresher = RecordingRefresher::default();
+        let mut deps = DriveDeps {
+            enumerator: &enumerator,
+            capturer: &capturer,
+            dispatcher: &dispatcher,
+            status: &status,
+            messages: &messages,
+            clock: &clock,
+            merge_check: &FakeMergeCheck::default(),
+            alerts: &mut alerts,
+            learnings: &mut learnings,
+            manual_decisions: &mut manual_decisions,
+            refresher: &mut refresher,
+            wedged: Vec::new(),
+            handoff: None,
+        };
+        let config = DriveConfig {
+            poll_interval: Duration::from_secs(1),
+            heartbeat: Duration::from_hours(1),
+            branch_refresh_enabled: true,
+            ..DriveConfig::default()
+        };
+
+        drive_loop_in_tmp("paw-test", &agents, &mut deps, &config);
+
+        assert!(refresher.rebase_calls.is_empty(), "no worktree is rebased");
+        assert!(
+            !dispatcher
+                .events()
+                .iter()
+                .any(|(_, text)| text.contains("finish") || text.contains("merge")),
+            "the loop never types an integration command: {:?}",
+            dispatcher.events()
         );
     }
 

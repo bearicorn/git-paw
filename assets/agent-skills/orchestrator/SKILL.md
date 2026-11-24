@@ -1521,27 +1521,28 @@ away, publish it as an `agent.question` so it waits on the dashboard:
 
 Once every spec'd agent has been verified — you published `agent.verified` for it through
 `sweep.sh verified` after its five gates (agents never publish it themselves) — or the user explicitly asks you to
-merge — run the merge orchestration loop below. The auto-merge loop is now skill-driven;
-merging is your responsibility, performed with shell, git, the configured test command and
-the bundled helpers (or the MCP tools).
+merge — run the merge orchestration below. Merging is your responsibility, performed with
+`git paw finish` from the repository root, plus the bundled helpers (or the MCP tools) for
+the order and for questions.
 
 **Unattended: merge on the trigger, without asking first.** When your session context
 (`.git-paw/AGENTS.local.md`) carries the drive-loop directive, the run is unattended: as
-soon as every expected agent is verified, merge — fast-forward only — without first asking
-the human. Hold a branch back and escalate only on one of three things:
+soon as every expected agent is verified, integrate the batch through `git paw finish`
+(Step 2) — fast-forward only, unless the project configured merge commits — without
+first asking the human. Hold a branch back and escalate only on one of three things:
 
-- **a conflict** — a non-fast-forward or conflicting branch (skip it and send its agent
-  `agent.feedback`, Step 2) or a dependency cycle among the branches (`agent.question`,
+- **a conflict** — a branch the queue skips (it already sent that agent one rebase
+  directive, Step 2) or a dependency cycle among the branches (`agent.question`,
   Step 1);
 - **an exhausted correction cycle** — a branch whose `[drive.correction]` budget is
   spent (`agent.question` naming the branch);
-- **a regression** — a merge whose test command fails (revert it and send its agent
-  `agent.feedback`, Step 2).
+- **a regression** — a rebased branch whose re-test fails (the queue restores it, skips
+  it and sends its agent the rebase directive, Step 2).
 
 Name every held-back branch in the final summary (Step 3).
 
 **Attended: you may confirm the order.** Without a drive loop, you may confirm the merge
-order with the human before merging; the loop below is otherwise the same.
+order with the human before merging; the procedure below is otherwise the same.
 
 **Step 1 — Compute the merge order from `agent.blocked` events.**
 
@@ -1567,102 +1568,90 @@ If the dependency graph has a cycle, do NOT merge any branch in the cycle. Escal
 
 Wait for the user to resolve the cycle before continuing.
 
-**Step 2 — For each branch in topological order, run the per-branch merge + test loop.**
+**Step 2 — Integrate the ordered batch with `git paw finish --rebase`.**
 
-**Never pipe a must-succeed step.** Run every git and test command in this loop
-bare — not `… | tail`, not `… | grep`. A pipeline's exit status is its *last*
-stage's, so a failed merge or a red test run piped into `tail` reports success
-and the loop carries on over a merge that never happened. Redirect to a file
-and read it afterwards if you need to trim the output.
+**Never pipe a must-succeed step.** Run every git and test command here bare — not
+`… | tail`, not `… | grep`. A pipeline's exit status is its *last* stage's, so a failed
+integration or a red test run piped into `tail` reports success and you carry on over a
+merge that never happened. Redirect to a file and read it afterwards if you need to trim
+the output.
 
-Check out the merge target — the integration branch this session merges into
-(the repository's resolved default branch unless you were told otherwise) — and
-record the agent branch's tip before merging, so you can prove afterwards that it
-landed. The agent branch is the one its worker was launched on (spec-driven
-launches name it with the configured branch prefix):
+From the repository root, run the queue with the agent branches (the ones their workers
+were launched on) in the topological order from Step 1, and keep its report:
 
 ```bash
-git checkout __FILL_IN_TARGET_BRANCH__
-git rev-parse __FILL_IN_AGENT_BRANCH__
-git merge --ff-only __FILL_IN_AGENT_BRANCH__
+git paw finish --rebase --json __FILL_IN_AGENT_BRANCH__ __FILL_IN_NEXT_AGENT_BRANCH__ > __FILL_IN_REPORT_FILE__
 ```
 
-Never create merge commits — fast-forward only. If `git merge --ff-only` fails (the branch
-diverges from the target, or there is a conflict), SKIP that branch and publish
-`agent.feedback` to its agent listing the conflict / divergence and asking them to rebase
-or resolve. Continue with the next branch in the order.
+When no ordering constraint exists, `git paw finish --verified --rebase --json` queues
+every verified agent in session order instead. The command integrates each branch in
+turn into the target (the repository's default branch unless `--into` names another):
+it fast-forwards, never creates merge commits unless the project configured them, and
+rebases a branch the target can no longer fast-forward to only when that branch is
+provably disjoint (no path changed on both sides, no uncommitted tracked changes, not
+published, idle agent) — then re-runs `{{TEST_COMMAND}}` in its worktree and
+fast-forwards the target to exactly the tested tip, putting the branch back at its
+pre-rebase tip on any failure. A branch whose worktree has uncommitted changes is
+skipped untouched. It tears down each integrated agent, publishes
+`agent.advanced-main` when the default branch moved, and after the pass sends exactly one
+rebase directive (`agent.feedback`) to every skipped live agent — do not send another.
+Read the exit status:
 
-**Confirm the merge landed** before you archive or publish anything for it — the
-recorded tip must now be an ancestor of `HEAD`:
+- exit `0` — every branch was integrated;
+- exit `3` — some branches were skipped; the report gives each one's reason (overlapping
+  or conflicting paths, agent busy, rebase failed, tests failed after rebase). Treat them
+  as held back;
+- exit `1` — an error stopped the queue (for example a dirty target checkout). Branches
+  already integrated stay integrated; surface the error to the user.
+
+**Confirm each merge landed** before you archive or publish anything for it. For every
+branch the report lists as `integrated` or `integrated_after_rebase`, its `target_tip` is
+the branch's integrated tip, and it must now be an ancestor of the target branch:
 
 ```bash
-git merge-base --is-ancestor __FILL_IN_RECORDED_TIP_SHA__ HEAD
+git merge-base --is-ancestor __FILL_IN_REPORTED_TARGET_TIP__ refs/heads/__FILL_IN_TARGET_BRANCH__
 ```
 
-A non-zero exit means the merge did **not** land, whatever the earlier output
-looked like: archive nothing, publish nothing (no `agent.advanced-main`, no
-summary line claiming the merge), find out why, and treat the branch as skipped
-until it does land.
+A non-zero exit means the merge did **not** land, whatever the report said: archive
+nothing, publish nothing (no `agent.advanced-main`, no summary line claiming the merge),
+find out why, and treat the branch as skipped until it does land.
 
-Once the merge is confirmed, run the configured test command (`{{TEST_COMMAND}}`) and
-capture the output:
+If your spec workflow has an archive step for the merged change, run it **now** — only
+after the landing check above succeeded, never for a merge you could not confirm. After
+any archive step that writes to the tracked tree, run the configured test command again
+before moving on: the archive changes files the branch itself never saw, so tests that
+read them can fail only now. Treat a failure there like any regression.
 
 ```bash
 {{TEST_COMMAND}}
 ```
 
-If the test command fails, revert the merge with `git reset --hard <previous-HEAD>` (the
-SHA you recorded before the merge — the target branch's previous HEAD), publish
-`agent.feedback` to the branch's agent describing the regression, and move on to the next
-branch. Do NOT continue merging on top of a regressed base.
-
-```bash
-git reset --hard __FILL_IN_PREV_HEAD_SHA__
-{{SWEEP_HELPER}} feedback-gate __FILL_IN_AGENT_ID__ regression "merge of __FILL_IN_AGENT_BRANCH__ regressed: __FILL_IN_FAILING_TEST_SUMMARY__"
-```
-
-If the test command passes and your spec workflow has an archive step for the
-merged change, run it **now** — only after the landing check above succeeded,
-never for a merge you could not confirm. After any archive step that writes to the
-tracked tree, run `{{TEST_COMMAND}}` again before moving on: the archive changes
-files the branch itself never saw, so tests that read them can fail only now.
-Treat a failure there like any regression.
-
-Then **publish an `agent.advanced-main` event** before
-continuing. The base just moved; every agent that depended on it learns this on
-their next inbox poll instead of grepping the log. Run the helper on the branch
-you just merged into:
+When that archive committed to the target, the base moved again: **publish an
+`agent.advanced-main` event** so every agent that depends on it learns the new tip on its
+next inbox poll:
 
 ```bash
 {{SWEEP_HELPER}} advanced-main __FILL_IN_AGENT_BRANCH__ "__FILL_IN_ONE_LINE_SUMMARY__"
 ```
 
-The helper resolves the rest itself: `base` (the checked-out branch's name),
-`new_main_sha` (the 12-character abbreviation of `HEAD`) and `merged_at` (ISO
-8601 UTC). Rules for the publish:
+The helper resolves `base` (the checked-out branch's name), `new_main_sha` (the
+12-character abbreviation of `HEAD`) and `merged_at` itself. Rules for the publish:
 
-- **`base` is the resolved default-branch name** — the branch you merged into,
-  as the helper reads it — never a hardcoded literal, so a session whose
-  default branch is not the usual one still gets a correct event.
-- **`merged_branch` is the slashed branch form** (the agent branch as git names
-  it, not its dashed agent id), matching the
-  `branch` field of the `phase = "merge"` status you emit before the merge, so
-  consumers can correlate the two events.
-- **The publish fires only after the merge succeeds and tests pass** — never
-  after a skipped or reverted merge. A reverted merge that you re-merge later
-  publishes its own event with the new SHA.
-- Re-publishing the same merge is safe: the event carries a deterministic id
-  derived from `merged_branch + new_main_sha + base + hour-bucket`, so a
-  duplicate within the hour dedups.
-
-Then continue to the next branch.
+- **`base` is the resolved default-branch name** — the branch you merged into, as the
+  helper reads it — never a hardcoded literal.
+- **`merged_branch` is the slashed branch form**, never the dashed agent id.
+- **The publish fires only after the merge succeeds**, its landing check passed and the
+  tests pass — never for a skipped branch.
+- Re-publishing the same merge is safe: the event's id is derived from
+  `merged_branch + new_main_sha + base + hour-bucket`, so a duplicate within the hour
+  dedups.
 
 **Step 3 — Final summary.**
 
-When the loop completes (every branch merged or skipped), publish a final
-`agent.status` with `agent_id = "orchestrator"` summarising:
+When the batch is done (every branch integrated or skipped), publish a final
+`agent.status` with `agent_id = "orchestrator"` summarising, from the command's report:
 
-- which branches merged cleanly
+- which branches were integrated (and which after a rebase)
 - which were skipped or held back (and why — conflict, regression, cycle, exhausted
   correction cycle)
 - any regressions encountered and their resolution

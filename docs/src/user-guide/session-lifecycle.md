@@ -549,6 +549,34 @@ What it does:
 See [`git paw finish`](../cli-reference.md#git-paw-finish) for every rule and
 the `--json` document.
 
+#### Merging a wave
+
+When several agents finish together, pass their branches to one `finish` in
+the order they should land — a queue:
+
+```bash
+git paw finish --rebase feat/a feat/b feat/c   # in this order
+git paw finish --verified --rebase             # every verified agent, in session order
+```
+
+Each branch lands against the target as the branches before it left it, so
+the second one usually can no longer fast-forward. With `--rebase`, git-paw
+rebases such a branch itself — but only when it is provably disjoint (no file
+changed on both sides since they split, no uncommitted changes, none of its
+commits pushed,
+an idle agent) and `[orchestrator.gates] test_command` is set; the tests then
+run in its worktree and it lands only when they pass. If anything goes wrong
+after the rebase — the tests fail, the target moves meanwhile, the merge
+fails, or you press Ctrl-C — the branch is put back exactly where it was (the
+queue prints that tip first, in case the run is killed outright). Keep the
+test command from editing tracked files or committing: a branch it changed
+cannot be put back safely, so the queue stops there instead of skipping it. A branch with uncommitted work, or one
+that cannot be rebased safely, is skipped untouched, and once the queue is
+done its agent gets one message asking it to rebase onto the target's final
+tip. The queue prints one line per branch and exits `0` when everything
+landed, `3` when something was skipped, and `1` when an error stopped it
+(what already landed stays).
+
 ### Refilling an emptied session
 
 Removing the **last** agent leaves the session running: its dashboard and

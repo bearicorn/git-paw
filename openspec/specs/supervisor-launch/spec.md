@@ -842,7 +842,7 @@ The user-guide supervisor chapter SHALL include the following subsections (or eq
 4. **Broker-side conflict detector** — names the three failure shapes (forward, in-flight, ownership) and the `[conflict-detector]` token; cross-links to `docs/src/user-guide/conflict-detection.md`.
 5. **Learnings aggregator** — at minimum a one-line cross-link to `docs/src/user-guide/learnings.md`.
 6. **When the user types in your session** — mirrors the bundled-skill section of the same name, covering status questions, directives, and judgement-call asks.
-7. **Merge orchestration** — mirrors the bundled-skill section, covering the topological order from `agent.blocked` events, per-branch `git merge --ff-only` + test loop, cycle handling, and the unattended rule (merge once every gate is verified without asking first; escalate only on a conflict, an exhausted correction cycle or a regression).
+7. **Merge orchestration** — mirrors the bundled-skill section, covering the topological order from `agent.blocked` events, integrating the ordered batch with `git paw finish --rebase` (mechanical rebase of disjoint branches, re-test, batched rebase directives, exit codes `0`/`3`/`1`), cycle handling, and the unattended rule (merge once every gate is verified without asking first; escalate only on a conflict, an exhausted correction cycle or a regression).
 8. **Driving the session from your own agent** — the workflow: where the skill and session context live (`.git-paw/skills/orchestrator/SKILL.md`, `.git-paw/AGENTS.local.md`, the AGENTS.md pointer section), the helper and MCP surfaces the orchestrator uses, how verdicts are published, and how `--unattended` pairs with an external orchestrator.
 
 #### Scenario: Supervisor user-guide names governance sub-step + cross-link
@@ -889,7 +889,7 @@ The user-guide supervisor chapter SHALL include the following subsections (or eq
 - **WHEN** the file is inspected
 - **THEN** the content SHALL include a section describing orchestrator-driven merge orchestration
 - **AND** SHALL mention the topological order derived from `agent.blocked` events
-- **AND** SHALL mention `git merge --ff-only` as the per-branch merge command
+- **AND** SHALL name `git paw finish --rebase` as the integration command and SHALL NOT present `git merge --ff-only` as the per-branch merge command
 - **AND** SHALL state that an unattended run merges without asking first and escalates only on a conflict, an exhausted correction cycle or a regression
 
 #### Scenario: Supervisor user-guide documents driving from an external agent

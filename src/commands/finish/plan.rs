@@ -207,6 +207,181 @@ pub fn check_preconditions(facts: &PreconditionFacts) -> Result<(), PawError> {
     Ok(())
 }
 
+/// What happened to one branch of a finish (or of a queue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchOutcome {
+    /// The target moved (fast-forward, merge commit, or created).
+    Integrated,
+    /// The branch was rebased onto the target, re-tested, then integrated.
+    IntegratedAfterRebase,
+    /// The branch was already contained in the target.
+    AlreadyIntegrated,
+    /// The merge policy refused it (skipped in a queue); nothing changed.
+    Refused,
+}
+
+impl BranchOutcome {
+    /// The `outcome` value of the `--json` document.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Integrated => "integrated",
+            Self::IntegratedAfterRebase => "integrated_after_rebase",
+            Self::AlreadyIntegrated => "already_integrated",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+/// What the use case observed about a queued branch the target cannot
+/// fast-forward to, before deciding whether to rebase it.
+#[allow(clippy::struct_excessive_bools)] // independent yes/no preconditions
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RebaseFacts {
+    /// Paths changed on the branch AND on the target since their merge base.
+    pub overlap: Vec<String>,
+    /// Paths `git merge-tree` reports conflicting between target and branch.
+    pub conflicts: Vec<String>,
+    /// Whether the branch is checked out in a worktree to rebase in.
+    pub has_worktree: bool,
+    /// Whether that worktree has uncommitted changes.
+    pub dirty: bool,
+    /// Whether the branch's live agent is mid-response or its surface claim
+    /// could not be taken.
+    pub agent_busy: bool,
+    /// Whether a test command is configured to re-verify the rebased branch.
+    pub test_command: bool,
+    /// Whether the branch has an upstream or a remote-tracking ref holds any
+    /// of its commits since the merge base.
+    pub published: bool,
+}
+
+/// Why a queued branch is not rebased mechanically.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebaseSkip {
+    /// Paths changed on both sides since the merge base.
+    Overlap {
+        /// The overlapping paths.
+        paths: Vec<String>,
+    },
+    /// `git merge-tree` reports these paths conflicting.
+    Conflict {
+        /// The conflicting paths.
+        paths: Vec<String>,
+    },
+    /// The branch is checked out in no worktree.
+    NoWorktree,
+    /// The branch's worktree has uncommitted changes.
+    Dirty,
+    /// The branch is published, so a rebase would rewrite shared history.
+    Published,
+    /// The branch's live agent is busy.
+    AgentBusy,
+    /// No test command can re-verify a rebased branch.
+    NoTestCommand,
+}
+
+impl RebaseSkip {
+    /// The skip reason as the report and the rebase directive state it.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Overlap { paths } => {
+                format!(
+                    "overlapping paths changed on both sides: {}",
+                    paths.join(", ")
+                )
+            }
+            Self::Conflict { paths } => format!("conflicting paths: {}", paths.join(", ")),
+            Self::NoWorktree => "not checked out in a worktree to rebase in".to_string(),
+            Self::Dirty => "its worktree has uncommitted changes".to_string(),
+            Self::Published => {
+                "it is published (it has an upstream or a remote holds some of its commits); rebasing would \
+                 rewrite shared history"
+                    .to_string()
+            }
+            Self::AgentBusy => "agent busy".to_string(),
+            Self::NoTestCommand => {
+                "no test command is configured to re-verify a rebased branch".to_string()
+            }
+        }
+    }
+}
+
+/// Whether to rebase a queued branch mechanically.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebasePlan {
+    /// Every precondition holds: rebase, re-test, integrate.
+    Rebase,
+    /// Leave the branch untouched.
+    Skip(RebaseSkip),
+}
+
+/// Decides whether a branch is provably disjoint from the target and safe to
+/// rebase: a test command to re-verify it, a clean worktree, unpublished
+/// history, no path changed on both sides, no `merge-tree` conflict, and an
+/// idle, claimed agent.
+#[must_use]
+pub fn decide_rebase(facts: &RebaseFacts) -> RebasePlan {
+    let skip = if !facts.test_command {
+        RebaseSkip::NoTestCommand
+    } else if !facts.has_worktree {
+        RebaseSkip::NoWorktree
+    } else if facts.dirty {
+        RebaseSkip::Dirty
+    } else if facts.published {
+        RebaseSkip::Published
+    } else if !facts.overlap.is_empty() {
+        RebaseSkip::Overlap {
+            paths: facts.overlap.clone(),
+        }
+    } else if !facts.conflicts.is_empty() {
+        RebaseSkip::Conflict {
+            paths: facts.conflicts.clone(),
+        }
+    } else if facts.agent_busy {
+        RebaseSkip::AgentBusy
+    } else {
+        return RebasePlan::Rebase;
+    };
+    RebasePlan::Skip(skip)
+}
+
+/// The exit status of a queue: `1` on an error, `3` when a branch was
+/// skipped, `0` when every branch was integrated or already integrated.
+#[must_use]
+pub fn queue_exit_status(outcomes: &[BranchOutcome], error: bool) -> i32 {
+    if error {
+        1
+    } else if outcomes.contains(&BranchOutcome::Refused) {
+        3
+    } else {
+        0
+    }
+}
+
+/// The report line for one processed branch.
+#[must_use]
+pub fn queue_line(branch: &str, outcome: BranchOutcome, reason: Option<&str>) -> String {
+    match outcome {
+        BranchOutcome::Integrated => format!("{branch}: integrated"),
+        BranchOutcome::IntegratedAfterRebase => format!("{branch}: integrated after rebase"),
+        BranchOutcome::AlreadyIntegrated => format!("{branch}: already integrated"),
+        BranchOutcome::Refused => format!("{branch}: skipped: {}", reason.unwrap_or("refused")),
+    }
+}
+
+/// The paths in both lists, in `branch_paths` order.
+#[must_use]
+pub fn overlapping_paths(branch_paths: &[String], target_paths: &[String]) -> Vec<String> {
+    let target: std::collections::HashSet<&str> = target_paths.iter().map(String::as_str).collect();
+    branch_paths
+        .iter()
+        .filter(|p| target.contains(p.as_str()))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -415,5 +590,152 @@ mod tests {
             assert_eq!(err.exit_code(), 1, "{name}");
             assert!(err.to_string().contains(needle), "{name}: {err}");
         }
+    }
+
+    fn ready() -> RebaseFacts {
+        RebaseFacts {
+            has_worktree: true,
+            test_command: true,
+            ..RebaseFacts::default()
+        }
+    }
+
+    #[test]
+    fn decide_rebase_rebases_only_when_every_precondition_holds() {
+        let paths = vec!["CHANGELOG.md".to_string()];
+        let cases: Vec<(&str, RebaseFacts, RebasePlan)> = vec![
+            ("disjoint, clean, idle, tested", ready(), RebasePlan::Rebase),
+            (
+                "overlapping paths even when merge-tree is clean",
+                RebaseFacts {
+                    overlap: paths.clone(),
+                    ..ready()
+                },
+                RebasePlan::Skip(RebaseSkip::Overlap {
+                    paths: paths.clone(),
+                }),
+            ),
+            (
+                "merge-tree conflict",
+                RebaseFacts {
+                    conflicts: paths.clone(),
+                    ..ready()
+                },
+                RebasePlan::Skip(RebaseSkip::Conflict {
+                    paths: paths.clone(),
+                }),
+            ),
+            (
+                "dirty worktree",
+                RebaseFacts {
+                    dirty: true,
+                    ..ready()
+                },
+                RebasePlan::Skip(RebaseSkip::Dirty),
+            ),
+            (
+                "no worktree",
+                RebaseFacts {
+                    has_worktree: false,
+                    ..ready()
+                },
+                RebasePlan::Skip(RebaseSkip::NoWorktree),
+            ),
+            (
+                "published branch",
+                RebaseFacts {
+                    published: true,
+                    ..ready()
+                },
+                RebasePlan::Skip(RebaseSkip::Published),
+            ),
+            (
+                "busy agent",
+                RebaseFacts {
+                    agent_busy: true,
+                    ..ready()
+                },
+                RebasePlan::Skip(RebaseSkip::AgentBusy),
+            ),
+            (
+                "no test command wins over everything",
+                RebaseFacts {
+                    test_command: false,
+                    agent_busy: true,
+                    overlap: paths.clone(),
+                    ..ready()
+                },
+                RebasePlan::Skip(RebaseSkip::NoTestCommand),
+            ),
+        ];
+        for (name, facts, expected) in cases {
+            assert_eq!(decide_rebase(&facts), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn skip_reasons_name_the_paths_and_the_missing_test_command() {
+        let overlap = RebaseSkip::Overlap {
+            paths: vec!["CHANGELOG.md".into(), "Cargo.lock".into()],
+        };
+        assert!(overlap.reason().contains("CHANGELOG.md, Cargo.lock"));
+        assert_eq!(RebaseSkip::AgentBusy.reason(), "agent busy");
+        assert!(
+            RebaseSkip::NoTestCommand
+                .reason()
+                .contains("no test command")
+        );
+    }
+
+    #[test]
+    fn queue_exit_status_is_0_3_or_1() {
+        use BranchOutcome::{AlreadyIntegrated, Integrated, IntegratedAfterRebase, Refused};
+        let cases: Vec<(&str, Vec<BranchOutcome>, bool, i32)> = vec![
+            (
+                "all integrated",
+                vec![Integrated, IntegratedAfterRebase, AlreadyIntegrated],
+                false,
+                0,
+            ),
+            ("one skipped", vec![Integrated, Refused], false, 3),
+            (
+                "an error wins over a skip",
+                vec![Integrated, Refused],
+                true,
+                1,
+            ),
+            ("an error before any branch", vec![], true, 1),
+        ];
+        for (name, outcomes, error, expected) in cases {
+            assert_eq!(queue_exit_status(&outcomes, error), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn queue_lines_state_each_outcome() {
+        assert_eq!(
+            queue_line("feat/a", BranchOutcome::Integrated, None),
+            "feat/a: integrated"
+        );
+        assert_eq!(
+            queue_line("feat/b", BranchOutcome::IntegratedAfterRebase, None),
+            "feat/b: integrated after rebase"
+        );
+        assert_eq!(
+            queue_line("feat/c", BranchOutcome::AlreadyIntegrated, None),
+            "feat/c: already integrated"
+        );
+        assert_eq!(
+            queue_line("feat/d", BranchOutcome::Refused, Some("agent busy")),
+            "feat/d: skipped: agent busy"
+        );
+    }
+
+    #[test]
+    fn overlapping_paths_keeps_only_paths_on_both_sides() {
+        let branch = vec!["a.rs".to_string(), "CHANGELOG.md".to_string()];
+        let target = vec!["CHANGELOG.md".to_string(), "b.rs".to_string()];
+        assert_eq!(overlapping_paths(&branch, &target), vec!["CHANGELOG.md"]);
+        assert!(overlapping_paths(&branch, &[]).is_empty());
     }
 }

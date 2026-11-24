@@ -376,11 +376,11 @@ fn per_cli_setup_names_the_exported_cli_setup_skill() {
 }
 
 // skill-agent / *Orchestrator skill confirms a merge landed before archiving*:
-// the ancestor check sits between the fast-forward and every archive / publish.
+// the ancestor check sits between the queue and every archive / publish.
 #[test]
 fn merge_landing_is_checked_before_archive_and_publish() {
     let s = section("### Merge orchestration");
-    let merge = s.find("git merge --ff-only").expect("fast-forward step");
+    let finish = s.find("git paw finish --rebase").expect("the queue step");
     let check = s
         .find("git merge-base --is-ancestor")
         .expect("the landing check");
@@ -388,7 +388,7 @@ fn merge_landing_is_checked_before_archive_and_publish() {
     let publish = s
         .find("sweep.sh advanced-main")
         .expect("the advanced-main publish");
-    assert!(merge < check && check < archive && check < publish);
+    assert!(finish < check && check < archive && check < publish);
     assert!(
         s.contains("the merge did **not** land") && s.contains("archive nothing, publish nothing"),
         "a failed check must stop the archive and the publish"
@@ -420,15 +420,22 @@ fn merge_section_names_its_trigger_and_the_topological_order() {
 }
 
 // skill-agent "Supervisor skill — Merge orchestration", scenario "Supervisor
-// skill describes the per-branch merge + test loop": the loop merges the
-// resolved agent branch, confirms it landed, and names no literal branch.
+// skill describes the per-branch merge + test loop": the loop now runs inside
+// `git paw finish`; the skill runs the queue, reads its exit codes, confirms
+// each integrated branch landed, and drives no raw merge on the target.
 #[test]
 fn per_branch_merge_loop_names_no_literal_branch_and_confirms_the_merge() {
     let s = section("### Merge orchestration");
-    assert!(s.contains("git merge --ff-only"));
+    assert!(s.contains("git paw finish --rebase"));
+    assert!(s.contains("from the repository root"));
+    for code in ["exit `0`", "exit `3`", "exit `1`"] {
+        assert!(s.contains(code), "must explain {code}");
+    }
     assert!(s.contains("git merge-base --is-ancestor"));
-    assert!(s.contains("git reset --hard"));
     assert!(s.contains("agent.feedback"));
+    for raw in ["git checkout", "git merge --ff-only", "git reset --hard"] {
+        assert!(!s.contains(raw), "must not instruct `{raw}`: {s}");
+    }
     assert!(!s.contains("git checkout main"), "{s}");
     assert!(!s.contains("git merge --ff-only feat/"), "{s}");
 }
@@ -466,8 +473,7 @@ fn merge_loop_names_no_literal_branch() {
             "the merge loop should not hardcode `{literal}`"
         );
     }
-    assert!(step2.contains("git checkout __fill_in_target_branch__"));
-    assert!(step2.contains("git merge --ff-only __fill_in_agent_branch__"));
+    assert!(step2.contains("git paw finish --rebase --json __fill_in_agent_branch__"));
 }
 
 // Same requirement: must-succeed steps are never piped — the rule is stated,
@@ -495,8 +501,10 @@ fn must_succeed_steps_are_never_piped() {
             );
         }
     }
+    // The queue, the landing check, the post-archive test run and the
+    // advanced-main publish.
     assert!(
-        commands >= 5,
+        commands >= 4,
         "expected the merge loop's commands, found {commands}"
     );
 }

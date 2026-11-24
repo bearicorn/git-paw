@@ -1914,30 +1914,33 @@ during an unattended run.
 
 Once every spec'd agent has been verified — the orchestrator published
 `agent.verified` for it through `sweep.sh verified` (agents never publish it
-themselves) — or the user explicitly asks for a merge, the orchestrator runs the merge orchestration
-loop. v0.5.0 removed the Rust auto-merge loop; merging is the orchestrator's
-responsibility, performed with shell, git, the configured test command and the
-bundled helpers or MCP tools — never a raw HTTP request.
+themselves) — or the user explicitly asks for a merge, the orchestrator runs the merge
+orchestration. v0.5.0 removed the Rust auto-merge loop; merging is the orchestrator's
+decision, carried out with `git paw finish` from the repository root plus the bundled
+helpers or MCP tools for ordering and questions — never a raw HTTP request.
 
 **Trigger.** Either every spec'd agent has been verified (the orchestrator
 published `agent.verified` for it), or
 the user has explicitly requested the merge.
 
 **Unattended runs merge without asking first.** When the session context
-carries the drive-loop directive (`--unattended`), the orchestrator merges as
-soon as the trigger holds — fast-forward only — without asking the human
-first. It holds a branch back and escalates only on:
+carries the drive-loop directive (`--unattended`), the orchestrator integrates
+the batch as soon as the trigger holds — fast-forward only, unless the project
+configured merge commits — without asking the human first. It holds a branch
+back and escalates only on:
 
-- a **conflict** — a non-fast-forward or conflicting branch (skipped, with
-  `agent.feedback` to its agent), or a dependency cycle (escalated with
+- a **conflict** — a branch the queue skips (its agent already got one rebase
+  directive from the queue), or a dependency cycle (escalated with
   `agent.question`);
 - an **exhausted correction cycle** — a branch whose correction budget ran out
   (escalated with `agent.question`);
-- a **regression** — a merge that fails the test command (reverted, with
-  `agent.feedback` to its agent).
+- a **regression** — a rebased branch whose re-test fails (the queue restores
+  and skips it, and sends its agent the rebase directive).
 
 Every held-back branch is named in the final summary. In an **attended** run
 the orchestrator may still confirm the merge order with you before merging.
+The drive loop itself never integrates anything: merging stays the
+orchestrator's (or your) decision.
 
 **Merge order.** The orchestrator reads the broker's message log
 (`sweep.sh inbox` / `sweep.sh events`, or the MCP read tools) and builds a dependency graph from `agent.blocked`
@@ -1945,46 +1948,59 @@ events: each event from agent X with `payload.from = Y` is an edge "X
 depends on Y". The orchestrator then topologically sorts the graph: agents
 with no incoming edges merge first; dependents follow.
 
-**Per-branch merge.** For each branch in topological order, the orchestrator
-checks out the merge target (the integration branch the session merges into,
-resolved at run time — the repository's default branch unless it was told
-otherwise), records the agent branch's tip, and fast-forwards the agent's
-resolved branch:
+**Integrating the ordered batch.** The orchestrator passes the branches, in
+topological order, to one queue run:
 
 ```bash
-git checkout <merge-target>
-git rev-parse <agent-branch>
-git merge --ff-only <agent-branch>
+git paw finish --rebase --json <agent-branch> <next-agent-branch> …
 ```
 
-Never a merge commit — fast-forward only. Every git and test step in the loop
-runs bare, never piped: a pipeline's exit status is its last stage's, so a
-failed merge piped into `tail` would look like a success. If `--ff-only` fails
-(the branch diverges from the target, or there is a conflict), the orchestrator
-SKIPS that branch and publishes `agent.feedback` to the owning agent asking
-them to rebase or resolve.
+(or `git paw finish --verified --rebase --json` when no ordering constraint
+exists). The queue integrates each branch in turn into the target — the
+repository's default branch unless `--into` names another — by fast-forward.
+A branch the advanced target can no longer fast-forward to is rebased by
+git-paw only when it is provably disjoint: no path changed on both sides since
+the merge base, a clean merge, no uncommitted change to any tracked file in
+its worktree, none of its commits published, an idle agent whose surface git-paw
+holds until the branch is integrated or restored, and a configured
+`[orchestrator.gates] test_command`. The test command then runs in the
+branch's worktree (killed after 30 minutes) and the target is fast-forwarded
+to exactly the tested tip; any failure after the rebase — the rebase or test
+failing, the target moving meanwhile, the fast-forward failing — returns the
+branch to its pre-rebase tip, which the queue prints before it starts, and
+Ctrl-C does the same before exiting 130. The test command must not edit
+tracked files or commit: a branch it changed is not reset, and the queue
+stops there instead of skipping it. A
+branch with uncommitted work, and every other branch it cannot integrate, is
+skipped untouched, and after the pass each skipped live agent receives exactly
+one `agent.feedback` rebase directive naming the target's final tip. The queue
+also tears down each integrated agent and publishes `agent.advanced-main`
+when the default branch moved.
 
-After a fast-forward it confirms the merge landed with
-`git merge-base --is-ancestor <recorded-tip> HEAD`. A failed check means the
-merge did not land: it archives nothing and publishes nothing for that branch.
-On a landed merge it runs `[orchestrator.gates] test_command`; if tests fail, it
-reverts with `git reset --hard <prev-HEAD>` and publishes `agent.feedback`
-tagged `[regression]`. Only after a passing run does it archive the branch's
-spec (when there is one) and re-run `test_command` if that archive step
-wrote to the tracked tree. It then publishes `agent.advanced-main` with
-`sweep.sh advanced-main <merged-branch> <summary>` — the helper resolves the
-new default-branch SHA and the base branch name itself — so every dependent
-agent learns the base moved on its next inbox poll (see
-[When Main Advances](coordination.md#when-main-advances)), and moves on to the
-next branch.
+The exit status tells the orchestrator what happened: `0` every branch was
+integrated, `3` some were skipped (the report gives each reason: overlapping
+or conflicting paths, agent busy, rebase failed, tests failed after rebase),
+`1` an error stopped the queue — earlier integrations stay. Every git and test
+step runs bare, never piped: a pipeline's exit status is its last stage's, so
+a failed step piped into `tail` would look like a success.
+
+For each branch the report lists as integrated, the orchestrator confirms the
+merge landed with `git merge-base --is-ancestor <reported-tip> refs/heads/<target>`. A failed
+check means the merge did not land: it archives nothing and publishes nothing
+for that branch. Only after a passing check does it archive the branch's spec
+(when there is one) and re-run `test_command` if that archive step wrote to
+the tracked tree; when the archive committed to the target it publishes
+another `agent.advanced-main` with `sweep.sh advanced-main <merged-branch>
+<summary>`, so every dependent agent learns the base moved on its next inbox
+poll (see [When Main Advances](coordination.md#when-main-advances)).
 
 **Cycle handling.** If the dependency graph has a cycle, the orchestrator
 does NOT merge any branch in the cycle. Instead, it publishes
 `agent.question` (through `broker.sh --agent orchestrator question`) to the human and waits for guidance before continuing.
 
-**Final summary.** When the loop completes, the orchestrator publishes a
-final `agent.status` summarising which branches merged cleanly, which were
-skipped (and why), and any regressions encountered.
+**Final summary.** When the batch is done, the orchestrator publishes a
+final `agent.status` summarising, from the queue's report, which branches were
+integrated, which were skipped (and why), and any regressions encountered.
 
 ## Branch refresh (opt-in)
 

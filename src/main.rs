@@ -198,7 +198,9 @@ fn run(command: Command) -> Result<(), PawError> {
             Ok(())
         }
         Command::Finish {
-            branch,
+            branches,
+            verified,
+            rebase,
             into,
             merge_commit,
             ff_only,
@@ -211,8 +213,13 @@ fn run(command: Command) -> Result<(), PawError> {
             } else {
                 None
             };
+            if rebase {
+                commands::finish::guard_interrupts(Box::new(CliOutput));
+            }
             let opts = commands::finish::FinishOptions {
-                branch,
+                branches,
+                verified,
+                rebase,
                 into,
                 strategy,
                 json,

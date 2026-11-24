@@ -465,9 +465,9 @@ pub enum Command {
         json: bool,
     },
 
-    /// Integrate a branch into a target branch, then tear its agent down
+    /// Integrate branches into a target branch in order, then tear their agents down
     #[command(
-        about = "Integrate a branch into a target branch, then tear its agent down",
+        about = "Integrate branches into a target branch in order, then tear their agents down",
         long_about = "Closes the manual loop `init → start → work → finish`: checks that the \
                       branch's worktree is committed, integrates the branch into the target \
                       branch, then tears the agent down the way `git paw remove` does (closes \
@@ -479,6 +479,22 @@ pub enum Command {
                       \"merge-commit\"` or --merge-commit asks for a merge commit; --ff-only \
                       overrides the config back. A branch the policy cannot integrate is \
                       refused with exit code 3 and nothing changes: rebase it and retry.\n\n\
+                      Several branches form a queue, integrated strictly in the order given, \
+                      each against the target as the branches before it left it. --verified \
+                      queues every agent of the live session whose broker status is verified, \
+                      in session order. With --rebase, a branch the target cannot fast-forward \
+                      to is rebased onto it only when no path changed on both sides since \
+                      their merge base, the merge is clean, its worktree has no uncommitted \
+                      tracked changes, it is not published, its agent is idle, and \
+                      [orchestrator.gates] test_command is set; the test command then runs in \
+                      its worktree and the target is fast-forwarded to exactly the tested tip. \
+                      Any failure after the rebase, Ctrl-C included, puts the branch back at \
+                      its pre-rebase tip, which is printed first. In a queue a worktree with uncommitted changes is \
+                      skipped untouched. Every other branch is skipped, and \
+                      after the pass each skipped live agent gets one rebase directive. The \
+                      queue prints one line per branch and exits 0 when every branch was \
+                      integrated, 3 when any was skipped, and 1 on an error, which stops the \
+                      queue and keeps the integrations already made.\n\n\
                       Safe by construction: runs only from the main working tree, refuses \
                       uncommitted or detached work (there is no --force), never switches a \
                       checkout, never force-updates a ref and never pushes. When the target is \
@@ -489,12 +505,34 @@ pub enum Command {
                       git paw finish feat/export\n  \
                       git paw finish feat/export --into pr/export\n  \
                       git paw finish feat/export --merge-commit\n  \
-                      git paw finish feat/export --json    # report the result as JSON"
+                      git paw finish feat/export --json    # report the result as JSON\n  \
+                      git paw finish feat/a feat/b feat/c  # a queue, in this order\n  \
+                      git paw finish --rebase feat/a feat/b  # rebase disjoint branches\n  \
+                      git paw finish --verified --rebase   # every verified agent"
     )]
     Finish {
-        /// Branch to integrate.
-        #[arg(help = "Branch to integrate")]
-        branch: String,
+        /// Branches to integrate, in order.
+        #[arg(
+            value_name = "BRANCH",
+            required_unless_present = "verified",
+            help = "Branches to integrate, in this order"
+        )]
+        branches: Vec<String>,
+
+        /// Queue every verified agent of the live session.
+        #[arg(
+            long,
+            conflicts_with = "branches",
+            help = "Queue every agent of the live session whose broker status is verified, in session order"
+        )]
+        verified: bool,
+
+        /// Rebase provably disjoint branches the target cannot fast-forward to.
+        #[arg(
+            long,
+            help = "Rebase a non-fast-forwardable branch onto the target when it is provably disjoint, re-test it, then integrate it"
+        )]
+        rebase: bool,
 
         /// Target branch; the default branch when absent.
         #[arg(
@@ -2010,13 +2048,16 @@ mod tests {
         for (args, want_into, want_merge, want_ff, want_json) in cases {
             match parse(args).command.unwrap() {
                 Command::Finish {
-                    branch,
+                    branches,
+                    verified,
+                    rebase,
                     into,
                     merge_commit,
                     ff_only,
                     json,
                 } => {
-                    assert_eq!(branch, "feat/x");
+                    assert_eq!(branches, vec!["feat/x".to_string()], "{args:?}");
+                    assert!(!verified && !rebase, "{args:?}");
                     assert_eq!(into.as_deref(), *want_into, "{args:?}");
                     assert_eq!(merge_commit, *want_merge, "{args:?}");
                     assert_eq!(ff_only, *want_ff, "{args:?}");
@@ -2039,6 +2080,50 @@ mod tests {
     #[test]
     fn finish_requires_a_branch() {
         assert!(Cli::try_parse_from(["git-paw", "finish"]).is_err());
+    }
+
+    /// `git-branch-finish` "Finish integrates an ordered queue of branches":
+    /// branch names keep their order; `--verified` replaces them.
+    #[test]
+    fn finish_parses_a_queue_and_the_queue_flags() {
+        match parse(&["finish", "--rebase", "feat/b", "feat/a", "feat/c"])
+            .command
+            .unwrap()
+        {
+            Command::Finish {
+                branches,
+                verified,
+                rebase,
+                ..
+            } => {
+                assert_eq!(branches, vec!["feat/b", "feat/a", "feat/c"]);
+                assert!(rebase && !verified);
+            }
+            other => panic!("expected Finish, got {other:?}"),
+        }
+        match parse(&["finish", "--verified", "--rebase"])
+            .command
+            .unwrap()
+        {
+            Command::Finish {
+                branches,
+                verified,
+                rebase,
+                ..
+            } => {
+                assert!(branches.is_empty());
+                assert!(verified && rebase);
+            }
+            other => panic!("expected Finish, got {other:?}"),
+        }
+    }
+
+    /// `git-branch-finish` "Finish integrates an ordered queue of branches":
+    /// `--verified` with branch names is a usage error.
+    #[test]
+    fn finish_rejects_verified_with_branch_names() {
+        let err = Cli::try_parse_from(["git-paw", "finish", "--verified", "feat/x"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     // -- Remove subcommand --

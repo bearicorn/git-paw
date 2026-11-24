@@ -204,10 +204,17 @@ fn guide_mirrors_when_the_user_types_in_your_session() {
 #[test]
 fn guide_mirrors_merge_orchestration() {
     let sec = section(&guide(), "## Merge orchestration");
-    let missing = missing_from(&sec, &["agent.blocked", "git merge --ff-only", "topolog"]);
+    let missing = missing_from(
+        &sec,
+        &["agent.blocked", "git paw finish --rebase", "topolog"],
+    );
     assert!(
         missing.is_empty(),
-        "the section must cover the topological order and the per-branch merge command; missing: {missing:?}"
+        "the section must cover the topological order and the queue command; missing: {missing:?}"
+    );
+    assert!(
+        !sec.contains("git merge --ff-only"),
+        "the section must not present git merge --ff-only as the per-branch merge command"
     );
 
     let lower = sec.to_lowercase();

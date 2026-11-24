@@ -273,8 +273,22 @@ pub struct FinishReport {
     pub strategy: String,
     /// Whether an `agent.advanced-main` was published.
     pub broker_notified: bool,
-    /// One entry per finished branch.
+    /// One entry per processed branch, in processing order.
     pub branches: Vec<FinishBranchReport>,
+    /// The rebase directives a queue published (or printed) for skipped
+    /// live agents.
+    pub directives: Vec<FinishDirectiveReport>,
+    /// The error that stopped a queue; `null` when none did.
+    pub error: Option<String>,
+}
+
+/// One rebase directive in a [`FinishReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FinishDirectiveReport {
+    /// The skipped branch.
+    pub branch: String,
+    /// The directive text.
+    pub message: String,
 }
 
 /// One branch in a [`FinishReport`].
@@ -282,7 +296,8 @@ pub struct FinishReport {
 pub struct FinishBranchReport {
     /// The branch.
     pub branch: String,
-    /// `"integrated"`, `"already_integrated"` or `"refused"`.
+    /// `"integrated"`, `"integrated_after_rebase"`, `"already_integrated"`
+    /// or `"refused"` (a skipped queue branch).
     pub outcome: String,
     /// Why it was refused; `null` otherwise.
     pub reason: Option<String>,
