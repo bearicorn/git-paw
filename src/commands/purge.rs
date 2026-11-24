@@ -850,6 +850,12 @@ pub(crate) fn teardown(
         ));
     }
 
+    if let Err(e) = agents::remove_post_rewrite_hook(repo_root) {
+        out.warn(&format!(
+            "warning: failed to remove the git-paw post-rewrite hook block: {e}"
+        ));
+    }
+
     // Deleting the session file releases every worktree's runtime port block
     // along with its entry — the slots live on the entries and
     // `worktree_provision::allocate_slot` reads the live roster, so the next
@@ -2047,5 +2053,40 @@ mod tests {
                 .any(|s| s.starts_with("warn:Warning: 1 branch(es)")),
             "the warning header must precede the prompt; events: {recorded:?}"
         );
+    }
+
+    /// A purge strips git-paw's block from the shared `post-rewrite` hook and
+    /// keeps the user's own lines.
+    #[test]
+    #[serial]
+    fn purge_removes_the_post_rewrite_block_and_keeps_user_content() {
+        let sb = setup_purge_sandbox(false);
+        let hook = sb.repo.join(".git").join("hooks").join("post-rewrite");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho user\n").unwrap();
+        crate::agents::install_git_hooks(&sb.repo, "http://127.0.0.1:1", "feature-test", "", true)
+            .unwrap();
+        assert!(
+            std::fs::read_to_string(&hook)
+                .unwrap()
+                .contains("git-paw managed hook")
+        );
+
+        let outcome = purge_with_prompt(
+            &sb.repo,
+            &sb.sessions_dir,
+            &sb.session,
+            true,
+            DirtyWorktreePolicy::Remove,
+            &mut |_: &str| Ok(true),
+            &mut |_: &str| Ok(()),
+            &mut CaptureOutput::default(),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, PromptResult::Purged);
+        let body = std::fs::read_to_string(&hook).unwrap();
+        assert!(body.contains("echo user"), "{body}");
+        assert!(!body.contains("git-paw managed hook"), "{body}");
     }
 }

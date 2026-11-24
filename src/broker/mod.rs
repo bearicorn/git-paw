@@ -23,7 +23,7 @@ pub mod server;
 pub mod watcher;
 pub mod wire;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -187,7 +187,18 @@ pub struct BrokerStateInner {
     /// [`BrokerState::register_watch_target`]. A vanished worktree is pruned
     /// by its watcher task (see [`watcher::watch_worktree`]), so re-adding the
     /// same path later spawns a fresh watcher.
-    pub watched_paths: HashSet<PathBuf>,
+    ///
+    /// Maps each path to the agent that owns it, so `DELETE /watch` can
+    /// withdraw that agent from the conflict detector.
+    pub watched_paths: HashMap<PathBuf, String>,
+}
+
+/// A running watcher's per-target cancel token and task, kept so
+/// `DELETE /watch` can stop that one watcher and wait for it to finish.
+#[derive(Debug)]
+struct RunningWatcher {
+    cancel: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 /// Shared broker state.
@@ -270,6 +281,12 @@ pub struct BrokerState {
     /// fails closed (no verdict accepted). Threaded in via
     /// [`BrokerState::with_authority`].
     authority: Option<AuthorityCredential>,
+    /// Running watchers by worktree path (see [`BrokerState::stop_watcher`]).
+    watchers: std::sync::Mutex<HashMap<PathBuf, RunningWatcher>>,
+    /// Agents withdrawn through `DELETE /watch`, each with the newest log
+    /// sequence at the time, for the conflict detector to drain in order
+    /// ([`BrokerState::take_conflict_withdrawals`]).
+    conflict_withdrawals: std::sync::Mutex<Vec<(u64, String)>>,
 }
 
 /// The broker authority credential, with a `Debug` that never prints it.
@@ -315,7 +332,7 @@ impl BrokerState {
                 republish_working_ttl: std::time::Duration::from_secs(
                     crate::config::WatcherConfig::DEFAULT_REPUBLISH_TTL_SECONDS,
                 ),
-                watched_paths: HashSet::new(),
+                watched_paths: HashMap::new(),
             }),
             next_seq: AtomicU64::new(0),
             log_path,
@@ -335,6 +352,8 @@ impl BrokerState {
             ),
             epoch: now_unix_millis(),
             authority: None,
+            watchers: std::sync::Mutex::new(HashMap::new()),
+            conflict_withdrawals: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -458,9 +477,12 @@ impl BrokerState {
     /// receives peer broadcasts on the same terms.
     pub fn register_watch_target(&self, target: &WatchTarget) -> bool {
         let mut inner = self.write();
-        if !inner.watched_paths.insert(target.worktree_path.clone()) {
+        if inner.watched_paths.contains_key(&target.worktree_path) {
             return false;
         }
+        inner
+            .watched_paths
+            .insert(target.worktree_path.clone(), target.agent_id.clone());
         if !target.cli.is_empty() {
             inner
                 .agent_clis
@@ -476,6 +498,59 @@ impl BrokerState {
     /// path for `git paw remove`).
     pub fn forget_watch_target(&self, worktree_path: &std::path::Path) {
         self.write().watched_paths.remove(worktree_path);
+    }
+
+    /// Records a spawned watcher's cancel token and task under its path.
+    pub(crate) fn record_watcher(
+        &self,
+        worktree_path: PathBuf,
+        cancel: tokio::sync::watch::Sender<bool>,
+        task: tokio::task::JoinHandle<()>,
+    ) {
+        if let Ok(mut watchers) = self.watchers.lock() {
+            watchers.insert(worktree_path, RunningWatcher { cancel, task });
+        }
+    }
+
+    /// Cancels the watcher for `worktree_path` and waits for its task to end,
+    /// so it publishes nothing after this returns. A path with no running
+    /// watcher is a no-op.
+    pub async fn stop_watcher(&self, worktree_path: &std::path::Path) {
+        let running = self
+            .watchers
+            .lock()
+            .ok()
+            .and_then(|mut watchers| watchers.remove(worktree_path));
+        if let Some(RunningWatcher { cancel, task }) = running {
+            let _ = cancel.send(true);
+            let _ = task.await;
+        }
+    }
+
+    /// Withdraws the watch target at `worktree_path`: stops its watcher,
+    /// forgets the target, and queues its agent's withdrawal from the
+    /// conflict detector. Returns the withdrawn agent, or `None` for an
+    /// unknown path, which changes nothing.
+    pub async fn withdraw_watch_target(&self, worktree_path: &std::path::Path) -> Option<String> {
+        self.stop_watcher(worktree_path).await;
+        let mut inner = self.write();
+        let agent_id = inner.watched_paths.remove(worktree_path)?;
+        let newest_seq = inner.message_log.last().map_or(0, |(seq, _, _)| *seq);
+        drop(inner);
+        if let Ok(mut pending) = self.conflict_withdrawals.lock() {
+            pending.push((newest_seq, agent_id.clone()));
+        }
+        Some(agent_id)
+    }
+
+    /// Takes the queued conflict-detector withdrawals, oldest first. Each
+    /// carries the newest log sequence at withdrawal time: the detector
+    /// applies it after every message up to that sequence.
+    pub fn take_conflict_withdrawals(&self) -> Vec<(u64, String)> {
+        self.conflict_withdrawals
+            .lock()
+            .map(|mut pending| std::mem::take(&mut *pending))
+            .unwrap_or_default()
     }
 
     /// Sets the wave-stall threshold in seconds (`0` disables the `stalled`
@@ -1230,7 +1305,9 @@ pub fn start_broker_with(
                 .insert(target.agent_id.clone(), target.cli.clone());
             inner.queues.entry(target.agent_id.clone()).or_default();
             // Seed the live target set so a `POST /watch` for a start-time path is a no-op.
-            inner.watched_paths.insert(target.worktree_path.clone());
+            inner
+                .watched_paths
+                .insert(target.worktree_path.clone(), target.agent_id.clone());
         }
     }
 
@@ -1241,10 +1318,11 @@ pub fn start_broker_with(
     let (watcher_tx, watcher_rx) = tokio::sync::watch::channel(false);
     // Publish the shutdown receiver so `POST /watch` can enroll live watchers.
     state.set_watcher_shutdown_rx(watcher_rx.clone());
-    for target in watch_targets {
-        let s = Arc::clone(&state);
-        let rx = watcher_rx.clone();
-        runtime.spawn(watcher::watch_worktree(s, target, rx));
+    {
+        let _runtime = runtime.enter();
+        for target in watch_targets {
+            watcher::spawn_watcher(&state, target, watcher_rx.clone());
+        }
     }
     if let Some(conflict_cfg) = conflict {
         let s = Arc::clone(&state);
@@ -2297,6 +2375,7 @@ mod tests {
                     status: "done".to_string(),
                     exports: vec![],
                     modified_files: vec![],
+                    sha: None,
                 },
             },
         );

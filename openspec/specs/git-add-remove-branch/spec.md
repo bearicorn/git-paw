@@ -963,3 +963,20 @@ With `--json`, `git paw add --dry-run` SHALL print the `cli-machine-output` `add
 - **WHEN** the user runs `git paw remove orchestrator`, and again `git paw remove supervisor`
 - **THEN** each command SHALL exit non-zero naming `git paw stop`
 - **AND** no pane, worktree or session entry SHALL change
+
+### Requirement: remove withdraws the agent from the broker before teardown
+
+When the session has a live broker, `git paw remove <branch>` SHALL withdraw the agent's worktree through `DELETE /watch`, sending the session's authority credential, before running the `on_remove` hook or deleting the worktree. When the broker is unreachable it SHALL print a warning and continue. With `--keep-worktree` it SHALL still withdraw the agent.
+
+#### Scenario: Teardown raises no false conflict
+
+- **GIVEN** a session with `feat-x` and `feat-y` whose worktrees both modify `src/a.rs`
+- **WHEN** the user runs `git paw remove feat-x --force`
+- **THEN** the broker SHALL receive no `agent.status` for `feat-x` listing deleted files
+- **AND** no `agent.question` or feedback naming `feat-x` SHALL be emitted afterwards
+
+#### Scenario: An unreachable broker does not block removal
+
+- **GIVEN** a session whose broker is not answering
+- **WHEN** the user runs `git paw remove feat-x`
+- **THEN** the worktree SHALL be removed and the output SHALL contain a warning that the broker could not be told

@@ -214,7 +214,18 @@ impl crate::command_runner::CommandRunner for LocationNeutralGit {
         program: &str,
         args: &[&str],
     ) -> std::io::Result<crate::command_runner::CommandOutput> {
-        let output = Self::command(program, args).output()?;
+        self.run_with_env(program, args, &[])
+    }
+
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> std::io::Result<crate::command_runner::CommandOutput> {
+        let output = Self::command(program, args)
+            .envs(env.iter().copied())
+            .output()?;
         Ok(crate::command_runner::CommandOutput {
             success: output.status.success(),
             code: output.status.code(),

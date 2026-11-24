@@ -109,6 +109,7 @@ fn aggregator_does_not_run_when_supervisor_disabled() {
                 status: "done".to_string(),
                 exports: vec![],
                 modified_files: vec![],
+                sha: None,
             },
         },
     );

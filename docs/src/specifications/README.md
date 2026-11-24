@@ -120,7 +120,7 @@ have no user-guide chapter: the spec itself is their documentation.
 ### git-
 
 - [`git-operations`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/git-operations/spec.md) — validates repos, lists branches, creates/removes worktrees, and derives worktree directory names — the git plumbing under parallel sessions.
-- [`git-hook-injection`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/git-hook-injection/spec.md) — installs a post-commit dispatcher, pre-push block, and per-worktree branch-guard hooks: committing publishes `agent.artifact`, pushes are blocked, and pre-existing user content is preserved.
+- [`git-hook-injection`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/git-hook-injection/spec.md) — installs a post-commit dispatcher, a post-rewrite reporter, pre-push block, and per-worktree branch-guard hooks: committing publishes `agent.artifact` (a finished rebase publishes one `rewritten` event), pushes are blocked, and pre-existing user content is preserved.
 - [`git-add-remove-branch`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/git-add-remove-branch/spec.md) — `git paw add`/`remove` attach or detach a single agent worktree+pane on a live session, re-tiling the grid without a restart.
 - [`git-branch-finish`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/git-branch-finish/spec.md) — `git paw finish` integrates an agent branch into its target (fast-forward only unless a merge commit is asked for), refuses uncommitted or detached work, and tears the agent down safely.
 

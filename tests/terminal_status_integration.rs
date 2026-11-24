@@ -50,6 +50,7 @@ fn terminal_artifact(agent_id: &str, status: &str) -> BrokerMessage {
             status: status.to_string(),
             exports: Vec::new(),
             modified_files: Vec::new(),
+            sha: None,
         },
     }
 }

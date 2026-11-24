@@ -19,7 +19,7 @@ use crate::surface::ROOT_AGENT_ID;
 /// For most variants this is the top-level `agent_id` field. For `Verified`,
 /// `Feedback`, and `Answer`, the `agent_id` identifies the target, so the
 /// sender lives inside the payload (`verified_by` / `from`).
-fn sender_id(msg: &BrokerMessage) -> &str {
+pub(crate) fn sender_id(msg: &BrokerMessage) -> &str {
     match msg {
         BrokerMessage::Status { agent_id, .. }
         | BrokerMessage::Artifact { agent_id, .. }
@@ -221,7 +221,20 @@ fn update_agent_record(inner: &mut BrokerStateInner, msg: &BrokerMessage) {
         && !ttl.is_zero()
         && record.last_committed_at.is_some_and(|t| t.elapsed() <= ttl);
 
-    if committed_reentry || !is_terminal_status(&record.status) || is_terminal_status(&status) {
+    // A finished rebase announces rewritten history, not a lifecycle step,
+    // so it leaves the agent's status where it was.
+    let is_rewrite_announcement =
+        matches!(msg, BrokerMessage::Artifact { payload, .. } if payload.status == "rewritten");
+
+    if is_rewrite_announcement {
+        // An agent first seen through a rebase has evidently been working.
+        if record.status.is_empty() {
+            record.status = "working".to_string();
+        }
+    } else if committed_reentry
+        || !is_terminal_status(&record.status)
+        || is_terminal_status(&status)
+    {
         record.status = status;
     }
 
@@ -713,6 +726,7 @@ mod tests {
                 status: status.to_string(),
                 exports: exports.iter().map(|s| (*s).to_string()).collect(),
                 modified_files: vec!["src/main.rs".to_string()],
+                sha: None,
             },
         }
     }
@@ -2623,6 +2637,33 @@ mod tests {
         assert!(
             inner.message_log[0].0 < inner.message_log[1].0,
             "nudge sequence number must follow the artifact's"
+        );
+    }
+
+    /// A finished rebase's `rewritten` artifact leaves the agent's status as
+    /// it was and draws no verify nudge.
+    #[test]
+    fn a_rewritten_artifact_keeps_the_status_and_draws_no_nudge() {
+        let state = Arc::new(BrokerState::new(None).with_verify_on_commit_nudge(true));
+        for prior in ["working", "idle"] {
+            let agent = format!("feat-{prior}");
+            publish_message(&state, &make_status(&agent, prior));
+            publish_message(&state, &make_artifact(&agent, "rewritten", &[]));
+            assert_eq!(state.read().agents[&agent].status, prior);
+        }
+        assert!(
+            !state
+                .read()
+                .message_log
+                .iter()
+                .any(|(_, _, m)| matches!(m, BrokerMessage::VerifyNow { .. })),
+            "rewritten draws no verify-now"
+        );
+        publish_message(&state, &make_artifact("feat-new", "rewritten", &[]));
+        assert_eq!(
+            state.read().agents["feat-new"].status,
+            "working",
+            "a first-seen rebasing agent is working, not blank"
         );
     }
 }

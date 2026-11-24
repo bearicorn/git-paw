@@ -1347,6 +1347,7 @@ mod tests {
                 status: status.to_string(),
                 exports: Vec::new(),
                 modified_files: Vec::new(),
+                sha: None,
             },
         }
     }

@@ -2,7 +2,9 @@
 
 ## Purpose
 Installs a shared post-commit dispatcher and pre-push block hook in the common git dir plus a per-worktree `paw-agent-id` marker, so that committing in any worktree publishes an `agent.artifact` (under the correct agent id and pre-expanded broker URL) while pushes are blocked. Hooks preserve pre-existing user content between managed markers, no-op outside a git-paw session, and are cleaned up on purge. It also guards against cross-worktree branch contamination in shared `.git/refs`: a pre-commit hook refuses a commit whose worktree branch does not match the branch being advanced (opt-out via `strict_branch_guard = false`), a post-commit hook publishes `agent.feedback` and a `permission_pattern` learning on mismatch, both hooks install idempotently per worktree, and the coordination skill teaches agents to stay inside their worktree.
+
 ## Requirements
+
 ### Requirement: Install post-commit dispatcher in the common git dir (shared hook pattern)
 
 During worktree setup, the system SHALL install a `post-commit` git hook at the **common** git directory (`git rev-parse --git-common-dir`) — i.e. the main repository's `.git/hooks/post-commit`. This approach is necessary because git does not provide per-worktree hook directories without the experimental `extensions.worktreeConfig` feature, which is not suitable for production use.
@@ -275,3 +277,76 @@ The installed hooks' observable behaviour SHALL be unchanged by this relocation.
 - **WHEN** the export-agnosticism audit runs
 - **THEN** the bundled hook assets SHALL be included in the audited set
 
+### Requirement: Commits replayed by a rebase are not published
+
+The post-commit dispatcher SHALL publish nothing — no `agent.artifact`, no branch-mismatch feedback, no learning — for a commit made while a `git rebase` or `git am` is in progress in the committing worktree. A single cherry-pick or an amend outside a rebase SHALL still publish as a commit.
+
+#### Scenario: A rebase of many commits publishes no committed artifacts
+
+- **GIVEN** an agent worktree with the dispatcher installed, a running broker, and a branch of 27 commits behind its base
+- **WHEN** `git rebase <base>` replays all 27 commits without conflict
+- **THEN** the broker SHALL receive no `agent.artifact` with `status: "committed"` for that agent during the rebase
+
+#### Scenario: An amend still publishes
+
+- **GIVEN** an agent worktree with no rebase in progress
+- **WHEN** the agent runs `git commit --amend`
+- **THEN** the broker SHALL receive one `agent.artifact` with `status: "committed"` for that agent
+
+### Requirement: A finished rebase publishes one rewrite event
+
+git-paw SHALL install a `post-rewrite` hook beside the dispatcher, with the same managed-block preservation and marker gate. When git invokes it for a rebase it SHALL publish exactly one `agent.artifact` with `status: "rewritten"`, the new tip in `sha`, and the union of the rewritten commits' files in `modified_files`. It SHALL publish nothing for an amend.
+
+#### Scenario: One event per rebase
+
+- **GIVEN** an agent worktree whose branch has 5 commits
+- **WHEN** the branch is rebased onto a new base without conflict
+- **THEN** the broker SHALL receive exactly one `agent.artifact` with `status: "rewritten"` and `sha` equal to the new `HEAD`
+
+#### Scenario: An existing post-rewrite hook is preserved
+
+- **GIVEN** a common git dir with a user-written `hooks/post-rewrite`
+- **WHEN** git-paw installs its hooks
+- **THEN** the user's content SHALL be preserved and git-paw's block SHALL sit between the managed markers
+
+### Requirement: The commit event names exactly the commit's files and SHA without locking the index
+
+The dispatcher SHALL build `modified_files` from the files changed by the new commit alone, including a root commit, and SHALL carry the commit's SHA in the artifact's `sha`. Uncommitted files SHALL NOT appear. Neither the dispatcher nor the rewrite hook SHALL take the worktree's `index.lock`.
+
+#### Scenario: Uncommitted files are not reported as committed
+
+- **GIVEN** an agent worktree with `a.rs` staged and `b.rs` modified but unstaged
+- **WHEN** the agent commits
+- **THEN** the artifact's `modified_files` SHALL be `["a.rs"]` and its `sha` SHALL equal the new `HEAD`
+
+#### Scenario: A root commit lists its files
+
+- **GIVEN** an agent worktree on an orphan branch with no commits
+- **WHEN** the agent makes its first commit adding `README.md`
+- **THEN** the artifact's `modified_files` SHALL contain `README.md`
+
+### Requirement: An orchestrator's commit is not published as the worker's
+
+When `GIT_PAW_ACTOR=orchestrator` is set, the post-commit and post-rewrite hooks SHALL publish nothing, whichever worktree the commit lands in. git-paw SHALL set it on the orchestrator CLI it starts (the headless escalation hand-off) and on its own rebases, and the orchestrator context and skill SHALL tell the operator's session to prefix its commits with it.
+
+#### Scenario: The orchestrator commits in a worker's worktree
+
+- **GIVEN** a running session and agent `feat-x`
+- **WHEN** a process with `GIT_PAW_ACTOR=orchestrator` runs `git -C <feat-x worktree> commit`
+- **THEN** the broker SHALL receive no `agent.artifact` for `feat-x` and no verify nudge
+
+#### Scenario: git-paw's own rebase is not published as the worker's
+
+- **GIVEN** an agent worktree with the hooks installed
+- **WHEN** git-paw rebases that worktree's branch onto the default branch (a branch refresh or `add`'s rebase step)
+- **THEN** the rebase SHALL run with `GIT_PAW_ACTOR=orchestrator` and the broker SHALL receive no `agent.artifact` for it
+
+### Requirement: Agent panes never carry the actor marker
+
+git-paw SHALL NOT pass `GIT_PAW_ACTOR` to any coding agent pane, including when git-paw is launched from an environment that has it.
+
+#### Scenario: Worker panes do not inherit the marker
+
+- **GIVEN** a coordinated session started from a shell that exports `GIT_PAW_ACTOR=orchestrator`
+- **WHEN** a coding agent's pane environment is inspected
+- **THEN** `GIT_PAW_ACTOR` SHALL be unset

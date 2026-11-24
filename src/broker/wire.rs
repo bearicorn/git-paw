@@ -105,6 +105,8 @@ pub(crate) struct ArtifactPayload {
     exports: Vec<String>,
     #[serde(default)]
     modified_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -513,6 +515,7 @@ impl From<&m::ArtifactPayload> for ArtifactPayload {
             status: p.status.clone(),
             exports: p.exports.clone(),
             modified_files: p.modified_files.clone(),
+            sha: p.sha.clone(),
         }
     }
 }
@@ -792,6 +795,7 @@ impl From<ArtifactPayload> for m::ArtifactPayload {
             status: p.status,
             exports: p.exports,
             modified_files: p.modified_files,
+            sha: p.sha,
         }
     }
 }

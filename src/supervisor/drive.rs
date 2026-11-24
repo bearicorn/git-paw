@@ -10394,6 +10394,7 @@ mod tests {
                 status: agent_status.to_string(),
                 exports: Vec::new(),
                 modified_files: vec!["src/lib.rs".to_string()],
+                sha: None,
             },
         }
     }

@@ -360,6 +360,12 @@ pub(crate) fn main_worktree_root_with(runner: &dyn CommandRunner, path: &Path) -
 /// silently break them.
 pub(crate) const REBASE_FAILED: &str = "rebase onto main failed";
 
+/// The environment git-paw's own history-writing git calls run with: the
+/// commit hooks then publish nothing, so a rebase git-paw makes in an agent's
+/// worktree is never announced as that agent's work.
+const ORCHESTRATOR_ACTOR_ENV: &[(&str, &str)] =
+    &[(crate::agents::ACTOR_ENV, crate::agents::ORCHESTRATOR_ACTOR)];
+
 /// Rebases `branch` onto the repo's default branch, running inside a live
 /// worktree if `branch` is checked out mid-session.
 ///
@@ -405,7 +411,7 @@ pub(crate) fn rebase_branch_onto_default_with(
         rebase_argv.push(branch);
     }
     let output = runner
-        .run("git", &rebase_argv)
+        .run_with_env("git", &rebase_argv, ORCHESTRATOR_ACTOR_ENV)
         .map_err(|e| PawError::WorktreeError(format!("failed to run git rebase: {e}")))?;
 
     if !output.success {
@@ -1130,7 +1136,11 @@ fn rebase_in_worktree_with(
     let default = default_branch_with(runner, repo_root)?;
     let cwd = workdir.to_string_lossy();
     let output = runner
-        .run("git", &["-C", &cwd, "rebase", &default])
+        .run_with_env(
+            "git",
+            &["-C", &cwd, "rebase", &default],
+            ORCHESTRATOR_ACTOR_ENV,
+        )
         .map_err(|e| PawError::WorktreeError(format!("failed to run git rebase: {e}")))?;
     if !output.success {
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -2420,6 +2430,43 @@ mod tests {
         );
     }
 
+    /// git-paw's own rebase runs with the orchestrator actor marker, so the
+    /// commit hooks never announce it as the agent's work.
+    #[test]
+    fn git_paws_own_rebase_runs_as_the_orchestrator() {
+        let r = setup_rebase_repo();
+        let seen = r.path().join("actor-seen");
+        let hook = r.path().join(".git").join("hooks").join("post-rewrite");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\necho \"${{GIT_PAW_ACTOR:-unset}}\" > '{}'\n",
+                seen.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        run_git(r.path(), &["checkout", "feat/example"]);
+        std::fs::write(r.path().join("feat.txt"), "f\n").unwrap();
+        run_git(r.path(), &["add", "."]);
+        run_git(r.path(), &["commit", "-m", "feat"]);
+        run_git(r.path(), &["checkout", "main"]);
+        advance_main(r.path(), 1);
+
+        crate::git::rebase_branch_onto_default(r.path(), "feat/example").expect("rebase");
+
+        assert_eq!(
+            std::fs::read_to_string(&seen)
+                .expect("post-rewrite ran")
+                .trim(),
+            "orchestrator"
+        );
+    }
+
     #[test]
     fn create_worktree_never_aborts_a_rebase_already_in_progress() {
         let r = setup_rebase_repo();
@@ -3574,6 +3621,71 @@ mod tests {
                 vec!["-C", "/wt/feat-x", "rebase", "main"],
             ];
             assert_eq!(argv_sequence(&fake), expected);
+        }
+
+        /// The env each recorded `git rebase <base>` ran with.
+        fn rebase_envs(fake: &FakeCommandRunner) -> Vec<Vec<(String, String)>> {
+            fake.calls()
+                .iter()
+                .zip(fake.call_envs())
+                .filter(|((_, argv), _)| {
+                    argv.iter().any(|a| a == "rebase") && !argv.iter().any(|a| a == "--abort")
+                })
+                .map(|(_, env)| env)
+                .collect()
+        }
+
+        fn orchestrator_env() -> Vec<(String, String)> {
+            vec![("GIT_PAW_ACTOR".to_string(), "orchestrator".to_string())]
+        }
+
+        #[test]
+        fn a_branch_refresh_rebase_runs_as_the_orchestrator() {
+            let fake = FakeCommandRunner::scripted(|_, args| match args {
+                [.., "symbolic-ref", "refs/remotes/origin/HEAD"] => {
+                    Ok(ok_with("refs/remotes/origin/main\n"))
+                }
+                [.., "worktree", "list", "--porcelain"] => Ok(ok_with(
+                    "worktree /repo\nbranch refs/heads/main\n\nworktree /wt/feat-x\nbranch refs/heads/feat/x\n\n",
+                )),
+                _ => Ok(ok_with("")),
+            });
+
+            super::super::rebase_branch_onto_default_with(&fake, Path::new("/repo"), "feat/x")
+                .expect("a succeeding rebase");
+
+            assert_eq!(rebase_envs(&fake), vec![orchestrator_env()]);
+        }
+
+        #[test]
+        fn a_create_worktree_rebase_runs_as_the_orchestrator() {
+            let sandbox = TempDir::new().expect("tempdir");
+            let fake = FakeCommandRunner::scripted(|_, args| match args {
+                [.., "symbolic-ref", "refs/remotes/origin/HEAD"] => {
+                    Ok(ok_with("refs/remotes/origin/main\n"))
+                }
+                _ => Ok(ok_with("")),
+            });
+
+            super::super::create_worktree_with(
+                &fake,
+                sandbox.path(),
+                "feat/x",
+                true,
+                WorktreePlacement::Child,
+            )
+            .expect("worktree created and rebased");
+
+            let envs = rebase_envs(&fake);
+            assert!(
+                !envs.is_empty(),
+                "precondition: a rebase ran: {:?}",
+                fake.calls()
+            );
+            assert!(
+                envs.iter().all(|env| *env == orchestrator_env()),
+                "{envs:?}"
+            );
         }
 
         /// `supervisor-branch-refresh` task 2.2/2.4: a mid-session rebase of a

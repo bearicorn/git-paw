@@ -15,3 +15,8 @@ the values of this session, and is rewritten each time the session starts.
   (questions and main-side intents), both run at the repository root.
 - **Roster:** `.git-paw/sessions/{{SESSION_NAME}}.json` — each agent's
   `branch_id`, `worktree_path` and `cli`; read it when you need an agent's pane.
+- **Your commits:** prefix every `git commit` or `git rebase` you run with
+  `GIT_PAW_ACTOR=orchestrator`, including in an agent's worktree, so the hooks
+  do not publish your commit as that agent's work. Set it per command, never
+  exported: a `git paw start` from a shell that exports it would pass it to
+  every agent pane.

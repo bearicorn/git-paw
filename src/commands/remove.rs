@@ -195,6 +195,25 @@ fn detach_agent(
     tmux::ensure_tmux_installed()?;
     close_agent_surface(&existing, &target, out)?;
 
+    // Before the worktree is touched, so its teardown is never published as
+    // the departed agent's edits and its last files raise no conflict.
+    if existing.broker_port.is_some() {
+        let broker_url = session::effective_broker_of(
+            &ctx.config_or_default().broker,
+            &repo_root,
+            Some(&existing),
+        )
+        .url();
+        if let Err(e) = crate::broker::client::BrokerClient::new(broker_url).unwatch(
+            target.worktree_path.as_path(),
+            existing.broker_authority.as_deref(),
+        ) {
+            out.warn(&format!(
+                "warning: could not withdraw '{branch}' from the broker: {e}"
+            ));
+        }
+    }
+
     // 5.7 Delegate to detach_worktree for removal, unless --keep-worktree. The
     // helper runs the consumer's `on_remove` hook before deleting the directory;
     // `--keep-worktree` skips both, since the worktree — and so whatever the

@@ -1224,7 +1224,10 @@ fn set_environment_emits_correct_tmux_command() {
         .unwrap();
 
     let cmds = session.command_strings();
-    let env_cmds = commands_containing(&cmds, "set-environment");
+    let env_cmds: Vec<_> = commands_containing(&cmds, "set-environment")
+        .into_iter()
+        .filter(|c| !c.contains(" -r GIT_PAW_ACTOR"))
+        .collect();
     assert_eq!(env_cmds.len(), 1, "should have exactly one set-environment");
     assert!(
         env_cmds[0]
@@ -1246,7 +1249,7 @@ fn set_environment_appears_before_send_keys() {
     let cmds = session.command_strings();
     let first_env = cmds
         .iter()
-        .position(|c| c.contains("set-environment"))
+        .position(|c| c.contains("set-environment") && c.contains("GIT_PAW_BROKER_URL"))
         .expect("should have set-environment");
     let first_send = cmds
         .iter()
@@ -1269,7 +1272,10 @@ fn multiple_env_vars_both_appear() {
         .unwrap();
 
     let cmds = session.command_strings();
-    let env_cmds = commands_containing(&cmds, "set-environment");
+    let env_cmds: Vec<_> = commands_containing(&cmds, "set-environment")
+        .into_iter()
+        .filter(|c| !c.contains(" -r GIT_PAW_ACTOR"))
+        .collect();
     assert_eq!(
         env_cmds.len(),
         2,
@@ -1289,7 +1295,8 @@ fn set_environment_in_dry_run_output() {
 
     let cmds = session.command_strings();
     assert!(
-        cmds.iter().any(|c| c.starts_with("tmux set-environment")),
+        cmds.iter()
+            .any(|c| c.starts_with("tmux set-environment") && c.contains("MY_VAR my_val")),
         "dry-run output should include set-environment command"
     );
 }
@@ -4136,4 +4143,25 @@ fn pipe_pane_captures_into_a_log_path_containing_a_space() {
         !tmp.path().join("My").exists(),
         "the path was split on the space — the shell wrote to a truncated path"
     );
+}
+
+/// Every pane-less session drops the orchestrator actor marker from the
+/// session environment before any agent pane is created.
+#[test]
+fn a_session_unsets_the_actor_marker_before_creating_panes() {
+    let session = TmuxSessionBuilder::new("proj")
+        .add_pane(make_pane("main", "/tmp/wt", "claude"))
+        .add_pane(make_pane("second", "/tmp/wt2", "claude"))
+        .build()
+        .unwrap();
+    let cmds = session.command_strings();
+    let unset = cmds
+        .iter()
+        .position(|c| c == "tmux set-environment -t paw-proj -r GIT_PAW_ACTOR")
+        .expect("the marker is unset");
+    let first_split = cmds
+        .iter()
+        .position(|c| c.contains("split-window"))
+        .expect("a second pane is split");
+    assert!(unset < first_split, "{cmds:#?}");
 }

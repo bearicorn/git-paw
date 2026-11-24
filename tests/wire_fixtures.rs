@@ -88,6 +88,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
                     status: "committed".into(),
                     exports: vec!["PawError".into()],
                     modified_files: vec!["src/error.rs".into()],
+                    sha: None,
                 },
             },
         ),

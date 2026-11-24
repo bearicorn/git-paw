@@ -157,6 +157,7 @@ fn broker_message_types_are_properly_formatted() {
             status: "done".to_string(),
             exports: vec![],
             modified_files: vec!["schema.json".to_string()],
+            sha: None,
         },
     };
 

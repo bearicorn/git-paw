@@ -663,7 +663,8 @@ When polling with `{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll`, in addition to
   (typically `"orchestrator"`) and an optional `message` with a summary.
 
 - **`agent.feedback`** — your work has issues that need to be addressed. The
-  payload contains `from` (typically `"orchestrator"`) and `errors`, a list of
+  payload contains `from` (typically `"orchestrator"`, or `"conflict-detector"`
+  for the broker's automatic overlap warnings) and `errors`, a list of
   problems to fix. Read each error, fix the underlying issues in your
   worktree, then re-publish `agent.artifact` when the fixes are done.
 

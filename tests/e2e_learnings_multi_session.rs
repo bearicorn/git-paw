@@ -67,6 +67,7 @@ fn make_artifact(agent: &str, status: &str) -> BrokerMessage {
             status: status.to_string(),
             exports: vec![],
             modified_files: vec![],
+            sha: None,
         },
     }
 }

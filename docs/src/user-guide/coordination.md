@@ -167,7 +167,7 @@ Agents automatically publish their working status with a "booting" message as th
 
 ### 2. DONE - Task Completion Reporting
 
-The primary completion path is `git commit`. The git-paw post-commit hook auto-publishes `agent.artifact { status: "committed" }` with `modified_files` derived from `git diff HEAD~1 --name-only`, so agents working on code changes do not publish anything manually — they commit and the hook reports on their behalf.
+The primary completion path is `git commit`. The git-paw post-commit hook auto-publishes `agent.artifact { status: "committed" }` with `modified_files` listing exactly the commit's files and `sha` naming the commit, so agents working on code changes do not publish anything manually — they commit and the hook reports on their behalf.
 
 The boot block retains a manual `agent.artifact { status: "done" }` fallback for code-less tasks (docs-only updates handled outside the worktree, planning notes, exploration tasks where the artifact is information reported to the broker). The block warns agents NOT to publish manual `done` while their worktree has uncommitted changes — they should commit instead.
 
@@ -427,7 +427,9 @@ the source of truth for the JSON form of every message and payload.
 > filesystem watcher publishes `agent.status` (with `modified_files`) whenever
 > a worktree's `git status --porcelain` output changes, and the post-commit git hook publishes
 > `agent.artifact` with `status: "committed"` and the committed file list every
-> time an agent commits. The `curl` examples below document the HTTP wire
+> time an agent commits. A rebase is reported once, when it finishes, as an
+> `agent.artifact` with `status: "rewritten"`; the commits it replays publish
+> nothing, and neither does a commit made with `GIT_PAW_ACTOR=orchestrator`. The `curl` examples below document the HTTP wire
 > format for integrators; coding agents never send them. Agents publish the
 > agent-side events (status, artifact, blocked, intent, question) through the
 > [broker helper](#broker-helper), which the injected `coordination` skill
@@ -453,8 +455,14 @@ is what the conflict detector watches for in-flight overlap.
 ```bash
 curl -s -X POST "$GIT_PAW_BROKER_URL/publish" \
   -H "Content-Type: application/json" \
-  -d '{"type":"agent.artifact","agent_id":"feat-auth","payload":{"status":"committed","exports":["AuthClient"],"modified_files":["src/auth.rs","src/auth/client.rs"]}}'
+  -d '{"type":"agent.artifact","agent_id":"feat-auth","payload":{"status":"committed","exports":["AuthClient"],"modified_files":["src/auth.rs","src/auth/client.rs"],"sha":"3f2a9c1e0b7d4a6f8e5c2b1a0d9e8f7c6b5a4d3e"}}'
 ```
+
+`sha` is optional: the commit the artifact announces, omitted from the wire
+when absent, so an artifact without it decodes and routes as before. The
+`status` value `rewritten` marks a finished rebase: `sha` is the new tip and
+`modified_files` the union of the rewritten commits' files. Unlike
+`committed`, it draws no `orchestrator.verify-now` nudge.
 
 ### Blocked
 
@@ -497,7 +505,8 @@ curl -s -X POST "$GIT_PAW_BROKER_URL/publish" \
 
 ### Feedback
 
-An orchestrator (or the broker's auto-emitted `[conflict-detector]` voice) sends
+An orchestrator (or the broker's in-process conflict detector, whose feedback
+carries `from = "conflict-detector"` and a `[conflict-detector]` tag) sends
 a list of error messages to a target agent. The target agent_id field on the
 envelope is the *receiver*; `from` inside the payload is the *sender*.
 
@@ -816,9 +825,11 @@ The default port is per repository (set `port = 9119` to keep the pre-0.21 defau
 ## Automatic Conflict Detection (v0.5.0)
 
 When coordinated mode is active, the broker runs an in-process conflict
-detector that auto-emits `agent.feedback` (tagged `[conflict-detector]` in the
-`errors` array) and, for unresolved in-flight conflicts, escalates to the
-orchestrator inbox via `agent.question`. Three failure shapes are detected:
+detector that auto-emits `agent.feedback` (from `conflict-detector`, tagged
+`[conflict-detector]` in the `errors` array) and, for unresolved in-flight
+conflicts, escalates to the orchestrator inbox via an `agent.question` whose
+`agent_id` is `conflict-detector`. That sender id is reserved: `/publish`
+answers `400` to any message claiming it. Three failure shapes are detected:
 
 - **Forward conflicts** — two agents publish `agent.intent` with overlapping
   `files`. Both receive `agent.feedback` listing the other agent and the

@@ -109,14 +109,14 @@ It describes the code as it is today. For the structure the code is moving towar
 | File | Purpose |
 |------|---------|
 | `src/broker/mod.rs` | Public surface (start/stop entry points, shared state types). |
-| `src/broker/server.rs` | `axum` HTTP server: `/publish`, `/watch`, `/messages/:agent_id`, `/status`, `/log`. Validates each incoming `/publish` body (message schema, `agent_id` pattern, unfilled-placeholder rejection) before handing it to delivery. |
+| `src/broker/server.rs` | `axum` HTTP server: `/publish`, `POST /watch`, `DELETE /watch` (authority-gated withdrawal), `/messages/:agent_id`, `/status`, `/log`. Validates each incoming `/publish` body (message schema, `agent_id` pattern, unfilled-placeholder rejection) before handing it to delivery. |
 | `src/broker/messages.rs` | `BrokerMessage` enum + payload types + slug validation. The in-memory model; it derives no serde. |
 | `src/broker/wire.rs` | The broker's wire formats. `WireMessage` and the payload wire structs define every message's JSON (the source of truth for the wire format used in user-facing examples), mapped to and from `BrokerMessage` by two exhaustive matches. The HTTP bodies — `StatusResponse` / `AgentStatus`, `LogResponse` / `LogEntry`, `PollResponse`, `ErrorBody` — are defined here once: the server encodes them, every client decodes them, and `/status`, `/log` and `/messages` carry the protocol `schema_version`. |
-| `src/broker/client.rs` | `BrokerClient`: the one HTTP client every process other than the broker host uses — bounded-timeout `GET /status`, `GET /log?since=&wait=`, `POST /publish`, `POST /watch` (with an optional spec id), and the repository-scoped stale-broker probe. The dashboard, the launcher, `add`, `status`, the drive loop and the MCP server all go through it. |
+| `src/broker/client.rs` | `BrokerClient`: the one HTTP client every process other than the broker host uses — bounded-timeout `GET /status`, `GET /log?since=&wait=`, `POST /publish`, `POST /watch` (with an optional spec id), `DELETE /watch` (`unwatch`, sending the authority credential), and the repository-scoped stale-broker probe. The dashboard, the launcher, `add`, `status`, the drive loop and the MCP server all go through it. |
 | `src/broker/publish.rs` | Client-side helpers for callers outside the broker process (thin wrappers over `BrokerClient`): build `BrokerMessage` values and publish them over HTTP, register a live `/watch` target, fetch `/log` (by cursor, optionally long-polling), and fetch the wave-progress object from `/status`. Shared by `commands::supervisor::supervisor`, `git paw status`, and the MCP query and publish tools. |
 | `src/broker/delivery.rs` | Delivery layer: assigns each message its sequence number, updates the sender's record, appends it to the message log, and routes it into inboxes (broadcast, the orchestrator inbox `/messages/orchestrator`, targeted delivery). Also cursor-based polling, the dashboard snapshot, and the broker-log flush loop. |
-| `src/broker/watcher.rs` | Git-status polling watcher: one task per worktree runs `git status --porcelain` every 2 s and publishes `agent.status` (with `modified_files`) when the reported path set changes; reads `git rev-parse HEAD` on the same tick and marks wave progress when the branch tip moves (the first observation is a baseline); prunes a worktree that has vanished. |
-| `src/broker/conflict.rs` | Forward / in-flight / ownership conflict detection. Auto-emits `[conflict-detector]`-tagged `agent.feedback` and escalates via `agent.question`. |
+| `src/broker/watcher.rs` | Git-status polling watcher: one task per worktree runs `git --no-optional-locks status --porcelain` every 2 s (never taking `index.lock`) and publishes `agent.status` (with `modified_files`) when the reported path set changes; reads `git rev-parse HEAD` on the same tick and marks wave progress when the branch tip moves (the first observation is a baseline); publishes no status while a rebase, `git am`, merge, cherry-pick or revert is in progress; stops on its per-target cancel token (`DELETE /watch`) or prunes a worktree that has vanished. |
+| `src/broker/conflict.rs` | Forward / in-flight / ownership conflict detection. Auto-emits `[conflict-detector]`-tagged `agent.feedback` from the reserved sender `conflict-detector` and escalates via `agent.question`. |
 | `src/broker/learnings.rs` | Opt-in learnings subsystem. Aggregates the deterministic signals (stuck durations, recovery cycles, conflict events, permission patterns) plus published qualitative `agent.learning` records, and flushes them to `.git-paw/session-learnings.md`. |
 
 `src/dashboard.rs` (top-level, not inside `src/broker/`) renders the dashboard
@@ -445,14 +445,17 @@ Broker host process (git paw __broker, window `broker`):
 │   │   ├── POST /publish
 │   │   ├── POST /watch   (register a worktree as a live watch target,
 │   │   │                  optionally with the agent's spec id)
+│   │   ├── DELETE /watch (withdraw a worktree: stop its watcher, drop its agent
+│   │   │                  from the conflict detector; authority credential required)
 │   │   ├── GET /messages/:agent_id?since=N
 │   │   ├── GET /status
 │   │   └── GET /log?since=N[&wait=S]   (full message log, cursor-paged and
 │   │       long-pollable; read by the dashboard, the drive loop and the MCP server)
 │   ├── Worktree watchers (src/broker/watcher.rs), one task per worktree
-│   │   └── `git status --porcelain` + `git rev-parse HEAD` every 2s; publishes
-│   │       agent.status on change; marks wave progress on a moved branch tip;
-│   │       prunes a vanished worktree
+│   │   └── `git --no-optional-locks status --porcelain` + `rev-parse HEAD` every
+│   │       2s (never taking index.lock); publishes agent.status on change, but
+│   │       not mid rebase / merge / cherry-pick / revert; marks wave progress on
+│   │       a moved branch tip; stops on DELETE /watch or a vanished worktree
 │   └── Conflict detector (src/broker/conflict.rs), coordinated mode only
 │       └── Forward / in-flight / ownership shapes
 ├── Log flush thread (std::thread, 5s interval)
@@ -468,7 +471,7 @@ Dashboard pane process (git paw __dashboard, pane 0):
     └── each tick: GET /status + GET /log?since=<cursor> through BrokerClient
 ```
 
-**Verdict authority.** `POST /publish` refuses a verdict — any `agent.verified`, and any `agent.feedback` whose `from` is the root identity `orchestrator` (or its deprecated spelling `supervisor`) — unless the request's `X-Paw-Authority` header matches the session's authority credential (constant-time compare; `403 {"error":"authority required"}`, no state change). The launcher mints the credential, persists it in the user-data `Session` (`0600`) with the receipt, and hands it to the host through a one-shot `0600` file in the sessions directory (never argv or env); the host reads it from there, else from the saved `Session`, and back-fills one only for a session saved before the credential existed. `BrokerState` holds it as an `Option` — `None` accepts no verdict. In-process publishers (conflict detector, role guard) are not gated; root-side HTTP publishers (the drive loop, `sweep.sh` verdict verbs via `git paw __authority`) attach the header. See [Security Posture](user-guide/security-posture.md#broker-verdict-authority).
+**Verdict authority.** `POST /publish` refuses a verdict — any `agent.verified`, and any `agent.feedback` whose `from` is the root identity `orchestrator` (or its deprecated spelling `supervisor`) — — and `DELETE /watch`, which withdraws an agent from the conflict detector — unless the request's `X-Paw-Authority` header matches the session's authority credential (constant-time compare; `403 {"error":"authority required"}`, no state change). The launcher mints the credential, persists it in the user-data `Session` (`0600`) with the receipt, and hands it to the host through a one-shot `0600` file in the sessions directory (never argv or env); the host reads it from there, else from the saved `Session`, and back-fills one only for a session saved before the credential existed. `BrokerState` holds it as an `Option` — `None` accepts no verdict. In-process publishers (conflict detector, role guard) are not gated; root-side HTTP publishers (the drive loop, `sweep.sh` verdict verbs via `git paw __authority`) attach the header. See [Security Posture](user-guide/security-posture.md#broker-verdict-authority).
 
 The host renders nothing and needs no `$TMUX`. It exits — dropping `BrokerHandle`, so the final broker-log flush and the learnings flush run — on `SIGHUP` (tmux kills its window on `pause` and every window on `stop`), on reparent-to-init (`getppid() == 1`, Unix only), or when a terminal it was given hangs up. It ignores `SIGINT`, sends no keystrokes to any surface, and a bind or probe failure exits non-zero with a diagnostic naming the port rather than retrying.
 
