@@ -291,6 +291,28 @@ impl TmuxSession {
         self.execute_with(|cmd| cmd.execute(runner).map(|_| ()), |w| eprintln!("{w}"))
     }
 
+    /// Run a session-creating command list through `runner`, owning what it
+    /// creates: the first command creates the session, and when a later
+    /// command fails the session is killed before the error is returned, so
+    /// no half-built session is left running agents. When the creating
+    /// command itself fails nothing is killed — the session of that name, if
+    /// any, belongs to someone else (a concurrent `start` that won the name).
+    pub(crate) fn execute_creating_via(&self, runner: &dyn CommandRunner) -> Result<(), PawError> {
+        let Some((create, rest)) = self.commands.split_first() else {
+            return Ok(());
+        };
+        create.execute(runner)?;
+        let result = Self::run_each(
+            rest,
+            |cmd| cmd.execute(runner).map(|_| ()),
+            |w| eprintln!("{w}"),
+        );
+        if result.is_err() {
+            let _ = runner.run("tmux", &["kill-session", "-t", &self.name]);
+        }
+        result
+    }
+
     /// A session handle with no queued commands, for queueing follow-up
     /// commands (a `pipe-pane`) against a session that already exists.
     pub(crate) fn empty(name: &str) -> Self {
@@ -304,12 +326,21 @@ impl TmuxSession {
     /// `warn`. Pulled out of [`execute`](Self::execute) so the soft-failure
     /// contract (warn + continue for soft commands, abort for the rest) can be
     /// exercised without a live tmux server.
-    pub(crate) fn execute_with<R, W>(&self, mut run: R, mut warn: W) -> Result<(), PawError>
+    pub(crate) fn execute_with<R, W>(&self, run: R, warn: W) -> Result<(), PawError>
     where
         R: FnMut(&TmuxCommand) -> Result<(), PawError>,
         W: FnMut(String),
     {
-        for cmd in &self.commands {
+        Self::run_each(&self.commands, run, warn)
+    }
+
+    /// [`execute_with`](Self::execute_with) over a slice of the commands.
+    fn run_each<R, W>(commands: &[TmuxCommand], mut run: R, mut warn: W) -> Result<(), PawError>
+    where
+        R: FnMut(&TmuxCommand) -> Result<(), PawError>,
+        W: FnMut(String),
+    {
+        for cmd in commands {
             if let Err(e) = run(cmd) {
                 match cmd.on_failure {
                     FailureMode::Fatal => return Err(e),
@@ -425,6 +456,7 @@ pub struct TmuxSessionBuilder {
     session_name_override: Option<String>,
     env_vars: Vec<(String, String)>,
     has_dashboard: bool,
+    grid: crate::surface::GridSettings,
 }
 
 impl TmuxSessionBuilder {
@@ -441,6 +473,7 @@ impl TmuxSessionBuilder {
             session_name_override: None,
             env_vars: Vec::new(),
             has_dashboard: false,
+            grid: crate::surface::GridSettings::default(),
         }
     }
 
@@ -494,6 +527,14 @@ impl TmuxSessionBuilder {
     #[must_use]
     pub fn border_affordances(mut self, enabled: bool) -> Self {
         self.border_affordances = enabled;
+        self
+    }
+
+    /// Set the agent-grid settings (cap and columns per row) the session is
+    /// built with. Defaults to [`GridSettings::default`](crate::surface::GridSettings).
+    #[must_use]
+    pub fn grid(mut self, grid: crate::surface::GridSettings) -> Self {
+        self.grid = grid;
         self
     }
 
@@ -639,7 +680,9 @@ impl TmuxSessionBuilder {
         } else {
             &self.panes[..]
         };
-        let layout = crate::surface::layout_for(agents.len(), has_top_row)?;
+        // The cap is the launching command's to check; recovery rebuilds a
+        // recorded session past a since-lowered cap.
+        let layout = self.grid.layout(agents.len(), has_top_row);
         push_agent_grid(
             &mut commands,
             &session_name,
@@ -681,7 +724,7 @@ pub fn build_boot_inject_args(session_name: &str, pane_index: usize, text: &str)
 ///
 /// - Pane 0: dashboard, the full-width top row
 /// - Panes 1..N: coding agents, row-major (left-to-right, top-to-bottom),
-///   up to [`crate::surface::SUPERVISOR_AGENTS_PER_ROW`] columns per row
+///   up to `layout.agents_per_row` columns per row
 ///
 /// No pane runs an orchestrator CLI: the orchestrator drives from outside the
 /// session.
@@ -882,8 +925,6 @@ fn push_agent_grid(
     border_affordances: bool,
     clear_input: bool,
 ) {
-    use crate::surface::SUPERVISOR_AGENTS_PER_ROW;
-
     if agents.is_empty() {
         return;
     }
@@ -934,7 +975,7 @@ fn push_agent_grid(
 
     for (i, agent) in agents.iter().enumerate().skip(1) {
         let pane_idx = first_agent + i;
-        let starts_new_row = i.is_multiple_of(SUPERVISOR_AGENTS_PER_ROW);
+        let starts_new_row = i.is_multiple_of(layout.agents_per_row);
 
         if starts_new_row {
             // Full-width vertical split off the last pane so far: the new row
@@ -952,13 +993,21 @@ fn push_agent_grid(
             ]));
         } else {
             // Horizontal split from the previous pane to add a sibling in the
-            // same row.
+            // same row. The previous pane holds the width of every pane still
+            // to come in this row, so the new pane takes all of it but one
+            // pane's share. A plain halving split would shrink the newest pane
+            // geometrically and run out of columns around the tenth pane.
             let prev_target = format!("{session_name}:0.{}", pane_idx - 1);
+            let row_start = i - i % layout.agents_per_row;
+            let panes_in_row = (agents.len() - row_start).min(layout.agents_per_row);
+            let new_cols = in_row_split_cols(panes_in_row, panes_in_row - (i - row_start));
             commands.push(TmuxCommand::new(&[
                 "split-window",
                 "-h",
                 "-t",
                 &prev_target,
+                "-l",
+                &new_cols,
                 "-c",
                 &agent.worktree,
             ]));
@@ -968,6 +1017,24 @@ fn push_agent_grid(
     }
 
     push_supervisor_resize_pass(commands, session_name, layout, first_agent, agents.len());
+}
+
+/// Columns of the canvas every session is built on (`new-session -x`); the
+/// window resizes to the terminal when a client attaches.
+const LAUNCH_CANVAS_COLS: usize = 480;
+
+/// The `-l` size, in columns, of an in-row `split-window -h` in a row of
+/// `panes_in_row` panes on the launch canvas, when `remaining` panes (the new
+/// one included) are still to come: the new pane takes their equal shares and
+/// the separators between them, so the split pane keeps exactly one share.
+/// Absolute columns rather than a percentage, which would round to 100% or 0
+/// in very wide rows. The row rebalance spreads the division's remainder.
+fn in_row_split_cols(panes_in_row: usize, remaining: usize) -> String {
+    let share = LAUNCH_CANVAS_COLS.saturating_sub(panes_in_row - 1) / panes_in_row;
+    (remaining * (share + 1))
+        .saturating_sub(1)
+        .max(1)
+        .to_string()
 }
 
 /// Build the tmux commands that splice ONE new agent pane into a running
@@ -980,7 +1047,7 @@ fn push_agent_grid(
 /// for a session this binary built, `2` for a live pre-relocation one. The
 /// split mirrors `build_supervisor_session`'s grid logic:
 ///
-/// - When the new agent starts a fresh row (`N % AGENTS_PER_ROW == 0`, N > 0),
+/// - When the new agent starts a fresh row (`N % layout.agents_per_row == 0`, N > 0),
 ///   a full-width `split-window -v -f` from the immediately preceding pane.
 /// - Otherwise `split-window -h` from the immediately preceding pane.
 ///
@@ -1006,14 +1073,12 @@ pub fn build_add_agent_commands(
     layout: crate::surface::SupervisorLayout,
     border_affordances: bool,
 ) -> TmuxSession {
-    use crate::surface::SUPERVISOR_AGENTS_PER_ROW;
-
     let mut commands: Vec<TmuxCommand> = Vec::new();
     let i = prev_agent_count; // 0-based agent index of the new agent
     let pane_idx = first_agent + i;
     let pane_target = format!("{session_name}:0.{pane_idx}");
 
-    if i > 0 && i.is_multiple_of(SUPERVISOR_AGENTS_PER_ROW) {
+    if i > 0 && i.is_multiple_of(layout.agents_per_row) {
         // New row: full-width vertical split off the last pane, so the new
         // pane follows it in the pane list (GP-81).
         let prev = format!("{session_name}:0.{}", pane_idx - 1);
@@ -1073,7 +1138,7 @@ pub fn build_add_agent_commands(
 ///
 /// The caller kills the target pane first (via [`kill_pane`]); tmux then
 /// renumbers the remaining panes to be contiguous, so each surviving row's
-/// first pane is still addressable at `first_agent + row * AGENTS_PER_ROW`,
+/// first pane is still addressable at `first_agent + row * layout.agents_per_row`,
 /// `first_agent` being the session's first coding-agent pane as its
 /// [`SessionLayout`](crate::surface::SessionLayout) answers it.
 /// This emits the per-row `resize-pane` pass for `layout` (computed for the new,
@@ -1124,8 +1189,6 @@ fn push_supervisor_resize_pass(
     first_agent: usize,
     agent_count: usize,
 ) {
-    use crate::surface::SUPERVISOR_AGENTS_PER_ROW;
-
     // The pass runs after the agent CLIs start, so a CLI that exits together
     // with its pane takes a resize target with it. Row heights are cosmetic:
     // each resize is soft (warn and continue), never a launch abort.
@@ -1147,7 +1210,7 @@ fn push_supervisor_resize_pass(
 
     let agent_row_pct_str = format_supervisor_pct(layout.agent_row_pct);
     for row in 0..layout.agent_rows {
-        let pane_idx = first_agent + row * SUPERVISOR_AGENTS_PER_ROW;
+        let pane_idx = first_agent + row * layout.agents_per_row;
         if pane_idx < first_agent + agent_count {
             let target = format!("{session_name}:0.{pane_idx}");
             commands.push(TmuxCommand::new_soft(&[

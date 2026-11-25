@@ -76,7 +76,7 @@ It describes the code as it is today. For the structure the code is moving towar
 | **Terminal** | `src/terminal/` | The terminal port. `mod.rs` defines `TerminalBackend` — every orchestration-path terminal operation (open/close a session from a `SessionPlan`, spawn/kill/label a surface, list surfaces with their owning worktree, send text and named keys as separate operations, read a screen tail and a surface's foreground process, relaunch a surface's CLI or answer its first-run dialog, stream output to a log, grid layout, attach/detach, and run / stop / query a detached **service** outside the agent grid — the broker host) in git-paw's terms, keyed by an opaque `SurfaceId`. `tmux.rs` is the tmux adapter (`TmuxBackend`) over the `src/tmux/` builders and the `CommandRunner` seam; it alone converts a layout position to a tmux target, implements a service as a detached named window (`new-window -d -n <name>`), and `fixtures/` pins its argv to the pre-port behaviour. `fake.rs` (`FakeBackend`) records operations and answers scripted screens, owners and processes for logic tests. |
 | **Tmux** | `src/tmux/` | Tmux orchestration. `command.rs` holds the `TmuxSessionBuilder` plus the coordinated-session, add-agent, and remove-retile command builders (pure argv assembly, pane titles, the agent grid every session uses); `layout.rs` the equal-width agent-row rebalance; `readiness.rs` the launch-readiness gate; `session.rs` runtime operations on live sessions (liveness probes, session-name resolution, attach/detach, pane and session teardown, pane-to-worktree reconciliation). |
 | **Session** | `src/session.rs`, `src/session/` | Persists session state to JSON files under `~/.local/share/git-paw/sessions/`. Atomic writes, crash recovery. Also writes the per-repo discovery file (see below). `session.rs` holds the `Session` / `WorktreeEntry` model (no serde); `session/wire.rs` is the file format — `SessionFile` / `WorktreeEntryFile`, mapped to and from the model, with a leading `schema_version`. A file declaring a newer version than the binary supports is never read as absent and never overwritten. `session/store.rs` runs every write under the per-session lock. |
-| **Surface** | `src/surface.rs` | The session's pane-layout record and the role each surface plays. `SessionLayout` — derived from a saved session or from a launch plan, never persisted — owns every reserved-index fact: which index holds the dashboard, where coding agents start, and what each launch records. No surface runs the orchestrator: it drives the session from outside it. `SurfaceRole` (`Dashboard` / `Coding(agent id)` / `Unknown`) is produced by the single resolver `SessionLayout::resolve`, which matches a surface's owning worktree path through the core owner rule `resolve_agent` (exact canonical path) before consulting the dashboard's reserved index; a pre-relocation session's old orchestrator pane resolves as `Unknown`. Decision code matches on the role instead of comparing a pane index to a literal or an agent id to the root identity; the orchestrator's broker wire identity (`orchestrator`, with the deprecated spelling `supervisor` recognised by `is_root_identity`) is defined here once. The coordinated-window grid geometry (`SupervisorLayout`, `supervisor_layout`, `layout_for`, `SUPERVISOR_PANE_OFFSET`) lives here too so `src/tmux/` depends on core rather than on `src/supervisor/`. |
+| **Surface** | `src/surface.rs` | The session's pane-layout record and the role each surface plays. `SessionLayout` — derived from a saved session or from a launch plan, never persisted — owns every reserved-index fact: which index holds the dashboard, where coding agents start, and what each launch records. No surface runs the orchestrator: it drives the session from outside it. `SurfaceRole` (`Dashboard` / `Coding(agent id)` / `Unknown`) is produced by the single resolver `SessionLayout::resolve`, which matches a surface's owning worktree path through the core owner rule `resolve_agent` (exact canonical path) before consulting the dashboard's reserved index; a pre-relocation session's old orchestrator pane resolves as `Unknown`. Decision code matches on the role instead of comparing a pane index to a literal or an agent id to the root identity; the orchestrator's broker wire identity (`orchestrator`, with the deprecated spelling `supervisor` recognised by `is_root_identity`) is defined here once. The coordinated-window grid geometry (`GridSettings`, `SupervisorLayout`, `supervisor_layout`, `layout_for`, `SUPERVISOR_PANE_OFFSET`) lives here too so `src/tmux/` depends on core rather than on `src/supervisor/`. |
 | **Config** | `src/config/` | Parses TOML from global (`~/.config/git-paw/config.toml`) and per-repo (`.git-paw/config.toml`). Merges with repo-wins semantics. `mod.rs` holds `PawConfig` (the in-memory model, no serde) and loading; `wire.rs` is the file format — serde types mirroring each section, mapped to and from the model; `migrate.rs` holds `CURRENT_CONFIG_VERSION` and the in-memory migration chain run on the parsed document before the typed deserialize; one file per section: `broker.rs`, `cli.rs` (custom CLIs and presets), `dashboard.rs`, `layout.rs`, `prompt_profile.rs` (per-CLI prompt-shape profiles), `specs.rs`, `supervisor.rs` (the version-2 `default_mode`, `[orchestrator]`, `[workers]` and `[drive]` tables). |
 | **Interactive** | `src/interactive/` | Terminal prompts, split by altitude behind the `Prompter` trait seam: `resolver.rs` (terminal-free selection logic, `PickerState`, spec grouping), `prompter.rs` (the dialoguer `TerminalPrompter`), `picker.rs` (the ratatui/crossterm fuzzy multi-select and its terminal lifecycle). The branch and spec multi-selects are fuzzy-filter pickers (type to filter, space to toggle); the mode and CLI single-selects use dialoguer. Skips prompts when flags are provided. |
 | **Error** | `src/error.rs` | `PawError` enum with thiserror. Actionable error messages and distinct exit codes. |
@@ -586,10 +586,12 @@ any existing pane.
 
 ### Equal-width agent columns
 
-Agent panes are spliced into a row by successive `tmux split-window -h`, and
-each `-h` split halves the *current* pane — so a row populated by raw splits
-renders unequal widths (a 3-agent row would render 50/25/25, not equal
-thirds). `select-layout tiled` is deliberately **not** used for the whole
+Agent panes are spliced into a row by successive `tmux split-window -h`. At
+launch each split is sized in columns of the 480-column launch canvas so the
+split pane keeps one share of the row (a plain split halves the pane, which
+would render a 3-agent row 50/25/25 and leave no room past about nine panes);
+`git paw add` halves the row's last pane once. Neither leaves the row exactly
+even, and attaching a terminal rescales it. `select-layout tiled` is deliberately **not** used for the whole
 window because it would scramble the predictable pane-index ordering the rest
 of the system relies on. Instead, after the panes for a row exist, git-paw
 rebalances that row to equal width: `tmux::rebalance_agent_rows` queries the
@@ -600,9 +602,24 @@ on every path that changes the grid — `git paw start` (bare, spec-driven and
 coordinated, and the recovery of each), `git paw add`, and `git paw remove` —
 so an incrementally-built grid matches a start-time grid of
 the same agent count. It never touches the full-width dashboard row nor the
-per-row vertical heights. No agent row exceeds five panes
-(`SUPERVISOR_AGENTS_PER_ROW`), bounding the smallest equal-width target to
-~20% of the window. `src/surface.rs` and the rebalance in `src/tmux/layout.rs`
+per-row vertical heights. Each row's share is computed from the row's full
+width — never from the pane a split just cut — and the division's
+remainder is spread one column per pane, so any sequence of `add` and
+`remove` leaves every row equal-width within one column. No agent row exceeds
+the session's `agents_per_row` panes, bounding the smallest equal-width target
+to `100 / agents_per_row` percent of the window.
+
+### Grid settings
+
+The grid's two numbers are `GridSettings { max_agents, agents_per_row }`,
+resolved once per launch: `max_agents` from `git paw start --max-agents`, else
+`[layout] max_agents`, else 25; `agents_per_row` from `[layout]
+agents_per_row`, else 5. The launch records them on the session (`grid`, an
+additive field), and `add`, `remove` and recovery read the recorded values —
+a session saved without them uses the defaults that built it — so a session
+keeps its grid whatever the config says later. The launching command checks
+the cap before any worktree exists; the tmux builders never do, which lets
+recovery rebuild a session past a since-lowered cap. `src/surface.rs` and the rebalance in `src/tmux/layout.rs`
 are the source of truth.
 
 ### Launch-readiness gate

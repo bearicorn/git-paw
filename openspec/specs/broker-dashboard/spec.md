@@ -296,7 +296,7 @@ The system SHALL display a title line above the agent table containing the text 
 
 ### Requirement: Dashboard pane layout
 
-The system SHALL arrange tmux panes with the dashboard in a full-width top row and the coding-agent panes in the agent grid below it (row-major, at most five per row, each row at equal widths, per `tmux-orchestration`'s "Every pane-less session uses the agent grid"). This layout SHALL be applied when the session is built, re-applied when an agent is added or removed, and maintained throughout the session.
+The system SHALL arrange tmux panes with the dashboard in a full-width top row and the coding-agent panes in the agent grid below it (row-major, at most the session's effective `agents_per_row` per row — five by default — each row at equal widths, per `tmux-orchestration`'s "Every pane-less session uses the agent grid" and "Agent grid dimensions are configurable"). This layout SHALL be applied when the session is built, re-applied when an agent is added or removed, and maintained throughout the session.
 
 #### Scenario: Dashboard takes full width at top
 
@@ -310,6 +310,13 @@ The system SHALL arrange tmux panes with the dashboard in a full-width top row a
 - **GIVEN** a dashboard session with the grid applied
 - **WHEN** an agent is added or removed
 - **THEN** the dashboard SHALL remain the full-width top row and the agent rows SHALL re-flow to the grid for the new count
+
+#### Scenario: Configured columns shape the rows below the dashboard
+
+- **GIVEN** `[layout] agents_per_row = 3` and a dashboard session with 5 coding-agent panes
+- **WHEN** the session is built
+- **THEN** the dashboard SHALL be the full-width top row
+- **AND** the agent panes SHALL form a row of 3 and a row of 2 below it
 
 ### Requirement: Committed status in counter and symbols
 

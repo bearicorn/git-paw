@@ -189,6 +189,12 @@ struct State {
     liveness_readings: HashMap<String, VecDeque<SessionLiveness>>,
     /// Running services, as `(session, name)`.
     services: HashSet<(String, String)>,
+    /// A scripted [`TerminalBackend::open_session`] failure: nothing is
+    /// created and the error is returned, as the port's contract requires of
+    /// any failure.
+    open_session_error: Option<String>,
+    /// A scripted [`TerminalBackend::spawn_surface`] failure.
+    spawn_surface_error: Option<String>,
 }
 
 /// The default foreground process of a surface with none scripted: an agent
@@ -252,6 +258,19 @@ impl FakeBackend {
             surface.clone(),
             screens.iter().map(|s| s.map(str::to_string)).collect(),
         );
+    }
+
+    /// Scripts the next [`TerminalBackend::open_session`] to fail with
+    /// `message`, creating nothing — for example because another launch
+    /// already holds the session name.
+    pub fn fail_open_session(&self, message: &str) {
+        self.state.borrow_mut().open_session_error = Some(message.to_string());
+    }
+
+    /// Scripts the next [`TerminalBackend::spawn_surface`] to fail with
+    /// `message`, spawning nothing.
+    pub fn fail_spawn_surface(&self, message: &str) {
+        self.state.borrow_mut().spawn_surface_error = Some(message.to_string());
     }
 
     /// Scripts `surface`'s foreground process (`None` is a failed read).
@@ -318,6 +337,9 @@ impl TerminalBackend for FakeBackend {
     fn open_session(&self, plan: &SessionPlan) -> Result<(), PawError> {
         self.record(Operation::OpenSession(plan.clone()));
         let mut state = self.state.borrow_mut();
+        if let Some(message) = state.open_session_error.take() {
+            return Err(PawError::TmuxError(message));
+        }
         state.alive.insert(plan.name.to_string(), true);
         let listed = state.surfaces.entry(plan.name.to_string()).or_default();
         for (position, spec) in plan.dashboard.iter().chain(&plan.surfaces).enumerate() {
@@ -435,6 +457,9 @@ impl TerminalBackend for FakeBackend {
             spec: spec.clone(),
             placement: placement.clone(),
         });
+        if let Some(message) = self.state.borrow_mut().spawn_surface_error.take() {
+            return Err(PawError::TmuxError(message));
+        }
         match placement {
             SurfacePlacement::AppendToGrid { grid, .. } => Ok(self.add_surface(
                 session,

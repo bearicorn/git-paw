@@ -102,6 +102,7 @@ fn dead_panes_receipt(session_name: &str, repo_path: &Path) -> Session {
         dashboard_pane: None,
         layout: None,
         broker_authority: None,
+        grid: None,
     }
 }
 

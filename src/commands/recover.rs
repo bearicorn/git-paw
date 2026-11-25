@@ -1000,17 +1000,18 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
             .collect(),
         mouse,
         show_labels: border_affordances,
+        grid: existing.grid_settings(),
     };
 
     // Reject a plan the backend cannot build BEFORE the caller re-saves the
-    // session as active: a session with no surface at all, or more agents
-    // than the grid holds.
+    // session as active: a session with no surface at all. The agent cap is
+    // NOT checked: recovery rebuilds what was running, with the grid the
+    // session recorded, whatever the cap says now.
     if plan.dashboard.is_none() && plan.surfaces.is_empty() {
         return Err(PawError::TmuxError(
             "cannot create a session with no panes".to_owned(),
         ));
     }
-    crate::surface::layout_for(plan.surfaces.len(), plan.dashboard.is_some())?;
 
     // The dashboard occupies pane 0 when the broker is enabled, so coding
     // agents start at pane 1; without it they start at pane 0.
@@ -1044,10 +1045,6 @@ fn recover_supervisor_session(
         .supervisor
         .as_ref()
         .unwrap_or(&default_supervisor_cfg);
-
-    // Reject more agents than the grid holds before the caller re-saves the
-    // session as active.
-    crate::surface::supervisor_layout(existing.worktrees.len(), true)?;
 
     let dashboard_pane = SurfaceSpec {
         label: "dashboard".to_string(),
@@ -1095,6 +1092,7 @@ fn recover_supervisor_session(
         env: env_vars,
         mouse,
         show_labels: config.border_affordances_enabled(),
+        grid: existing.grid_settings(),
     };
 
     Ok((
@@ -1221,6 +1219,7 @@ mod tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         };
 
         let (plan, _, _) = recover_bare_session(
@@ -1412,6 +1411,7 @@ mod tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         record_assigned_ids(&mut session, &[relaunch]);
         assert_eq!(
@@ -1513,6 +1513,7 @@ mod tests {
             dashboard_pane: Some(0),
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         let store = SessionStore::in_dir(store_dir);
         store.create(&session, |_| {}).expect("save session");
@@ -1942,6 +1943,7 @@ mod tests {
             dashboard_pane: Some(0),
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         let clis = HashMap::new();
         let (plan, layout, _) = recover_bare_session(
@@ -2027,6 +2029,7 @@ mod tests {
                     first_agent: 1,
                     agent_count: 2,
                     has_top_row: true,
+                    agents_per_row: crate::surface::DEFAULT_AGENTS_PER_ROW,
                 },
             }
         );

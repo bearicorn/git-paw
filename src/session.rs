@@ -67,7 +67,7 @@ pub enum SessionMode {
 pub enum PaneLayout {
     /// The agent grid: the dashboard as the full-width top row when the
     /// session has one, coding agents row-major below at no more than
-    /// [`crate::surface::SUPERVISOR_AGENTS_PER_ROW`] per row.
+    /// [`crate::surface::DEFAULT_AGENTS_PER_ROW`] per row.
     Grid,
 }
 
@@ -344,9 +344,24 @@ pub struct Session {
     /// per-repo discovery file. `None` on sessions saved before it existed
     /// and on sessions without a broker.
     pub broker_authority: Option<String>,
+
+    /// The agent-grid settings (cap and columns per row) the session was
+    /// launched with. `add`, `remove` and recovery re-tile with these rather
+    /// than the current config, so a session keeps the grid it was built
+    /// with. `None` on sessions saved before the field existed; consumers
+    /// read it through [`Session::grid_settings`], which falls back to the
+    /// defaults that built them.
+    pub grid: Option<crate::surface::GridSettings>,
 }
 
 impl Session {
+    /// The grid settings this session was launched with, or the defaults for
+    /// a session that recorded none.
+    #[must_use]
+    pub fn grid_settings(&self) -> crate::surface::GridSettings {
+        self.grid.unwrap_or_default()
+    }
+
     /// Returns the effective status by combining the on-disk status with a
     /// tmux liveness check.
     ///
@@ -1375,6 +1390,7 @@ mod tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         }
     }
 
@@ -2389,6 +2405,63 @@ mod tests {
         assert!(
             !json.contains("dashboard_pane"),
             "JSON should not include dashboard_pane when None, got: {json}"
+        );
+    }
+
+    // -- grid field (configurable-agent-grid) --
+
+    /// The recorded grid settings round-trip through the session file.
+    #[test]
+    fn grid_settings_round_trip() {
+        let dir = TempDir::new().unwrap();
+        let mut session = sample_session();
+        let grid = crate::surface::GridSettings {
+            max_agents: 12,
+            agents_per_row: 3,
+        };
+        session.grid = Some(grid);
+        save_session_in(&session, dir.path()).unwrap();
+
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-my-project".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should exist");
+        assert_eq!(loaded.grid, Some(grid));
+        assert_eq!(loaded.grid_settings(), grid);
+    }
+
+    /// Scenario "Older session files use the defaults": a file without the
+    /// grid field loads, and its settings resolve to 25 agents in rows of 5.
+    #[test]
+    fn a_session_file_without_grid_resolves_to_the_defaults() {
+        let dir = TempDir::new().unwrap();
+        let json = r#"{
+            "session_name": "paw-legacy-grid",
+            "repo_path": "/tmp/legacy-repo",
+            "project_name": "legacy",
+            "created_at": "2024-03-23T12:00:00Z",
+            "status": "active",
+            "worktrees": []
+        }"#;
+        std::fs::write(dir.path().join("paw-legacy-grid.json"), json).unwrap();
+
+        let loaded = load_session_from(
+            &crate::domain::SessionName::from_recorded("paw-legacy-grid".to_string()),
+            dir.path(),
+        )
+        .unwrap()
+        .expect("session should load");
+        assert_eq!(loaded.grid, None);
+        assert_eq!(loaded.grid_settings().max_agents, 25);
+        assert_eq!(loaded.grid_settings().agents_per_row, 5);
+
+        save_session_in(&loaded, dir.path()).unwrap();
+        let written = std::fs::read_to_string(dir.path().join("paw-legacy-grid.json")).unwrap();
+        assert!(
+            !written.contains("\"grid\""),
+            "an unrecorded grid must not be written, got: {written}"
         );
     }
 

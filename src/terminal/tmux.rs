@@ -89,6 +89,17 @@ impl<R: CommandRunner> TmuxBackend<R> {
         }
     }
 
+    /// The geometry of a live grid of `agent_count` agents shaped like
+    /// `grid`. The cap is the command's to check before it reaches the
+    /// backend, so only the column count matters here.
+    fn live_layout(grid: &GridGeometry, agent_count: usize) -> crate::surface::SupervisorLayout {
+        crate::surface::GridSettings {
+            agents_per_row: grid.agents_per_row,
+            ..crate::surface::GridSettings::default()
+        }
+        .layout(agent_count, grid.has_top_row)
+    }
+
     /// Builds the tmux session `plan` describes, without executing it.
     fn build_session(plan: &SessionPlan) -> Result<substrate::TmuxSession, PawError> {
         match plan.mode {
@@ -103,7 +114,7 @@ impl<R: CommandRunner> TmuxBackend<R> {
                     Some(plan.name.to_string()),
                     &Self::pane_spec(dashboard),
                     &agents,
-                    crate::surface::supervisor_layout(agents.len(), true)?,
+                    plan.grid.layout(agents.len(), true),
                     plan.mouse,
                     plan.show_labels,
                     &plan.env,
@@ -113,7 +124,8 @@ impl<R: CommandRunner> TmuxBackend<R> {
                 let mut builder = substrate::TmuxSessionBuilder::new(plan.name.as_str())
                     .session_name(plan.name.to_string())
                     .mouse_mode(plan.mouse)
-                    .border_affordances(plan.show_labels);
+                    .border_affordances(plan.show_labels)
+                    .grid(plan.grid);
                 if let Some(dashboard) = &plan.dashboard {
                     builder = builder.dashboard(Self::pane_spec(dashboard));
                 }
@@ -131,7 +143,9 @@ impl<R: CommandRunner> TmuxBackend<R> {
 
 impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
     fn open_session(&self, plan: &SessionPlan) -> Result<(), PawError> {
-        Self::build_session(plan)?.execute_via(&self.runner)
+        Self::build_session(plan)?
+            .execute_creating_via(&self.runner)
+            .map_err(|e| plan.grid.explain_no_space(e))
     }
 
     fn session_alive(&self, session: &SessionName) -> Result<bool, PawError> {
@@ -220,7 +234,7 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
         let session = session.as_str();
         match placement {
             SurfacePlacement::AppendToGrid { grid, show_labels } => {
-                let layout = crate::surface::layout_for(grid.agent_count + 1, grid.has_top_row)?;
+                let layout = Self::live_layout(grid, grid.agent_count + 1);
                 substrate::build_add_agent_commands(
                     session,
                     &Self::pane_spec(spec),
@@ -379,12 +393,13 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
             session,
             grid.first_agent,
             grid.agent_count,
+            grid.agents_per_row,
         )
     }
 
     fn reflow_rows(&self, session: &SessionName, grid: &GridGeometry) -> Result<(), PawError> {
         let session = session.as_str();
-        let layout = crate::surface::layout_for(grid.agent_count, grid.has_top_row)?;
+        let layout = Self::live_layout(grid, grid.agent_count);
         substrate::build_remove_retile_commands(session, grid.first_agent, grid.agent_count, layout)
             .execute_via(&self.runner)
     }

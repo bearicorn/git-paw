@@ -631,6 +631,7 @@ mod broker_url_from_session_tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         }
     }
 

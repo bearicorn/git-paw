@@ -248,6 +248,8 @@
       "-h",
       "-t",
       "paw-proj:0.1",
+      "-l",
+      "383",
       "-c",
       "/repo/.git-paw/worktrees/feat-b"
     ],
@@ -304,6 +306,8 @@
       "-h",
       "-t",
       "paw-proj:0.2",
+      "-l",
+      "287",
       "-c",
       "/repo/.git-paw/worktrees/feat-c"
     ],
@@ -360,6 +364,8 @@
       "-h",
       "-t",
       "paw-proj:0.3",
+      "-l",
+      "191",
       "-c",
       "/repo/.git-paw/worktrees/feat-d"
     ],
@@ -416,6 +422,8 @@
       "-h",
       "-t",
       "paw-proj:0.4",
+      "-l",
+      "95",
       "-c",
       "/repo/.git-paw/worktrees/feat-e"
     ],
@@ -573,7 +581,7 @@
       "-t",
       "paw-proj:0.1",
       "-x",
-      "95"
+      "96"
     ],
     "stdio": "inherited"
   },

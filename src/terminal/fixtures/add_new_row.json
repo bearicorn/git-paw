@@ -107,7 +107,7 @@
       "-t",
       "paw-proj:0.1",
       "-x",
-      "95"
+      "96"
     ],
     "stdio": "inherited"
   },

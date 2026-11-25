@@ -128,6 +128,7 @@ fn fixture(dir: &Path, home: &Path, port: u16) -> PathBuf {
         dashboard_pane: None,
         layout: None,
         broker_authority: Some(CREDENTIAL.to_string()),
+        grid: None,
     };
     save_session_in(&session, &sessions).unwrap();
     repo

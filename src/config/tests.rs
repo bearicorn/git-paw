@@ -3182,6 +3182,95 @@ fn layout_base_preserved_when_overlay_absent() {
     );
 }
 
+// --- [layout] agent-grid keys (configurable-agent-grid) ---
+
+/// Scenario "Agent grid dimensions are configurable": each source of a grid
+/// setting resolves in precedence order — flag, then config, then default.
+#[test]
+fn grid_settings_resolve_flag_then_config_then_default() {
+    use crate::surface::{DEFAULT_AGENTS_PER_ROW, DEFAULT_MAX_AGENTS};
+    for (toml, flag, expected_max, expected_per_row) in [
+        ("", None, DEFAULT_MAX_AGENTS, DEFAULT_AGENTS_PER_ROW),
+        (
+            "[layout]\nborder_affordances = false\n",
+            None,
+            DEFAULT_MAX_AGENTS,
+            DEFAULT_AGENTS_PER_ROW,
+        ),
+        (
+            "[layout]\nmax_agents = 30\n",
+            None,
+            30,
+            DEFAULT_AGENTS_PER_ROW,
+        ),
+        (
+            "[layout]\nmax_agents = 10\n",
+            Some(12),
+            12,
+            DEFAULT_AGENTS_PER_ROW,
+        ),
+        ("", Some(12), 12, DEFAULT_AGENTS_PER_ROW),
+        (
+            "[layout]\nagents_per_row = 3\n",
+            None,
+            DEFAULT_MAX_AGENTS,
+            3,
+        ),
+    ] {
+        let cfg: PawConfig =
+            crate::config::wire::test_support::parse_config(toml).expect("toml parse");
+        let grid = cfg.grid_settings(flag);
+        assert_eq!(
+            grid.max_agents, expected_max,
+            "max_agents for {toml:?} / {flag:?}"
+        );
+        assert_eq!(
+            grid.agents_per_row, expected_per_row,
+            "agents_per_row for {toml:?}"
+        );
+    }
+}
+
+/// Scenario "Zero is rejected": a `0` for either key fails loading with an
+/// error naming that key.
+#[test]
+fn a_zero_grid_key_fails_loading_naming_the_key() {
+    for key in ["max_agents", "agents_per_row"] {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        write_file(&path, &format!("[layout]\n{key} = 0\n"));
+        let err = load_config_file(&path).expect_err("a zero grid key must fail loading");
+        let msg = err.to_string();
+        assert!(msg.contains(key), "error must name {key}: {msg}");
+    }
+}
+
+/// The grid keys round-trip through save and load, and a config without them
+/// writes neither key.
+#[test]
+fn grid_keys_round_trip_and_stay_absent_when_unset() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("config.toml");
+    write_file(&path, "[layout]\nmax_agents = 30\nagents_per_row = 3\n");
+    let config = load_config_file(&path).unwrap().unwrap();
+    let round_trip_path = tmp.path().join("round-trip.toml");
+    save_config_to(&round_trip_path, &config).unwrap();
+    let reloaded = load_config_file(&round_trip_path).unwrap().unwrap();
+    assert_eq!(reloaded.grid_settings(None), config.grid_settings(None));
+    assert_eq!(reloaded.grid_settings(None).max_agents, 30);
+    assert_eq!(reloaded.grid_settings(None).agents_per_row, 3);
+
+    let old_path = tmp.path().join("old.toml");
+    write_file(&old_path, "[layout]\nborder_affordances = false\n");
+    let old = load_config_file(&old_path).unwrap().unwrap();
+    save_config_to(&round_trip_path, &old).unwrap();
+    let written = std::fs::read_to_string(&round_trip_path).unwrap();
+    assert!(
+        !written.contains("max_agents") && !written.contains("agents_per_row"),
+        "unset grid keys must not be written, got:\n{written}"
+    );
+}
+
 // --- opsx role-gating config (opsx-role-gating 1.4) ---
 
 #[test]

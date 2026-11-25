@@ -18,6 +18,7 @@ use super::{
 };
 use crate::domain::{SessionName, WorktreePath};
 use crate::error::PawError;
+use crate::surface::GridSettings;
 
 /// The newest session-file schema this binary reads, and the one it writes.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -57,6 +58,46 @@ pub struct SessionFile {
     layout: Option<PaneLayout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     broker_authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grid: Option<GridSettingsFile>,
+}
+
+/// The agent-grid settings recorded in the session file. A missing key reads
+/// as its default, so a partial object still loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridSettingsFile {
+    #[serde(default = "default_max_agents")]
+    max_agents: usize,
+    #[serde(default = "default_agents_per_row")]
+    agents_per_row: usize,
+}
+
+fn default_max_agents() -> usize {
+    GridSettings::default().max_agents
+}
+
+fn default_agents_per_row() -> usize {
+    GridSettings::default().agents_per_row
+}
+
+impl From<GridSettings> for GridSettingsFile {
+    fn from(g: GridSettings) -> Self {
+        Self {
+            max_agents: g.max_agents,
+            agents_per_row: g.agents_per_row,
+        }
+    }
+}
+
+impl From<GridSettingsFile> for GridSettings {
+    /// Clamps each value to at least 1: a hand-edited `0` would otherwise
+    /// refuse every `add` or leave rows of no panes.
+    fn from(f: GridSettingsFile) -> Self {
+        Self {
+            max_agents: f.max_agents.max(1),
+            agents_per_row: f.agents_per_row.max(1),
+        }
+    }
 }
 
 /// One worktree entry of the session file.
@@ -102,6 +143,7 @@ impl From<&Session> for SessionFile {
             dashboard_pane: s.dashboard_pane,
             layout: s.layout,
             broker_authority: s.broker_authority.clone(),
+            grid: s.grid.map(GridSettingsFile::from),
         }
     }
 }
@@ -122,6 +164,7 @@ impl From<SessionFile> for Session {
             dashboard_pane: f.dashboard_pane,
             layout: f.layout,
             broker_authority: f.broker_authority,
+            grid: f.grid.map(GridSettings::from),
         }
     }
 }
@@ -273,6 +316,31 @@ mod tests {
             ),
         ] {
             assert_eq!(unsupported_version(&doc).as_deref(), expected, "{doc}");
+        }
+    }
+
+    /// A recorded grid object that is partial or holds a `0` still loads: a
+    /// missing key reads as its default and a `0` as 1.
+    #[test]
+    fn a_partial_or_zero_grid_loads_with_usable_values() {
+        let base = include_str!("../../tests/fixtures/wire/session/dashboard-pane.json");
+        for (grid, max_agents, agents_per_row) in [
+            (r#"{"agents_per_row": 3}"#, 25, 3),
+            (r#"{"max_agents": 12}"#, 12, 5),
+            ("{}", 25, 5),
+            (r#"{"max_agents": 0, "agents_per_row": 0}"#, 1, 1),
+        ] {
+            let json = base.replace(
+                "\"dashboard_pane\": 1",
+                &format!("\"dashboard_pane\": 1,\n  \"grid\": {grid}"),
+            );
+            let session = decode(&json).unwrap_or_else(|e| panic!("{grid} loads: {e:?}"));
+            let loaded = session.grid.expect("grid recorded");
+            assert_eq!(
+                (loaded.max_agents, loaded.agents_per_row),
+                (max_agents, agents_per_row),
+                "{grid}"
+            );
         }
     }
 

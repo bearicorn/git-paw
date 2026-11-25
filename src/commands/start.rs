@@ -61,6 +61,8 @@ pub struct StartOptions<'a> {
     pub no_supervisor: bool,
     /// `--no-rebase`.
     pub no_rebase: bool,
+    /// `--max-agents`: this launch's agent cap, over `[layout] max_agents`.
+    pub max_agents: Option<usize>,
     /// The caller's branch / CLI picker. The command never prompts itself.
     pub prompter: &'a dyn interactive::Prompter,
 }
@@ -88,6 +90,7 @@ pub fn start(
         preset,
         no_supervisor,
         no_rebase,
+        max_agents,
         prompter,
     } = opts;
     let preset = preset.as_deref();
@@ -101,9 +104,14 @@ pub fn start(
     } = &existing_session
     {
         let has_selection = branches_flag.is_some();
-        if let Some(outcome) =
-            handle_existing_session(&repo_root, existing, effective, has_selection, out)?
-        {
+        if let Some(outcome) = handle_existing_session(
+            &repo_root,
+            existing,
+            effective,
+            has_selection,
+            max_agents,
+            out,
+        )? {
             return Ok(outcome);
         }
     }
@@ -142,6 +150,7 @@ pub fn start(
                 specs_format: None,
                 dry_run,
                 no_rebase,
+                max_agents,
                 unattended: false,
                 prompter,
                 interactive: false,
@@ -306,11 +315,14 @@ pub fn start(
     // warning but immediately switches to the alternate screen.
     warn_if_broker_is_exposed(&broker_config, out);
 
+    // The grid settings this launch builds and records, resolved once.
+    let grid = config.grid_settings(max_agents);
+
     // Enforce the agent cap BEFORE creating any worktree, as `supervisor`
-    // and `add` do. The grid builder rejects the same count at build time,
-    // but that is after the loop below has created and provisioned a worktree
-    // per branch — so the user would be left with N worktrees and no session.
-    crate::surface::layout_for(selection.mappings.len(), broker_config.enabled)?;
+    // and `add` do. The grid builder does not check it (recovery rebuilds
+    // past a lowered cap), and a later refusal would leave the worktrees the
+    // loop below creates without a session.
+    crate::surface::layout_for(selection.mappings.len(), broker_config.enabled, &grid)?;
 
     let backend = TmuxBackend::new();
     // Broker: a dashboard surface and the broker URL in the session env.
@@ -320,6 +332,7 @@ pub fn start(
         config.border_affordances_enabled(),
         &broker_config,
         &repo_root,
+        grid,
     );
 
     let mut worktree_entries = Vec::new();
@@ -523,6 +536,7 @@ pub fn start(
         dashboard_pane: layout.recorded_dashboard_pane(),
         layout: layout.recorded_pane_layout(),
         broker_authority: authority,
+        grid: Some(grid),
     };
 
     if broker_config.enabled {
@@ -608,6 +622,7 @@ fn bare_plan(
     show_labels: bool,
     broker_config: &config::BrokerConfig,
     repo_root: &Path,
+    grid: crate::surface::GridSettings,
 ) -> SessionPlan {
     let broker = broker_config.enabled;
     SessionPlan {
@@ -626,6 +641,7 @@ fn bare_plan(
             .collect(),
         mouse,
         show_labels,
+        grid,
     }
 }
 
@@ -650,6 +666,8 @@ pub struct StartWithSpecsOptions<'a> {
     pub force: bool,
     /// `--no-rebase`.
     pub no_rebase: bool,
+    /// `--max-agents`: this launch's agent cap, over `[layout] max_agents`.
+    pub max_agents: Option<usize>,
     /// The caller's spec / CLI picker. The command never prompts itself.
     pub prompter: &'a dyn interactive::Prompter,
     /// Whether the caller can ask at all (an interactive terminal). The bare
@@ -678,6 +696,7 @@ pub fn start_with_specs(
         dry_run,
         force,
         no_rebase,
+        max_agents,
         prompter,
         interactive,
     } = opts;
@@ -694,9 +713,14 @@ pub fn start_with_specs(
     } = &existing_session
     {
         let has_selection = *spec_mode != SpecMode::None;
-        if let Some(outcome) =
-            handle_existing_session(&repo_root, existing, effective, has_selection, out)?
-        {
+        if let Some(outcome) = handle_existing_session(
+            &repo_root,
+            existing,
+            effective,
+            has_selection,
+            max_agents,
+            out,
+        )? {
             return Ok(outcome);
         }
     }
@@ -816,6 +840,7 @@ pub fn start_with_specs(
         &project,
         mouse,
         no_rebase,
+        config.grid_settings(max_agents),
         out,
     )
 }
@@ -831,6 +856,7 @@ fn launch_spec_session(
     project: &str,
     mouse: bool,
     no_rebase: bool,
+    grid: crate::surface::GridSettings,
     out: &mut dyn Output,
 ) -> Result<LaunchOutcome, PawError> {
     let session_name = tmux::resolve_session_name(project)?;
@@ -857,7 +883,7 @@ fn launch_spec_session(
     warn_if_broker_is_exposed(&broker_config, out);
 
     // And, as in `start`, the agent cap before any worktree is created.
-    crate::surface::layout_for(mappings.len(), broker_config.enabled)?;
+    crate::surface::layout_for(mappings.len(), broker_config.enabled, &grid)?;
 
     let backend = TmuxBackend::new();
     // Broker: a dashboard surface and the broker URL in the session env.
@@ -867,6 +893,7 @@ fn launch_spec_session(
         config.border_affordances_enabled(),
         &broker_config,
         repo_root,
+        grid,
     );
 
     // Install the bundled packages at the repository root before any pane,
@@ -1083,6 +1110,7 @@ fn launch_spec_session(
         dashboard_pane: layout.recorded_dashboard_pane(),
         layout: layout.recorded_pane_layout(),
         broker_authority: authority,
+        grid: Some(grid),
     };
 
     if broker_config.enabled {
@@ -1299,6 +1327,18 @@ pub(crate) fn warn_if_recovering_stale(existing: &Session, out: &mut dyn Output)
     ));
 }
 
+/// The notice `start` prints when it revives, recovers or re-binds an
+/// existing session although `--max-agents` was given: the session keeps the
+/// grid it recorded at launch.
+pub(crate) fn max_agents_ignored_notice(existing: &Session, flag: usize) -> String {
+    format!(
+        "notice: session '{}' already exists, so --max-agents {flag} was not applied; it keeps \
+         the agent cap it was launched with ({})",
+        existing.session_name,
+        existing.grid_settings().max_agents
+    )
+}
+
 /// The one-line notice `start` prints when it revives a session that has
 /// agents and so does not apply the launch selection it was given.
 pub(crate) fn selection_ignored_notice(session_name: &SessionName) -> String {
@@ -1365,12 +1405,16 @@ pub(crate) fn handle_existing_session(
     existing: &Session,
     effective: &SessionStatus,
     has_selection: bool,
+    max_agents: Option<usize>,
     out: &mut dyn Output,
 ) -> Result<Option<LaunchOutcome>, PawError> {
     match existing_session_action(existing.worktrees.len(), has_selection, effective) {
         ExistingSessionAction::Revive => {
             if has_selection {
                 out.warn(&selection_ignored_notice(&existing.session_name));
+            }
+            if let Some(flag) = max_agents {
+                out.warn(&max_agents_ignored_notice(existing, flag));
             }
             revive_existing(repo_root, existing, effective, out).map(Some)
         }

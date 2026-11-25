@@ -258,6 +258,19 @@ pub enum Command {
         )]
         no_rebase: bool,
 
+        /// Cap on coding agents for this launch, overriding `[layout]
+        /// max_agents` (default 25).
+        ///
+        /// Recorded with the session, so `git paw add` keeps refusing past
+        /// this cap whatever the config says later. Must be at least 1.
+        #[arg(
+            long,
+            value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
+            help = "Most coding agents this session may hold; overrides [layout] max_agents (default 25)"
+        )]
+        max_agents: Option<usize>,
+
         /// Run the coordinated wave to completion with no human babysitting.
         ///
         /// Engages coordinated mode (equivalent to `--coordinated`) and then
@@ -337,7 +350,8 @@ pub enum Command {
                       A running session whose last agent was removed is still running, so `add` \
                       refills it.\n\n\
                       Provide a branch name, or use --from-spec to derive the branch (and CLI) \
-                      from a discovered spec. Adding past the 25-agent cap is rejected. When the \
+                      from a discovered spec. Adding past the session's agent cap (recorded at \
+                      launch from --max-agents or [layout] max_agents) is rejected. When the \
                       session is paused, the new pane starts paused too and begins on the next \
                       `git paw start`. The orchestrator (if any) discovers the new agent on its \
                       next broker poll — no restart.\n\n\

@@ -361,6 +361,7 @@ fn minimal_session() -> Session {
         dashboard_pane: None,
         layout: None,
         broker_authority: None,
+        grid: None,
     }
 }
 
@@ -403,12 +404,19 @@ fn sessions() -> Vec<(&'static str, Session)> {
     let mut started = full.clone();
     started.worktrees[0].conversation_started = Some(true);
 
+    let mut grid = full.clone();
+    grid.grid = Some(git_paw::surface::GridSettings {
+        max_agents: 12,
+        agents_per_row: 3,
+    });
+
     vec![
         ("v0.2.0-minimal.json", minimal),
         ("broker-fields.json", broker),
         ("dashboard-pane.json", dashboard),
         ("cli-session-id.json", full),
         ("conversation-started.json", started),
+        ("grid-settings.json", grid),
     ]
 }
 

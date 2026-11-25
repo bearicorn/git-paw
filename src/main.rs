@@ -62,6 +62,7 @@ fn main() {
         bare: false,
         force: false,
         no_rebase: false,
+        max_agents: None,
         unattended: false,
     });
 
@@ -89,6 +90,7 @@ fn run(command: Command) -> Result<(), PawError> {
             bare,
             force,
             no_rebase,
+            max_agents,
             unattended,
         } => {
             // Resolve the start mode BEFORE dispatching so --coordinated (or
@@ -122,6 +124,7 @@ fn run(command: Command) -> Result<(), PawError> {
                             specs_format,
                             dry_run,
                             no_rebase,
+                            max_agents,
                             unattended,
                             prompter,
                             interactive: is_interactive_stdin(),
@@ -139,6 +142,7 @@ fn run(command: Command) -> Result<(), PawError> {
                         dry_run,
                         force,
                         no_rebase,
+                        max_agents,
                         prompter,
                         interactive: is_interactive_stdin(),
                     },
@@ -154,6 +158,7 @@ fn run(command: Command) -> Result<(), PawError> {
                         preset,
                         no_supervisor: bare,
                         no_rebase,
+                        max_agents,
                         prompter,
                     },
                     out,

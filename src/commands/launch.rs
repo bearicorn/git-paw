@@ -1838,6 +1838,7 @@ mod permission_seeding_removed_tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         set_conversation_marker(&mut session, &["feat/a", "feat/c"], Some(true));
         let markers: Vec<_> = session

@@ -96,6 +96,7 @@ impl Fixture {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         let sdir = sessions_dir_for_home(home.path());
         fs::create_dir_all(&sdir).expect("sessions dir");
@@ -269,6 +270,7 @@ fn profiled_fixture(tag: &str, ledger: &[serde_json::Value]) -> Fixture {
         dashboard_pane: None,
         layout: None,
         broker_authority: None,
+        grid: None,
     };
     git_paw::session::save_session_in(&session, &sessions_dir_for_home(fx.home.path()))
         .expect("save receipt");

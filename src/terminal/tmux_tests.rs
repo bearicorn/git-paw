@@ -33,6 +33,8 @@ struct Call {
 #[derive(Default)]
 struct Recorder {
     calls: RefCell<Vec<Call>>,
+    /// A captured call whose argv contains this text fails, as tmux does.
+    fail_on: Option<&'static str>,
 }
 
 impl Recorder {
@@ -67,6 +69,16 @@ impl CommandRunner for &Recorder {
     fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
         assert_eq!(program, "tmux");
         self.push(args, "captured");
+        if let Some(needle) = self.fail_on
+            && args.join(" ").contains(needle)
+        {
+            return Ok(CommandOutput {
+                success: false,
+                code: Some(1),
+                stdout: Vec::new(),
+                stderr: b"scripted failure".to_vec(),
+            });
+        }
         Ok(CommandOutput {
             success: true,
             code: Some(0),
@@ -145,6 +157,7 @@ fn grid(first_agent: usize, agent_count: usize) -> GridGeometry {
         first_agent,
         agent_count,
         has_top_row: first_agent > 0,
+        agents_per_row: crate::surface::DEFAULT_AGENTS_PER_ROW,
     }
 }
 
@@ -161,6 +174,7 @@ fn plan(mode: SessionMode, surfaces: Vec<SurfaceSpec>, broker: bool, styled: boo
         },
         mouse: styled,
         show_labels: styled,
+        grid: crate::surface::GridSettings::default(),
     }
 }
 
@@ -711,4 +725,30 @@ fn a_service_that_survives_its_kill_is_an_error() {
         ))
         .is_err()
     );
+}
+
+/// `open_session` owns what it creates: a split that fails after
+/// `new-session` succeeded kills the half-built session, and a failing
+/// `new-session` (the name is held by another launch) kills nothing.
+#[test]
+fn a_failed_open_kills_only_a_session_it_created() {
+    let surfaces = vec![agent("a", "claude"), agent("b", "claude")];
+    for (fail_on, kills) in [("split-window", true), ("new-session", false)] {
+        let recorder = Recorder {
+            fail_on: Some(fail_on),
+            ..Recorder::default()
+        };
+        let backend = TmuxBackend::with_runner(&recorder);
+        let result = backend.open_session(&plan(SessionMode::Bare, surfaces.clone(), true, true));
+        assert!(result.is_err(), "failing {fail_on} fails the open");
+        let killed = recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.argv.join(" ") == format!("tmux kill-session -t {SESSION}"));
+        assert_eq!(
+            killed, kills,
+            "failing {fail_on}: kill-session issued = {killed}"
+        );
+    }
 }

@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(start,doctor)* `git paw start --dry-run` prints each worker's `approval:` level and flags, and `git paw doctor` gains an `approval levels` check listing what every level launches per CLI and who runs at it
 - *(broker)* `agent.artifact` carries an optional `sha` naming the commit, and a finished rebase publishes one artifact with the new `rewritten` status (no verify nudge) from a new `post-rewrite` hook
 - *(broker)* `DELETE /watch` withdraws a worktree: it stops its watcher and drops its agent from the conflict detector; it needs the session's authority credential, and `git paw remove` calls it before tearing the worktree down
+- *(config,cli,session)* Make the agent grid configurable: `[layout] max_agents` (default 25) caps a session's agents, `[layout] agents_per_row` (default 5) sets panes per row, and `git paw start --max-agents <N>` overrides the cap for one launch; a session keeps the settings it was launched with for `add`, `remove` and recovery
 
 ### Changed
 

@@ -65,6 +65,7 @@ fn save_session_with(home: &Path, repo_root: &Path, credential: Option<&str>) {
         dashboard_pane: None,
         layout: None,
         broker_authority: credential.map(str::to_string),
+        grid: None,
     };
     save_session_in(&session, &sessions_dir_under_home(home)).expect("save session");
 }

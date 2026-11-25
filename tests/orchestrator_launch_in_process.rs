@@ -94,6 +94,7 @@ fn child_in_process_launch() {
             specs_format: None,
             dry_run: false,
             no_rebase: false,
+            max_agents: None,
             unattended: false,
             prompter: &TerminalPrompter,
             interactive: false,

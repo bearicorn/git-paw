@@ -479,7 +479,8 @@ fn no_color_border_styles_carry_attributes_only() {
         None,
         &make_pane("dashboard", "/tmp/repo", "git-paw __dashboard"),
         &[make_pane("feat/a", "/tmp/wt", "claude")],
-        crate::surface::supervisor_layout(1, true).unwrap(),
+        crate::surface::supervisor_layout(1, true, &crate::surface::GridSettings::default())
+            .unwrap(),
         false,
         true,
         &env,
@@ -530,7 +531,8 @@ fn new_session_starts_pane_zero_with_no_color() {
             None,
             &make_pane("dashboard", "/tmp/repo", "git-paw __dashboard"),
             &[make_pane("feat/a", "/tmp/wt", "claude")],
-            crate::surface::supervisor_layout(1, true).unwrap(),
+            crate::surface::supervisor_layout(1, true, &crate::surface::GridSettings::default())
+                .unwrap(),
             false,
             true,
             env,
@@ -760,7 +762,9 @@ fn hard_command_failure_aborts() {
 /// the supervised builder also emits all five affordances.
 #[test]
 fn supervisor_session_titles_are_roles_and_emits_affordances() {
-    let layout = crate::surface::supervisor_layout(2, true).expect("layout");
+    let layout =
+        crate::surface::supervisor_layout(2, true, &crate::surface::GridSettings::default())
+            .expect("layout");
     let dashboard = make_pane("dashboard", "/repo", "git-paw __dashboard");
     let agent = make_pane("feat/foo", "/tmp/wt", "claude");
     let session =
@@ -797,7 +801,9 @@ fn supervisor_session_titles_are_roles_and_emits_affordances() {
 /// launch keystroke) and clears the input line before each launch.
 #[test]
 fn supervisor_build_suppresses_startup_prompts_and_clears_input() {
-    let layout = crate::surface::supervisor_layout(1, true).expect("layout");
+    let layout =
+        crate::surface::supervisor_layout(1, true, &crate::surface::GridSettings::default())
+            .expect("layout");
     let dashboard = make_pane("dashboard", "/repo", "git-paw __dashboard");
     let agent = make_pane("feat/foo", "/tmp/wt", "claude");
     let session =
@@ -847,7 +853,9 @@ fn supervisor_build_suppresses_startup_prompts_and_clears_input() {
 /// and no `swap-pane` is emitted.
 #[test]
 fn supervisor_build_spawns_every_agent_in_its_own_worktree_without_a_swap() {
-    let layout = crate::surface::supervisor_layout(2, true).expect("layout");
+    let layout =
+        crate::surface::supervisor_layout(2, true, &crate::surface::GridSettings::default())
+            .expect("layout");
     let dashboard = make_pane("dashboard", "/repo", "git-paw __dashboard");
     let a0 = make_pane("feat/foo", "/tmp/wt-foo", "claude");
     let a1 = make_pane("feat/bar", "/tmp/wt-bar", "claude");
@@ -912,7 +920,9 @@ fn supervisor_build_spawns_every_agent_in_its_own_worktree_without_a_swap() {
 /// affordances" (`supervisor-launch` / *`border_affordances` config field*).
 #[test]
 fn supervisor_session_opt_out_omits_affordances() {
-    let layout = crate::surface::supervisor_layout(1, true).expect("layout");
+    let layout =
+        crate::surface::supervisor_layout(1, true, &crate::surface::GridSettings::default())
+            .expect("layout");
     let dashboard = make_pane("dashboard", "/repo", "git-paw __dashboard");
     let agent = make_pane("feat/foo", "/tmp/wt", "claude");
     let session = build_supervisor_session(
@@ -1584,32 +1594,34 @@ fn a_single_pane_session_is_a_bare_one_agent_grid() {
     assert_eq!(agent_pane_indices(&cmds, "claude"), vec![0]);
 }
 
-/// The agent cap is the grid's, so a bare launch is rejected with the same
-/// "split into multiple sessions" error `start` surfaces rather than building
-/// an unusable window.
+/// The builder does not check the agent cap: the launching command does,
+/// before any worktree exists, and recovery rebuilds a recorded session past
+/// a since-lowered cap ("Recovery ignores a lowered cap"). So a plan above the
+/// default cap still builds one row per five agents.
 #[test]
-fn the_bare_builder_rejects_more_agents_than_the_cap() {
+fn the_bare_builder_builds_past_the_default_cap() {
+    let count = git_paw_surface_max_agents() + 1;
     let mut builder = TmuxSessionBuilder::new("proj");
-    for i in 0..=git_paw_surface_max_agents() {
+    for i in 0..count {
         builder = builder.add_pane(make_pane(
             &format!("feat/{i}"),
             &format!("/tmp/{i}"),
             "claude",
         ));
     }
-    let err = builder
+    let cmds = builder
         .build()
-        .expect_err("above the cap should be refused");
-    let msg = err.to_string();
-    assert!(msg.contains("maximum is 25"), "error names the cap: {msg}");
-    assert!(
-        msg.contains("Split into multiple sessions"),
-        "error is actionable: {msg}"
+        .expect("the builder leaves the cap to the command")
+        .command_strings();
+    assert_eq!(
+        agent_pane_indices(&cmds, "claude"),
+        (0..count).collect::<Vec<_>>(),
+        "every agent gets its row-major pane"
     );
 }
 
 fn git_paw_surface_max_agents() -> usize {
-    crate::surface::SUPERVISOR_MAX_AGENTS
+    crate::surface::DEFAULT_MAX_AGENTS
 }
 
 // -----------------------------------------------------------------------
@@ -1853,7 +1865,12 @@ fn make_layout_panes(n: usize) -> (PaneSpec, Vec<PaneSpec>) {
 }
 
 fn build_for(agent_count: usize) -> TmuxSession {
-    let layout = crate::surface::supervisor_layout(agent_count, true).expect("layout computes");
+    let layout = crate::surface::supervisor_layout(
+        agent_count,
+        true,
+        &crate::surface::GridSettings::default(),
+    )
+    .expect("layout computes");
     let (dashboard, agents) = make_layout_panes(agent_count);
     build_supervisor_session(
         "proj",
@@ -2034,7 +2051,8 @@ fn supervisor_layout_25_agents_five_rows() {
 fn supervisor_layout_26_agents_rejected_by_layout_helper() {
     // The layout helper is the single gate for the hard cap; the tmux
     // builder is unreachable when supervisor_layout errors.
-    let err = crate::surface::supervisor_layout(26, true).expect_err("26 agents rejected");
+    let err = crate::surface::supervisor_layout(26, true, &crate::surface::GridSettings::default())
+        .expect_err("26 agents rejected");
     let msg = err.to_string();
     assert!(msg.contains("26 agents requested"));
     assert!(msg.contains("maximum is 25"));
@@ -2311,7 +2329,9 @@ fn every_new_session_command() -> Vec<(&'static str, String)> {
     // Builder 2: supervisor-mode layout. Build a small variant so the
     // sample is fast; the new-session shape doesn't depend on agent
     // count.
-    let layout = crate::surface::supervisor_layout(2, true).expect("layout");
+    let layout =
+        crate::surface::supervisor_layout(2, true, &crate::surface::GridSettings::default())
+            .expect("layout");
     let (dashboard, agents) = make_layout_panes(2);
     let supervisor_session = build_supervisor_session(
         "conv-supervisor",
@@ -2372,7 +2392,9 @@ fn every_new_session_passes_c() {
 /// SHALL NOT use the `cd <worktree> && <cli>` race chain.
 #[test]
 fn supervisor_layout_agent_splits_carry_worktree_no_cd_chain() {
-    let layout = crate::surface::supervisor_layout(2, true).expect("layout");
+    let layout =
+        crate::surface::supervisor_layout(2, true, &crate::surface::GridSettings::default())
+            .expect("layout");
     let dashboard = make_pane("dashboard", "/repo", "git-paw __dashboard");
     let agent_a = make_pane("feat/a", "/tmp/wt-a", "claude");
     let agent_b = make_pane("feat/b", "/tmp/wt-b", "claude");
@@ -2422,7 +2444,8 @@ fn add_agent_same_row_splits_horizontally_from_previous_pane() {
     // 4 agents already present (single row, indices 1..=4); adding a 5th
     // (agent index 4) stays in the same row -> horizontal split from the
     // immediately-preceding pane (index 4), new pane at index 5.
-    let layout = crate::surface::layout_for(5, true).expect("layout");
+    let layout = crate::surface::layout_for(5, true, &crate::surface::GridSettings::default())
+        .expect("layout");
     let new_agent = make_pane("feat/fifth", "/tmp/wt5", "claude");
     let session = build_add_agent_commands("paw-x", &new_agent, 1, 4, layout, true);
     let cmds = session.command_strings();
@@ -2449,7 +2472,8 @@ fn add_agent_new_row_splits_full_width_off_the_last_pane() {
     // last pane, so the new pane lands at index 6 and nothing is renumbered
     // (GP-81). A split off the row's first pane (index 1) would put the new
     // pane at index 2 and shift agents 2-5.
-    let layout = crate::surface::layout_for(6, true).expect("layout");
+    let layout = crate::surface::layout_for(6, true, &crate::surface::GridSettings::default())
+        .expect("layout");
     let new_agent = make_pane("feat/sixth", "/tmp/wt6", "claude");
     let session = build_add_agent_commands("paw-x", &new_agent, 1, 5, layout, false);
     let cmds = session.command_strings();
@@ -2472,7 +2496,8 @@ fn add_agent_new_row_splits_full_width_off_the_last_pane() {
 /// first agent the session's layout record answers, not this binary's.
 #[test]
 fn add_agent_to_a_pre_relocation_session_uses_its_recorded_offset() {
-    let layout = crate::surface::layout_for(3, true).expect("layout");
+    let layout = crate::surface::layout_for(3, true, &crate::surface::GridSettings::default())
+        .expect("layout");
     let new_agent = make_pane("feat/third", "/tmp/wt3", "claude");
     let session = build_add_agent_commands("paw-x", &new_agent, 2, 2, layout, false);
     let cmds = session.command_strings();
@@ -2493,7 +2518,8 @@ fn add_agent_to_a_pre_relocation_session_uses_its_recorded_offset() {
 fn add_agent_reapplies_row_height_resize_pass() {
     // The re-tile must end with the same per-row resize pass start uses:
     // one resize for the top row (:0.0) at top_row_pct, one per agent row.
-    let layout = crate::surface::layout_for(5, true).expect("layout");
+    let layout = crate::surface::layout_for(5, true, &crate::surface::GridSettings::default())
+        .expect("layout");
     let new_agent = make_pane("feat/fifth", "/tmp/wt5", "claude");
     let session = build_add_agent_commands("paw-x", &new_agent, 1, 4, layout, false);
     let cmds = session.command_strings();
@@ -2511,7 +2537,8 @@ fn add_agent_reapplies_row_height_resize_pass() {
 /// row would squash the first agent instead.
 #[test]
 fn add_agent_on_a_grid_without_a_top_row_resizes_no_top_row() {
-    let layout = crate::surface::layout_for(6, false).expect("layout");
+    let layout = crate::surface::layout_for(6, false, &crate::surface::GridSettings::default())
+        .expect("layout");
     let new_agent = make_pane("feat/sixth", "/tmp/wt6", "claude");
     let session = build_add_agent_commands("paw-x", &new_agent, 0, 5, layout, false);
     let cmds = session.command_strings();
@@ -2537,7 +2564,8 @@ fn add_agent_on_a_grid_without_a_top_row_resizes_no_top_row() {
 
 #[test]
 fn remove_retile_on_a_grid_without_a_top_row_resizes_no_top_row() {
-    let layout = crate::surface::layout_for(4, false).expect("layout");
+    let layout = crate::surface::layout_for(4, false, &crate::surface::GridSettings::default())
+        .expect("layout");
     let cmds = build_remove_retile_commands("paw-x", 0, 4, layout).command_strings();
 
     assert_eq!(
@@ -2551,7 +2579,8 @@ fn remove_retile_on_a_grid_without_a_top_row_resizes_no_top_row() {
 fn remove_retile_emits_resize_pass_for_remaining_count() {
     // After removing one of 5 agents, the grid re-tiles to the 4-agent
     // layout: a top-row resize plus one agent-row resize (single row).
-    let layout = crate::surface::layout_for(4, true).expect("layout");
+    let layout = crate::surface::layout_for(4, true, &crate::surface::GridSettings::default())
+        .expect("layout");
     let session = build_remove_retile_commands("paw-x", 1, 4, layout);
     let cmds = session.command_strings();
 
@@ -2573,7 +2602,8 @@ fn remove_retile_emits_resize_pass_for_remaining_count() {
 /// 2) re-tiles that session's own agent rows, never its pane 1 dashboard.
 #[test]
 fn remove_retile_on_a_pre_relocation_session_uses_its_recorded_offset() {
-    let layout = crate::surface::layout_for(2, true).expect("layout");
+    let layout = crate::surface::layout_for(2, true, &crate::surface::GridSettings::default())
+        .expect("layout");
     let session = build_remove_retile_commands("paw-x", 2, 2, layout);
     let cmds = session.command_strings();
     let resizes = commands_containing(&cmds, "resize-pane");
@@ -2589,7 +2619,8 @@ fn remove_retile_on_a_pre_relocation_session_uses_its_recorded_offset() {
 
 #[test]
 fn remove_retile_with_zero_remaining_is_empty() {
-    let layout = crate::surface::layout_for(1, true).expect("layout");
+    let layout = crate::surface::layout_for(1, true, &crate::surface::GridSettings::default())
+        .expect("layout");
     let session = build_remove_retile_commands("paw-x", 1, 0, layout);
     assert!(
         session.command_strings().is_empty(),
@@ -2602,30 +2633,33 @@ fn remove_retile_with_zero_remaining_is_empty() {
 // -----------------------------------------------------------------------
 
 /// A 3-agent single row resizes the first two agent panes to an equal
-/// third (the last absorbs the remainder), so the row is equal thirds —
-/// NOT the raw 50/25/25 a chain of `-h` splits produces. At a 480-col
-/// window: (480-2)/3 = 159 cols each; the remainder pane lands at 162,
-/// within a one-column-per-pane tolerance of the 160 ideal.
+/// third, so the row is equal thirds — NOT the raw 50/25/25 a chain of `-h`
+/// splits produces. At a 480-col window 478 columns remain after the two
+/// separators: 159 each with a remainder of 1, which goes to the first pane,
+/// so the row is 160/159/159.
 #[test]
 fn agent_row_widths_three_agents_equal_thirds() {
-    let targets = agent_row_widths(480, 1, 3);
+    let targets = agent_row_widths(480, 1, 3, crate::surface::DEFAULT_AGENTS_PER_ROW);
     // Panes :0.1 and :0.2 resized; :0.3 omitted (absorbs remainder).
-    assert_eq!(targets, vec![(1, 159), (2, 159)]);
+    assert_eq!(targets, vec![(1, 160), (2, 159)]);
 }
 
 /// A full 5-agent row targets an equal fifth per pane (resizing the first
-/// four). At 480 cols: (480-4)/5 = 95 each.
+/// four). At 480 cols: 476 / 5 = 95 each, the remainder of 1 on the first.
 #[test]
 fn agent_row_widths_five_agents_equal_fifths() {
-    let targets = agent_row_widths(480, 1, 5);
-    assert_eq!(targets, vec![(1, 95), (2, 95), (3, 95), (4, 95)]);
+    let targets = agent_row_widths(480, 1, 5, crate::surface::DEFAULT_AGENTS_PER_ROW);
+    assert_eq!(targets, vec![(1, 96), (2, 95), (3, 95), (4, 95)]);
 }
 
 /// The targets are counted from the session's first agent pane, so a live
 /// pre-relocation session (agents from pane 2) rebalances its own rows.
 #[test]
 fn agent_row_widths_count_from_the_given_first_agent() {
-    assert_eq!(agent_row_widths(480, 2, 3), vec![(2, 159), (3, 159)]);
+    assert_eq!(
+        agent_row_widths(480, 2, 3, crate::surface::DEFAULT_AGENTS_PER_ROW),
+        vec![(2, 160), (3, 159)]
+    );
 }
 
 /// A single agent needs no rebalance; two rows (6 agents = 5 + 1) rebalance
@@ -2633,10 +2667,10 @@ fn agent_row_widths_count_from_the_given_first_agent() {
 #[test]
 fn agent_row_widths_skips_single_pane_rows() {
     assert!(
-        agent_row_widths(480, 1, 1).is_empty(),
+        agent_row_widths(480, 1, 1, crate::surface::DEFAULT_AGENTS_PER_ROW).is_empty(),
         "a lone agent needs no width rebalance"
     );
-    let targets = agent_row_widths(480, 1, 6);
+    let targets = agent_row_widths(480, 1, 6, crate::surface::DEFAULT_AGENTS_PER_ROW);
     // Row 1 panes :0.1..:0.4 resized (4); row 2's lone pane :0.6 omitted.
     assert_eq!(targets.len(), 4, "only the full first row rebalances");
     assert!(
@@ -2650,8 +2684,8 @@ fn agent_row_widths_skips_single_pane_rows() {
 /// dashboard is untouched (spec 4.3 / D4).
 #[test]
 fn agent_row_widths_never_touch_top_row() {
-    for n in 1..=crate::surface::SUPERVISOR_MAX_AGENTS {
-        for (idx, _) in agent_row_widths(480, 1, n) {
+    for n in 1..=crate::surface::DEFAULT_MAX_AGENTS {
+        for (idx, _) in agent_row_widths(480, 1, n, crate::surface::DEFAULT_AGENTS_PER_ROW) {
             assert!(idx >= 1, "rebalance must skip pane 0 for n={n}");
         }
     }
@@ -2664,8 +2698,8 @@ fn agent_row_widths_never_touch_top_row() {
 fn agent_row_widths_minimum_is_one_fifth() {
     let window = 480usize;
     let floor = window / 5; // 96 cols = 20%
-    for n in 1..=crate::surface::SUPERVISOR_MAX_AGENTS {
-        for (idx, cols) in agent_row_widths(window, 1, n) {
+    for n in 1..=crate::surface::DEFAULT_MAX_AGENTS {
+        for (idx, cols) in agent_row_widths(window, 1, n, crate::surface::DEFAULT_AGENTS_PER_ROW) {
             assert!(
                 cols + 1 >= floor,
                 "pane {idx} width {cols} below the ~20% floor ({floor}) for n={n}"
@@ -2677,7 +2711,7 @@ fn agent_row_widths_minimum_is_one_fifth() {
 /// A zero-width window (no live geometry) yields no resize targets.
 #[test]
 fn agent_row_widths_zero_window_is_empty() {
-    assert!(agent_row_widths(0, 1, 5).is_empty());
+    assert!(agent_row_widths(0, 1, 5, crate::surface::DEFAULT_AGENTS_PER_ROW).is_empty());
 }
 
 // -----------------------------------------------------------------------
@@ -3388,7 +3422,9 @@ fn has_live_agent_pane_true_for_a_renumbered_agent_pane_after_pause() {
 /// asserted on here.
 #[test]
 fn affordances_off_panes_are_still_labelled_so_pause_renumbering_is_safe() {
-    let layout = crate::surface::supervisor_layout(1, true).expect("layout");
+    let layout =
+        crate::surface::supervisor_layout(1, true, &crate::surface::GridSettings::default())
+            .expect("layout");
     let dashboard = make_pane("dashboard", "/repo", "git-paw __dashboard");
     let agent = make_pane("feat/foo", "/tmp/wt", "claude");
     let session = build_supervisor_session(
@@ -3919,7 +3955,14 @@ fn rebalance_queries_the_window_width_then_resizes_all_but_the_last_pane_in_a_ro
             Ok(ok_out(""))
         }
     });
-    rebalance_agent_rows_with(&fake, "paw-proj", 1, 2).unwrap();
+    rebalance_agent_rows_with(
+        &fake,
+        "paw-proj",
+        1,
+        2,
+        crate::surface::DEFAULT_AGENTS_PER_ROW,
+    )
+    .unwrap();
 
     let calls = fake.calls();
     assert_eq!(
@@ -3943,7 +3986,7 @@ fn rebalance_queries_the_window_width_then_resizes_all_but_the_last_pane_in_a_ro
             "-t".to_string(),
             "paw-proj:0.1".to_string(),
             "-x".to_string(),
-            "39".to_string(),
+            "40".to_string(),
         ]],
         "exactly the panes agent_row_widths names are resized"
     );
@@ -3952,7 +3995,14 @@ fn rebalance_queries_the_window_width_then_resizes_all_but_the_last_pane_in_a_ro
 #[test]
 fn rebalance_is_a_no_op_when_the_window_is_gone() {
     let gone = FakeCommandRunner::failing("can't find window");
-    rebalance_agent_rows_with(&gone, "paw-proj", 1, 3).unwrap();
+    rebalance_agent_rows_with(
+        &gone,
+        "paw-proj",
+        1,
+        3,
+        crate::surface::DEFAULT_AGENTS_PER_ROW,
+    )
+    .unwrap();
     assert_eq!(
         gone.calls().len(),
         1,
@@ -3969,7 +4019,14 @@ fn rebalance_is_a_no_op_for_a_single_agent() {
             Ok(ok_out(""))
         }
     });
-    rebalance_agent_rows_with(&fake, "paw-proj", 1, 1).unwrap();
+    rebalance_agent_rows_with(
+        &fake,
+        "paw-proj",
+        1,
+        1,
+        crate::surface::DEFAULT_AGENTS_PER_ROW,
+    )
+    .unwrap();
     assert_eq!(
         fake.calls().len(),
         1,
@@ -4164,4 +4221,178 @@ fn a_session_unsets_the_actor_marker_before_creating_panes() {
         .position(|c| c.contains("split-window"))
         .expect("a second pane is split");
     assert!(unset < first_split, "{cmds:#?}");
+}
+
+// -- configurable grid columns (configurable-agent-grid 3.2) --
+
+fn three_columns() -> crate::surface::GridSettings {
+    crate::surface::GridSettings {
+        agents_per_row: 3,
+        ..crate::surface::GridSettings::default()
+    }
+}
+
+/// Scenario "Configured columns change the row split": with three columns,
+/// 7 agents open a new full-width row at agents 4 and 7 (panes 4 and 7, each
+/// split off the pane before it), the height pass sizes the first pane of
+/// each of the 3 agent rows to `50 / 3` percent, and no `swap-pane` is
+/// emitted.
+#[test]
+fn three_columns_split_seven_agents_into_rows_of_three() {
+    let layout = crate::surface::supervisor_layout(7, true, &three_columns()).expect("layout");
+    let (dashboard, agents) = make_layout_panes(7);
+    let cmds = build_supervisor_session("proj", None, &dashboard, &agents, layout, true, true, &[])
+        .expect("session builds")
+        .command_strings();
+
+    let splits = commands_containing(&cmds, "split-window");
+    let new_rows: Vec<&String> = splits.iter().filter(|c| c.contains("-v -f")).collect();
+    assert_eq!(
+        new_rows.len(),
+        2,
+        "two new rows below the first; got {splits:#?}"
+    );
+    for (prev_pane, worktree) in [(3, "/tmp/wt3"), (6, "/tmp/wt6")] {
+        assert!(
+            new_rows
+                .iter()
+                .any(|c| c.contains(&format!(":0.{prev_pane} ")) && c.ends_with(worktree)),
+            "a row opens off pane {prev_pane} into {worktree}; got {new_rows:#?}"
+        );
+    }
+
+    let heights: Vec<String> = commands_containing(&cmds, "resize-pane")
+        .into_iter()
+        .filter(|c| c.contains(" -y "))
+        .collect();
+    for pane in [1, 4, 7] {
+        assert!(
+            heights
+                .iter()
+                .any(|c| c.contains(&format!(":0.{pane} ")) && c.ends_with("16.7%")),
+            "agent row starting at pane {pane} is 50/3 %; got {heights:#?}"
+        );
+    }
+    assert!(
+        !cmds.iter().any(|c| c.contains("swap-pane")),
+        "no swap-pane is emitted"
+    );
+}
+
+/// Scenario "Re-tile uses the recorded column count": with three recorded
+/// columns, adding a fourth agent to three opens a second row off the last
+/// pane instead of splitting the full row horizontally.
+#[test]
+fn add_with_three_columns_opens_a_new_row_at_the_fourth_agent() {
+    let layout = crate::surface::layout_for(4, true, &three_columns()).expect("layout");
+    let new_agent = make_pane("feat/fourth", "/tmp/wt4", "claude");
+    let cmds = build_add_agent_commands("paw-x", &new_agent, 1, 3, layout, false).command_strings();
+    let splits = commands_containing(&cmds, "split-window");
+    assert_eq!(splits.len(), 1, "one split; got {splits:#?}");
+    assert!(
+        splits[0].contains("-v -f") && splits[0].contains(":0.3 "),
+        "the fourth agent starts row 2 off pane 3; got {splits:#?}"
+    );
+    assert!(
+        commands_containing(&cmds, "resize-pane")
+            .iter()
+            .any(|c| c.contains(":0.4 ") && c.ends_with("25%")),
+        "the new row is half the agent area; got {cmds:#?}"
+    );
+}
+
+/// The remove re-tile sizes each row's first pane counted in the recorded
+/// columns: 4 survivors in rows of three start their rows at panes 1 and 4.
+#[test]
+fn remove_retile_with_three_columns_targets_each_rows_first_pane() {
+    let layout = crate::surface::layout_for(4, true, &three_columns()).expect("layout");
+    let cmds = build_remove_retile_commands("paw-x", 1, 4, layout).command_strings();
+    let rows: Vec<String> = commands_containing(&cmds, "resize-pane")
+        .into_iter()
+        .filter(|c| !c.contains(":0.0 "))
+        .collect();
+    assert_eq!(rows.len(), 2, "two agent rows; got {rows:#?}");
+    assert!(
+        rows[0].contains(":0.1 ") && rows[1].contains(":0.4 "),
+        "got {rows:#?}"
+    );
+}
+
+/// The equal-width rebalance splits each row by the recorded column count:
+/// with three columns, 5 agents in a 302-column window are a row of three
+/// (two resized to 100 columns) and a row of two, whose 301 usable columns
+/// split 151/150.
+#[test]
+fn row_widths_follow_the_column_count() {
+    assert_eq!(
+        agent_row_widths(302, 1, 5, 3),
+        vec![(1, 100), (2, 100), (4, 151)]
+    );
+}
+
+/// A wide row sizes each in-row split for the panes still to come, so the
+/// split pane keeps one equal share instead of halving. A row of 12 on the
+/// 480-column canvas has 39-column shares: the first split gives the new
+/// pane 11 shares and their separators (439 columns), the last one share (39).
+#[test]
+fn in_row_splits_leave_one_share_in_the_split_pane() {
+    let grid = crate::surface::GridSettings {
+        agents_per_row: 12,
+        ..crate::surface::GridSettings::default()
+    };
+    let layout = crate::surface::supervisor_layout(12, true, &grid).expect("layout");
+    let (dashboard, agents) = make_layout_panes(12);
+    let cmds = build_supervisor_session("proj", None, &dashboard, &agents, layout, true, true, &[])
+        .expect("session builds")
+        .command_strings();
+    let sizes: Vec<String> = commands_containing(&cmds, "split-window -h")
+        .iter()
+        .filter_map(|c| {
+            let mut words = c.split_whitespace();
+            words.find(|w| *w == "-l")?;
+            words.next().map(str::to_string)
+        })
+        .collect();
+    assert_eq!(
+        sizes,
+        [
+            "439", "399", "359", "319", "279", "239", "199", "159", "119", "79", "39"
+        ],
+        "got {cmds:#?}"
+    );
+}
+
+/// Very wide rows still size every in-row split: at 120 per row the shares
+/// are 3 columns, so each split leaves the split pane 3 columns and the last
+/// split creates a 3-column pane — where a percentage would round to 100%.
+#[test]
+fn a_very_wide_row_sizes_every_split_in_columns() {
+    let grid = crate::surface::GridSettings {
+        max_agents: 120,
+        agents_per_row: 120,
+    };
+    let layout = crate::surface::supervisor_layout(120, true, &grid).expect("layout");
+    let (dashboard, agents) = make_layout_panes(120);
+    let cmds = build_supervisor_session("proj", None, &dashboard, &agents, layout, true, true, &[])
+        .expect("session builds")
+        .command_strings();
+    let sizes: Vec<usize> = commands_containing(&cmds, "split-window -h")
+        .iter()
+        .filter_map(|c| {
+            let mut words = c.split_whitespace();
+            words.find(|w| *w == "-l")?;
+            words.next()?.parse().ok()
+        })
+        .collect();
+    assert_eq!(sizes.len(), 119, "one sized split per pane after the first");
+    assert_eq!(
+        sizes.first(),
+        Some(&(119 * 4 - 1)),
+        "the first split keeps one share"
+    );
+    assert_eq!(sizes.last(), Some(&3), "the last split creates one share");
+    assert!(
+        sizes.windows(2).all(|w| w[0] == w[1] + 4),
+        "each split leaves the split pane one 3-column share and a separator"
+    );
 }

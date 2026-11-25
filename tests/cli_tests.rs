@@ -314,6 +314,7 @@ fn make_session_with_worktree(
         dashboard_pane: None,
         layout: None,
         broker_authority: None,
+        grid: None,
     };
     (session, wt.path)
 }

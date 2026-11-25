@@ -128,6 +128,9 @@ pub struct SessionPlan {
     pub mouse: bool,
     /// Whether surfaces show their labels and active/inactive styling.
     pub show_labels: bool,
+    /// The agent-grid settings (cap and columns per row) the session is
+    /// built with.
+    pub grid: crate::surface::GridSettings,
 }
 
 /// The agent grid a layout operation applies to.
@@ -139,6 +142,8 @@ pub struct GridGeometry {
     pub agent_count: usize,
     /// Whether a full-width dashboard row sits above the grid.
     pub has_top_row: bool,
+    /// Most agent surfaces in one grid row.
+    pub agents_per_row: usize,
 }
 
 /// Where a new surface goes in a live session.
@@ -199,6 +204,11 @@ pub enum SessionLiveness {
 pub trait TerminalBackend {
     /// Opens a session from `plan`: creates every surface, starts its launch
     /// command, and sets the session environment.
+    ///
+    /// A failure leaves behind nothing this call created: a session it
+    /// half-built is closed before the error returns. A session of the same
+    /// name that already existed (another launch won the name) is never
+    /// touched.
     ///
     /// # Errors
     /// Returns [`PawError`] when the session cannot be created.

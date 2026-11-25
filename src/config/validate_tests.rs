@@ -362,6 +362,8 @@ fn every_field() -> wire::ConfigFile {
         },
         layout: Some(wire::LayoutConfig {
             border_affordances: Some(true),
+            max_agents: Some(1),
+            agents_per_row: Some(1),
         }),
         opsx: Some(wire::OpsxConfig {
             role_gating: Some(RoleGatingMode::Warn),

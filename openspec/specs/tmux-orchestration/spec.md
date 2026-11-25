@@ -357,12 +357,12 @@ The `TmuxSessionBuilder` SHALL support setting session-level environment variabl
 
 ### Requirement: Supervisor-mode pane layout
 
-When the tmux session is built for a supervised session (per the `supervisor-launch` capability), the system SHALL produce a layout with these structural properties:
+When the tmux session is built for a supervised session (per the `supervisor-launch` capability), the system SHALL produce a layout with these structural properties, where `agents_per_row` and `max_agents` are the session's effective grid settings (see "Agent grid dimensions are configurable"; defaults 5 and 25):
 
 - **Top row**: pane 0 (dashboard) spanning the full window width.
-- **Agent grid below**: dynamically sized by agent count, with up to 5 columns per row. The agent grid is a sequence of horizontal rows; each row holds up to 5 agent panes side-by-side.
+- **Agent grid below**: dynamically sized by agent count, with up to `agents_per_row` columns per row. The agent grid is a sequence of horizontal rows; each row holds up to `agents_per_row` agent panes side-by-side.
 - **Pane indices**: pane 0 = dashboard; panes 1..N = coding agents in row-major order (left-to-right, top-to-bottom). No pane runs an orchestrator CLI.
-- **Vertical proportions**: the dashboard row SHALL occupy 50% of the session height regardless of agent count, and the agent rows SHALL share the remaining 50% evenly — each agent row occupying `50 / agent_rows` percent. Adding agents SHALL shrink the agent rows, never the dashboard row.
+- **Vertical proportions**: the dashboard row SHALL occupy 50% of the session height regardless of agent count, and the agent rows SHALL share the remaining 50% evenly — each agent row occupying `50 / agent_rows` percent, where `agent_rows = ceil(N / agents_per_row)`. Adding agents SHALL shrink the agent rows, never the dashboard row. With the defaults:
 
   | Agent rows | Dashboard row height | Each agent row height |
   |---|---|---|
@@ -372,17 +372,17 @@ When the tmux session is built for a supervised session (per the `supervisor-lau
   | 4 (16-20 agents) | 50% | 12.5% each |
   | 5 (21-25 agents) | 50% | 10% each |
 
-- **Equal-width agent panes within a row**: every agent pane in the same agent row SHALL be rendered at equal width (within a one-column rounding tolerance). Because agents are added to a row by successive `tmux split-window -h` — and each `-h` split halves the *current* pane — a row populated by raw splits renders unequal widths, so the system SHALL rebalance each agent row to equal width after its panes are created, by applying `tmux select-layout even-horizontal` scoped to that row's agent panes OR by issuing `tmux resize-pane` to set each agent pane to `100 / agents_in_row` percent of the row's width. The rebalance SHALL NOT alter the dashboard row's full width nor the vertical height proportions described above.
+- **Equal-width agent panes within a row**: every agent pane in the same agent row SHALL be rendered at equal width (within a one-column rounding tolerance). Because agents are added to a row by successive `tmux split-window -h` — sized at launch in whole columns of the launch canvas, and halving the row's last pane on `add` — and an attached terminal rescales the window, a row's widths drift from equal, so the system SHALL rebalance each agent row to equal width after its panes are created, by applying `tmux select-layout even-horizontal` scoped to that row's agent panes OR by issuing `tmux resize-pane` to set each agent pane to `100 / agents_in_row` percent of the row's width. The rebalance SHALL NOT alter the dashboard row's full width nor the vertical height proportions described above.
 
-- **Minimum usable pane width**: the layout SHALL keep agent panes wide enough to be usable up to the agent cap; at the maximum 5 columns per row the equal-width target is 20% of the window width per pane. The system SHALL NOT produce agent rows with more than 5 panes (`SUPERVISOR_AGENTS_PER_ROW`).
+- **Row width bound**: the system SHALL NOT produce agent rows with more than `agents_per_row` panes; the equal-width target per pane is `100 / agents_per_row` percent of the window width at a full row.
 
-- **Hard cap**: 25 agents per session. Above 25, the system SHALL reject the launch with a clear "split into multiple sessions" error before any tmux command runs.
+- **Agent cap**: at most `max_agents` agents per session. Above it, the system SHALL reject the launch before any tmux command runs with an error stating the requested count, the effective maximum, and how to proceed (`--branches <subset>` to split, or `--max-agents` / `[layout] max_agents` to raise the cap).
 
 The layout SHALL be built using `tmux split-window -h` and `-v` with explicit percentages, then enforced via `tmux resize-pane -y <pct>` for the height proportions and the per-row equal-width rebalance described above. `select-layout tiled` (or other whole-window auto-layouts) SHALL NOT be used for the supervised layout because they do not preserve the predictable pane-index ordering this layout relies on; `select-layout even-horizontal` MAY be used only when scoped so it rebalances a single agent row's widths without reordering pane indices or disturbing the dashboard row. No `swap-pane` SHALL be emitted.
 
 #### Scenario: 5-agent supervised layout has 1 agent row
 
-- **GIVEN** a supervised session with 5 agent branches
+- **GIVEN** a supervised session with 5 agent branches and default grid settings
 - **WHEN** the tmux layout is built
 - **THEN** pane 0 SHALL be the dashboard spanning the full window width
 - **AND** panes 1-5 SHALL be agents arranged in a single row below the dashboard
@@ -390,7 +390,7 @@ The layout SHALL be built using `tmux split-window -h` and `-v` with explicit pe
 
 #### Scenario: 10-agent supervised layout has 2 agent rows
 
-- **GIVEN** a supervised session with 10 agent branches
+- **GIVEN** a supervised session with 10 agent branches and default grid settings
 - **WHEN** the tmux layout is built
 - **THEN** total row count SHALL be 3 (1 dashboard + 2 agent rows)
 - **AND** the dashboard row's height SHALL be 50%
@@ -399,7 +399,7 @@ The layout SHALL be built using `tmux split-window -h` and `-v` with explicit pe
 
 #### Scenario: 20-agent supervised layout has 4 agent rows
 
-- **GIVEN** a supervised session with 20 agent branches
+- **GIVEN** a supervised session with 20 agent branches and default grid settings
 - **WHEN** the tmux layout is built
 - **THEN** total row count SHALL be 5 (1 dashboard + 4 agent rows)
 - **AND** the dashboard row's height SHALL be 50%
@@ -407,14 +407,21 @@ The layout SHALL be built using `tmux split-window -h` and `-v` with explicit pe
 
 #### Scenario: 26-agent supervised session is rejected
 
-- **GIVEN** 26 agent branches resolved
+- **GIVEN** default grid settings (no `--max-agents`, no `[layout] max_agents`) and 26 agent branches resolved
 - **WHEN** the supervised launch flow runs
-- **THEN** the launch SHALL be rejected with a `PawError` stating the requested count (26), the maximum (25), and a hint suggesting `--branches <subset>`
+- **THEN** the launch SHALL be rejected with a `PawError` stating the requested count (26), the maximum (25), and hints naming `--branches <subset>` and `--max-agents` / `[layout] max_agents`
 - **AND** no tmux session SHALL be created
+
+#### Scenario: Configured columns change the row split
+
+- **GIVEN** `[layout] agents_per_row = 3` and 7 agent branches
+- **WHEN** the tmux layout is built
+- **THEN** there SHALL be 3 agent rows holding panes 1-3, 4-6 and 7
+- **AND** each agent row's height SHALL be `50 / 3` percent
 
 #### Scenario: Pane indices match row-major order
 
-- **GIVEN** a supervised session with 7 agents
+- **GIVEN** a supervised session with 7 agents and default grid settings
 - **WHEN** the tmux layout is built
 - **THEN** pane 1 SHALL be the first agent (top-left of the agent grid)
 - **AND** pane 5 SHALL be the fifth agent (top-right of the first agent row)
@@ -435,10 +442,11 @@ The layout SHALL be built using `tmux split-window -h` and `-v` with explicit pe
 
 #### Scenario: Full agent row stays at five equal-width columns
 
-- **GIVEN** a supervised session with 5 agents in a single row
+- **GIVEN** a supervised session with default grid settings and 5 agents in a single row
 - **WHEN** the layout is applied to a live tmux window
 - **THEN** each of the 5 agent panes SHALL occupy approximately 20% of the window width
 - **AND** no agent row SHALL contain more than 5 panes
+- **AND** with `[layout] agents_per_row = 3` and 3 agents, each agent pane SHALL instead occupy approximately one third of the window width and no agent row SHALL contain more than 3 panes
 
 ### Requirement: Launch-readiness gate before boot-block injection
 
@@ -600,11 +608,11 @@ Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_sessio
 
 ### Requirement: Every pane-less session uses the agent grid
 
-Every launch path — bare `start`, spec-driven `start`, and supervised `start` — and the recovery of a stopped session SHALL build the window with the agent-grid geometry defined by "Supervisor-mode pane layout": the dashboard as the full-width top row when the broker is enabled, coding agents row-major below at no more than five per row, each row rebalanced to equal width, and the 25-agent cap. When the session has no dashboard (broker disabled), there SHALL be no top row: coding agents SHALL start at pane 0 and the agent rows SHALL share the full window height evenly. The whole-window `select-layout tiled` and `main-horizontal` layouts SHALL NOT be used to arrange coding agents. Every coding agent's pane index SHALL be its row-major position — the session's first agent index plus the agent's position — at any agent count: each split that creates an agent pane, including the one that opens a new row and the one `git paw add` performs, SHALL target the session's last pane, so the new pane takes the next index and no existing pane is renumbered.
+Every launch path — bare `start`, spec-driven `start`, and supervised `start` — and the recovery of a stopped session SHALL build the window with the agent-grid geometry defined by "Supervisor-mode pane layout": the dashboard as the full-width top row when the broker is enabled, coding agents row-major below at no more than the session's effective `agents_per_row` per row, each row rebalanced to equal width, and the session's effective `max_agents` cap (see "Agent grid dimensions are configurable"; defaults 5 and 25). When the session has no dashboard (broker disabled), there SHALL be no top row: coding agents SHALL start at pane 0 and the agent rows SHALL share the full window height evenly. The whole-window `select-layout tiled` and `main-horizontal` layouts SHALL NOT be used to arrange coding agents. Every coding agent's pane index SHALL be its row-major position — the session's first agent index plus the agent's position — at any agent count: each split that creates an agent pane, including the one that opens a new row and the one `git paw add` performs, SHALL target the session's last pane, so the new pane takes the next index and no existing pane is renumbered.
 
 #### Scenario: Bare start builds the grid
 
-- **GIVEN** `[broker] enabled = true` and no supervisor mode
+- **GIVEN** `[broker] enabled = true`, no supervisor mode and default grid settings
 - **WHEN** `git paw start` launches 7 branches
 - **THEN** pane 0 SHALL be the dashboard spanning the full width
 - **AND** panes 1-5 SHALL form the first agent row and panes 6-7 the second, each row at equal widths
@@ -617,7 +625,7 @@ Every launch path — bare `start`, spec-driven `start`, and supervised `start` 
 
 #### Scenario: Broker-less start uses the full height
 
-- **GIVEN** `[broker] enabled = false`
+- **GIVEN** `[broker] enabled = false` and default grid settings
 - **WHEN** `git paw start` launches 6 branches
 - **THEN** there SHALL be no dashboard pane
 - **AND** panes 0-4 SHALL form the first agent row and pane 5 the second, the two rows sharing the full height evenly
@@ -635,6 +643,12 @@ Every launch path — bare `start`, spec-driven `start`, and supervised `start` 
 - **WHEN** `git paw start` recovers it
 - **THEN** the rebuilt window SHALL be the grid (dashboard row + one agent row of 3)
 - **AND** the re-saved session SHALL record the grid layout
+
+#### Scenario: A bare session uses the configured column count
+
+- **GIVEN** `[layout] agents_per_row = 3`, the broker enabled and no supervisor mode
+- **WHEN** `git paw start` launches 5 branches
+- **THEN** panes 1-3 SHALL form the first agent row and panes 4-5 the second, each row at equal widths
 
 ### Requirement: First-run dialog recognition comes from the pane CLI's provider
 
@@ -727,3 +741,88 @@ When `git paw start --unattended` binds a drive loop to an existing session that
 - **AND** no worktree or pane for `feat/beta` SHALL be created
 
 Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_heartbeat`
+
+### Requirement: Agent grid dimensions are configurable
+
+Every session's agent grid, coordinated or bare, SHALL take its cap and column count from grid settings resolved once per launch: `max_agents` from `git paw start --max-agents <N>`, else `[layout] max_agents`, else 25; `agents_per_row` from `[layout] agents_per_row`, else 5. Both SHALL be integers ≥ 1: a configured `0` SHALL fail config loading naming the key, and `--max-agents 0` SHALL be a usage error. Configs without the keys SHALL load unchanged.
+
+#### Scenario: Config raises the cap
+
+- **GIVEN** `[layout] max_agents = 30`
+- **WHEN** a supervised session is started with 28 agent branches
+- **THEN** the launch SHALL succeed with 28 agent panes
+
+#### Scenario: Flag overrides config for one launch
+
+- **GIVEN** `[layout] max_agents = 10`
+- **WHEN** the user runs `git paw start --supervisor --max-agents 12` with 12 agent branches
+- **THEN** the launch SHALL succeed
+
+#### Scenario: Zero is rejected
+
+- **GIVEN** `[layout] agents_per_row = 0`
+- **WHEN** the config is loaded
+- **THEN** loading SHALL fail with an error naming `agents_per_row`
+
+#### Scenario: Bare sessions use the same grid settings
+
+- **GIVEN** `[layout] max_agents = 2` and a bare (non-coordinated) launch of 3 branches
+- **WHEN** the session is built
+- **THEN** the launch SHALL fail with an error naming the effective `max_agents`, as a coordinated launch would
+
+### Requirement: A session keeps the grid it was launched with
+
+The launch SHALL record its effective grid settings in the session state. `git paw add`, `git paw remove` and recovery SHALL use the recorded settings — the defaults when none are recorded — rather than the current config, and recovery SHALL NOT reject a session because its agent count exceeds the current cap. `start --max-agents` given for a session that already exists SHALL NOT be applied, and `start` SHALL say so.
+
+#### Scenario: add uses the session's recorded settings
+
+- **GIVEN** a session launched with `--max-agents 12` and now holding 12 agents, and a config that says `max_agents = 25`
+- **WHEN** the user runs `git paw add feat/thirteenth`
+- **THEN** the command SHALL be rejected with the cap error naming 12
+
+#### Scenario: Recovery ignores a lowered cap
+
+- **GIVEN** a stopped session of 20 agents and a config edited to `max_agents = 10`
+- **WHEN** the session is recovered
+- **THEN** all 20 agent panes SHALL be rebuilt
+
+#### Scenario: Older session files use the defaults
+
+- **GIVEN** a session file written before this change (no grid field)
+- **WHEN** `git paw add` re-tiles that session
+- **THEN** it SHALL use 5 columns per row and a cap of 25
+
+#### Scenario: A flag for an existing session is reported as not applied
+
+- **GIVEN** a running session launched with the default cap
+- **WHEN** the user runs `git paw start --max-agents 3`
+- **THEN** the session SHALL be revived with its recorded cap of 25
+- **AND** `start` SHALL print a notice that `--max-agents 3` was not applied
+
+### Requirement: Any grid that fits the window is built
+
+The system SHALL build every grid whose panes fit the window, however wide its rows: each in-row split at launch SHALL be sized so the split pane keeps one equal share of the row and the new pane takes the shares still to come, rather than halving the newest pane. `git paw add` halves the row's last pane once and then rebalances the row.
+
+#### Scenario: A row of twelve panes launches
+
+- **GIVEN** `[layout] agents_per_row = 12` and 12 agent branches
+- **WHEN** the session is built on the launch canvas
+- **THEN** the 12 agent panes SHALL form one equal-width row
+
+### Requirement: A grid that does not fit fails without leaving a session
+
+When the window cannot hold the grid, the launch or `add` SHALL fail with an error naming the effective `max_agents` and `agents_per_row`. A failed launch SHALL close the half-built session it created, and SHALL NOT close a session of the same name that it did not create.
+
+#### Scenario: A grid too tall for the window fails without leaving a session
+
+- **GIVEN** `[layout] agents_per_row = 1`, `[layout] max_agents = 40` and 40 agent branches
+- **WHEN** the session is built on the 140-line launch canvas
+- **THEN** the launch SHALL fail with an error naming `max_agents = 40` and `agents_per_row = 1`
+- **AND** no tmux session SHALL be left behind
+
+#### Scenario: A losing concurrent start leaves the winner running
+
+- **GIVEN** a live session named `paw-<project>` that another `start` created
+- **WHEN** a second `start` fails to create a session of that name
+- **THEN** the second `start` SHALL fail
+- **AND** the live session SHALL keep running

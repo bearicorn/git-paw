@@ -367,12 +367,16 @@ fn resolve_add(ctx: &CommandContext, opts: &AddOptions) -> Result<AddPlan, PawEr
         }
     }
 
-    // 4.4 Enforce the 25-agent cap BEFORE mutating. layout_for(N+1) errors with
-    // the same "split into multiple sessions" message `start` uses. Whether the
+    // 4.4 Enforce the session's recorded agent cap BEFORE mutating.
+    // layout_for(N+1) errors with the same cap message `start` uses. Whether the
     // grid has a top row comes from the session's own layout record, so a
     // broker-less session (agents from pane 0, rows sharing the full height)
     // re-tiles to its own geometry rather than a dashboard-bearing one.
-    crate::surface::layout_for(existing.worktrees.len() + 1, session_layout.has_top_row())?;
+    crate::surface::layout_for(
+        existing.worktrees.len() + 1,
+        session_layout.has_top_row(),
+        &existing.grid_settings(),
+    )?;
 
     Ok(AddPlan {
         session: existing,
@@ -532,14 +536,14 @@ fn attach_new_agent(
         first_agent: offset,
         agent_count: prev_agent_count,
         has_top_row: session_layout.has_top_row(),
+        agents_per_row: existing.grid_settings().agents_per_row,
     };
-    backend.spawn_surface(
-        &existing.session_name,
+    append_agent_surface(
+        &backend,
+        &existing,
         &pane,
-        &SurfacePlacement::AppendToGrid {
-            grid,
-            show_labels: config.border_affordances_enabled(),
-        },
+        grid,
+        config.border_affordances_enabled(),
     )?;
 
     // Rebalance the (possibly newly-full) agent row to equal width on the live
@@ -709,9 +713,82 @@ fn add_rebase_skip_notice(branch: &str, reason: &str) -> String {
     )
 }
 
+/// Splices `pane` into `existing`'s live grid. A split tmux has no room for
+/// is reported with the session's recorded grid settings and the advice that
+/// helps a live session.
+fn append_agent_surface(
+    backend: &dyn TerminalBackend,
+    existing: &session::Session,
+    pane: &crate::terminal::SurfaceSpec,
+    grid: GridGeometry,
+    show_labels: bool,
+) -> Result<(), PawError> {
+    backend
+        .spawn_surface(
+            &existing.session_name,
+            pane,
+            &SurfacePlacement::AppendToGrid { grid, show_labels },
+        )
+        .map(|_| ())
+        .map_err(|e| existing.grid_settings().explain_no_space_on_add(e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A split tmux has no room for on `add` names the session's recorded
+    /// grid and gives the advice that helps a live session — not the launch
+    /// advice to edit `[layout]`, which a running session ignores.
+    #[test]
+    fn a_no_room_add_names_the_recorded_grid_with_live_session_advice() {
+        use crate::terminal::fake::FakeBackend;
+
+        let existing = session::Session {
+            session_name: crate::domain::SessionName::from_recorded("paw-proj".to_string()),
+            repo_path: std::path::PathBuf::from("/repo"),
+            project_name: "proj".to_string(),
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+            status: SessionStatus::Active,
+            worktrees: Vec::new(),
+            broker_port: None,
+            broker_bind: None,
+            broker_log_path: None,
+            mode: session::SessionMode::Bare,
+            dashboard_pane: None,
+            layout: Some(session::PaneLayout::Grid),
+            broker_authority: None,
+            grid: Some(crate::surface::GridSettings {
+                max_agents: 12,
+                agents_per_row: 6,
+            }),
+        };
+        let pane = crate::terminal::SurfaceSpec {
+            label: "feat/x".to_string(),
+            owner: std::path::PathBuf::from("/repo/.git-paw/worktrees/feat-x"),
+            launch_command: "claude".to_string(),
+        };
+        let grid = GridGeometry {
+            first_agent: 0,
+            agent_count: 5,
+            has_top_row: false,
+            agents_per_row: 6,
+        };
+        let fake = FakeBackend::new();
+        fake.fail_spawn_surface("no space for a new pane");
+
+        let msg = append_agent_surface(&fake, &existing, &pane, grid, false)
+            .expect_err("the split fails")
+            .to_string();
+        assert!(
+            msg.contains("max_agents = 12") && msg.contains("agents_per_row = 6"),
+            "names the recorded grid: {msg}"
+        );
+        assert!(
+            msg.contains("git paw remove") && msg.contains("only to a new session"),
+            "gives live-session advice: {msg}"
+        );
+    }
 
     #[test]
     fn the_add_plan_shows_status_only_for_a_paused_session() {

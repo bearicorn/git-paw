@@ -996,9 +996,15 @@ mirror!(GovernanceConfig <=> super::GovernanceConfig {
 pub struct LayoutConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border_affordances: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_agents: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_per_row: Option<usize>,
 }
 
-mirror!(LayoutConfig <=> super::LayoutConfig { border_affordances } default);
+mirror!(LayoutConfig <=> super::LayoutConfig {
+    border_affordances, max_agents, agents_per_row,
+} default);
 
 /// `[finish]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -645,6 +645,24 @@ impl PawConfig {
             .is_none_or(LayoutConfig::border_affordances_enabled)
     }
 
+    /// The agent-grid settings for one launch: `max_agents` from
+    /// `max_agents_flag` (`git paw start --max-agents`), else
+    /// `[layout] max_agents`, else the default; `agents_per_row` from
+    /// `[layout] agents_per_row`, else the default.
+    #[must_use]
+    pub fn grid_settings(&self, max_agents_flag: Option<usize>) -> crate::surface::GridSettings {
+        let defaults = crate::surface::GridSettings::default();
+        let layout = self.layout.as_ref();
+        crate::surface::GridSettings {
+            max_agents: max_agents_flag
+                .or_else(|| layout.and_then(|l| l.max_agents))
+                .unwrap_or(defaults.max_agents),
+            agents_per_row: layout
+                .and_then(|l| l.agents_per_row)
+                .unwrap_or(defaults.agents_per_row),
+        }
+    }
+
     /// Resolves the effective MCP server identity advertised in the
     /// `initialize` handshake's `serverInfo.name`.
     ///
@@ -953,7 +971,31 @@ pub fn load_rejections(config: &PawConfig) -> Vec<LoadRejection> {
     out.extend(prompt_profile_pattern_rejections(config));
     out.extend(cli_sandbox_rejections(config));
     out.extend(delegate_args_rejections(config));
+    out.extend(layout_grid_rejections(config));
     out
+}
+
+/// Rejects a `[layout] max_agents` or `agents_per_row` of `0`.
+///
+/// A grid of no agents, or rows of no panes, cannot be built; failing the
+/// load names the key instead of failing later at launch.
+fn layout_grid_rejections(config: &PawConfig) -> Vec<LoadRejection> {
+    let Some(layout) = &config.layout else {
+        return Vec::new();
+    };
+    [
+        ("max_agents", layout.max_agents),
+        ("agents_per_row", layout.agents_per_row),
+    ]
+    .into_iter()
+    .filter(|(_, value)| *value == Some(0))
+    .map(|(key, _)| {
+        LoadRejection::new(
+            format!("layout.{key}"),
+            format!("[layout] {key} must be at least 1, got 0"),
+        )
+    })
+    .collect()
 }
 
 /// `config`'s `[clis]` entries sorted by name, so findings come out in a
@@ -1416,6 +1458,13 @@ worktree_placement = "child"
 # Set false to inherit your own tmux styling (default: true).
 # [layout]
 # border_affordances = true
+#
+# Agent grid: the most coding agents one session may hold (default 25;
+# `git paw start --max-agents <N>` overrides it for one launch), and the most
+# agent panes per row (default 5). Each pane gets about
+# window width / agents_per_row columns. Both must be at least 1.
+# max_agents = 25
+# agents_per_row = 5
 
 # How `git paw finish` integrates a branch the target cannot fast-forward to:
 # "ff-only" refuses it (default), "merge-commit" creates a merge commit.

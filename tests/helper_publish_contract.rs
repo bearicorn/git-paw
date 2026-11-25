@@ -136,6 +136,7 @@ fn with_root_session(cmd: &mut StdCommand, repo: &Path) -> TempDir {
         dashboard_pane: None,
         layout: None,
         broker_authority: Some(TEST_AUTHORITY.to_string()),
+        grid: None,
     };
     git_paw::session::save_session_in(&session, &sessions).expect("save session");
     let bin_dir = Path::new(env!("CARGO_BIN_EXE_git-paw"))

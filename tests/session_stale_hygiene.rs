@@ -80,6 +80,7 @@ fn receipt(session_name: &str, repo_path: &Path, status: SessionStatus) -> Sessi
         dashboard_pane: None,
         layout: None,
         broker_authority: None,
+        grid: None,
     }
 }
 
