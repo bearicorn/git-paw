@@ -38,7 +38,7 @@ pub use messages::BrokerMessage;
 /// Worktree to watch for git-status changes.
 ///
 /// The broker spawns one [`watcher::watch_worktree`] task per target.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WatchTarget {
     /// Agent identifier (slugified branch name) that owns this worktree.
     pub agent_id: String,
@@ -2389,5 +2389,40 @@ mod tests {
             )),
             "stuck_duration learning should land in feat-x's inbox"
         );
+    }
+}
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use super::{AgentStatusEntry, WaveStatus};
+
+    /// A `working` agent `feat-test` on `claude`, seen now.
+    #[must_use]
+    pub fn agent_status_entry() -> AgentStatusEntry {
+        AgentStatusEntry {
+            agent_id: "feat-test".to_string(),
+            cli: "claude".to_string(),
+            status: "working".to_string(),
+            last_seen_seconds: 0,
+            last_seen: std::time::Instant::now(),
+            phase: None,
+            modified_files: Vec::new(),
+        }
+    }
+
+    /// A wave that is neither idle nor stalled.
+    #[must_use]
+    pub fn wave_status() -> WaveStatus {
+        WaveStatus {
+            last_progress_unix_secs: 0,
+            idle_seconds: 0,
+            stall_threshold_seconds: 0,
+            stalled: false,
+        }
     }
 }

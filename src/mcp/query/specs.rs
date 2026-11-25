@@ -51,7 +51,9 @@ impl Discovery {
 /// directory the scan resolved.
 fn discover(ctx: &RepoContext) -> Discovery {
     let repo_root = ctx.root.clone();
-    let config = config::load_config(&repo_root, None).unwrap_or_default();
+    let config = config::load_config(&repo_root, None)
+        .map(config::Loaded::discard_warnings)
+        .unwrap_or_default();
     let dir = specs::resolve_specs_dir(&config, None, &repo_root)
         .ok()
         .flatten()

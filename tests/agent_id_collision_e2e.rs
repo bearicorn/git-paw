@@ -231,6 +231,8 @@ fn spec_driven_start_refuses_branches_that_derive_one_agent_id() {
             "speckit",
             "--cli",
             "cat",
+            // The features are uncommitted; this test is about the id check.
+            "--force",
         ])
         .timeout(Duration::from_secs(40))
         .output()

@@ -100,7 +100,7 @@ pub struct SurfaceInfo {
 
 /// One surface to create: what it is labelled, which working tree owns it,
 /// and the command it runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SurfaceSpec {
     /// The surface's label (an agent's branch, or `dashboard`).
     pub label: String,
@@ -134,7 +134,7 @@ pub struct SessionPlan {
 }
 
 /// The agent grid a layout operation applies to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GridGeometry {
     /// Position of the first coding-agent surface.
     pub first_agent: usize,
@@ -418,4 +418,31 @@ pub trait TerminalBackend {
     /// # Errors
     /// Returns [`PawError`] when the backend cannot be asked.
     fn service_alive(&self, handle: &ServiceHandle) -> Result<bool, PawError>;
+}
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use super::SessionPlan;
+    use crate::domain::SessionName;
+    use crate::session::SessionMode;
+
+    /// A bare plan `paw-test` with no surfaces.
+    #[must_use]
+    pub fn session_plan() -> SessionPlan {
+        SessionPlan {
+            name: SessionName::from_recorded("paw-test".to_string()),
+            mode: SessionMode::Bare,
+            dashboard: None,
+            surfaces: Vec::new(),
+            env: Vec::new(),
+            mouse: false,
+            show_labels: false,
+            grid: crate::surface::GridSettings::default(),
+        }
+    }
 }

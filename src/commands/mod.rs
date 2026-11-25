@@ -102,24 +102,27 @@ impl CommandContext {
         &self.repo_root
     }
 
-    /// The repository's configuration, loaded on first use.
+    /// The repository's configuration, loaded on first use. The load that
+    /// reads the files writes their warnings to `out`; later calls return the
+    /// loaded configuration and write nothing, so a command shows each
+    /// warning once.
     ///
     /// # Errors
     ///
     /// Returns the config loader's error when the configuration cannot be
     /// read or parsed; a later call retries.
-    pub fn config(&self) -> Result<&PawConfig, PawError> {
+    pub fn config(&self, out: &mut dyn Output) -> Result<&PawConfig, PawError> {
         if let Some(config) = self.config.get() {
             return Ok(config);
         }
-        let loaded = crate::config::load_config(&self.repo_root, None)?;
+        let loaded = crate::config::load_config(&self.repo_root, None)?.emit(out);
         Ok(self.config.get_or_init(|| loaded))
     }
 
     /// The configuration, or the defaults when it cannot be loaded — for the
     /// commands that have always tolerated an unreadable config.
     #[must_use]
-    pub fn config_or_default(&self) -> PawConfig {
-        self.config().cloned().unwrap_or_default()
+    pub fn config_or_default(&self, out: &mut dyn Output) -> PawConfig {
+        self.config(out).cloned().unwrap_or_default()
     }
 }

@@ -968,6 +968,7 @@ mod tests {
             created_dirs: vec![PathBuf::from("/repo/.claude")],
             recorded_at: NOW.into(),
             git_paw_version: VERSION.into(),
+            ..crate::cli_setup::record::test_support::record_entry()
         });
         save_record(&path, &rec).expect("save");
         assert_eq!(load_record(&path).expect("load"), rec);
@@ -1447,6 +1448,7 @@ mod tests {
             created_dirs: Vec::new(),
             recorded_at: NOW.into(),
             git_paw_version: VERSION.into(),
+            ..crate::cli_setup::record::test_support::record_entry()
         };
         record.entries.push(forged);
         save_record(&snaps.record_path, &record).expect("save");
@@ -1559,6 +1561,7 @@ mod tests {
             created_dirs: Vec::new(),
             recorded_at: NOW.into(),
             git_paw_version: VERSION.into(),
+            ..crate::cli_setup::record::test_support::record_entry()
         };
         record.entries.push(other.clone());
         save_record(&snaps.record_path, &record).expect("save");

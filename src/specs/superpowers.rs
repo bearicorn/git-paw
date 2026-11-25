@@ -82,6 +82,7 @@ impl SpecBackend for SuperpowersBackend {
         TaskPromptTemplates {
             prose: TASK_PROMPT,
             entry_point: None,
+            ..Default::default()
         }
     }
 

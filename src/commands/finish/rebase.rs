@@ -175,7 +175,7 @@ pub(super) fn rebase_and_integrate<B: TerminalBackend>(
         None => false,
     };
     // Held from here through the rebase, the test run and the integration.
-    let claim = match checkout.map(|c| surface_state(env, c.entry.as_ref())) {
+    let claim = match checkout.map(|c| surface_state(env, c.entry.as_ref(), out)) {
         Some(SurfaceState::Live(surface)) => claim_live(env, &surface),
         Some(SurfaceState::Unreadable) => Err(()),
         Some(SurfaceState::NotLive) | None => Ok(None),
@@ -404,6 +404,7 @@ pub(super) fn run_test_command(
         output_log: Some(log.clone()),
         stdout_log: None,
         timeout,
+        ..Default::default()
     };
     let mut child = runner
         .spawn(&spec)
@@ -464,6 +465,7 @@ pub(super) enum SurfaceState {
 pub(super) fn surface_state<B: TerminalBackend>(
     env: &Env<'_, B>,
     entry: Option<&crate::session::WorktreeEntry>,
+    out: &mut dyn Output,
 ) -> SurfaceState {
     let (Some(existing), Some(entry)) = (env.existing.as_ref(), entry) else {
         return SurfaceState::NotLive;
@@ -474,7 +476,7 @@ pub(super) fn surface_state<B: TerminalBackend>(
         &entry.branch,
         entry.worktree_path.as_path(),
         &entry.cli,
-        &env.ctx.config_or_default().clis,
+        &env.ctx.config_or_default(out).clis,
     )
 }
 

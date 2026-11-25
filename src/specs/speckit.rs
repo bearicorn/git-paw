@@ -103,6 +103,7 @@ impl SpecBackend for SpecKitBackend {
         TaskPromptTemplates {
             prose: TASK_PROMPT,
             entry_point: None,
+            ..Default::default()
         }
     }
 

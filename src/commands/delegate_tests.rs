@@ -102,7 +102,17 @@ fn run(
         poll_interval: Duration::from_millis(1),
         guard_signals: false,
     };
-    let result = delegate(&mut host, move |_| Ok(cfg), opts, &mut out);
+    let result = delegate(
+        &mut host,
+        move |_| {
+            Ok(crate::config::Loaded {
+                config: cfg,
+                warnings: Vec::new(),
+            })
+        },
+        opts,
+        &mut out,
+    );
     (result, out)
 }
 
@@ -347,6 +357,7 @@ fn a_planted_or_reused_group_is_never_signalled() {
             deadline: Some(1),
             program: Some((*program).to_string()),
             leader_start: Some(START.to_string()),
+            ..crate::delegate::test_support::active_run()
         };
         write_record(&dirs.active.join(format!("{}.json", rec.pid)), &rec).unwrap();
     }
@@ -356,6 +367,7 @@ fn a_planted_or_reused_group_is_never_signalled() {
             code: Some(0),
             stdout: stdout.as_bytes().to_vec(),
             stderr: Vec::new(),
+            ..Default::default()
         })
     };
     let runner = FakeCommandRunner::scripted(move |program, args| match (program, args) {
@@ -366,6 +378,7 @@ fn a_planted_or_reused_group_is_never_signalled() {
             code: Some(1),
             stdout: Vec::new(),
             stderr: Vec::new(),
+            ..Default::default()
         }),
         // git-paw's own group is 777; group 888's leader is an unrelated
         // program reusing the id.
@@ -381,6 +394,7 @@ fn a_planted_or_reused_group_is_never_signalled() {
         deadline: None,
         program: None,
         leader_start: None,
+        ..crate::delegate::test_support::active_run()
     };
     // Records 0, 1 and 777 name no group: dead and dropped. Record 888's
     // group is alive but unverifiable, so it is kept and still counts.
@@ -432,6 +446,7 @@ fn a_verified_overdue_group_is_killed() {
         deadline: Some(1),
         program: Some("/opt/agent".to_string()),
         leader_start: Some(START.to_string()),
+        ..crate::delegate::test_support::active_run()
     };
     write_record(&dirs.active.join("900100.json"), &rec).unwrap();
     let ok = |success: bool, stdout: &str| {
@@ -440,6 +455,7 @@ fn a_verified_overdue_group_is_killed() {
             code: Some(i32::from(!success)),
             stdout: stdout.as_bytes().to_vec(),
             stderr: Vec::new(),
+            ..Default::default()
         })
     };
     let runner = FakeCommandRunner::scripted(move |program, args| match (program, args) {
@@ -458,6 +474,7 @@ fn a_verified_overdue_group_is_killed() {
         deadline: None,
         program: None,
         leader_start: None,
+        ..crate::delegate::test_support::active_run()
     };
     admit_run(&dirs, &me, &runner).expect("admitted");
     assert!(
@@ -487,6 +504,7 @@ fn a_group_whose_leader_restarted_is_not_killed() {
         deadline: Some(1),
         program: Some("/opt/agent".to_string()),
         leader_start: Some(START.to_string()),
+        ..crate::delegate::test_support::active_run()
     };
     write_record(&dirs.active.join("900200.json"), &rec).unwrap();
     let ok = |success: bool, stdout: &str| {
@@ -495,6 +513,7 @@ fn a_group_whose_leader_restarted_is_not_killed() {
             code: Some(i32::from(!success)),
             stdout: stdout.as_bytes().to_vec(),
             stderr: Vec::new(),
+            ..Default::default()
         })
     };
     let runner = FakeCommandRunner::scripted(move |program, args| match (program, args) {
@@ -513,6 +532,7 @@ fn a_group_whose_leader_restarted_is_not_killed() {
         deadline: None,
         program: None,
         leader_start: None,
+        ..crate::delegate::test_support::active_run()
     };
     assert!(
         admit_run(&dirs, &me, &runner).is_err(),
@@ -574,6 +594,7 @@ impl crate::command_runner::CommandRunner for ProbeRunner {
                 code: Some(0),
                 stdout: format!("{START}\n").into_bytes(),
                 stderr: Vec::new(),
+                ..Default::default()
             });
         }
         RealCommandRunner.run(program, args)
@@ -636,7 +657,17 @@ fn an_unreadable_leader_start_time_kills_the_group_and_fails_the_run() {
         guard_signals: false,
     };
     let cfg = agent_config(&fx, "");
-    let result = delegate(&mut host, move |_| Ok(cfg), task("explorer", "x"), &mut out);
+    let result = delegate(
+        &mut host,
+        move |_| {
+            Ok(crate::config::Loaded {
+                config: cfg,
+                warnings: Vec::new(),
+            })
+        },
+        task("explorer", "x"),
+        &mut out,
+    );
     assert!(result.is_err(), "the run fails");
     assert!(killed.get(), "the spawned group is killed");
 }

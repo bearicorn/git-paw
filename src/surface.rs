@@ -902,6 +902,7 @@ mod tests {
             layout: Some(PaneLayout::Grid),
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
 
         let supervised_session = Session {
@@ -966,6 +967,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
 
         // mode, recorded layout, is_legacy_tiled

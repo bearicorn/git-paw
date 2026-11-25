@@ -1754,6 +1754,7 @@ mod tests {
                     kind: HandOffKind::Question {
                         question: "RS256 or HS256?".to_string(),
                     },
+                    ..crate::supervisor::escalation::test_support::hand_off()
                 }),
             ]
         );
@@ -1780,6 +1781,7 @@ mod tests {
                 kind: HandOffKind::MergeDecision {
                     status: "committed".to_string(),
                 },
+                ..crate::supervisor::escalation::test_support::hand_off()
             }]
         );
     }
@@ -1873,6 +1875,7 @@ mod tests {
                 kind: HandOffKind::CorrectionExhausted {
                     detail: escalation.command.clone(),
                 },
+                ..crate::supervisor::escalation::test_support::hand_off()
             }
         );
 

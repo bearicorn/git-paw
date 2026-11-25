@@ -327,7 +327,7 @@ fn run<B: TerminalBackend>(
         None => None,
     };
     let default_branch = git::default_branch(&repo_root).ok();
-    let config = ctx.config_or_default();
+    let config = ctx.config_or_default(out);
     let env = Env {
         ctx,
         backend,
@@ -572,7 +572,7 @@ fn send_directives<B: TerminalBackend>(
         }
         let entry = existing.and_then(|s| s.worktrees.iter().find(|w| w.branch == b.branch));
         if matches!(
-            rebase::surface_state(env, entry),
+            rebase::surface_state(env, entry, out),
             rebase::SurfaceState::NotLive
         ) {
             continue;
@@ -889,7 +889,7 @@ fn teardown(
         return Ok(());
     }
 
-    let on_remove = ctx.config_or_default().worktree_runtime();
+    let on_remove = ctx.config_or_default(out).worktree_runtime();
     let fate = detach_worktree(
         repo_root,
         &entry,

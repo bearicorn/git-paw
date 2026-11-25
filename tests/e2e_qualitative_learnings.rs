@@ -56,6 +56,7 @@ fn watch_target(agent: &str, tmp: &TempDir) -> WatchTarget {
         agent_id: agent.to_string(),
         cli: "claude".to_string(),
         worktree_path: tmp.path().to_path_buf(),
+        ..Default::default()
     }
 }
 

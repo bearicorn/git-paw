@@ -40,6 +40,7 @@ fn make_session_with_broker(suffix: &str) -> Session {
             cli_session_id: None,
             conversation_started: None,
             spec_id: None,
+            ..git_paw::session::test_support::worktree_entry()
         }],
         broker_port: Some(9119),
         broker_bind: Some("127.0.0.1".to_string()),
@@ -49,6 +50,7 @@ fn make_session_with_broker(suffix: &str) -> Session {
         layout: Some(git_paw::session::PaneLayout::Grid),
         broker_authority: None,
         grid: None,
+        ..git_paw::session::test_support::session()
     }
 }
 
@@ -74,6 +76,7 @@ fn make_session_without_broker(suffix: &str) -> Session {
             cli_session_id: None,
             conversation_started: None,
             spec_id: None,
+            ..git_paw::session::test_support::worktree_entry()
         }],
         broker_port: None,
         broker_bind: None,
@@ -83,6 +86,7 @@ fn make_session_without_broker(suffix: &str) -> Session {
         layout: Some(git_paw::session::PaneLayout::Grid),
         broker_authority: None,
         grid: None,
+        ..git_paw::session::test_support::session()
     }
 }
 
@@ -255,11 +259,13 @@ fn tmux_builder_with_dashboard_pane_and_env_var() {
             branch: "dashboard".to_string(),
             worktree: "/tmp/repo".to_string(),
             cli_command: "git paw __dashboard".to_string(),
+            ..Default::default()
         })
         .add_pane(PaneSpec {
             branch: "feat/auth".to_string(),
             worktree: "/tmp/wt-auth".to_string(),
             cli_command: "claude".to_string(),
+            ..Default::default()
         })
         .set_environment("GIT_PAW_BROKER_URL", "http://127.0.0.1:9119")
         .build()

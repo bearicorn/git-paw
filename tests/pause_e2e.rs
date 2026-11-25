@@ -968,3 +968,135 @@ fn restart_from_pause_keeps_a_held_entry_point_with_its_held_prompt() {
         "nothing may be typed into the pane at the computed index; it shows:\n{foreign_text}"
     );
 }
+
+/// Spec scenario "A deprecated table warns once per command", on the revive
+/// path: `start` on a paused session returns before the fresh-launch config
+/// load, and still shows the config's warning exactly once.
+#[test]
+#[serial]
+fn restart_from_pause_shows_the_config_warning_once() {
+    if skip_if_no_tmux() {
+        return;
+    }
+
+    let tr = setup_test_repo();
+    let tmux_env = tmux_test_env();
+    let project = unique_project_name("cfgwarn");
+    let repo = rename_repo_basename(&tr, &project);
+    let session_name = format!("paw-{project}");
+    let config =
+        "default_cli = \"cat\"\n\n[clis.cat]\ncommand = \"cat\"\n\n[broker]\nenabled = false\n";
+    let paw_dir = repo.join(".git-paw");
+    fs::create_dir_all(&paw_dir).expect("create .git-paw");
+    fs::write(paw_dir.join("config.toml"), config).expect("write config");
+    let home = TempDir::new().expect("home tempdir");
+
+    let run = |args: &[&str]| {
+        let mut c = cmd();
+        tmux_env.apply_assert(&mut c);
+        c.current_dir(&repo)
+            .env("HOME", home.path())
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .args(args)
+            .timeout(Duration::from_secs(60))
+            .output()
+            .expect("run git paw")
+    };
+
+    let start = run(&["start", "--cli", "cat", "--branches", "a"]);
+    assert!(
+        start.status.success(),
+        "initial start failed; stderr:\n{}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let pause = run(&["pause"]);
+    assert!(pause.status.success(), "pause failed");
+    fs::write(
+        paw_dir.join("config.toml"),
+        format!("{config}\n[supervisor.auto_approve]\nenabled = true\n"),
+    )
+    .expect("add the deprecated table");
+
+    let restart = run(&["start"]);
+    let mut kill = StdCommand::new("tmux");
+    tmux_env.apply(&mut kill);
+    let _ = kill.args(["kill-session", "-t", &session_name]).status();
+
+    let stderr = String::from_utf8_lossy(&restart.stderr).to_string();
+    assert!(
+        restart.status.success(),
+        "restart failed; stderr:\n{stderr}"
+    );
+    let warnings = stderr
+        .lines()
+        .filter(|l| l.contains("[supervisor.auto_approve]") && l.contains("deprecated"))
+        .count();
+    assert_eq!(warnings, 1, "stderr:\n{stderr}");
+}
+
+/// As [`restart_from_pause_shows_the_config_warning_once`], on the recovery
+/// path: `start` on a stopped session recovers it and shows the config's
+/// warning exactly once.
+#[test]
+#[serial]
+fn recovery_after_stop_shows_the_config_warning_once() {
+    if skip_if_no_tmux() {
+        return;
+    }
+
+    let tr = setup_test_repo();
+    let tmux_env = tmux_test_env();
+    let project = unique_project_name("cfgwarnstop");
+    let repo = rename_repo_basename(&tr, &project);
+    let session_name = format!("paw-{project}");
+    let config =
+        "default_cli = \"cat\"\n\n[clis.cat]\ncommand = \"cat\"\n\n[broker]\nenabled = false\n";
+    let paw_dir = repo.join(".git-paw");
+    fs::create_dir_all(&paw_dir).expect("create .git-paw");
+    fs::write(paw_dir.join("config.toml"), config).expect("write config");
+    let home = TempDir::new().expect("home tempdir");
+
+    let run = |args: &[&str]| {
+        let mut c = cmd();
+        tmux_env.apply_assert(&mut c);
+        c.current_dir(&repo)
+            .env("HOME", home.path())
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .args(args)
+            .timeout(Duration::from_secs(60))
+            .output()
+            .expect("run git paw")
+    };
+
+    let start = run(&["start", "--cli", "cat", "--branches", "a"]);
+    assert!(
+        start.status.success(),
+        "initial start failed; stderr:\n{}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let stop = run(&["stop"]);
+    assert!(stop.status.success(), "stop failed");
+    fs::write(
+        paw_dir.join("config.toml"),
+        format!("{config}\n[supervisor.auto_approve]\nenabled = true\n"),
+    )
+    .expect("add the deprecated table");
+
+    let restart = run(&["start"]);
+    let mut kill = StdCommand::new("tmux");
+    tmux_env.apply(&mut kill);
+    let _ = kill.args(["kill-session", "-t", &session_name]).status();
+
+    let stderr = String::from_utf8_lossy(&restart.stderr).to_string();
+    assert!(
+        restart.status.success(),
+        "recovery failed; stderr:\n{stderr}"
+    );
+    let warnings = stderr
+        .lines()
+        .filter(|l| l.contains("[supervisor.auto_approve]") && l.contains("deprecated"))
+        .count();
+    assert_eq!(warnings, 1, "stderr:\n{stderr}");
+}

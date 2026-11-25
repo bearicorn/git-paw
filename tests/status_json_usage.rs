@@ -59,6 +59,7 @@ fn entry(branch: &str, cli: &str, worktree: &Path, sid: Option<&str>) -> Worktre
         cli_session_id: sid.map(String::from),
         conversation_started: None,
         spec_id: None,
+        ..git_paw::session::test_support::worktree_entry()
     }
 }
 
@@ -97,6 +98,7 @@ impl Fixture {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..git_paw::session::test_support::session()
         };
         let sdir = sessions_dir_for_home(home.path());
         fs::create_dir_all(&sdir).expect("sessions dir");
@@ -271,6 +273,7 @@ fn profiled_fixture(tag: &str, ledger: &[serde_json::Value]) -> Fixture {
         layout: None,
         broker_authority: None,
         grid: None,
+        ..git_paw::session::test_support::session()
     };
     git_paw::session::save_session_in(&session, &sessions_dir_for_home(fx.home.path()))
         .expect("save receipt");

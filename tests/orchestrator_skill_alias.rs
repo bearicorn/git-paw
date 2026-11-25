@@ -24,6 +24,7 @@ fn resolve_in(project_dir: &Path, name: &str) -> SkillTemplate {
     let roots = SkillRoots {
         repo_root: Some(project_dir.to_path_buf()),
         user_config_dir: None,
+        ..Default::default()
     };
     git_paw::skills::resolve_from(name, &roots).expect("should resolve")
 }

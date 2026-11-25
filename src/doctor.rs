@@ -2752,14 +2752,19 @@ fn probe_config_files(repo_root: &Path, repo_config: &Path) -> Vec<ConfigFilePro
 /// Gathers every probed input for the repository rooted at `repo_root`.
 ///
 /// Read-only: every operation here is a lookup, a read, or a connect-probe.
-fn collect_probes(repo_root: &Path, environment: EnvironmentProbe) -> Probes {
+/// Returns the probes and the warnings loading the configuration produced,
+/// for the caller to show.
+fn collect_probes(
+    repo_root: &Path,
+    environment: EnvironmentProbe,
+) -> (Probes, Vec<crate::config::ConfigWarning>) {
     let config_path = crate::config::repo_config_path(repo_root);
     let raw_config = std::fs::read_to_string(&config_path).ok();
     // On a load error the config-derived probes are not run: their groups
     // report "not evaluated" instead of describing the built-in defaults.
-    let (config, parse_error) = match crate::config::load_config(repo_root, None) {
-        Ok(config) => (Some(config), None),
-        Err(e) => (None, Some(e.to_string())),
+    let (config, parse_error, config_warnings) = match crate::config::load_config(repo_root, None) {
+        Ok(loaded) => (Some(loaded.config), None, loaded.warnings),
+        Err(e) => (None, Some(e.to_string()), Vec::new()),
     };
 
     let (version, version_error) = raw_config
@@ -2806,7 +2811,7 @@ fn collect_probes(repo_root: &Path, environment: EnvironmentProbe) -> Probes {
         probes.supervisor = probe_supervisor(config, repo_root);
     }
     probes.config = config_probe;
-    probes
+    (probes, config_warnings)
 }
 
 /// Collects every CLI a worker can resolve to — `default_cli`,
@@ -4268,7 +4273,11 @@ pub fn run(json: bool, live: bool, fix: bool) -> Result<(), PawError> {
     };
 
     let mut checks = if let Some(root) = &repo_root {
-        run_checks(&collect_probes(root, environment))
+        let (probes, config_warnings) = collect_probes(root, environment);
+        for warning in &config_warnings {
+            eprintln!("{warning}");
+        }
+        run_checks(&probes)
     } else {
         let mut checks = check_environment(&environment);
         checks.push(check_sandbox(&probe_sandbox()));

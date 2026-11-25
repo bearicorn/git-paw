@@ -852,12 +852,12 @@ fn skills_resolve_from_is_reserved_for_the_skills_module_and_tests() {
         ),
         (
             "src/init.rs",
-            "fn f() { let r = SkillRoots { repo_root: None, user_config_dir: None }; }\n",
+            "fn f() { let r = SkillRoots { repo_root: None, user_config_dir: None, ..Default::default() }; }\n",
             true,
         ),
         (
             "src/init.rs",
-            "fn f() { skills::resolve(\"x\", root); }\n#[cfg(test)]\nmod tests {\n    fn t() { resolve_from(\"x\", &SkillRoots { repo_root: None, user_config_dir: None }); }\n}\n",
+            "fn f() { skills::resolve(\"x\", root); }\n#[cfg(test)]\nmod tests {\n    fn t() { resolve_from(\"x\", &SkillRoots { repo_root: None, user_config_dir: None, ..Default::default() }); }\n}\n",
             false,
         ),
         (

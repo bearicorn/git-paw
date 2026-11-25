@@ -391,13 +391,19 @@ fn spec_mode_for(p: &StartSessionParams) -> Result<SpecMode, PawError> {
     ))
 }
 
-/// An MCP client has no terminal for `git paw add` or `--no-rebase`, so those
-/// hints are removed.
+/// An MCP client has no terminal for `git paw add`, `--no-rebase` or
+/// `--force`, so those hints are removed or reworded.
 fn mcp_wording(message: &str) -> String {
+    use crate::commands::spec_mode::{
+        UNCOMMITTED_SPECS_CLI_HINT, UNCOMMITTED_SPECS_DRY_RUN_CLI_TAIL, UNCOMMITTED_SPECS_MCP_HINT,
+    };
     let message = message
         .strip_suffix(crate::commands::launch::REBASE_SKIP_CLI_HINT)
+        .or_else(|| message.strip_suffix(UNCOMMITTED_SPECS_DRY_RUN_CLI_TAIL))
         .unwrap_or(message);
-    message.replace(crate::commands::start::ADD_AGENTS_CLI_HINT, "")
+    message
+        .replace(crate::commands::start::ADD_AGENTS_CLI_HINT, "")
+        .replace(UNCOMMITTED_SPECS_CLI_HINT, UNCOMMITTED_SPECS_MCP_HINT)
 }
 
 /// `start_session`: the `git paw start` dispatch, non-interactive and never
@@ -412,6 +418,7 @@ fn start_session_blocking(
 fn mcp_error(e: PawError) -> PawError {
     match e {
         PawError::SessionError(message) => PawError::SessionError(mcp_wording(&message)),
+        PawError::NotAttempted(message) => PawError::NotAttempted(mcp_wording(&message)),
         other => other,
     }
 }
@@ -419,7 +426,8 @@ fn mcp_error(e: PawError) -> PawError {
 fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionResponse, PawError> {
     let spec_mode = spec_mode_for(p)?;
     let ctx = CommandContext::new(root.to_path_buf());
-    let config = ctx.config_or_default();
+    let mut out = CaptureOutput::default();
+    let config = ctx.config_or_default(&mut out);
     let supervisor_enabled = resolve_start_mode(
         p.supervisor == Some(false),
         p.supervisor == Some(true),
@@ -427,7 +435,6 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
         &config,
         &mut AnswerNo,
     )?;
-    let mut out = CaptureOutput::default();
     let outcome = if supervisor_enabled {
         crate::commands::supervisor::supervisor(
             &ctx,
@@ -438,6 +445,7 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
                 spec_mode,
                 specs_format: None,
                 dry_run: p.dry_run,
+                force: false,
                 no_rebase: false,
                 max_agents: None,
                 unattended: false,
@@ -807,5 +815,24 @@ mod tests {
         let rebase = mcp_wording(&rebase_skip_notice("feat/a", "dirty tree"));
         assert!(rebase.contains("dirty tree"), "{rebase}");
         assert!(!rebase.contains("--no-rebase"), "{rebase}");
+    }
+
+    /// The uncommitted-spec refusal reaches an MCP client with its reason
+    /// and without the `--force` flag it cannot pass.
+    #[test]
+    fn start_session_wording_drops_the_force_hint() {
+        use crate::commands::spec_mode::UNCOMMITTED_SPECS_CLI_HINT;
+
+        let refusal = mcp_error(PawError::NotAttempted(format!(
+            "1 spec(s) have uncommitted changes and worktree agents would not see them: x\n\
+             {UNCOMMITTED_SPECS_CLI_HINT}"
+        )));
+
+        let PawError::NotAttempted(message) = &refusal else {
+            panic!("the refusal keeps its kind: {refusal}");
+        };
+        assert!(message.contains("uncommitted changes"), "{message}");
+        assert!(message.contains("commit them first"), "{message}");
+        assert!(!message.contains("--force"), "{message}");
     }
 }

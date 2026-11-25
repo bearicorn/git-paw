@@ -202,6 +202,7 @@ impl Fixture {
                     cli_session_id: None,
                     conversation_started: None,
                     spec_id: None,
+                    ..git_paw::session::test_support::worktree_entry()
                 })
                 .collect(),
             broker_port,
@@ -212,6 +213,7 @@ impl Fixture {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..git_paw::session::test_support::session()
         };
         git_paw::session::save_session_in(&session, &self.sessions_dir()).expect("save receipt");
         let file = git_paw::session::RepoSessionFile {
@@ -225,9 +227,11 @@ impl Fixture {
                     worktree_path: path.to_path_buf(),
                     cli: "cat".to_string(),
                     pane_index: i,
+                    ..git_paw::session::test_support::repo_agent_entry()
                 })
                 .collect(),
             orchestrator: None,
+            ..git_paw::session::test_support::repo_session_file()
         };
         git_paw::session::write_repo_session_file(&self.repo, &file).expect("write discovery");
     }

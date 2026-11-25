@@ -57,7 +57,9 @@ fn load_merged(repo_text: Option<&str>, global_text: Option<&str>) -> PawConfig 
     if let Some(text) = global_text {
         std::fs::write(&global, text).unwrap();
     }
-    load_config_from(&global, &repo).expect("config loads")
+    load_config_from(&global, &repo)
+        .expect("config loads")
+        .config
 }
 
 // --- core-configuration: version-1 `auto` approval values load as `accept-edits` ---
@@ -328,7 +330,7 @@ fn migration_leaves_the_file_untouched() {
                approval = \"auto\"\n";
     std::fs::write(&path, raw).unwrap();
     let before = std::fs::metadata(&path).unwrap().modified().unwrap();
-    load_config_file(&path).unwrap().unwrap();
+    let _ = load_config_file(&path).unwrap().unwrap().discard_warnings();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     assert_eq!(
         std::fs::metadata(&path).unwrap().modified().unwrap(),
@@ -585,6 +587,7 @@ fn an_accept_edits_delegate_is_a_writer() {
         deadline: None,
         program: None,
         leader_start: None,
+        ..crate::delegate::test_support::active_run()
     }];
     let err = crate::delegate::admit(&active, ApprovalLevel::Manual).unwrap_err();
     assert!(err.contains("careful"), "{err}");

@@ -531,6 +531,7 @@ fn rendered_package() -> Vec<git_paw::skills::RenderedFile> {
     let resolved = git_paw::skills::ResolvedPackage {
         package,
         template: bare_template(),
+        ..git_paw::skills::test_support::resolved_package()
     };
     let inputs = git_paw::skills::RenderInputs {
         branch: "main",
@@ -543,6 +544,7 @@ fn rendered_package() -> Vec<git_paw::skills::RenderedFile> {
         },
         backends: &[SpecBackendKind::OpenSpec],
         family: git_paw::agent_cli::CliFamily::Generic,
+        ..git_paw::skills::test_support::render_inputs()
     };
     git_paw::skills::render_package(&resolved, &inputs)
 }
@@ -722,6 +724,7 @@ fn a_moved_section_still_satisfies_its_requirement() {
     let resolved = git_paw::skills::ResolvedPackage {
         package,
         template: bare_template(),
+        ..git_paw::skills::test_support::resolved_package()
     };
     let inputs = git_paw::skills::RenderInputs {
         branch: "main",
@@ -731,6 +734,7 @@ fn a_moved_section_still_satisfies_its_requirement() {
         gates: GateCommands::default(),
         backends: &[],
         family: git_paw::agent_cli::CliFamily::Generic,
+        ..git_paw::skills::test_support::render_inputs()
     };
     let document = git_paw::skills::render_package_document(&resolved, &inputs);
     let reference = document

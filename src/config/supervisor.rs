@@ -344,20 +344,17 @@ pub struct BudgetCost(f64);
 impl Eq for BudgetCost {}
 
 impl BudgetCost {
-    /// The cap, or an error naming the field when it is not positive and
-    /// finite.
+    /// The cap, or an error holding the rejected value when it is not
+    /// positive and finite.
     ///
     /// # Errors
     ///
-    /// A message naming `budget_max_cost` for `0`, a negative value, NaN or
-    /// infinity.
-    pub fn new(value: f64) -> Result<Self, String> {
+    /// [`InvalidBudgetCost`] for `0`, a negative value, NaN or infinity.
+    pub fn new(value: f64) -> Result<Self, InvalidBudgetCost> {
         if value.is_finite() && value > 0.0 {
             Ok(Self(value))
         } else {
-            Err(format!(
-                "[drive] budget_max_cost must be a positive number, got {value}"
-            ))
+            Err(InvalidBudgetCost(value))
         }
     }
 
@@ -367,6 +364,12 @@ impl BudgetCost {
         self.0
     }
 }
+
+/// A `budget_max_cost` that is not a positive, finite number; holds the
+/// rejected value.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[error("[drive] budget_max_cost must be a positive number, got {0}")]
+pub struct InvalidBudgetCost(pub f64);
 
 impl<'de> Deserialize<'de> for BudgetCost {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -1025,6 +1028,18 @@ mod tests {
                 .to_string();
             assert!(err.contains(field), "{src}: {err}");
         }
+    }
+
+    /// Scenario "A non-positive cost cap is a typed error".
+    #[test]
+    fn a_zero_cost_cap_is_a_typed_error_holding_the_value() {
+        let err = BudgetCost::new(0.0).expect_err("zero is rejected");
+        assert_eq!(err, InvalidBudgetCost(0.0));
+        let message = err.to_string();
+        assert!(
+            message.contains("budget_max_cost") && message.ends_with("got 0"),
+            "{message}"
+        );
     }
 
     /// Scenario "Caps round-trip".

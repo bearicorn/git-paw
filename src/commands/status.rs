@@ -54,8 +54,9 @@ fn status_json(
     terminal_alive: bool,
     broker: Option<BrokerOutput>,
     wave: Option<broker::WaveStatus>,
+    out: &mut dyn Output,
 ) -> StatusOutput {
-    let usage = &worker_usage(ctx, existing);
+    let usage = &worker_usage(ctx, existing, out);
     let worktrees = existing
         .worktrees
         .iter()
@@ -91,7 +92,7 @@ fn status_json(
         broker,
         worktrees,
         usage_total,
-        usage_by_profile: usage_by_profile(ctx, existing, usage),
+        usage_by_profile: usage_by_profile(ctx, existing, usage, out),
         wave,
     }
 }
@@ -124,8 +125,9 @@ fn usage_by_profile(
     ctx: &CommandContext,
     existing: &session::Session,
     worker_usage: &[UsageReport],
+    out: &mut dyn Output,
 ) -> BTreeMap<String, ProfileUsageOutput> {
-    let config = ctx.config().ok();
+    let config = ctx.config(out).ok();
     let kind_of = |name: &str, fallback: &'static str| {
         config
             .and_then(|c| c.profile(name))
@@ -187,8 +189,12 @@ fn usage_json(t: &UsageTotals) -> UsageOutput {
 
 /// Read only for `--json`. An unreadable config resolves every CLI without
 /// its entry.
-fn worker_usage(ctx: &CommandContext, existing: &session::Session) -> Vec<UsageReport> {
-    let clis = ctx.config().map(|c| c.clis.clone()).unwrap_or_default();
+fn worker_usage(
+    ctx: &CommandContext,
+    existing: &session::Session,
+    out: &mut dyn Output,
+) -> Vec<UsageReport> {
+    let clis = ctx.config(out).map(|c| c.clis.clone()).unwrap_or_default();
     existing
         .worktrees
         .iter()
@@ -431,7 +437,7 @@ pub fn status(
     // session — printing a stalled-wave line, or hiding one, on the strength
     // of an unrelated repository's agents. Probing once also keeps
     // `--json` from paying a second round-trip it never paid before.
-    let broker_config = ctx.config().map(|c| c.broker.clone()).ok();
+    let broker_config = ctx.config(out).map(|c| c.broker.clone()).ok();
     let broker_endpoint = broker_endpoint(&existing, broker_config.as_ref(), ctx.repo_root());
     let broker_probe = broker_endpoint
         .as_deref()
@@ -467,7 +473,7 @@ pub fn status(
             url: url.clone(),
             state: BrokerState::of(view, display).as_str(),
         });
-        let doc = status_json(ctx, &existing, display, terminal_alive, broker, wave);
+        let doc = status_json(ctx, &existing, display, terminal_alive, broker, wave, out);
         output::print_json(out, &doc, false)?;
         return Ok(StatusOutcome::Session {
             session_name: existing.session_name.into_string(),
@@ -528,6 +534,7 @@ mod tests {
             cli_session_id: None,
             conversation_started: None,
             spec_id: None,
+            ..crate::session::test_support::worktree_entry()
         }
     }
 
@@ -573,6 +580,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         }
     }
 
@@ -594,6 +602,7 @@ mod tests {
             false,
             None,
             None,
+            &mut crate::commands::CaptureOutput::default(),
         ))
         .unwrap();
         assert_eq!(json["worktrees"][0]["profile"], "routine");
@@ -721,6 +730,7 @@ mod tests {
             cache_read: 2500,
             cache_write: 520,
             cost: None,
+            ..Default::default()
         };
         assert_eq!(
             serde_json::to_string(&usage_json(&t)).unwrap(),

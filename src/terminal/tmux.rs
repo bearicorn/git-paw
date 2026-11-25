@@ -86,6 +86,7 @@ impl<R: CommandRunner> TmuxBackend<R> {
             branch: spec.label.clone(),
             worktree: spec.owner.to_string_lossy().to_string(),
             cli_command: spec.launch_command.clone(),
+            ..Default::default()
         }
     }
 
@@ -95,7 +96,7 @@ impl<R: CommandRunner> TmuxBackend<R> {
     fn live_layout(grid: &GridGeometry, agent_count: usize) -> crate::surface::SupervisorLayout {
         crate::surface::GridSettings {
             agents_per_row: grid.agents_per_row,
-            ..crate::surface::GridSettings::default()
+            max_agents: crate::surface::GridSettings::default().max_agents,
         }
         .layout(agent_count, grid.has_top_row)
     }

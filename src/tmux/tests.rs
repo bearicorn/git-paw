@@ -10,6 +10,7 @@ fn make_pane(branch: &str, worktree: &str, cli: &str) -> PaneSpec {
         branch: branch.to_owned(),
         worktree: worktree.to_owned(),
         cli_command: cli.to_owned(),
+        ..Default::default()
     }
 }
 
@@ -3276,6 +3277,7 @@ fn ok_out(stdout: &str) -> CommandOutput {
         code: Some(0),
         stdout: stdout.as_bytes().to_vec(),
         stderr: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -3286,6 +3288,7 @@ fn err_out(stderr: &str) -> CommandOutput {
         code: Some(1),
         stdout: Vec::new(),
         stderr: stderr.as_bytes().to_vec(),
+        ..Default::default()
     }
 }
 
@@ -3377,6 +3380,7 @@ fn runner_with_panes(panes: &str) -> FakeCommandRunner {
                 code: Some(0),
                 stdout: panes.clone().into_bytes(),
                 stderr: Vec::new(),
+                ..Default::default()
             })
         } else {
             Ok(CommandOutput {
@@ -3384,6 +3388,7 @@ fn runner_with_panes(panes: &str) -> FakeCommandRunner {
                 code: Some(0),
                 stdout: Vec::new(),
                 stderr: Vec::new(),
+                ..Default::default()
             })
         }
     })
@@ -4370,6 +4375,7 @@ fn a_very_wide_row_sizes_every_split_in_columns() {
     let grid = crate::surface::GridSettings {
         max_agents: 120,
         agents_per_row: 120,
+        ..Default::default()
     };
     let layout = crate::surface::supervisor_layout(120, true, &grid).expect("layout");
     let (dashboard, agents) = make_layout_panes(120);

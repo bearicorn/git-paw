@@ -233,6 +233,9 @@ pub fn purge(
         out.line("Purge cancelled.");
         return Ok(PurgeOutcome::Cancelled);
     }
+    // Shows the config's warnings once; teardown reloads the config and
+    // drops them. An unreadable config never blocks a purge.
+    let _ = ctx.config(out);
     let sessions_dir = session::session_state_dir()?;
     // Past the check above the user confirmed or forced, so dirty worktrees go.
     let branches = match teardown(
@@ -822,6 +825,7 @@ pub(crate) fn teardown(
     // config in the loop would buy nothing. A config that cannot be read leaves
     // it unset, so an unreadable config never blocks a purge.
     let worktree_runtime = config::load_config(repo_root, None)
+        .map(config::Loaded::discard_warnings)
         .unwrap_or_default()
         .worktree_runtime();
     let on_remove = worktree_runtime.on_remove_hook();
@@ -1035,6 +1039,7 @@ mod tests {
                 cli_session_id: None,
                 conversation_started: None,
                 spec_id: None,
+                ..crate::session::test_support::worktree_entry()
             }],
             broker_port: None,
             broker_bind: None,
@@ -1044,6 +1049,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
         session::save_session_in(&session, &sessions_dir).expect("save session");
 
@@ -1122,6 +1128,7 @@ mod tests {
                 cli_session_id: None,
                 conversation_started: None,
                 spec_id: None,
+                ..crate::session::test_support::worktree_entry()
             }],
             broker_port: None,
             broker_bind: None,
@@ -1131,6 +1138,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
         session::save_session_in(&session, &sessions_dir).expect("save session");
 

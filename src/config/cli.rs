@@ -262,7 +262,10 @@ pub fn add_custom_cli_to(
             .into_owned()
     };
 
-    let mut config = load_config_file(config_path)?.unwrap_or_default();
+    // The rewrite notice below replaces the load's deprecation warnings.
+    let mut config = load_config_file(config_path)?
+        .unwrap_or_default()
+        .discard_warnings();
 
     config.clis.insert(
         name.to_string(),
@@ -303,7 +306,9 @@ pub fn remove_custom_cli(name: &str) -> Result<Option<String>, PawError> {
 ///
 /// Returns `PawError::CliNotFound` if the name is not present in the config.
 pub fn remove_custom_cli_from(config_path: &Path, name: &str) -> Result<Option<String>, PawError> {
-    let mut config = load_config_file(config_path)?.unwrap_or_default();
+    let mut config = load_config_file(config_path)?
+        .unwrap_or_default()
+        .discard_warnings();
 
     if config.clis.remove(name).is_none() {
         return Err(PawError::CliNotFound(name.to_string()));

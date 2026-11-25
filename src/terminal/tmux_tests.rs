@@ -77,6 +77,7 @@ impl CommandRunner for &Recorder {
                 code: Some(1),
                 stdout: Vec::new(),
                 stderr: b"scripted failure".to_vec(),
+                ..Default::default()
             });
         }
         Ok(CommandOutput {
@@ -84,6 +85,7 @@ impl CommandRunner for &Recorder {
             code: Some(0),
             stdout: Recorder::answer(args).as_bytes().to_vec(),
             stderr: Vec::new(),
+            ..Default::default()
         })
     }
 
@@ -93,6 +95,7 @@ impl CommandRunner for &Recorder {
         Ok(CommandStatus {
             success: true,
             code: Some(0),
+            ..Default::default()
         })
     }
 }
@@ -512,12 +515,14 @@ fn a_failed_screen_read_is_no_screen_not_an_empty_one() {
                 code: Some(1),
                 stdout: Vec::new(),
                 stderr: b"can't find pane".to_vec(),
+                ..Default::default()
             })
         }
         fn run_inheriting_stdio(&self, _: &str, _: &[&str]) -> std::io::Result<CommandStatus> {
             Ok(CommandStatus {
                 success: false,
                 code: Some(1),
+                ..Default::default()
             })
         }
     }
@@ -559,12 +564,14 @@ fn a_screen_that_is_not_valid_utf8_is_a_failed_read() {
                 code: Some(0),
                 stdout: vec![b'?', 0xff, 0xfe, b'\n'],
                 stderr: Vec::new(),
+                ..Default::default()
             })
         }
         fn run_inheriting_stdio(&self, _: &str, _: &[&str]) -> std::io::Result<CommandStatus> {
             Ok(CommandStatus {
                 success: true,
                 code: Some(0),
+                ..Default::default()
             })
         }
     }
@@ -645,12 +652,14 @@ impl CommandRunner for ServiceRunner {
             code: Some(i32::from(!success)),
             stdout,
             stderr: Vec::new(),
+            ..Default::default()
         })
     }
     fn run_inheriting_stdio(&self, _: &str, _: &[&str]) -> std::io::Result<CommandStatus> {
         Ok(CommandStatus {
             success: true,
             code: Some(0),
+            ..Default::default()
         })
     }
 }

@@ -126,6 +126,8 @@ pub fn inject_into_content(content: &str, section: &str) -> String {
 /// Reads a file (or treats a missing file as empty), injects `section`,
 /// and writes the result back.
 /// Per-worktree assignment context passed by the session launch flow.
+#[derive(Default)]
+
 pub struct WorktreeAssignment {
     /// The branch this worktree is checked out on.
     pub branch: String,
@@ -3005,6 +3007,7 @@ mod tests {
         let packages = crate::skills::packages_for_worktree(crate::skills::WorktreeInputs {
             broker_enabled: broker,
             docs_base_url_configured: docs,
+            ..Default::default()
         });
         generate_worktree_section(&WorktreeAssignment {
             branch: "feat/x".to_string(),

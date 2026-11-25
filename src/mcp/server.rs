@@ -47,7 +47,7 @@ pub(crate) const REPO_WRITE_TOOL_NAMES: &[&str] = &["create_spec", "write_spec_a
 
 /// The MCP server handler. Holds the resolved [`RepoContext`] (shared
 /// read-only by every tool) and the merged tool router.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct GitPawMcpServer {
     /// Resolved repository context.
     pub(crate) ctx: RepoContext,
@@ -188,7 +188,7 @@ impl ServerHandler for GitPawMcpServer {
 /// the spec — the server exits non-zero with a clear stderr message rather
 /// than silently mis-serving.
 fn validate_startup_config(ctx: &RepoContext) -> Result<(), PawError> {
-    let config = crate::config::load_config(&ctx.root, None)?;
+    let config = crate::config::load_config(&ctx.root, None)?.discard_warnings();
     if let Some(specs) = config.specs.as_ref()
         && let Some(spec_type) = specs.spec_type.as_deref()
         && spec_type.parse::<SpecBackendKind>().is_err()

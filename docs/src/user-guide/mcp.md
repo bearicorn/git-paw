@@ -515,8 +515,11 @@ returns structured JSON with the command's output lines and warnings.
   and creates nothing. A rebase skipped for a branch whose worktree has
   uncommitted changes is returned in `warnings`, naming the branch and the
   reason, and so is a selection not applied to a session that already has
-  agents. Launch warnings and errors name no CLI command (no `git paw add`,
-  no `--no-rebase`).
+  agents. A spec selection with uncommitted changes is refused before
+  anything is created, naming the specs: commit them and start again, since
+  `start_session` has no `--force` override (`dry_run` still previews the
+  plan, with a warning). Launch warnings and errors name no CLI command (no
+  `git paw add`, no `--no-rebase`, no `--force`).
 - **`stop_session` takes no confirmation.** Stopping is recoverable (the
   worktrees, branches and state stay; `start_session` recovers it), as with
   `git paw stop`.

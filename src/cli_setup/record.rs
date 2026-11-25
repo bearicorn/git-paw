@@ -110,3 +110,32 @@ impl SetupRecord {
             .collect()
     }
 }
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use std::path::PathBuf;
+
+    use super::{EntryKind, RecordEntry};
+
+    /// An `allow` entry `claude` wrote to `/repo/settings.json`.
+    #[must_use]
+    pub fn record_entry() -> RecordEntry {
+        RecordEntry {
+            cli: "claude".to_string(),
+            item: "item".to_string(),
+            file: PathBuf::from("/repo/settings.json"),
+            kind: EntryKind::Allow,
+            key_path: None,
+            value: String::new(),
+            created_file: false,
+            created_dirs: Vec::new(),
+            recorded_at: String::new(),
+            git_paw_version: String::new(),
+        }
+    }
+}

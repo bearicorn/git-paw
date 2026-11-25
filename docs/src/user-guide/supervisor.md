@@ -255,8 +255,9 @@ The loop keeps polling until one of:
    [Session-instance lifecycle](#session-instance-lifecycle) below).
 5. **Budget exhausted** — with `[drive] budget_on_exhausted = "abandon"`,
    a breached `budget_max_tokens` or `budget_max_cost` cap ends the run with
-   outcome `budget-exhausted` and a non-zero exit status, leaving every worker
-   running (see [Usage and the budget guardrail](#usage-and-the-budget-guardrail)).
+   outcome `budget-exhausted` and exit status 1, printing
+   `error: Budget: the unattended run ended on a budget cap (budget-exhausted); the agents are still running`
+   and leaving every worker running (see [Usage and the budget guardrail](#usage-and-the-budget-guardrail)).
    Under the default `"escalate"` a breach is escalated and the loop keeps
    sweeping.
 
@@ -834,7 +835,7 @@ With a cap set, the drive loop:
    already typed into a pane is still submitted.
 5. **Applies `budget_on_exhausted`.** Under `escalate` (the default) it keeps
    sweeping until another exit condition; under `abandon` it exits with outcome
-   `budget-exhausted` and a non-zero status. This is separate from
+   `budget-exhausted`, status 1 and an `error: Budget: …` line. This is separate from
    `[drive.correction] on_exhausted`.
 
 The exit summary's usage section shows workers by CLI id, the orchestrator

@@ -82,6 +82,7 @@ fn aggregator_does_not_run_when_supervisor_disabled() {
         agent_id: "feat-x".to_string(),
         cli: "claude".to_string(),
         worktree_path: tmp.path().to_path_buf(),
+        ..Default::default()
     }];
     let Ok(handle) = start_broker_with(&config, state, watch_targets, None, 3600) else {
         // Port collision — treat as "skipped" rather than failing CI.

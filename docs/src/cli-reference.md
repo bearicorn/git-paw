@@ -209,7 +209,7 @@ Options:
       --preset <PRESET>              Use a named preset from config
       --coordinated                  Start in coordinated mode: dashboard at pane 0, agents from pane 1; orchestrate from your own session via .git-paw/AGENTS.local.md
       --bare                         Start in bare mode (worktrees and agent panes only), overriding default_mode in config
-      --force                        Bypass uncommitted-spec validation warning
+      --force                        Launch even when selected specs have uncommitted changes
       --no-rebase                    Skip rebasing existing agent branches onto the default branch before opening worktrees
       --max-agents <N>               Most coding agents this session may hold; overrides [layout] max_agents (default 25)
       --unattended                   Drive the coordinated wave to completion unattended: escalate every permission prompt for a human decision without blocking the wave, detect completion, exit with a summary (approves nothing). On a repo with a live coordinated session, binds a new drive loop to it instead of launching. With `[drive] budget_max_tokens` / `budget_max_cost` set, the loop stops starting work on a breach; `budget_on_exhausted = "abandon"` ends the run non-zero.
@@ -228,10 +228,10 @@ Options:
 | `--preset` | preset name from config | Use a named `[presets.<name>]` entry. |
 | `--coordinated` | (flag) | Start in coordinated mode: the dashboard at pane 0 and one coding agent per pane from pane 1; you orchestrate from your own agent session via `.git-paw/AGENTS.local.md`. Overrides `default_mode = "bare"`. Mutually exclusive with `--bare`. Deprecated spelling: `--supervisor` (hidden; warns; removed in 1.0.0). |
 | `--bare` | (flag) | Start in bare mode — worktrees and agent panes only (highest precedence in the [resolution chain](#start-mode-resolution-chain)). Overrides `default_mode = "coordinated"`. Mutually exclusive with `--coordinated` and `--unattended`. Deprecated spelling: `--no-supervisor` (hidden; warns; removed in 1.0.0). |
-| `--force` | (flag) | Bypass the uncommitted-spec validation warning when launching from specs. The check runs only for a spec-mode launch in bare mode, so `start --force` has no effect in coordinated mode. |
+| `--force` | (flag) | Launch from specs even when a selected spec has uncommitted changes: `git paw start --from-all-specs --force`. Without it, a spec-mode launch, in coordinated mode as well as bare mode, whose specs are untracked or modified exits **2** before creating any worktree, session or tmux server, naming each spec and `start --force`: worktree agents check out committed history, so they would not see the changes. Each spec is checked where its format keeps it (an `OpenSpec` change directory, a Spec Kit feature directory, a Markdown file). With `--force` the launch proceeds and prints one warning naming the specs it ignored. A `--dry-run` preview never refuses: it warns and shows the plan. A spec kept outside the repository (`[specs] dir = "../shared-specs"`) is not checked. |
 | `--no-rebase` | (flag) | Skip the default-on rebase of existing agent branches onto the repository's default branch. The rebase always runs inside the branch's own worktree, never in the main checkout: a branch with no worktree gets its worktree first and is rebased there. Without `--no-rebase`, a branch is still never rebased over uncommitted work: when its worktree has changes besides git-paw's own `.git-paw/` files, or its status cannot be read, `start` launches the branch on its current HEAD, leaves the changes untouched and prints one stderr notice, `notice: rebase skipped for '<branch>': <reason>. Pass --no-rebase to launch without a rebase.` With `--no-rebase` there is no check and no notice. |
 | `--max-agents` | integer ≥ 1 | Cap on coding agents for this launch, overriding [`[layout] max_agents`](configuration/README.md#layout) (default 25). A launch above the cap is refused before anything is created. The cap is recorded with the session, so `git paw add` keeps refusing past it whatever the config says later. `0` is a usage error. |
-| `--unattended` | (flag) | Run the coordinated wave to completion with no human in the seat: engages coordinated mode and drives an in-process loop that escalates every live permission prompt for a human decision without blocking the wave, detects completion, and exits with a summary. It approves nothing. On a repository that already has a live coordinated session, binds a new drive loop to it instead of launching. With `[drive] budget_max_tokens` / `budget_max_cost` set, the loop stops starting work on a breach; `budget_on_exhausted = "abandon"` ends the run non-zero. Mutually exclusive with `--bare`. |
+| `--unattended` | (flag) | Run the coordinated wave to completion with no human in the seat: engages coordinated mode and drives an in-process loop that escalates every live permission prompt for a human decision without blocking the wave, detects completion, and exits with a summary. It approves nothing. On a repository that already has a live coordinated session, binds a new drive loop to it instead of launching. With `[drive] budget_max_tokens` / `budget_max_cost` set, the loop stops starting work on a breach; `budget_on_exhausted = "abandon"` ends the run with exit 1 and `error: Budget: the unattended run ended on a budget cap (budget-exhausted); the agents are still running`. Mutually exclusive with `--bare`. |
 
 `--supervisor` and `--no-supervisor` still parse until 1.0.0 as hidden aliases
 of `--coordinated` and `--bare`: each produces exactly the same launch, is
@@ -1554,7 +1554,7 @@ its replacement.
 |------|---------|
 | 0 | Success |
 | 1 | Error (git, tmux, config, or other failure) |
-| 2 | User cancelled (Ctrl+C or empty selection) |
+| 2 | Not attempted: the user cancelled (Ctrl+C or empty selection), or a check refused before anything changed, such as `start --from-specs` with uncommitted specs |
 | 3 | `git paw finish` refused the integration under its merge policy; nothing changed |
 
 ## Internal subcommands

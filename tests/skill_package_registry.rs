@@ -278,6 +278,7 @@ fn an_overrides_script_is_not_installed() {
     let roots = git_paw::skills::SkillRoots {
         repo_root: Some(project.path().to_path_buf()),
         user_config_dir: None,
+        ..Default::default()
     };
     let resolved =
         git_paw::skills::resolve_from("coordination", &roots).expect("coordination resolves");
@@ -285,6 +286,7 @@ fn an_overrides_script_is_not_installed() {
         git_paw::skills::WorktreeInputs {
             broker_enabled: true,
             docs_base_url_configured: false,
+            ..Default::default()
         },
         project.path(),
     )
@@ -297,6 +299,7 @@ fn an_overrides_script_is_not_installed() {
         gates: git_paw::skills::GateCommands::default(),
         backends: &[],
         family: git_paw::agent_cli::CliFamily::Generic,
+        ..git_paw::skills::test_support::render_inputs()
     };
     git_paw::init::provision_worktree_helpers(worktree.path(), &packages, &inputs)
         .expect("provision worktree helpers");
@@ -490,7 +493,8 @@ fn init_writes_the_same_files() {
     // Each exported SKILL.md is exactly the render of its embedded package,
     // with the config `init` just wrote.
     let config = git_paw::config::load_config_from(&home.path().join("absent.toml"), repo.path())
-        .expect("load config");
+        .expect("load config")
+        .config;
     let backends: Vec<_> = git_paw::specs::resolved_spec_kind(&config)
         .into_iter()
         .collect();

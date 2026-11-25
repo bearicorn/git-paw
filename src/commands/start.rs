@@ -96,6 +96,11 @@ pub fn start(
     let preset = preset.as_deref();
     let repo_root = ctx.repo_root().to_path_buf();
 
+    // Load the config now so its warnings are shown even when this launch
+    // revives an existing session and returns early. A config error is
+    // reported later, where the launch has always reported it.
+    let _ = ctx.config(out);
+
     // Check for existing session (skip reattach/recovery during dry-run).
     let existing_session = existing_session_for_start(&repo_root, dry_run, out)?;
     if let ExistingSession::Resume {
@@ -118,7 +123,7 @@ pub fn start(
 
     // Fresh launch (or dry-run preview)
     tmux::ensure_tmux_installed()?;
-    let config = ctx.config()?.clone();
+    let config = ctx.config(out)?.clone();
 
     // Refuse a port held by another repository's broker as soon as the config
     // is known — before the branch and CLI pickers, so the user is never asked
@@ -149,6 +154,7 @@ pub fn start(
                 spec_mode: SpecMode::None,
                 specs_format: None,
                 dry_run,
+                force: false,
                 no_rebase,
                 max_agents,
                 unattended: false,
@@ -348,6 +354,7 @@ pub fn start(
     let worktree_inputs = crate::skills::WorktreeInputs {
         broker_enabled: broker_config.enabled,
         docs_base_url_configured: config.docs_base_url.is_some(),
+        ..Default::default()
     };
     let worktree_packages = crate::skills::resolve_worktree_packages(worktree_inputs, &repo_root)?;
 
@@ -432,6 +439,7 @@ pub fn start(
             skill_content: rendered_skill,
             skill_packages: worktree_packages.iter().map(|r| r.package).collect(),
             inter_agent_rules: None,
+            ..Default::default()
         };
         crate::agents::setup_worktree_agents_md(&repo_root, &wt.path, &assignment)?;
 
@@ -454,6 +462,7 @@ pub fn start(
             label: branch.clone(),
             owner: wt.path.clone(),
             launch_command: profile.launch_command(&worker.approval, LaunchSession::None),
+            ..Default::default()
         });
 
         worktree_entries.push(WorktreeEntry {
@@ -632,6 +641,7 @@ fn bare_plan(
             label: "dashboard".to_string(),
             owner: repo_root.to_path_buf(),
             launch_command: dashboard_command(),
+            ..Default::default()
         }),
         surfaces: Vec::new(),
         env: broker
@@ -705,6 +715,11 @@ pub fn start_with_specs(
     let specs_format_override = specs_format;
     let repo_root = ctx.repo_root().to_path_buf();
 
+    // Load the config now so its warnings are shown even when this launch
+    // revives an existing session and returns early. A config error is
+    // reported later, where the launch has always reported it.
+    let _ = ctx.config(out);
+
     // Check for existing session (skip reattach/recovery during dry-run).
     let existing_session = existing_session_for_start(&repo_root, dry_run, out)?;
     if let ExistingSession::Resume {
@@ -727,7 +742,7 @@ pub fn start_with_specs(
 
     // Fresh launch from specs (or dry-run preview)
     tmux::ensure_tmux_installed()?;
-    let config = ctx.config()?.clone();
+    let config = ctx.config(out)?.clone();
 
     // Scan for pending specs (honouring `--specs-format` override), then
     // apply the spec-mode filter (Picker / Narrow). For SpecMode::All, the
@@ -744,16 +759,15 @@ pub fn start_with_specs(
         return Ok(LaunchOutcome::Done);
     }
 
-    // Check for uncommitted spec changes unless force flag is used
-    let uncommitted_specs = git::check_uncommitted_specs(&repo_root, &specs)?;
-    if !uncommitted_specs.is_empty() && !force {
-        out.warn(&format!(
-            "warning: Uncommitted spec changes detected in: {}\n       Commit your changes or use --force to proceed",
-            uncommitted_specs.join(", ")
-        ));
-    } else if !uncommitted_specs.is_empty() && force {
-        out.warn("Proceeding with --force flag (uncommitted spec changes ignored)");
-    }
+    super::spec_mode::refuse_uncommitted_specs(
+        &config,
+        &repo_root,
+        specs_format_override,
+        &specs,
+        force,
+        dry_run,
+        out,
+    )?;
 
     // Detect available CLIs
     let custom_defs = config_to_custom_defs(&config);
@@ -906,6 +920,7 @@ fn launch_spec_session(
     let worktree_inputs = crate::skills::WorktreeInputs {
         broker_enabled: broker_config.enabled,
         docs_base_url_configured: config.docs_base_url.is_some(),
+        ..Default::default()
     };
     let worktree_packages = crate::skills::resolve_worktree_packages(worktree_inputs, repo_root)?;
 
@@ -1004,6 +1019,7 @@ fn launch_spec_session(
             skill_content: rendered_skill,
             skill_packages: worktree_packages.iter().map(|r| r.package).collect(),
             inter_agent_rules: None,
+            ..Default::default()
         };
         crate::agents::setup_worktree_agents_md(repo_root, &wt.path, &assignment)?;
 
@@ -1026,6 +1042,7 @@ fn launch_spec_session(
             label: branch.clone(),
             owner: wt.path.clone(),
             launch_command: profile.launch_command(&worker.approval, LaunchSession::None),
+            ..Default::default()
         });
 
         worktree_entries.push(WorktreeEntry {
@@ -1491,14 +1508,18 @@ pub(crate) fn restart_from_pause_detached(
     // saved state update and no discovery file. Every consumer has a sane
     // fallback (no warning, the built-in submit delay, no orchestrator entry),
     // so defaults are strictly better than an error here.
-    let config = config::load_config(repo_root, None).unwrap_or_else(|e| {
-        out.warn(&format!(
-            "warning: could not load config while resuming '{}' ({e}); \
-             continuing with defaults for submit delays and the discovery file",
-            updated.session_name
-        ));
-        PawConfig::default()
-    });
+    // A resume helper: the command that called it shows the config's warnings.
+    let config = config::load_config(repo_root, None).map_or_else(
+        |e| {
+            out.warn(&format!(
+                "warning: could not load config while resuming '{}' ({e}); \
+                 continuing with defaults for submit delays and the discovery file",
+                updated.session_name
+            ));
+            PawConfig::default()
+        },
+        config::Loaded::discard_warnings,
+    );
 
     // Recreate the broker host only when the original session had a broker
     // enabled. Without a broker there is no host and no dashboard to recreate;
@@ -1570,6 +1591,7 @@ pub(crate) fn restart_from_pause_detached(
                     label: "dashboard".to_string(),
                     owner: repo_root.to_path_buf(),
                     launch_command: dashboard_command(),
+                    ..Default::default()
                 },
                 &SurfacePlacement::Before(anchor),
             )?;

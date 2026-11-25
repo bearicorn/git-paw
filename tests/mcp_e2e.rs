@@ -673,6 +673,7 @@ fn active_broker_populates_intents_and_conflicts() {
         agent_id: a.to_string(),
         cli: "claude".to_string(),
         worktree_path: tmp.path().to_path_buf(),
+        ..Default::default()
     };
     // Skip gracefully if the port is busy locally.
     let Ok(handle) =
@@ -699,6 +700,7 @@ fn active_broker_populates_intents_and_conflicts() {
         is_main_worktree: false,
         allow_repo_writes: false,
         authority: None,
+        ..Default::default()
     };
 
     let intents = query::intents::active_intents(&ctx);
@@ -759,6 +761,7 @@ fn broker_and_ctx(stall_minutes: u64) -> Option<(git_paw::broker::BrokerHandle, 
         is_main_worktree: false,
         allow_repo_writes: false,
         authority: None,
+        ..Default::default()
     };
     // The temp dir only has to outlive the context's root path, which nothing
     // in these tests reads from disk.
@@ -919,6 +922,7 @@ fn get_session_status_reports_a_stalled_wave() {
         is_main_worktree: false,
         allow_repo_writes: false,
         authority: None,
+        ..Default::default()
     };
 
     let snapshot = query::session::session_status_in(&ctx, sessions_dir)
@@ -1247,6 +1251,7 @@ fn snapshot_for_mode(mode: Option<&str>) -> git_paw::mcp::query::session::Sessio
         is_main_worktree: false,
         allow_repo_writes: false,
         authority: None,
+        ..Default::default()
     };
     query::session::session_status_in(&ctx, sessions.path()).expect("the session resolves")
 }

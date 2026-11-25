@@ -309,17 +309,27 @@ fn normalized(text: &str) -> String {
         .join(" ")
 }
 
-/// Scenario: start --force in coordinated mode is documented.
+/// Scenario: start --force under supervisor mode is documented: each page
+/// says `start --force` launches despite uncommitted specs, and that the
+/// refusal applies in coordinated mode too.
 #[test]
-fn start_force_no_effect_in_coordinated_mode_is_documented() {
+fn start_force_and_the_coordinated_refusal_are_documented() {
     for page in [
         "docs/src/cli-reference.md",
         "docs/src/user-guide/spec-driven-launch.md",
     ] {
+        let text = normalized(&read(page));
         assert_contains_all(
             page,
-            &normalized(&read(page)),
-            &["start --force", "no effect in coordinated mode"],
+            &text,
+            &[
+                "start --from-all-specs --force",
+                "in coordinated mode as well as bare mode",
+            ],
+        );
+        assert!(
+            !text.contains("no effect in coordinated mode"),
+            "{page} must not say --force has no effect in coordinated mode"
         );
     }
 }
@@ -378,7 +388,7 @@ fn orchestrator_quick_start_shows_bare_in_an_example() {
 
 /// Scenario: Quick start supervisor mentions --force.
 #[test]
-fn orchestrator_quick_start_shows_start_force_and_its_no_effect_note() {
+fn orchestrator_quick_start_shows_start_force_and_the_coordinated_refusal() {
     let page = read("docs/src/quick-start-orchestrator.md");
     assert!(
         command_lines(&page)
@@ -389,6 +399,9 @@ fn orchestrator_quick_start_shows_start_force_and_its_no_effect_note() {
     assert_contains_all(
         "docs/src/quick-start-orchestrator.md",
         &normalized(&page),
-        &["--force", "no effect in coordinated mode"],
+        &[
+            "--force",
+            "applies in coordinated mode as well as bare mode",
+        ],
     );
 }

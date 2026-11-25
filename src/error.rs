@@ -130,6 +130,11 @@ pub enum PawError {
     #[error("config check failed: {0}")]
     ConfigCheckFailed(String),
 
+    /// An unattended run stopped because a budget cap was reached under
+    /// `budget_on_exhausted = "abandon"`; the agents are left running.
+    #[error("Budget: {0}")]
+    BudgetExhausted(String),
+
     /// I/O operation failed.
     #[error("I/O: {0}")]
     IoError(#[from] std::io::Error),
@@ -249,6 +254,14 @@ mod tests {
         let err = PawError::IntegrationRefused("target has 1 commit not in feat/x".into());
         assert_eq!(err.exit_code(), exit_code::INTEGRATION_REFUSED);
         assert_eq!(err.exit_code(), 3, "the contract pins the code itself");
+    }
+
+    #[test]
+    fn budget_exhausted_maps_to_the_general_error_code() {
+        let err = PawError::BudgetExhausted("a budget cap ended the run".into());
+        assert_eq!(err.exit_code(), exit_code::ERROR);
+        assert_eq!(err.exit_code(), 1);
+        assert_eq!(err.to_string(), "Budget: a budget cap ended the run");
     }
 
     #[test]

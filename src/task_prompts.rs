@@ -25,7 +25,7 @@ use crate::specs::SpecBackendKind;
 /// The prose template every backend's task prompt carries, and the optional
 /// entry-point template it declares. Both still hold their placeholders
 /// (`{{SIDECAR_REL_PATH}}`, `{{SPEC_ID}}`); substitution is the caller's job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TaskPromptTemplates {
     /// The prose naming the agent's assignment and pointing at the sidecar.
     pub prose: &'static str,

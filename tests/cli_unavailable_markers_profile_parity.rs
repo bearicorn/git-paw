@@ -69,7 +69,8 @@ fn loop_and_prompt_profile_subcommand_agree_for_overridden_cli() {
         repo.path(),
         Some(&isolated_global.path().join("config.toml")),
     )
-    .expect("load config");
+    .expect("load config")
+    .config;
     let resolved = resolve_prompt_profile("mycli", &config.clis);
 
     assert_eq!(

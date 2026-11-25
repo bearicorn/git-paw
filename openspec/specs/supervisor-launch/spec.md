@@ -441,37 +441,47 @@ When supervisor mode is enabled (steps 2 or 3), the system SHALL call `cmd_super
 
 ### Requirement: Validate specs are committed before launching
 
-When `git paw start --from-specs` is used, the system SHALL verify that spec files discovered in the working directory are also present in the git index. This applies to both OpenSpec format (`openspec/changes/`) and Markdown format (the configured `[specs] dir`).
-
-If any spec change directory or file exists in the working tree but is untracked or has uncommitted changes, the system SHALL warn: "N spec(s) have uncommitted changes. Worktree agents will not see uncommitted specs. Commit first or use --force to proceed."
-
-The system SHALL NOT launch unless the user confirms or `--force` is passed.
+When `git paw start` launches from specs, on the bare or the coordinated path, the system SHALL check, before creating any worktree, session file or tmux session, whether any selected spec is untracked or has uncommitted changes. If any has and `--force` was not given, the system SHALL NOT launch: it SHALL exit with the not-attempted code (2) and an error naming each such spec, saying worktree agents would not see them, and naming `--force`. A `--dry-run` preview SHALL NOT refuse: it SHALL print one warning naming each such spec and saying a launch would refuse them without `--force`, and SHALL show the plan.
 
 #### Scenario: Uncommitted OpenSpec changes trigger warning
 
 - **GIVEN** `openspec/changes/my-change/` exists but is not tracked by git
-- **WHEN** `git paw start --from-specs` is run
-- **THEN** the system SHALL warn about uncommitted specs
-- **AND** SHALL NOT launch without user confirmation
+- **WHEN** `git paw start --from-specs` is run without `--force`
+- **THEN** the command SHALL exit with code 2 and an error naming `my-change` and `--force`
+- **AND** no worktree, session file or tmux session SHALL have been created
 
 #### Scenario: Uncommitted Markdown specs trigger warning
 
 - **GIVEN** a Markdown spec file in the configured `[specs] dir` has uncommitted modifications
-- **WHEN** `git paw start --from-specs` is run
-- **THEN** the system SHALL warn about uncommitted specs
+- **WHEN** `git paw start --from-specs` is run without `--force`
+- **THEN** the command SHALL exit with code 2 and an error naming that spec
 
 #### Scenario: All specs committed launches normally
 
 - **GIVEN** all spec files are committed and clean
 - **WHEN** `git paw start --from-specs` is run
-- **THEN** no warning is shown and the session launches normally
+- **THEN** no uncommitted-spec message is shown and the session launches normally
 
 #### Scenario: Force flag bypasses warning
 
 - **GIVEN** uncommitted spec changes exist
 - **WHEN** `git paw start --from-specs --force` is run
-- **THEN** the session launches without warning
-- **AND** if `just check` fails, the supervisor SHALL stop and report the failure
+- **THEN** the session SHALL launch
+- **AND** stderr SHALL carry one line saying the uncommitted specs were ignored because of `--force`
+
+#### Scenario: The coordinated path refuses the same way
+
+- **GIVEN** an untracked `openspec/changes/my-change/`
+- **WHEN** `git paw start --coordinated --from-specs` is run without `--force`
+- **THEN** the command SHALL exit with code 2 naming `my-change` and `--force`
+- **AND** no broker, worktree or tmux session SHALL have been started
+
+#### Scenario: A dry run previews uncommitted specs
+
+- **GIVEN** an untracked `openspec/changes/my-change/`
+- **WHEN** `git paw start --from-specs --dry-run` is run without `--force`
+- **THEN** the command SHALL exit 0 and show the session plan
+- **AND** stderr SHALL carry one warning naming `my-change` and `--force`
 
 ### Requirement: Purge warns about unmerged commits
 
@@ -760,7 +770,7 @@ tmux session regardless of supervisor mode. The
 
 ### Requirement: Orchestrator quick-start page documents the flags
 
-The README's Quick start SHALL link `docs/src/quick-start-orchestrator.md`, and that page SHALL document the `--no-supervisor` opt-out flag and the `start --force` flag for bypassing the uncommitted-spec validation warning, noting that `--force` has no effect under supervisor mode. Each flag SHALL appear at least once in a command-line example on that page.
+The README's Quick start SHALL link `docs/src/quick-start-orchestrator.md`, and that page SHALL document the `--no-supervisor` opt-out flag and the `start --force` flag for launching from specs that have uncommitted changes, noting that a spec-mode launch refuses such specs in coordinated mode as well as bare mode. Each flag SHALL appear at least once in a command-line example on that page.
 
 #### Scenario: Quick start supervisor mentions --no-supervisor
 
@@ -771,7 +781,7 @@ The README's Quick start SHALL link `docs/src/quick-start-orchestrator.md`, and 
 
 - **WHEN** `docs/src/quick-start-orchestrator.md` is inspected
 - **THEN** it contains the substring `--force` (in the context of `start --force`)
-- **AND** it states that `--force` has no effect under supervisor mode
+- **AND** it states that the uncommitted-spec refusal applies in coordinated mode too
 
 ### Requirement: Architecture chapter pins the supervisor-as-pane layout
 
@@ -968,3 +978,25 @@ Test: `tests/e2e_supervisor_launch.rs::a_supervised_launch_refreshes_a_stale_roo
 - **THEN** each script SHALL report no change and keep its modification time
 
 Test: `src/init.rs::refresh_root_scripts_leaves_current_scripts_untouched`
+
+### Requirement: The uncommitted-spec check reads each spec where its format keeps it
+
+The uncommitted-spec check SHALL inspect each selected spec at the location its spec format's backend reports for it (an OpenSpec change directory, a Spec Kit feature directory, a Markdown file or directory), not at a fixed `specs/<id>` path. A spec its backend cannot locate, or whose location lies outside the repository (a `[specs] dir` such as `../shared-specs`), SHALL be skipped.
+
+#### Scenario: An OpenSpec change outside specs/ is checked
+
+- **GIVEN** an OpenSpec repository whose change `add-x` has an uncommitted edit to `openspec/changes/add-x/tasks.md`, and no `specs/add-x` path
+- **WHEN** the uncommitted-spec check runs for `add-x`
+- **THEN** it SHALL report `add-x`
+
+#### Scenario: A Spec Kit feature is checked in its feature directory
+
+- **GIVEN** a Spec Kit feature directory with an untracked `tasks.md`
+- **WHEN** the uncommitted-spec check runs for that feature
+- **THEN** it SHALL report the feature
+
+#### Scenario: A spec outside the repository is skipped
+
+- **GIVEN** `[specs] dir = "../shared-specs"` holding an uncommitted Markdown spec
+- **WHEN** the uncommitted-spec check runs for it
+- **THEN** it SHALL report nothing and SHALL NOT fail

@@ -1024,6 +1024,7 @@ mod tests {
             created_dirs: Vec::new(),
             recorded_at: "2026-10-15T12:00:00Z".into(),
             git_paw_version: "0.17.0".into(),
+            ..crate::cli_setup::record::test_support::record_entry()
         }
     }
 

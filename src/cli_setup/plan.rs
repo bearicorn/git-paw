@@ -917,3 +917,25 @@ mod tests {
         let _ = ROOT;
     }
 }
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use std::path::PathBuf;
+
+    use super::{FileSnapshot, Snapshots};
+
+    /// Snapshots of a missing target and exclude file.
+    #[must_use]
+    pub fn snapshots() -> Snapshots {
+        Snapshots {
+            target: FileSnapshot::absent("/repo/settings.json"),
+            exclude: FileSnapshot::absent("/repo/.git/info/exclude"),
+            record_path: PathBuf::from("/repo/record.json"),
+        }
+    }
+}

@@ -1192,3 +1192,27 @@ mod tests {
         assert_eq!(entries[0].branch, "spec/add-auth");
     }
 }
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use super::{SpecBackendKind, SpecEntry};
+
+    /// A Markdown spec `test` on branch `spec/test` with an empty prompt.
+    #[must_use]
+    pub fn spec_entry() -> SpecEntry {
+        SpecEntry {
+            id: "test".to_string(),
+            backend: SpecBackendKind::Markdown,
+            branch: "spec/test".to_string(),
+            cli: None,
+            profile: None,
+            prompt: String::new(),
+            owned_files: None,
+        }
+    }
+}

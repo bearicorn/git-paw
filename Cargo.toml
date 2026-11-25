@@ -63,6 +63,11 @@ missing_errors_doc = "allow"
 # `assert!(v.is_empty())`. The typed-empty rewrite hurts test readability.
 assert_is_empty = "allow"
 await_holding_lock = "deny"
+# The struct-literal rule (tests/struct_literal_audit.rs) ends every literal of
+# a widely built struct outside its module with `..Default::default()` or a
+# fixture builder, even one that lists every field today, so a field added
+# later needs no edit there.
+needless_update = "allow"
 
 # The profile that 'dist' will build with
 [profile.dist]

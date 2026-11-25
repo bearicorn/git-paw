@@ -101,7 +101,7 @@ impl TmuxCommand {
 }
 
 /// Specification for a single pane: which branch/worktree to `cd` into and which CLI to run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PaneSpec {
     /// Branch name (e.g. `feat/auth`). Used for the pane title.
     pub branch: String,

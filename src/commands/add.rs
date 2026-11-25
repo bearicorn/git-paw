@@ -93,7 +93,7 @@ pub fn add(
     // A `--profile` that names no worker profile (or a delegate one) is
     // refused before anything else is looked at.
     if let Some(name) = opts.profile.as_deref() {
-        crate::worker::profile_flag_choice(ctx.config()?, name)?;
+        crate::worker::profile_flag_choice(ctx.config(out)?, name)?;
     }
     let json = opts.json;
     let outcome = if opts.dry_run {
@@ -175,7 +175,7 @@ fn preview_add(
     out: &mut dyn Output,
 ) -> Result<AddOutcome, PawError> {
     let repo_root = ctx.repo_root();
-    let plan = resolve_add(ctx, opts)?;
+    let plan = resolve_add(ctx, opts, out)?;
     let placement = plan.config.worktree_placement();
     let launch_command = dry_run_launch_command(
         &plan.worker,
@@ -213,7 +213,11 @@ fn preview_add(
 /// spec, the worker and its CLI, the agent-id clash and the agent cap —
 /// refusing wherever a real add refuses, and changing nothing.
 #[allow(clippy::too_many_lines)]
-fn resolve_add(ctx: &CommandContext, opts: &AddOptions) -> Result<AddPlan, PawError> {
+fn resolve_add(
+    ctx: &CommandContext,
+    opts: &AddOptions,
+    out: &mut dyn Output,
+) -> Result<AddPlan, PawError> {
     let branch_arg = opts.branch.as_deref();
     let cli_flag = opts.cli.as_deref();
     let profile_flag = opts.profile.as_deref();
@@ -257,7 +261,7 @@ fn resolve_add(ctx: &CommandContext, opts: &AddOptions) -> Result<AddPlan, PawEr
     }
 
     tmux::ensure_tmux_installed()?;
-    let config = ctx.config()?.clone();
+    let config = ctx.config(out)?.clone();
 
     // 4.2 Resolve the branch (and spec) from the positional arg or
     // --from-spec.
@@ -410,7 +414,7 @@ fn attach_new_agent(
         branch,
         spec_entry,
         worker,
-    } = resolve_add(ctx, opts)?;
+    } = resolve_add(ctx, opts, out)?;
     let AddOptions {
         no_rebase, json, ..
     } = *opts;
@@ -457,6 +461,7 @@ fn attach_new_agent(
     let worktree_inputs = crate::skills::WorktreeInputs {
         broker_enabled: broker_config.enabled,
         docs_base_url_configured: config.docs_base_url.is_some(),
+        ..Default::default()
     };
     // Resolve the worktree package selection once: the same packages are
     // provisioned into each worktree and injected into its managed block.
@@ -537,6 +542,7 @@ fn attach_new_agent(
         agent_count: prev_agent_count,
         has_top_row: session_layout.has_top_row(),
         agents_per_row: existing.grid_settings().agents_per_row,
+        ..Default::default()
     };
     append_agent_surface(
         &backend,
@@ -761,18 +767,22 @@ mod tests {
             grid: Some(crate::surface::GridSettings {
                 max_agents: 12,
                 agents_per_row: 6,
+                ..Default::default()
             }),
+            ..crate::session::test_support::session()
         };
         let pane = crate::terminal::SurfaceSpec {
             label: "feat/x".to_string(),
             owner: std::path::PathBuf::from("/repo/.git-paw/worktrees/feat-x"),
             launch_command: "claude".to_string(),
+            ..Default::default()
         };
         let grid = GridGeometry {
             first_agent: 0,
             agent_count: 5,
             has_top_row: false,
             agents_per_row: 6,
+            ..Default::default()
         };
         let fake = FakeBackend::new();
         fake.fail_spawn_surface("no space for a new pane");

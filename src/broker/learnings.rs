@@ -1696,6 +1696,7 @@ mod tests {
                     cli_session_id: None,
                     conversation_started: None,
                     spec_id: spec_id.map(str::to_string),
+                    ..crate::session::test_support::worktree_entry()
                 })
                 .collect(),
             broker_port: None,
@@ -1706,6 +1707,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         }
     }
 

@@ -343,6 +343,7 @@ fn worktree(branch: &str) -> WorktreeEntry {
         cli_session_id: None,
         conversation_started: None,
         spec_id: None,
+        ..git_paw::session::test_support::worktree_entry()
     }
 }
 
@@ -362,6 +363,7 @@ fn minimal_session() -> Session {
         layout: None,
         broker_authority: None,
         grid: None,
+        ..git_paw::session::test_support::session()
     }
 }
 
@@ -408,6 +410,7 @@ fn sessions() -> Vec<(&'static str, Session)> {
     grid.grid = Some(git_paw::surface::GridSettings {
         max_agents: 12,
         agents_per_row: 3,
+        ..Default::default()
     });
 
     vec![
@@ -466,12 +469,14 @@ fn discovery_files() -> Vec<(&'static str, RepoSessionFile)> {
             worktree_path: PathBuf::from("/repo/.git-paw/worktrees/feat-a"),
             cli: "claude".into(),
             pane_index: 2,
+            ..git_paw::session::test_support::repo_agent_entry()
         },
         RepoAgentEntry {
             branch_id: "feat-b".into(),
             worktree_path: PathBuf::from("/repo/.git-paw/worktrees/feat-b"),
             cli: "codex".into(),
             pane_index: 3,
+            ..git_paw::session::test_support::repo_agent_entry()
         },
     ];
     vec![
@@ -483,6 +488,7 @@ fn discovery_files() -> Vec<(&'static str, RepoSessionFile)> {
                     .into_string(),
                 agents: agents.clone(),
                 orchestrator: None,
+                ..git_paw::session::test_support::repo_session_file()
             },
         ),
         (
@@ -496,6 +502,7 @@ fn discovery_files() -> Vec<(&'static str, RepoSessionFile)> {
                     cli: "claude".into(),
                     pane_index: 0,
                 }),
+                ..git_paw::session::test_support::repo_session_file()
             },
         ),
     ]
@@ -542,18 +549,21 @@ fn approvals() -> Vec<ManualApproval> {
             agent_id: "feat-a".into(),
             pattern: "cargo test".into(),
             first_seen: true,
+            ..git_paw::supervisor::manual_approvals::test_support::manual_approval()
         },
         ManualApproval {
             timestamp: "2026-11-17T09:05:00Z".into(),
             agent_id: "feat-b".into(),
             pattern: "./scripts/deploy.sh".into(),
             first_seen: true,
+            ..git_paw::supervisor::manual_approvals::test_support::manual_approval()
         },
         ManualApproval {
             timestamp: "2026-11-17T09:10:00Z".into(),
             agent_id: "feat-a".into(),
             pattern: "cargo test".into(),
             first_seen: false,
+            ..git_paw::supervisor::manual_approvals::test_support::manual_approval()
         },
     ]
 }

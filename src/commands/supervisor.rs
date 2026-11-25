@@ -339,6 +339,8 @@ pub struct SupervisorOptions<'a> {
     pub specs_format: Option<crate::specs::SpecBackendKind>,
     /// `--dry-run`: print the plan, create nothing.
     pub dry_run: bool,
+    /// `--force`: launch despite uncommitted spec changes.
+    pub force: bool,
     /// `--no-rebase`.
     pub no_rebase: bool,
     /// `--max-agents`: this launch's agent cap, over `[layout] max_agents`.
@@ -375,7 +377,7 @@ pub fn supervisor(
     out: &mut dyn Output,
 ) -> Result<LaunchOutcome, PawError> {
     let repo_root = ctx.repo_root();
-    let config = ctx.config()?;
+    let config = ctx.config(out)?;
     let SupervisorOptions {
         cli,
         profile: profile_flag,
@@ -383,6 +385,7 @@ pub fn supervisor(
         spec_mode,
         specs_format,
         dry_run,
+        force,
         no_rebase,
         max_agents,
         unattended,
@@ -555,6 +558,15 @@ pub fn supervisor(
                 "supervisor mode found no branches: pass --branches or define specs".to_string(),
             ));
         }
+        super::spec_mode::refuse_uncommitted_specs(
+            config,
+            repo_root,
+            specs_format_override,
+            &specs,
+            force,
+            dry_run,
+            out,
+        )?;
 
         // Resolve the CLI per spec branch through the exact same chain
         // `start_with_specs` uses (`interactive::resolve_cli_for_specs`):
@@ -774,6 +786,7 @@ pub fn supervisor(
     let worktree_inputs = crate::skills::WorktreeInputs {
         broker_enabled: broker_config.enabled,
         docs_base_url_configured: config.docs_base_url.is_some(),
+        ..Default::default()
     };
     // Resolve the worktree package selection once: the same packages are
     // provisioned into each worktree and injected into its managed block.
@@ -792,6 +805,7 @@ pub fn supervisor(
         label: "dashboard".to_string(),
         owner: repo_root.to_path_buf(),
         launch_command: dashboard_command(),
+        ..Default::default()
     };
 
     // Pre-compute per-agent panes, prompts, and worktree records.
@@ -1264,6 +1278,7 @@ fn write_orchestrator_context(
         )),
         skill_packages: Vec::new(),
         inter_agent_rules: None,
+        ..Default::default()
     };
     crate::agents::setup_worktree_agents_md(repo_root, repo_root, &assignment)
 }
@@ -1374,7 +1389,9 @@ pub fn unattended_drive_run(
     // Loaded once and reused: the `[clis]` table the nudge path resolves its
     // settle delay from. Config parse problems degrade to the defaults rather
     // than aborting the loop.
-    let loaded_config = config::load_config(repo_root, None).unwrap_or_default();
+    let loaded_config = config::load_config(repo_root, None)
+        .map(config::Loaded::discard_warnings)
+        .unwrap_or_default();
 
     let broker_url = broker_config.enabled.then(|| broker_config.url());
     let session_name = state.session_name.clone();
@@ -1685,6 +1702,7 @@ mod orchestrator_context_tests {
             mode: SessionMode::Coordinated,
             dashboard_pane: Some(0),
             layout: None,
+            ..crate::session::test_support::session()
         };
         let mut out = CaptureOutput::default();
         revive_for_drive(
@@ -1743,6 +1761,7 @@ mod session_broker_config_tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         }
     }
 
@@ -1758,5 +1777,36 @@ mod session_broker_config_tests {
         assert_eq!(bound.url(), "http://127.0.0.1:9307");
         assert!(bound.enabled);
         assert!(!session_broker_config(&session(None), &unpinned).enabled);
+    }
+}
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use super::SupervisorOptions;
+    use crate::commands::spec_mode::SpecMode;
+    use crate::interactive::Prompter;
+
+    /// A plain attended launch with no selection, answered by `prompter`.
+    #[must_use]
+    pub fn supervisor_options(prompter: &dyn Prompter) -> SupervisorOptions<'_> {
+        SupervisorOptions {
+            cli: None,
+            profile: None,
+            branches: None,
+            spec_mode: SpecMode::None,
+            specs_format: None,
+            dry_run: false,
+            force: false,
+            no_rebase: false,
+            max_agents: None,
+            unattended: false,
+            prompter,
+            interactive: false,
+        }
     }
 }

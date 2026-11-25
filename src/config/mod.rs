@@ -739,32 +739,116 @@ pub fn repo_config_path(repo_root: &Path) -> PathBuf {
     repo_root.join(".git-paw").join("config.toml")
 }
 
-/// Loads a [`PawConfig`] from a TOML file, returning `Ok(None)` if the file does not exist.
-pub(crate) fn load_config_file(path: &Path) -> Result<Option<PawConfig>, PawError> {
+/// One warning loading a config file produced: a migration note, a
+/// worktree-runtime warning or a deprecated key or table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWarning {
+    /// The file the warning is about.
+    pub path: PathBuf,
+    /// The line to show the user, prefix (`note:` / `warning:`) and path
+    /// included.
+    pub line: String,
+}
+
+impl std::fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.line)
+    }
+}
+
+/// A loaded configuration and the warnings the load found.
+///
+/// Loading never prints. The command that loaded the configuration emits the
+/// warnings once through its output sink ([`Loaded::emit`]); a repeated load
+/// in the same command drops them with [`Loaded::discard_warnings`].
+#[must_use = "a loaded config carries warnings: emit them or discard them explicitly"]
+#[derive(Debug, Clone, Default)]
+pub struct Loaded {
+    /// The configuration.
+    pub config: PawConfig,
+    /// The warnings, in the order the files produced them.
+    pub warnings: Vec<ConfigWarning>,
+}
+
+impl Loaded {
+    /// Writes each warning to `out` and returns the configuration.
+    pub fn emit(self, out: &mut dyn crate::commands::Output) -> PawConfig {
+        for warning in &self.warnings {
+            out.warn(&warning.line);
+        }
+        self.config
+    }
+
+    /// Returns the configuration, dropping the warnings: for a load whose
+    /// command already emitted them, or a caller with no user to show them to.
+    #[must_use]
+    pub fn discard_warnings(self) -> PawConfig {
+        self.config
+    }
+}
+
+/// Loads a [`PawConfig`] from a TOML file with the warnings it produces,
+/// returning `Ok(None)` if the file does not exist. Writes nothing to stderr.
+pub(crate) fn load_config_file(path: &Path) -> Result<Option<Loaded>, PawError> {
     match fs::read_to_string(path) {
         Ok(contents) => {
             let parsed = parse_config_str(&contents)
                 .map_err(|e| PawError::ConfigError(format!("{}: {e}", path.display())))?;
-            for note in parsed.notes {
-                eprintln!("note: {}: {note}", path.display());
-            }
+            let context = path.display().to_string();
+            let notes: Vec<String> = parsed
+                .notes
+                .iter()
+                .map(|note| format!("note: {context}: {note}"))
+                .collect();
             if let Some(rejection) = load_rejections(&parsed.config).into_iter().next() {
-                return Err(rejection.into_error(path));
+                return Err(with_notes(rejection.into_error(path), &notes));
             }
-            for warning in worktree_runtime_warnings(&parsed.config) {
-                eprintln!("warning: {}: {warning}", path.display());
-            }
-            warn_version1_paths(path, &parsed.version1_paths);
-            crate::deprecation::warn_at(
-                &crate::deprecation::V1_AUTO_APPROVAL,
-                &parsed.v1_auto_paths,
-                Some(&path.display().to_string()),
-                &migrate::v1_auto_detail(&parsed.v1_auto_paths),
+            let mut lines = notes;
+            lines.extend(
+                worktree_runtime_warnings(&parsed.config)
+                    .into_iter()
+                    .map(|warning| format!("warning: {context}: {warning}")),
             );
-            Ok(Some(parsed.config))
+            lines.extend(
+                version1_warning_groups(&parsed.version1_paths)
+                    .iter()
+                    .map(|deps| crate::deprecation::notice_for(deps, Some(&context))),
+            );
+            if !parsed.v1_auto_paths.is_empty() {
+                lines.push(crate::deprecation::notice_at(
+                    &crate::deprecation::V1_AUTO_APPROVAL,
+                    &parsed.v1_auto_paths,
+                    Some(&context),
+                    &migrate::v1_auto_detail(&parsed.v1_auto_paths),
+                ));
+            }
+            let warnings = lines
+                .into_iter()
+                .map(|line| ConfigWarning {
+                    path: path.to_path_buf(),
+                    line,
+                })
+                .collect();
+            Ok(Some(Loaded {
+                config: parsed.config,
+                warnings,
+            }))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(PawError::ConfigError(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// A rejected load's error with the file's migration notes after the
+/// reason. The loader does not print, and there is no config to return the
+/// notes with; keeping the reason as the error's first line means the notes
+/// add to it rather than bury it.
+fn with_notes(error: PawError, notes: &[String]) -> PawError {
+    match error {
+        PawError::ConfigError(message) if !notes.is_empty() => {
+            PawError::ConfigError(format!("{message}\n{}", notes.join("\n")))
+        }
+        other => other,
     }
 }
 
@@ -789,8 +873,7 @@ pub fn version1_warning_groups(
     groups.into_iter().map(|(_, deps)| deps).collect()
 }
 
-/// The deprecation lines loading `raw` from `path` prints, in order. Pure:
-/// the once-per-process filter is applied by the printing.
+/// The deprecation lines loading `raw` from `path` returns, in order.
 #[must_use]
 pub fn version1_warnings(path: &Path, raw: &str) -> Vec<String> {
     let Ok(table) = toml::from_str::<toml::Table>(raw) else {
@@ -815,16 +898,6 @@ pub fn version1_warnings(path: &Path, raw: &str) -> Vec<String> {
         ));
     }
     lines
-}
-
-/// Prints, once per file per process, one deprecation line per version-2
-/// family the file's version-1 paths fall in, and one line naming the
-/// dropped auto-approval tables it declares.
-fn warn_version1_paths(path: &Path, version1_paths: &[&'static migrate::KeyMove]) {
-    let context = path.display().to_string();
-    for deps in version1_warning_groups(version1_paths) {
-        crate::deprecation::warn_group(&deps, Some(&context));
-    }
 }
 
 /// A config document after the load pipeline.
@@ -1238,10 +1311,10 @@ pub fn worktree_runtime_warnings(config: &PawConfig) -> Vec<String> {
 ///
 /// Applies post-deserialise auto-wiring for governance documents (see
 /// [`auto_wire_governance`]).
-pub fn load_repo_config(repo_root: &Path) -> Result<PawConfig, PawError> {
-    let mut config = load_config_file(&repo_config_path(repo_root))?.unwrap_or_default();
-    auto_wire_governance(&mut config, repo_root);
-    Ok(config)
+pub fn load_repo_config(repo_root: &Path) -> Result<Loaded, PawError> {
+    let mut loaded = load_config_file(&repo_config_path(repo_root))?.unwrap_or_default();
+    auto_wire_governance(&mut loaded.config, repo_root);
+    Ok(loaded)
 }
 
 /// Populates `config.governance.constitution` from the configured spec
@@ -1308,10 +1381,7 @@ fn auto_wire_governance(config: &mut PawConfig, repo_root: &Path) {
 ///
 /// See [`load_config_from`] for the lower-level primitive that takes both
 /// paths explicitly (without the `Option` ergonomics).
-pub fn load_config(
-    repo_root: &Path,
-    user_config_path: Option<&Path>,
-) -> Result<PawConfig, PawError> {
+pub fn load_config(repo_root: &Path, user_config_path: Option<&Path>) -> Result<Loaded, PawError> {
     let global_path = match user_config_path {
         Some(p) => p.to_path_buf(),
         None => global_config_path()?,
@@ -1323,16 +1393,25 @@ pub fn load_config(
 ///
 /// Applies post-merge auto-wiring for governance documents (see
 /// [`auto_wire_governance`]).
-pub fn load_config_from(global_path: &Path, repo_root: &Path) -> Result<PawConfig, PawError> {
+pub fn load_config_from(global_path: &Path, repo_root: &Path) -> Result<Loaded, PawError> {
     let global = load_config_file(global_path)?.unwrap_or_default();
     let repo = load_config_file(&repo_config_path(repo_root))?.unwrap_or_default();
-    let mut merged = global.merged_with(&repo);
+    let mut warnings = global.warnings;
+    for warning in repo.warnings {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+    let mut merged = global.config.merged_with(&repo.config);
     // A profile in one file may name a CLI declared in the other.
     if let Some(rejection) = delegate_args_rejections(&merged).into_iter().next() {
         return Err(rejection.into_error(&repo_config_path(repo_root)));
     }
     auto_wire_governance(&mut merged, repo_root);
-    Ok(merged)
+    Ok(Loaded {
+        config: merged,
+        warnings,
+    })
 }
 
 /// Saves a [`PawConfig`] to the repo-level config file (`.git-paw/config.toml`).

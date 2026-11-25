@@ -320,7 +320,8 @@ pub(crate) fn run_marked<B: TerminalBackend>(
             "no git-paw session for this repository".to_string(),
         ));
     };
-    let config = crate::config::load_config(&repo_root, None)?;
+    // An agent's send: the config's warnings are not the agent's to read.
+    let config = crate::config::load_config(&repo_root, None)?.discard_warnings();
     let roster: Vec<RosterAgent> = session
         .worktrees
         .iter()

@@ -17,6 +17,7 @@ fn entry(branch: &str, slot: Option<u16>) -> WorktreeEntry {
         cli_session_id: None,
         conversation_started: None,
         spec_id: None,
+        ..crate::session::test_support::worktree_entry()
     }
 }
 
@@ -606,6 +607,7 @@ fn a_failing_on_create_never_echoes_its_stdout() {
             code: Some(3),
             stdout: b"DATABASE_URL=postgres://admin:hunter2@localhost/db\n".to_vec(),
             stderr: b"provisioning aborted".to_vec(),
+            ..Default::default()
         })
     });
 

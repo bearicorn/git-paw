@@ -37,7 +37,7 @@ fn load_and_save(name: &str) -> (String, String) {
     fs::create_dir_all(path.parent().unwrap()).expect("config dir");
     fs::write(&path, &source).expect("write fixture");
 
-    let config = load_repo_config(repo.path()).expect("fixture loads");
+    let config = load_repo_config(repo.path()).expect("fixture loads").config;
 
     let out = TempDir::new().expect("temp dir");
     save_repo_config(out.path(), &config).expect("save");
@@ -106,7 +106,9 @@ fn global_over_repo_merge_matches_the_golden_merge() {
     )
     .expect("write repo");
 
-    let merged = git_paw::config::load_config_from(&global, &repo).expect("merged loads");
+    let merged = git_paw::config::load_config_from(&global, &repo)
+        .expect("merged loads")
+        .config;
     check_or_bless(
         &fixture_dir().join("merge-v0.15-over-v0.4.loaded.txt"),
         &format!("{merged:#?}\n"),

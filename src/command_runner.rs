@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 /// portable `success` flag plus an optional `code`, so a fake runner can build
 /// a result in a test without a platform [`std::process::ExitStatus`] (which is
 /// not constructible in portable code).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CommandOutput {
     /// Whether the process exited successfully (status code `0`).
     pub success: bool,
@@ -70,7 +70,7 @@ pub struct CommandOutput {
 /// report because the child wrote straight to git-paw's terminal. Carries the
 /// same portable `success`/`code` pair so a fake can build one without a
 /// platform [`std::process::ExitStatus`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CommandStatus {
     /// Whether the process exited successfully (status code `0`).
     pub success: bool,
@@ -80,7 +80,7 @@ pub struct CommandStatus {
 
 /// Everything a non-blocking [`CommandRunner::spawn`] needs to start a
 /// process.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SpawnSpec {
     /// The program to run (resolved on `PATH` like [`Command::new`]).
     pub program: String,

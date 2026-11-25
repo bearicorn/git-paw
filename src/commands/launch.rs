@@ -323,6 +323,7 @@ pub(crate) fn attach_agent(
         inter_agent_rules: ctx
             .inter_agent_rules_peers
             .map(|peers| crate::agents::build_inter_agent_rules(branch, peers)),
+        ..Default::default()
     };
     crate::agents::setup_worktree_agents_md(ctx.repo_root, &wt.path, &assignment)?;
 
@@ -360,6 +361,7 @@ pub(crate) fn attach_agent(
             label: branch.to_string(),
             owner: wt.path.clone(),
             launch_command: cli_command,
+            ..Default::default()
         },
         prompt,
         entry_point,
@@ -837,6 +839,7 @@ mod tests {
             profile: None,
             prompt: String::new(),
             owned_files: None,
+            ..crate::specs::test_support::spec_entry()
         };
         let openspec = build_task_prompt(Some(&mk(SpecBackendKind::OpenSpec)));
         assert_eq!(
@@ -885,6 +888,7 @@ mod tests {
             profile: None,
             prompt: String::new(),
             owned_files: None,
+            ..crate::specs::test_support::spec_entry()
         };
         for backend in [
             SpecBackendKind::Markdown,
@@ -1030,6 +1034,7 @@ mod tests {
             profile: None,
             prompt: prompt_body.to_string(),
             owned_files: None,
+            ..crate::specs::test_support::spec_entry()
         }
     }
 
@@ -1073,6 +1078,7 @@ mod tests {
             profile: None,
             prompt: String::new(),
             owned_files: None,
+            ..crate::specs::test_support::spec_entry()
         };
         let task_prompt = build_task_prompt(Some(&entry));
         let prose = &task_prompt.prose;
@@ -1107,6 +1113,7 @@ mod tests {
             profile: None,
             prompt: String::new(),
             owned_files: None,
+            ..crate::specs::test_support::spec_entry()
         };
         let task_prompt = build_task_prompt(Some(&entry));
         let prompt = &task_prompt.prose;
@@ -1185,6 +1192,7 @@ mod tests {
                 profile: None,
                 prompt: String::new(),
                 owned_files: None,
+                ..crate::specs::test_support::spec_entry()
             };
             let prompt = build_task_prompt(Some(&entry)).prose;
             assert!(
@@ -1232,6 +1240,7 @@ mod tests {
                 profile: None,
                 prompt: String::new(),
                 owned_files: None,
+                ..crate::specs::test_support::spec_entry()
             };
             let prompt = build_task_prompt(Some(&entry)).prose;
             assert!(
@@ -1254,6 +1263,7 @@ mod tests {
             profile: None,
             prompt: String::new(),
             owned_files: None,
+            ..crate::specs::test_support::spec_entry()
         };
         let prompt = build_task_prompt(Some(&entry)).prose;
         assert!(
@@ -1819,6 +1829,7 @@ mod permission_seeding_removed_tests {
             cli_session_id: id.map(String::from),
             conversation_started: id.map(|_| false),
             spec_id: None,
+            ..crate::session::test_support::worktree_entry()
         };
         let mut session = Session {
             session_name: SessionName::from_recorded("paw-x".to_string()),
@@ -1839,6 +1850,7 @@ mod permission_seeding_removed_tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
         set_conversation_marker(&mut session, &["feat/a", "feat/c"], Some(true));
         let markers: Vec<_> = session
@@ -2004,6 +2016,7 @@ mod permission_seeding_removed_tests {
             crate::skills::WorktreeInputs {
                 broker_enabled: true,
                 docs_base_url_configured: false,
+                ..Default::default()
             },
             &repo,
         )

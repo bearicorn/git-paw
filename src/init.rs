@@ -228,7 +228,12 @@ pub fn run_init() -> Result<(), PawError> {
         // anything from values the user did not write. The error names the
         // file.
         let loaded = match config::load_config(&repo_root, None) {
-            Ok(loaded) => loaded,
+            Ok(loaded) => {
+                for warning in &loaded.warnings {
+                    eprintln!("{warning}");
+                }
+                loaded.config
+            }
             Err(e) => {
                 if ensure_gitignore_entry(&repo_root)? {
                     println!("  Updated .gitignore");
@@ -272,7 +277,10 @@ pub fn run_init() -> Result<(), PawError> {
     //    (rendered from the possibly just written config), with the helpers'
     //    compatibility copies under `.git-paw/scripts/`. Each file is reported
     //    only when its content changed.
-    let config = config::load_config(&repo_root, None).unwrap_or_default();
+    // A reload of the file migrated above: its warnings were shown already.
+    let config = config::load_config(&repo_root, None)
+        .map(config::Loaded::discard_warnings)
+        .unwrap_or_default();
     for (rel, outcome) in refresh_root_scripts(&repo_root, &config)? {
         outcome.report(&rel);
         managed_changed |= outcome.changed();
@@ -1979,6 +1987,7 @@ test_command = "just check"
             cli_session_id: None,
             conversation_started: None,
             spec_id: None,
+            ..crate::session::test_support::worktree_entry()
         }
     }
 
@@ -2125,6 +2134,7 @@ test_command = "just check"
             gates: crate::skills::GateCommands::default(),
             backends: &[],
             family: crate::agent_cli::CliFamily::Generic,
+            ..crate::skills::test_support::render_inputs()
         }
     }
 
@@ -2135,6 +2145,7 @@ test_command = "just check"
             crate::skills::WorktreeInputs {
                 broker_enabled: broker,
                 docs_base_url_configured: docs,
+                ..Default::default()
             },
             empty.path(),
         )

@@ -298,6 +298,7 @@ mod tests {
             cli_session_id: None,
             conversation_started: None,
             spec_id: None,
+            ..crate::session::test_support::worktree_entry()
         }
     }
 
