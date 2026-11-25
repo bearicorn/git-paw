@@ -378,6 +378,8 @@ The summary SHALL print a wave-level line `N/M branches merged` using the ref-de
 - **THEN** its usage section SHALL show a `sonnet` worker total, an orchestrator-invocation total, and one worker with unknown usage
 - **AND** it SHALL state that the operator's own session is excluded
 
+Test: `src/supervisor/drive.rs::the_usage_section_separates_roles_and_names_unknowns`
+
 ### Requirement: The drive loop self-captures qualitative learnings
 
 Because an unattended wave has no human to hand-write findings, the drive loop SHALL self-capture qualitative learnings via the bundled `sweep.sh learn` subcommand (per `learnings-supervisor-observation-channel`). It SHALL do so opportunistically when it escalates a prompt or absorbs other friction during the run, and once at wind-down as a synthesis pass. The loop SHALL NOT hand-roll raw curl to publish `agent.learning`.
@@ -915,6 +917,8 @@ kept figures and not also as unknown, and warned about once on stderr and in the
 - **AND** one warning SHALL name the third worker
 - **AND** the third worker SHALL NOT be counted as a worker with unknown usage
 
+Test: `src/supervisor/drive.rs::the_total_never_goes_down_when_a_worker_leaves_swaps_or_turns_unknown`
+
 ### Requirement: Re-reads parse only appended report records
 
 When the loop re-reads a usage report it has read before in the run, it SHALL parse only the
@@ -928,11 +932,15 @@ its start.
 - **WHEN** records are appended and the report is read again
 - **THEN** only the appended records SHALL be parsed and the totals SHALL include them
 
+Test: `src/agent_cli/usage.rs::a_cached_re_read_parses_only_the_appended_lines`
+
 #### Scenario: A rewritten report is read again from its start
 
 - **GIVEN** a usage report already read once in the run
 - **WHEN** it is rewritten at the same length with a new modification time
 - **THEN** the totals SHALL be those of the rewritten report
+
+Test: `src/agent_cli/usage.rs::a_report_rewritten_at_the_same_length_is_read_again_from_its_start`
 
 ### Requirement: A budget breach stops the spend the loop initiates
 
@@ -949,12 +957,16 @@ signal or kill any worker on account of the budget.
 - **THEN** it SHALL record one `budget-exhausted` escalation
 - **AND** no re-engagement text SHALL be sent
 
+Test: `src/supervisor/drive.rs::a_breach_under_escalate_escalates_once_and_sends_nothing`
+
 #### Scenario: A breach still submits a human's buffered text but refreshes no branch
 
 - **GIVEN** a budget breach recorded this run
 - **WHEN** a pane holds text a human typed and a merge would refresh a clean branch
 - **THEN** the typed text SHALL be submitted
 - **AND** no branch SHALL be rebased and no worker notified of a refresh
+
+Test: `src/supervisor/drive.rs::after_a_breach_buffered_input_is_submitted_but_no_branch_is_refreshed`
 
 #### Scenario: A breach starts no orchestrator invocation and touches no worker
 
@@ -963,12 +975,16 @@ signal or kill any worker on account of the budget.
 - **THEN** no headless orchestrator invocation SHALL start
 - **AND** no keystroke or signal SHALL reach any worker on account of the budget
 
+Test: `src/supervisor/drive.rs::a_breach_under_escalate_escalates_once_and_sends_nothing`, `src/supervisor/drive.rs::a_breach_under_abandon_exits_budget_exhausted_without_touching_a_pane`
+
 #### Scenario: No cap leaves the loop unchanged
 
 - **GIVEN** no budget field configured
 - **WHEN** the loop runs to completion
 - **THEN** its actions, outcome and exit status SHALL be identical to the behaviour before this
   requirement
+
+Test: `src/supervisor/drive.rs::no_cap_leaves_actions_and_outcome_unchanged`
 
 ### Requirement: The exhaustion policy decides whether a budget breach ends the run
 
@@ -985,6 +1001,8 @@ after a budget breach until another exit condition. With `"abandon"` it SHALL ex
 - **THEN** it SHALL exit with outcome `budget-exhausted` and a non-zero status
 - **AND** every worker pane SHALL still be running
 
+Test: `src/supervisor/drive.rs::a_breach_under_abandon_exits_budget_exhausted_without_touching_a_pane`, `tests/unattended_drive_e2e.rs::a_budget_breach_under_abandon_exits_non_zero_and_leaves_the_worker_running`
+
 ### Requirement: A budget the loop cannot evaluate is reported
 
 When a budget cap is configured, the drive loop SHALL report at start which workers' usage is
@@ -999,6 +1017,8 @@ NOT treat unknown usage as zero.
 - **WHEN** the drive loop starts
 - **THEN** its start output SHALL name that worker as having unknown usage
 
+Test: `src/supervisor/drive.rs::the_start_report_names_a_worker_with_unknown_usage`
+
 #### Scenario: An unenforceable cost cap is reported and escalated once
 
 - **GIVEN** `budget_max_cost` set and no worker CLI reporting cost
@@ -1006,12 +1026,16 @@ NOT treat unknown usage as zero.
 - **THEN** its start output SHALL state that the cost cap cannot be evaluated
 - **AND** it SHALL record exactly one escalation saying so
 
+Test: `src/supervisor/drive.rs::the_start_report_says_a_cost_cap_cannot_be_evaluated`
+
 #### Scenario: An unevaluable cost cap does not change the outcome
 
 - **GIVEN** `budget_max_cost` set, no worker CLI reporting cost, and a wave whose branches all merge
 - **WHEN** the loop exits
 - **THEN** the outcome SHALL be `completed`
 - **AND** the cost-cap escalation SHALL have been published once
+
+Test: `src/supervisor/drive.rs::an_unevaluable_cost_cap_leaves_a_clean_wave_completed`
 
 ### Requirement: Recording a learning never holds the drive loop
 

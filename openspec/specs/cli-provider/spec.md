@@ -450,17 +450,23 @@ resolve usage as unknown with a stated reason.
 - **THEN** the input, output, cache-read and cache-write token totals SHALL equal the sums in the
   report
 
+Test: `src/agent_cli/usage.rs::a_known_report_yields_the_sums_counting_each_response_once`
+
 #### Scenario: A generic CLI's usage is unknown
 
 - **GIVEN** a worker running a `generic`-family CLI
 - **WHEN** its usage is resolved
 - **THEN** the result SHALL be unknown with a reason naming the CLI
 
+Test: `src/agent_cli/usage.rs::a_generic_cli_is_unknown_with_a_reason_naming_the_cli`
+
 #### Scenario: A session without an assigned id is unknown
 
 - **GIVEN** a Claude-family worker with no git-paw-assigned session id
 - **WHEN** its usage is resolved
 - **THEN** the result SHALL be unknown with a stated reason
+
+Test: `src/agent_cli/usage.rs::a_session_without_an_assigned_id_is_unknown`
 
 ### Requirement: Usage reports are parsed without exposing their content
 
@@ -474,11 +480,15 @@ no other report content SHALL be logged, stored or shown in an unknown reason.
 - **WHEN** it is parsed
 - **THEN** the result SHALL be unknown, not a partial total
 
+Test: `src/agent_cli/usage.rs::a_malformed_report_is_unknown_not_a_partial_total`, `src/agent_cli/usage.rs::a_line_that_is_not_json_is_unknown`
+
 #### Scenario: An unknown reason carries no report content
 
 - **GIVEN** a malformed report whose unparseable record contains transcript text
 - **WHEN** it is parsed
 - **THEN** the unknown reason SHALL NOT contain that text
+
+Test: `src/agent_cli/usage.rs::a_malformed_report_is_unknown_not_a_partial_total`
 
 ### Requirement: A CLI entry's settings path locates its usage reports
 
@@ -492,6 +502,8 @@ For a `claude`-family entry, the parent directory of an absolute `[clis.<name>].
   holds the session's reports
 - **WHEN** that worker's usage is resolved
 - **THEN** the reports under that directory SHALL be read
+
+Test: `src/agent_cli/usage.rs::the_adapter_reads_the_session_and_its_subagents_from_the_relocated_dir`, `src/agent_cli/usage.rs::config_dirs_are_searched_entry_then_env_then_home`
 
 ### Requirement: Per-CLI names are compared only inside the agent CLI module
 

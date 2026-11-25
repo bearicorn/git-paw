@@ -31,14 +31,22 @@
 - [ ] 5.3 `sweep.sh`: add `MENU_CURSOR_GLYPHS_REGEX` (escaped literals from `__prompt-profile --field menu_cursor_glyphs`, fallback `❯|›|>`) to `PROFILE_VARS` and `resolve_cli_profile`; drop `❯` from the decoration class at :297, :313, :318; option and footer regexes take `(<glyphs>)?`
 - [ ] 5.4 Tests: overridden `»` permission prompt found by the detector; readiness answers a `»` dialog with the right digit; `> /dev/null` keeps its `>`; `sweep.sh approve` on a `»` prompt sends `1` then `Enter`; a source test that `sweep.sh` has no cursor glyph outside the fallback; the default-profile suites unchanged
 
-## 6. Docs
+## 6. Startup cost (W3-10)
 
-- [ ] 6.1 Orchestrator skill (`assets/agent-skills/orchestrator/`): `approve`, `capture` and `tell` take an agent id or a pane index; `status` shows `not-seen` until a worker's first publish
-- [ ] 6.2 User guide helper table, same content
+- [ ] 6.1 Measure first: `time sweep.sh --help` is ~4.9 s today, mostly ~10 sequential `git paw __prompt-profile --field` calls at ~0.25 s each plus `__broker-url`
+- [ ] 6.2 One profile call: a hidden `__prompt-profile --all` (or repeated `--field`) that prints every field `sweep.sh` reads in one shell-safe form; `resolve_cli_profile` and the load path use it; per-field fallbacks unchanged when the binary is missing
+- [ ] 6.3 Lazy discovery in `_paw_common.sh` / `sweep.sh`: broker URL, drive tunables and test command resolve on first use and are cached in shell variables for the process; the usage text runs no binary
+- [ ] 6.4 Tests with a counting `git` shim: `--help` → 0 calls; a profile-reading verb → ≤1 `__prompt-profile` per CLI; two broker calls → ≤1 `__broker-url`; profile-derived regexes equal the per-field values; `claim_ttl_parity` timing test no longer needs slack for load cost
+- [ ] 6.5 Re-export the tracked copies under `.git-paw/scripts/` if the project keeps them in sync
 
-## 7. Gates
+## 7. Docs
 
-- [ ] 7.1 `cargo fmt`, then `just lint` (including `shellcheck` on `sweep.sh`)
-- [ ] 7.2 `GIT_PAW_ALLOW_LIVE_SESSION=1 cargo test --no-fail-fast`, checking the real exit code
-- [ ] 7.3 `mdbook build docs/`
-- [ ] 7.4 `openspec validate helper-consistency --strict`
+- [ ] 7.1 Orchestrator skill (`assets/agent-skills/orchestrator/`): `approve`, `capture` and `tell` take an agent id or a pane index; `status` shows `not-seen` until a worker's first publish
+- [ ] 7.2 User guide helper table, same content
+
+## 8. Gates
+
+- [ ] 8.1 `cargo fmt`, then `just lint` (including `shellcheck` on `sweep.sh`)
+- [ ] 8.2 `GIT_PAW_ALLOW_LIVE_SESSION=1 cargo test --no-fail-fast`, checking the real exit code
+- [ ] 8.3 `mdbook build docs/`
+- [ ] 8.4 `openspec validate helper-consistency --strict`

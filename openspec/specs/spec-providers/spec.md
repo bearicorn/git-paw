@@ -973,6 +973,22 @@ Code outside `src/specs/` SHALL obtain per-format behaviour by asking the entry'
 - **THEN** the path SHALL be under the same directory the scan used
 - **AND** the path, joined to the repository root, SHALL name an existing file or directory
 
+#### Scenario: An if-let on a spec-format variant is caught
+
+- **GIVEN** the line `if let SpecBackendKind::OpenSpec = kind {` in production code outside `src/specs/`
+- **WHEN** the spec-format dispatch audit runs
+- **THEN** it SHALL report that line
+
+Test: `tests/source_audit.rs::spec_format_dispatch_happens_only_inside_specs`
+
+#### Scenario: A match on a wrapped spec-format variant is caught
+
+- **GIVEN** the line `Some(SpecBackendKind::OpenSpec) => 2,` in production code outside `src/specs/`
+- **WHEN** the spec-format dispatch audit runs
+- **THEN** it SHALL report that line
+
+Test: `tests/source_audit.rs::spec_format_dispatch_happens_only_inside_specs`
+
 ### Requirement: Each spec backend locates its own spec
 
 Each `SpecBackend` SHALL decide, for a scanned entry, where its spec lives under the specs directory, which file its tasks are read from, and which file its title is read from. Code outside `src/specs/` SHALL NOT build a spec's location by joining the specs directory and the entry id.

@@ -140,3 +140,26 @@ The bundled helper SHALL resolve an agent id to a pane, and a pane to an agent i
 - **GIVEN** no discovery file and a broker `/status` listing `feat-a`
 - **WHEN** `sweep.sh status` is invoked
 - **THEN** it SHALL show only the broker's rows
+
+### Requirement: Loading the helper costs at most one profile lookup
+
+`sweep.sh` SHALL read every prompt-profile field for one CLI with at most one `git paw` call. The broker URL, drive tunables and test command SHALL resolve on first use, at most once per process. The usage text SHALL run no `git paw` call. Each verb SHALL see the same values as with per-field lookups.
+
+#### Scenario: Usage text runs no binary
+
+- **GIVEN** a `git` shim on `PATH` that counts `git paw` invocations
+- **WHEN** `sweep.sh --help` is run
+- **THEN** the shim SHALL have counted zero `git paw` invocations
+
+#### Scenario: Profile fields come from one call
+
+- **GIVEN** the same counting shim and a session with one coding CLI
+- **WHEN** a verb that reads the prompt profile is run, such as `sweep.sh status`
+- **THEN** the shim SHALL have counted at most one `__prompt-profile` invocation for that CLI
+- **AND** each profile-derived regex SHALL equal the value the per-field lookup prints
+
+#### Scenario: Broker URL is resolved once and only on use
+
+- **GIVEN** the counting shim and no `GIT_PAW_BROKER_URL`
+- **WHEN** a verb makes two broker calls
+- **THEN** the shim SHALL have counted at most one `__broker-url` invocation

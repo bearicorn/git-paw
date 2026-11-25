@@ -48,6 +48,10 @@ orchestrator helper, `sweep.sh`, disagrees with itself or with the binary it dri
   CLI. They strip a glyph only where an option line follows it, as `menu_showing` does. Box-drawing
   borders and bullets stay compiled; they are terminal rendering, not a CLI's prompt shape.
   `sweep.sh` gains `menu_cursor_glyphs` in its per-pane profile fields.
+- **Loading the helper is cheap (W3-10).** Every `sweep.sh` call takes ~4.9 s before it does any
+  work: about ten sequential `git paw __prompt-profile --field` calls, plus broker-URL discovery,
+  all at load time. The profile fields for a CLI come from one binary call. Broker URL, drive
+  tunables and test command resolve on first use, once per process. The usage text runs no binary.
 
 ## Capabilities
 
@@ -64,6 +68,7 @@ orchestrator helper, `sweep.sh`, disagrees with itself or with the binary it dri
   - ADDED `tell` by pane index.
   - ADDED a started turn counts as delivered.
   - ADDED `status` lists roster agents the broker has not seen.
+  - ADDED loading the helper costs at most one profile lookup.
 - `cli-prompt-profiles`:
   - ADDED compiled detectors take the menu cursor glyph from the profile.
   - ADDED the helper script takes the menu cursor glyph from the profile.

@@ -377,46 +377,6 @@ The system SHALL resolve the repository's default branch through a single resolv
 - **WHEN** the default branch is resolved
 - **THEN** it SHALL return `main` (the configured remote HEAD), unchanged from prior behaviour
 
-### Requirement: Mid-session rebase of a live worker branch
-
-The system SHALL provide a rebase entry point that rebases a named branch onto the repository's default branch while that branch is checked out in a live worktree, separate from `create_worktree`'s creation-time `rebase_onto_main` path. The entry point SHALL run the rebase inside the worktree where the branch is currently checked out. On a non-zero `git rebase` exit it SHALL invoke `git rebase --abort` and return an error, leaving the branch at its pre-rebase HEAD. A branch already at or ahead of the default branch SHALL be a successful no-op.
-
-The creation-time rebase SHALL follow its own requirements, unaffected by this entry point.
-
-#### Scenario: Rebase runs in the worktree holding the branch
-
-- **GIVEN** a branch checked out in a live worktree
-- **WHEN** the mid-session rebase entry point is invoked for that branch
-- **THEN** the rebase SHALL be run inside that worktree
-
-Test: `src/git.rs::rebase_onto_default_runs_inside_the_worktree_holding_the_branch`
-
-#### Scenario: Failed mid-session rebase aborts and restores
-
-- **GIVEN** a mid-session rebase that exits non-zero
-- **WHEN** the failure is detected
-- **THEN** `git rebase --abort` SHALL be invoked
-- **AND** the branch SHALL be left at its pre-rebase HEAD
-- **AND** an error SHALL be returned
-
-Test: `src/git.rs::rebase_onto_default_aborts_and_restores_head_on_conflict`
-
-#### Scenario: Branch already current is a successful no-op
-
-- **GIVEN** a branch already at or ahead of the default branch
-- **WHEN** the mid-session rebase entry point is invoked for that branch
-- **THEN** it SHALL return success
-- **AND** the branch SHALL NOT be rewritten
-
-Test: `src/git.rs::rebase_onto_default_mid_session_already_current_is_a_successful_noop`, `src/git.rs::rebase_branch_onto_default_delegates_to_the_with_variant`
-
-#### Scenario: Creation-time rebase contract is unaffected
-
-- **WHEN** `create_worktree()` is called with `rebase_onto_main = true` for an existing branch
-- **THEN** it SHALL rebase in the branch's own worktree, skip a dirty worktree or a stopped rebase, and refuse a branch the main checkout holds, as the creation-time rebase requirements state
-
-Test: `src/git.rs::create_worktree_rebases_a_branch_without_a_worktree_in_its_new_worktree`, `src/git.rs::create_worktree_skips_the_rebase_over_a_dirty_worktree`, `src/git.rs::create_worktree_never_aborts_a_rebase_already_in_progress`, `src/git.rs::create_worktree_refuses_a_branch_checked_out_in_the_main_checkout`
-
 ### Requirement: Creation-time rebase never runs over uncommitted work
 
 `create_worktree` SHALL rebase an existing branch only inside the branch's own worktree, never in or by switching the main checkout. A branch no worktree holds SHALL get its worktree first and be rebased there; if that rebase fails, the new worktree SHALL be removed. When the worktree already holding the branch has uncommitted changes, it SHALL NOT rebase, stash, commit, reset, check out over or discard anything, and SHALL proceed on the branch's current HEAD.
@@ -567,3 +527,41 @@ When no worktree lists the branch as checked out, `create_worktree` SHALL look t
 - **GIVEN** a detached worktree whose stopped rebase is rebasing `feat/y`
 - **WHEN** `create_worktree` is called for `feat/x`
 - **THEN** that worktree SHALL NOT be returned for `feat/x`
+
+### Requirement: Mid-session rebase runs in the worktree holding the branch
+
+A rebase entry point, separate from `create_worktree`'s creation-time rebase, SHALL rebase a named branch onto the default branch inside the live worktree where it is checked out. On a non-zero `git rebase` exit it SHALL run `git rebase --abort` and return an error, leaving the branch at its pre-rebase HEAD. A branch already at or ahead of the default branch SHALL be a successful no-op.
+
+#### Scenario: Rebase runs in the worktree holding the branch
+
+- **GIVEN** a branch checked out in a live worktree
+- **WHEN** the mid-session rebase entry point is invoked for that branch
+- **THEN** the rebase SHALL be run inside that worktree
+
+Test: `src/git.rs::rebase_onto_default_runs_inside_the_worktree_holding_the_branch`
+
+#### Scenario: Failed mid-session rebase aborts and restores
+
+- **GIVEN** a mid-session rebase that exits non-zero
+- **WHEN** the failure is detected
+- **THEN** `git rebase --abort` SHALL be invoked
+- **AND** the branch SHALL be left at its pre-rebase HEAD
+- **AND** an error SHALL be returned
+
+Test: `src/git.rs::rebase_onto_default_aborts_and_restores_head_on_conflict`
+
+#### Scenario: Branch already current is a successful no-op
+
+- **GIVEN** a branch already at or ahead of the default branch
+- **WHEN** the mid-session rebase entry point is invoked for that branch
+- **THEN** it SHALL return success
+- **AND** the branch SHALL NOT be rewritten
+
+Test: `src/git.rs::rebase_onto_default_mid_session_already_current_is_a_successful_noop`, `src/git.rs::rebase_branch_onto_default_delegates_to_the_with_variant`
+
+#### Scenario: create_worktree keeps the creation-time rebase rules
+
+- **WHEN** `create_worktree()` is called with `rebase_onto_main = true` for an existing branch
+- **THEN** it SHALL rebase in the branch's own worktree, skip a dirty worktree or a stopped rebase, and refuse a branch the main checkout holds, as the creation-time rebase requirements state
+
+Test: `src/git.rs::create_worktree_rebases_a_branch_without_a_worktree_in_its_new_worktree`, `src/git.rs::create_worktree_skips_the_rebase_over_a_dirty_worktree`, `src/git.rs::create_worktree_never_aborts_a_rebase_already_in_progress`, `src/git.rs::create_worktree_refuses_a_branch_checked_out_in_the_main_checkout`

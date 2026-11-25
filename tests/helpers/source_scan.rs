@@ -1,5 +1,5 @@
 //! The production-code filter every source audit shares (`code-architecture`
-//! "Source audits read every production line").
+//! "Source audits check every production line").
 //!
 //! Included by path (`#[path = "helpers/source_scan.rs"] mod source_scan;`)
 //! so an audit does not compile the whole `helpers` module; the crate's own
