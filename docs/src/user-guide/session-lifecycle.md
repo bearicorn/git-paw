@@ -405,9 +405,10 @@ What it does:
    shared id `feat-x`, because the two agents would share one inbox. Rename
    the branch so the ids differ. (Only when the broker is enabled; with it
    off, nothing addresses agents by id.)
-3. Enforces the 25-agent cap **before** touching anything. Adding the 26th
-   agent fails with the same "split into multiple sessions" message
-   `start` uses.
+3. Enforces the session's agent cap **before** touching anything. The cap
+   is the one recorded at launch (`--max-agents`, else `[layout]
+   max_agents`, else 25), not the current config. Adding past it fails with
+   the same cap message `start` uses.
 4. Creates the worktree (same naming and idempotent-create behaviour as
    `start`; re-adding an existing worktree reuses it). An existing branch
    is rebased onto the default branch inside its own worktree unless you

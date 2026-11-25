@@ -11,8 +11,8 @@ The system SHALL implement `cmd_supervisor()` (in `src/commands/supervisor.rs`) 
 
 1. Load config. Resolve the orchestrator CLI from `[supervisor].cli`, falling back to `default_cli`, when either is set. An absent orchestrator CLI SHALL NOT fail the launch — it is used only to seed the roster's `supervisor` row and by headless escalation, never to run a pane.
 2. Scan specs via the spec mode or resolve branches from flags.
-3. **Hard-cap check**: agent count SHALL NOT exceed 25; above this, return a `PawError` with an actionable "split into multiple sessions" hint.
-4. **Compute layout proportions**: `agents_per_row = 5`, `agent_rows = ceil(agents / 5)`, `total_rows = agent_rows + 1`; the dashboard row takes 50% of the height and each agent row `50 / agent_rows` percent.
+3. **Cap check**: resolve the effective grid settings (`--max-agents`, else `[layout] max_agents`, else 25; `[layout] agents_per_row`, else 5) per `tmux-orchestration`'s "Agent grid dimensions are configurable"; the agent count SHALL NOT exceed the effective `max_agents`; above it, return a `PawError` with an actionable hint (split with `--branches`, or raise the cap).
+4. **Compute layout proportions**: `agent_rows = ceil(agents / agents_per_row)`, `total_rows = agent_rows + 1`; the dashboard row takes 50% of the height and each agent row `50 / agent_rows` percent.
 5. Create worktrees for each branch (with `-b` fallback for new branches).
 6. Generate each worktree's sidecar `AGENTS.md` view with spec content, file ownership, coordination skill, and inter-agent rules.
 7. **Build the tmux session**: pane 0 = dashboard (`git-paw __dashboard` in `repo_root`) as the full-width top row; panes 1..N = coding agents, row-major, up to `agents_per_row` per row. No pane SHALL run an agent CLI at the repository root.
@@ -22,7 +22,7 @@ The system SHALL implement `cmd_supervisor()` (in `src/commands/supervisor.rs`) 
 11. Wait for each coding-agent pane to pass the launch-readiness gate.
 12. **Inject the initial prompt into each coding-agent pane** (boot block + task prompt). The dashboard pane receives no keystrokes.
 13. Render the orchestrator context into the repo-root sidecar (per "Supervisor AGENTS.md from supervisor skill template") and print its path alongside the attach hint. The launcher SHALL NOT publish any broker message on behalf of the orchestrator.
-14. Save session state with `mode = Supervisor`, `dashboard_pane = Some(0)`, and no orchestrator entry.
+14. Save session state with `mode = Supervisor`, `dashboard_pane = Some(0)`, no orchestrator entry, and the effective grid settings.
 15. **Branch on `--unattended`:**
     - When `--unattended` is **absent**: print the attach hint and the orchestrator-context hint, then return `Ok(())`. `cmd_supervisor()` does NOT block on any process.
     - When `--unattended` is **present**: run the in-process unattended drive loop (per `supervisor-unattended-operation`), which blocks until a completion, escalation-summary, stuck, or heartbeat exit condition is reached, then print the exit summary and return. The drive loop SHALL NOT require an attached interactive terminal.
@@ -40,18 +40,18 @@ The Rust merge loop SHALL NOT be invoked from `cmd_supervisor`. Merge orchestrat
 
 #### Scenario: Hard cap rejects more than 25 agents
 
-- **GIVEN** a configuration that resolves to 26 or more spec branches
+- **GIVEN** default grid settings (no `--max-agents`, no `[layout] max_agents`) and a configuration that resolves to 26 or more spec branches
 - **WHEN** `cmd_supervisor()` is called
 - **THEN** the function SHALL return a `PawError` before any tmux command runs
-- **AND** the error message SHALL state the requested count, the maximum (25), and a hint suggesting `--branches <subset>` for splitting
+- **AND** the error message SHALL state the requested count, the maximum (25), a hint suggesting `--branches <subset>` for splitting, and how to raise the cap
 
 #### Scenario: Layout proportions match agent count
 
-- **GIVEN** `agents = 10` (computed `agent_rows = 2`, `total_rows = 3`)
+- **GIVEN** default grid settings and `agents = 10` (computed `agent_rows = 2`, `total_rows = 3`)
 - **WHEN** the tmux session is built
 - **THEN** the dashboard row SHALL occupy 50% of the vertical space and each agent row SHALL occupy 25%
 
-- **GIVEN** `agents = 20` (computed `agent_rows = 4`, `total_rows = 5`)
+- **GIVEN** default grid settings and `agents = 20` (computed `agent_rows = 4`, `total_rows = 5`)
 - **WHEN** the tmux session is built
 - **THEN** the dashboard row SHALL occupy 50% and each of the 4 agent rows SHALL occupy 12.5%
 

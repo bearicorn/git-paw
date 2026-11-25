@@ -8,16 +8,18 @@ use crate::error::PawError;
 
 /// Compute the per-pane column-width resize targets for the equal-width row
 /// rebalance (design D4, G3), given the live `window_width` and total
-/// `agent_count`.
+/// `agent_count`, for rows of up to `agents_per_row` panes.
 ///
-/// Agents are spliced into a row by successive `split-window -h`, and each
-/// `-h` split halves the *current* pane — so a raw 3-agent row renders
-/// 50/25/25, not equal thirds (the v0.8.0 G3 failure). For each agent row
-/// (up to [`crate::surface::SUPERVISOR_AGENTS_PER_ROW`] panes) this
-/// resizes every pane but the last to `(window_width - separators) /
-/// panes_in_row` columns — an equal share after accounting for the
-/// one-column pane separators — and lets the last pane absorb the rounding
-/// remainder, leaving the row equal-width within a one-column tolerance.
+/// A launch sizes each in-row `split-window -h` in whole columns of the
+/// 480-column launch canvas, `git paw add` halves the row's last pane, and an
+/// attached terminal rescales the window — so a row's widths drift from
+/// equal (the v0.8.0 G3 failure was a raw 3-agent row at 50/25/25). For each
+/// agent row (up to `agents_per_row` panes) this resizes every pane but the
+/// last to an equal share of the row's full width (`window_width` less the
+/// one-column pane separators), never to a share of the pane a split cut. The division's remainder is spread one
+/// column per pane from the left and the last pane takes what is left, so the
+/// row is equal-width within a one-column tolerance after any sequence of
+/// `add` and `remove`.
 /// Returns `(pane_index, columns)` pairs for the panes to resize (the last
 /// pane of each row is omitted). `first_agent` is the pane index of the first
 /// coding agent, as the session's
@@ -30,21 +32,26 @@ pub fn agent_row_widths(
     window_width: usize,
     first_agent: usize,
     agent_count: usize,
+    agents_per_row: usize,
 ) -> Vec<(usize, usize)> {
-    use crate::surface::SUPERVISOR_AGENTS_PER_ROW;
-
     let mut targets = Vec::new();
-    if window_width == 0 {
+    if window_width == 0 || agents_per_row == 0 {
         return targets;
     }
     let mut row_first_agent = 0;
     while row_first_agent < agent_count {
-        let panes_in_row = (agent_count - row_first_agent).min(SUPERVISOR_AGENTS_PER_ROW);
+        let panes_in_row = (agent_count - row_first_agent).min(agents_per_row);
         if panes_in_row > 1 {
-            let separators = panes_in_row - 1;
-            let per = window_width.saturating_sub(separators) / panes_in_row;
+            let usable = window_width.saturating_sub(panes_in_row - 1);
+            let per = usable / panes_in_row;
+            // Spread the remainder one column at a time from the left, so
+            // no pane is more than one column wider than another.
+            let remainder = usable % panes_in_row;
             for j in 0..(panes_in_row - 1) {
-                targets.push((first_agent + row_first_agent + j, per));
+                targets.push((
+                    first_agent + row_first_agent + j,
+                    per + usize::from(j < remainder),
+                ));
             }
         }
         row_first_agent += panes_in_row;
@@ -86,16 +93,22 @@ fn query_window_width(
 ///
 /// Must run AFTER the splits (start/add) or the kill + height re-tile (remove)
 /// settle so pane indices are contiguous (panes `first_agent..first_agent+N`).
-/// No agent row exceeds [`crate::surface::SUPERVISOR_AGENTS_PER_ROW`] (5) by
-/// construction, bounding the smallest equal-width target to ~20% per pane
-/// (design D5). Best-effort per resize; one pane's tmux failure does not abort
+/// No agent row exceeds `agents_per_row` by construction, bounding the
+/// smallest equal-width target to `100 / agents_per_row` percent per pane. Best-effort per resize; one pane's tmux failure does not abort
 /// the rest.
 pub fn rebalance_agent_rows(
     session_name: &str,
     first_agent: usize,
     agent_count: usize,
+    agents_per_row: usize,
 ) -> Result<(), PawError> {
-    rebalance_agent_rows_with(&RealCommandRunner, session_name, first_agent, agent_count)
+    rebalance_agent_rows_with(
+        &RealCommandRunner,
+        session_name,
+        first_agent,
+        agent_count,
+        agents_per_row,
+    )
 }
 
 /// [`rebalance_agent_rows`] against an injected runner, so the width query and
@@ -109,11 +122,13 @@ pub(crate) fn rebalance_agent_rows_with(
     session_name: &str,
     first_agent: usize,
     agent_count: usize,
+    agents_per_row: usize,
 ) -> Result<(), PawError> {
     let Some(window_width) = query_window_width(runner, session_name)? else {
         return Ok(());
     };
-    for (pane_idx, cols) in agent_row_widths(window_width, first_agent, agent_count) {
+    for (pane_idx, cols) in agent_row_widths(window_width, first_agent, agent_count, agents_per_row)
+    {
         let target = format!("{session_name}:0.{pane_idx}");
         let cols_str = cols.to_string();
         let _ =

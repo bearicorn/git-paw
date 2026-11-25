@@ -90,6 +90,7 @@ fn session_with_worktree(repo: &Path, branch: &str, wt_path: &Path) -> Session {
         dashboard_pane: None,
         layout: None,
         broker_authority: None,
+        grid: None,
     }
 }
 

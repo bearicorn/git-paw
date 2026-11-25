@@ -341,6 +341,8 @@ pub struct SupervisorOptions<'a> {
     pub dry_run: bool,
     /// `--no-rebase`.
     pub no_rebase: bool,
+    /// `--max-agents`: this launch's agent cap, over `[layout] max_agents`.
+    pub max_agents: Option<usize>,
     /// `--unattended`: hand the session to the drive loop instead of the
     /// terminal ([`LaunchOutcome::DriveFresh`] / [`LaunchOutcome::DriveExisting`]).
     pub unattended: bool,
@@ -382,10 +384,13 @@ pub fn supervisor(
         specs_format,
         dry_run,
         no_rebase,
+        max_agents,
         unattended,
         prompter,
         interactive,
     } = opts;
+    // The grid settings this launch builds and records, resolved once.
+    let grid = config.grid_settings(max_agents);
     let cli_flag = cli.as_deref();
     let branches_flag = branches.as_deref();
     let spec_mode = &spec_mode;
@@ -411,6 +416,9 @@ pub fn supervisor(
             if has_selection && !existing.worktrees.is_empty() {
                 out.warn(&selection_ignored_notice(&existing.session_name));
             }
+            if let Some(flag) = max_agents {
+                out.warn(&super::start::max_agents_ignored_notice(existing, flag));
+            }
             return Ok(LaunchOutcome::DriveExisting {
                 repo_root: repo_root.to_path_buf(),
                 config: Box::new(config.clone()),
@@ -418,9 +426,14 @@ pub fn supervisor(
                 status: effective.clone(),
             });
         }
-        if let Some(outcome) =
-            handle_existing_session(repo_root, existing, effective, has_selection, out)?
-        {
+        if let Some(outcome) = handle_existing_session(
+            repo_root,
+            existing,
+            effective,
+            has_selection,
+            max_agents,
+            out,
+        )? {
             return Ok(outcome);
         }
     }
@@ -714,11 +727,10 @@ pub fn supervisor(
         return Ok(LaunchOutcome::Done);
     }
 
-    // Hard cap (D4): 25 agents per session for v0.5.0. Configurable layout
-    // arrives in v1.0.0 (issue #17).
+    // The agent cap (`grid.max_agents`), checked before any worktree exists.
     // A supervised launch always builds the dashboard as the full-width top
     // row, broker or not, so the grid always has one.
-    crate::surface::supervisor_layout(branches.len(), true)?;
+    crate::surface::supervisor_layout(branches.len(), true, &grid)?;
 
     // Resolve every branch's CLI first, so an ambiguous PATH shim or a
     // disabled native sandbox refuses the launch before any worktree exists.
@@ -856,6 +868,7 @@ pub fn supervisor(
         env: env_vars,
         mouse,
         show_labels: config.border_affordances_enabled(),
+        grid,
     };
 
     // Every reserved-index fact for this launch — the logging offset, the
@@ -931,6 +944,7 @@ pub fn supervisor(
         dashboard_pane: session_layout.recorded_dashboard_pane(),
         layout: session_layout.recorded_pane_layout(),
         broker_authority: authority,
+        grid: Some(grid),
     };
     if broker_config.enabled {
         state.broker_port = Some(broker_config.url_port());
@@ -1667,6 +1681,7 @@ mod orchestrator_context_tests {
             broker_bind: Some("127.0.0.1".to_string()),
             broker_log_path: None,
             broker_authority: None,
+            grid: None,
             mode: SessionMode::Coordinated,
             dashboard_pane: Some(0),
             layout: None,
@@ -1727,6 +1742,7 @@ mod session_broker_config_tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         }
     }
 

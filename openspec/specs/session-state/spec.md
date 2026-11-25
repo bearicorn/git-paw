@@ -1705,3 +1705,25 @@ When recovery relaunches fresh a worker of a bare session that has no spec and n
 - **GIVEN** a stopped bare session whose `feat/x` entry has no spec and no held prompt, relaunched fresh
 - **WHEN** the session is recovered
 - **THEN** the `feat/x` composer SHALL hold the boot block and the worktree rule, unsubmitted
+
+### Requirement: Session records its agent-grid settings
+
+The `Session` struct SHALL include an optional field `grid` recording the agent-grid settings (`max_agents`, `agents_per_row`) the session was launched with, annotated `#[serde(default, skip_serializing_if = "Option::is_none")]` so earlier session files load unchanged; every launch SHALL write it. A session without it SHALL read as the defaults (25 agents, 5 per row), and within a recorded `grid` a missing key SHALL read as its default and a `0` as 1.
+
+#### Scenario: A launch records the grid settings
+
+- **GIVEN** `git paw start --max-agents 12` with `[layout] agents_per_row = 3`
+- **WHEN** the session state is saved
+- **THEN** the session file SHALL contain `"grid": {"max_agents": 12, "agents_per_row": 3}`
+
+#### Scenario: Earlier session files read as the defaults
+
+- **GIVEN** a session file written before this field existed
+- **WHEN** it is loaded
+- **THEN** loading SHALL succeed and the session's grid settings SHALL be 25 agents and 5 per row
+
+#### Scenario: A partial or zeroed grid still loads
+
+- **GIVEN** a session file whose `grid` object omits `max_agents` and sets `agents_per_row` to `0`
+- **WHEN** it is loaded
+- **THEN** loading SHALL succeed with `max_agents` 25 and `agents_per_row` 1

@@ -202,6 +202,8 @@
       "-h",
       "-t",
       "paw-proj:0.1",
+      "-l",
+      "239",
       "-c",
       "/repo/.git-paw/worktrees/feat-b"
     ],
@@ -303,7 +305,7 @@
       "-t",
       "paw-proj:0.1",
       "-x",
-      "239"
+      "240"
     ],
     "stdio": "inherited"
   }

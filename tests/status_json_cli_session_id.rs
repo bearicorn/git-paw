@@ -79,6 +79,7 @@ fn receipt(
         dashboard_pane: None,
         layout: None,
         broker_authority: None,
+        grid: None,
     }
 }
 

@@ -79,7 +79,7 @@ their own resolution chain (see [Spec-driven launch](spec-driven-launch.md)).
 
 A coordinated session holds the **dashboard at pane 0**, as a full-width top
 row, and **one coding agent per pane from pane 1**, row-major below it (at
-most five per row). No pane runs an orchestrator CLI. The orchestrator is your
+most `[layout] agents_per_row` per row, five by default). No pane runs an orchestrator CLI. The orchestrator is your
 own agent session, run outside tmux at the repository root. The launch
 re-renders the exported orchestrator skill
 (`.git-paw/skills/orchestrator/SKILL.md`, with the gate commands and the

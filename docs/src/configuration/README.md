@@ -61,6 +61,8 @@ worktree_placement = "child"
 # (default: true; set false to inherit your own tmux styling)
 # [layout]
 # border_affordances = true
+# max_agents = 25        # most coding agents per session (--max-agents overrides)
+# agents_per_row = 5     # most agent panes per grid row
 
 # How `git paw finish` integrates a branch the target cannot fast-forward to
 # (default: "ff-only"; --ff-only / --merge-commit override it per invocation)
@@ -1757,24 +1759,32 @@ Each repository can have its own dashboard settings in `.git-paw/config.toml`. T
 
 ## Layout
 
-Configure the visual styling git-paw applies to the tmux sessions it creates.
+Configure the visual styling git-paw applies to the tmux sessions it creates, and the shape of the agent grid.
 
 ```toml
 [layout]
 border_affordances = true  # default
+max_agents = 25            # default
+agents_per_row = 5         # default
 ```
 
 | Field | Default | Description |
 |-------|---------|-------------|
+| `max_agents` | `25` | Most coding agents one session may hold. A launch (bare, spec-driven or coordinated) above it is refused before any worktree is created, with an error naming the cap and how to split (`--branches <subset>`) or raise it. `git paw start --max-agents <N>` overrides it for one launch. Must be at least 1; `0` fails config loading. |
+| `agents_per_row` | `5` | Most agent panes side by side in one grid row; more agents start a new row. Must be at least 1; `0` fails config loading. Each pane gets about `window width / agents_per_row` columns (less one column per separator), so on a 200-column terminal 5 per row is about 39 columns per pane and 8 per row about 24. |
 | `border_affordances` | `true` | When `true`, git-paw applies *pane affordances* to the sessions it creates: double-line pane borders (`═║` instead of the default `─│`), a per-pane label bar showing each pane's index and role/branch (e.g. `0: dashboard`, `1: feat/foo`, `2: feat/bar`), a dim border on inactive panes, and a cyan-bold border on the focused pane. Set to `false` to opt out and inherit your own tmux styling instead. |
 
-These options are scoped to git-paw-managed sessions (`paw-*`) only — your other tmux sessions are never touched. They apply to both bare and coordinated sessions.
+The styling options are scoped to git-paw-managed sessions (`paw-*`) only — your other tmux sessions are never touched. They apply to both bare and coordinated sessions.
 
 **This setting is purely visual.** Independently of it, git-paw tags every pane it creates with a pane-scoped `@paw_role` tmux option naming that pane's role (`dashboard`, or the agent's branch). The option draws nothing on its own — only the label bar above renders it — but `git paw status` and `git paw doctor` use it to tell a coding-agent pane from an infrastructure pane when they check whether a session's agents are still running. Turning affordances off therefore changes how a session looks, never how accurately its state is reported.
 
 **Without colour.** With `NO_COLOR` set to a non-empty value when the session launches, the affordances carry text attributes only: the focused pane's border is bold (`pane-active-border-style bold`), the other borders use your terminal's default (`pane-border-style default`), and the label bar is reverse video without a colour. The double border lines and labels are unchanged.
 
 **When to disable.** Turn `border_affordances` off if you run a tmux theme you prefer, are on tmux older than 3.2 (where the double border lines aren't recognised — git-paw warns and continues, but you may prefer the consistent default look), or find the label strip noisy on small terminals.
+
+**The grid is fixed per session.** git-paw records the effective `max_agents` and `agents_per_row` when a session launches. `git paw add` and `git paw remove` re-tile, and check the cap, with those recorded values, and recovery rebuilds the same grid — it never refuses a session because the cap was lowered since. Edit the config and the next launch picks the new values up; a running session keeps its own. A session saved by an earlier git-paw uses the defaults.
+
+**`[layout]` is replaced as a whole.** A repository's `[layout]` table overrides the global one entirely rather than key by key, so a repo config that sets only `agents_per_row` leaves `border_affordances` and `max_agents` at their defaults, not at the global values.
 
 See [Coordinated mode](../user-guide/supervisor.md) for how the labelled layout looks in a coordinated session.
 

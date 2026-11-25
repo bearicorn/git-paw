@@ -211,6 +211,7 @@ impl Fixture {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         git_paw::session::save_session_in(&session, &self.sessions_dir()).expect("save receipt");
         let file = git_paw::session::RepoSessionFile {

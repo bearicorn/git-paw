@@ -9892,6 +9892,7 @@ mod tests {
             dashboard_pane: Some(1),
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         let trace = trace_one_sweep(
             SessionLayout::of(&legacy),
@@ -10976,6 +10977,7 @@ mod tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         assert_eq!(
             GitBranchRefresher::for_session(repo.path(), None, sessions.path()).authority,

@@ -1705,6 +1705,7 @@ mod tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         }
     }
 

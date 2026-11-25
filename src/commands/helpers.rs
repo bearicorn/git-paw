@@ -79,7 +79,9 @@ pub(crate) fn attach_session_logging(
 ///
 /// # Errors
 /// Returns [`PawError`] when the session cannot be opened or a log stream
-/// cannot be started.
+/// cannot be started. A session this launch created is closed first, so a
+/// failed launch leaves no orphaned session with agents running in it; a
+/// session it did not create (another `start` won the name) is never closed.
 pub(crate) fn launch_session(
     backend: &dyn crate::terminal::TerminalBackend,
     plan: &crate::terminal::SessionPlan,
@@ -87,27 +89,34 @@ pub(crate) fn launch_session(
     logging: Option<(&PawConfig, &std::path::Path)>,
     out: &mut dyn Output,
 ) -> Result<(), PawError> {
+    // The backend tears down a session it half-built, and never one it did
+    // not create.
     backend.open_session(plan)?;
     if let Some((config, repo_root)) = logging {
         let branches: Vec<&str> = plan.surfaces.iter().map(|s| s.label.as_str()).collect();
-        attach_session_logging(
+        if let Err(e) = attach_session_logging(
             backend,
             &plan.name,
             config,
             repo_root,
             &branches,
             layout.first_agent_index(),
-        )?;
+        ) {
+            // The session is this launch's own: it opened above.
+            let _ = backend.close_session(&plan.name);
+            return Err(e);
+        }
     }
     // Rebalance each agent row to equal width on the live window (design D4,
-    // G3): the raw `split-window -h` chain renders a row as 50/25/25, so a
-    // column-precise resize evens it out now that the surfaces exist.
+    // G3): the splits leave each row's columns only roughly even, so a
+    // column-precise resize evens them out now that the surfaces exist.
     if let Err(e) = backend.layout(
         &plan.name,
         &crate::terminal::GridGeometry {
             first_agent: layout.first_agent_index(),
             agent_count: plan.surfaces.len(),
             has_top_row: layout.has_top_row(),
+            agents_per_row: plan.grid.agents_per_row,
         },
     ) {
         out.warn(&format!(
@@ -753,6 +762,59 @@ mod tests {
         );
     }
 
+    /// A launch that loses the session name to another `start` (its
+    /// `open_session` fails, creating nothing) never closes that other
+    /// launch's live session.
+    #[test]
+    fn a_failed_open_never_closes_a_session_it_did_not_create() {
+        use crate::session::SessionMode;
+        use crate::surface::SessionLayout;
+        use crate::terminal::fake::{FakeBackend, Operation};
+        use crate::terminal::{SessionLiveness, SessionPlan, SurfaceSpec, TerminalBackend};
+
+        let repo = tempfile::TempDir::new().unwrap();
+        let name = crate::domain::SessionName::from_recorded("paw-proj".to_string());
+        let plan = SessionPlan {
+            name: name.clone(),
+            mode: SessionMode::Bare,
+            dashboard: None,
+            surfaces: vec![SurfaceSpec {
+                label: "feat/a".to_string(),
+                owner: repo.path().join("wt-a"),
+                launch_command: "claude".to_string(),
+            }],
+            env: Vec::new(),
+            mouse: false,
+            show_labels: false,
+            grid: crate::surface::GridSettings::default(),
+        };
+        let fake = FakeBackend::new();
+        fake.script_session("paw-proj", true, SessionLiveness::Alive);
+        fake.fail_open_session("duplicate session: paw-proj");
+
+        let result = launch_session(
+            &fake,
+            &plan,
+            &SessionLayout::planned(SessionMode::Bare, false),
+            None,
+            &mut crate::commands::CaptureOutput::default(),
+        );
+
+        assert!(result.is_err(), "the launch fails");
+        assert!(
+            !fake
+                .operations()
+                .iter()
+                .any(|op| matches!(op, Operation::CloseSession(_))),
+            "the other launch's session is not closed: {:?}",
+            fake.operations()
+        );
+        assert!(
+            fake.session_alive(&name).unwrap(),
+            "the winner keeps running"
+        );
+    }
+
     /// Session logging is wired through the port on every launch path: after
     /// the session opens, each coding-agent surface (from the layout's first
     /// agent position) streams to its branch's log, before the grid is evened.
@@ -781,6 +843,7 @@ mod tests {
             env: Vec::new(),
             mouse: false,
             show_labels: false,
+            grid: crate::surface::GridSettings::default(),
         };
         let mut config = PawConfig::default();
         config.logging = Some(crate::config::LoggingConfig { enabled: true });

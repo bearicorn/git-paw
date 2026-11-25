@@ -115,6 +115,8 @@ PawConfig {
             border_affordances: Some(
                 false,
             ),
+            max_agents: None,
+            agents_per_row: None,
         },
     ),
     opsx: None,

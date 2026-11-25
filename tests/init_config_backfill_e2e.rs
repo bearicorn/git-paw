@@ -145,6 +145,7 @@ impl Fixture {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         git_paw::session::save_session_in(&receipt, &sdir).expect("save receipt");
         canon(&sibling)

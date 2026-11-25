@@ -668,7 +668,14 @@ const ROOT: Node = Table(&[
             ("docs", Leaf),
         ]),
     ),
-    ("layout", Table(&[("border_affordances", Leaf)])),
+    (
+        "layout",
+        Table(&[
+            ("border_affordances", Leaf),
+            ("max_agents", Leaf),
+            ("agents_per_row", Leaf),
+        ]),
+    ),
     ("opsx", Table(&[("role_gating", Leaf)])),
     ("mcp", Table(&[("name", Leaf), ("allow_repo_writes", Leaf)])),
     ("worktree_placement", Leaf),

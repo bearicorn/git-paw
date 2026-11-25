@@ -29,8 +29,8 @@
 //! re-derive a role by comparing an agent id against the broker wire identity
 //! [`ROOT_AGENT_ID`].
 //!
-//! The grid geometry for the supervised window ([`SupervisorLayout`],
-//! [`supervisor_layout`], [`layout_for`]) lives here too, so the tmux adapter
+//! The grid geometry for the supervised window ([`GridSettings`],
+//! [`SupervisorLayout`], [`supervisor_layout`], [`layout_for`]) lives here too, so the tmux adapter
 //! can compute pane targets without depending on `crate::supervisor`.
 
 use std::path::{Path, PathBuf};
@@ -69,13 +69,13 @@ pub fn is_root_identity(agent_id: &str) -> bool {
 // Grid geometry
 // ---------------------------------------------------------------------------
 
-/// Maximum agents per supervised session. Above this, the launch is rejected
-/// with an actionable "split into multiple sessions" error. Configurable
-/// extension deferred to v1.0.0 (issue #17).
-pub const SUPERVISOR_MAX_AGENTS: usize = 25;
+/// Default cap on coding agents per session, used when neither
+/// `--max-agents` nor `[layout] max_agents` sets one.
+pub const DEFAULT_MAX_AGENTS: usize = 25;
 
-/// Agents per agent-grid row. Hard-coded; configurable in v1.0.0.
-pub const SUPERVISOR_AGENTS_PER_ROW: usize = 5;
+/// Default number of agent panes per agent-grid row, used when
+/// `[layout] agents_per_row` is unset.
+pub const DEFAULT_AGENTS_PER_ROW: usize = 5;
 
 /// Index of the first coding agent in a supervised window built by this
 /// binary: the dashboard is the full-width top row at pane 0, so the agents
@@ -96,6 +96,127 @@ const LEGACY_SUPERVISED_DASHBOARD_INDEX: usize = 1;
 /// `dashboard_pane` falls back to it.
 const LEGACY_SUPERVISED_FIRST_AGENT: usize = 2;
 
+/// The two numbers that shape a session's agent grid: how many agents it may
+/// hold and how many sit side by side in one row.
+///
+/// Resolved once per launch and recorded on the session, so `add`, `remove`
+/// and recovery keep the grid the session was built with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridSettings {
+    /// Most coding agents the session may hold.
+    pub max_agents: usize,
+    /// Most agent panes in one agent-grid row.
+    pub agents_per_row: usize,
+}
+
+impl Default for GridSettings {
+    fn default() -> Self {
+        Self {
+            max_agents: DEFAULT_MAX_AGENTS,
+            agents_per_row: DEFAULT_AGENTS_PER_ROW,
+        }
+    }
+}
+
+impl GridSettings {
+    /// Rejects an agent count above [`GridSettings::max_agents`].
+    ///
+    /// # Errors
+    /// Returns [`PawError::ConfigError`] naming the requested count, the cap,
+    /// and how to split the session or raise the cap.
+    pub fn check_cap(&self, agent_count: usize) -> Result<(), PawError> {
+        if agent_count > self.max_agents {
+            let max = self.max_agents;
+            return Err(PawError::ConfigError(format!(
+                "{agent_count} agents requested; maximum is {max} per session.\n\
+                 \n\
+                 Split into multiple sessions:\n  \
+                 git paw start --branches <subset>\n\
+                 \n\
+                 Or raise the cap:\n  \
+                 git paw start --max-agents <N>\n  \
+                 [layout] max_agents = <N>   (in .git-paw/config.toml)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Rewrites a tmux "no space for new pane" failure at launch — the grid
+    /// does not fit the launch canvas — into an error naming these settings
+    /// and how to change the grid. Any other error passes through unchanged.
+    #[must_use]
+    pub fn explain_no_space(&self, error: PawError) -> PawError {
+        self.explain_no_space_with(
+            error,
+            "Change [layout] agents_per_row (fewer panes per row when a row is too \
+             wide, more when there are too many rows), or launch fewer agents with \
+             --branches <subset> or a lower --max-agents / [layout] max_agents.",
+        )
+    }
+
+    /// [`explain_no_space`](Self::explain_no_space) for `git paw add`, which
+    /// splits the live window of a session that keeps its recorded grid:
+    /// editing `[layout]` cannot help it, a larger window or one fewer agent
+    /// can.
+    #[must_use]
+    pub fn explain_no_space_on_add(&self, error: PawError) -> PawError {
+        self.explain_no_space_with(
+            error,
+            "Enlarge the terminal attached to the session, or remove an agent with \
+             git paw remove <branch>. A changed [layout] agents_per_row applies only to \
+             a new session.",
+        )
+    }
+
+    fn explain_no_space_with(&self, error: PawError, advice: &str) -> PawError {
+        // tmux has spelled it "no space for new pane", "no space for a new
+        // pane" and "pane too small" across releases.
+        let message = error.to_string();
+        if !["no space for", "pane too small"]
+            .iter()
+            .any(|needle| message.contains(needle))
+        {
+            return error;
+        }
+        PawError::TmuxError(format!(
+            "the agent grid does not fit the window (max_agents = {}, \
+             agents_per_row = {}): {error}\n\n{advice}",
+            self.max_agents, self.agents_per_row
+        ))
+    }
+
+    /// The grid geometry for `agent_count` coding agents, with
+    /// (`has_top_row`) or without a full-width dashboard row above the grid.
+    /// Does not check the cap: recovery rebuilds a recorded session whatever
+    /// the cap says now.
+    ///
+    /// With a top row it takes 50% of the session height and the agent rows
+    /// split the remaining 50% evenly, so adding agents shrinks the agent rows
+    /// and never the top row. Without one the agent rows split the full
+    /// height.
+    #[must_use]
+    pub fn layout(&self, agent_count: usize, has_top_row: bool) -> SupervisorLayout {
+        let agents_per_row = self.agents_per_row.max(1);
+        let agent_rows = agent_count.div_ceil(agents_per_row).max(1);
+        let total_rows = agent_rows + usize::from(has_top_row);
+        let top_row_pct: u8 = if has_top_row { 50 } else { 0 };
+
+        // A row count large enough to lose precision as `f32` would be a grid
+        // of millions of panes; tmux refuses far earlier.
+        #[allow(clippy::cast_precision_loss)]
+        let agent_row_pct = f32::from(100 - top_row_pct) / agent_rows as f32;
+
+        SupervisorLayout {
+            agent_rows,
+            total_rows,
+            has_top_row,
+            top_row_pct,
+            agent_row_pct,
+            agents_per_row,
+        }
+    }
+}
+
 /// Computed geometry for one session's agent grid.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SupervisorLayout {
@@ -115,49 +236,24 @@ pub struct SupervisorLayout {
     /// `100 / agent_rows` without). `f32` because the split is fractional for
     /// some row counts (3 agent rows under a top row land on 16.67%).
     pub agent_row_pct: f32,
+    /// Most agent panes in one row — the [`GridSettings::agents_per_row`] the
+    /// layout was computed with.
+    pub agents_per_row: usize,
 }
 
 /// Compute the agent-grid geometry for a session with `agent_count` coding
-/// agents, with (`has_top_row`) or without a full-width dashboard row above
-/// the grid.
-///
-/// With a top row it takes 50% of the session height and the agent rows split
-/// the remaining 50% evenly, so adding agents shrinks the agent rows and never
-/// the top row. Without one the agent rows split the full height.
+/// agents under `grid`, with (`has_top_row`) or without a full-width dashboard
+/// row above the grid. See [`GridSettings::layout`] for the proportions.
 ///
 /// # Errors
-/// Returns [`PawError::ConfigError`] when `agent_count > SUPERVISOR_MAX_AGENTS`.
+/// Returns [`PawError::ConfigError`] when `agent_count > grid.max_agents`.
 pub fn supervisor_layout(
     agent_count: usize,
     has_top_row: bool,
+    grid: &GridSettings,
 ) -> Result<SupervisorLayout, PawError> {
-    if agent_count > SUPERVISOR_MAX_AGENTS {
-        return Err(PawError::ConfigError(format!(
-            "{agent_count} agents requested; maximum is {SUPERVISOR_MAX_AGENTS} per session.\n\
-             \n\
-             Split into multiple sessions:\n  \
-             git paw start --branches <subset>\n\
-             \n\
-             (Configurable max_agents is planned for v1.0.0 — see milestone.)"
-        )));
-    }
-
-    let agent_rows = agent_count.div_ceil(SUPERVISOR_AGENTS_PER_ROW).max(1);
-    let total_rows = agent_rows + usize::from(has_top_row);
-    let top_row_pct: u8 = if has_top_row { 50 } else { 0 };
-
-    // `agent_rows` is capped at SUPERVISOR_MAX_AGENTS / SUPERVISOR_AGENTS_PER_ROW,
-    // so the widening cast is exact.
-    #[allow(clippy::cast_precision_loss)]
-    let agent_row_pct = f32::from(100 - top_row_pct) / agent_rows as f32;
-
-    Ok(SupervisorLayout {
-        agent_rows,
-        total_rows,
-        has_top_row,
-        top_row_pct,
-        agent_row_pct,
-    })
+    grid.check_cap(agent_count)?;
+    Ok(grid.layout(agent_count, has_top_row))
 }
 
 /// Pure grid-geometry function of agent count, named per the add/remove
@@ -168,10 +264,14 @@ pub fn supervisor_layout(
 /// re-tiling, not just the initial start-time layout.
 ///
 /// # Errors
-/// Returns [`PawError::ConfigError`] when `agent_count > SUPERVISOR_MAX_AGENTS`
-/// — the same "split into multiple sessions" error `git paw start` surfaces.
-pub fn layout_for(agent_count: usize, has_top_row: bool) -> Result<SupervisorLayout, PawError> {
-    supervisor_layout(agent_count, has_top_row)
+/// Returns [`PawError::ConfigError`] when `agent_count > grid.max_agents`
+/// — the same cap error `git paw start` surfaces.
+pub fn layout_for(
+    agent_count: usize,
+    has_top_row: bool,
+    grid: &GridSettings,
+) -> Result<SupervisorLayout, PawError> {
+    supervisor_layout(agent_count, has_top_row, grid)
 }
 
 // ---------------------------------------------------------------------------
@@ -801,6 +901,7 @@ mod tests {
             dashboard_pane: None,
             layout: Some(PaneLayout::Grid),
             broker_authority: None,
+            grid: None,
         };
 
         let supervised_session = Session {
@@ -864,6 +965,7 @@ mod tests {
             dashboard_pane: Some(0),
             layout: None,
             broker_authority: None,
+            grid: None,
         };
 
         // mode, recorded layout, is_legacy_tiled
@@ -964,7 +1066,8 @@ mod tests {
             (21, 5, 10.0),
             (25, 5, 10.0),
         ] {
-            let layout = supervisor_layout(agent_count, true).expect("layout should compute");
+            let layout = supervisor_layout(agent_count, true, &GridSettings::default())
+                .expect("layout should compute");
             assert_eq!(
                 layout.agent_rows, expected_rows,
                 "agent_rows for {agent_count}"
@@ -989,8 +1092,10 @@ mod tests {
     #[test]
     fn top_row_stays_half_the_session_as_agents_grow() {
         // Growing the agent count must shrink the agent rows, never the top row.
-        let small = supervisor_layout(2, true).expect("small layout should compute");
-        let large = supervisor_layout(25, true).expect("large layout should compute");
+        let small = supervisor_layout(2, true, &GridSettings::default())
+            .expect("small layout should compute");
+        let large = supervisor_layout(25, true, &GridSettings::default())
+            .expect("large layout should compute");
 
         assert_eq!(small.top_row_pct, large.top_row_pct, "top row is unchanged");
         assert_eq!(small.top_row_pct, 50, "top row is half the session");
@@ -1006,8 +1111,9 @@ mod tests {
     fn agent_rows_evenly_split_the_lower_half() {
         // Whatever the row count, the agent rows sum back to the 50% the top
         // row leaves.
-        for agent_count in 1..=SUPERVISOR_MAX_AGENTS {
-            let layout = supervisor_layout(agent_count, true).expect("layout should compute");
+        for agent_count in 1..=DEFAULT_MAX_AGENTS {
+            let layout = supervisor_layout(agent_count, true, &GridSettings::default())
+                .expect("layout should compute");
             #[allow(clippy::cast_precision_loss)]
             let total = layout.agent_row_pct * layout.agent_rows as f32;
             assert!(
@@ -1019,7 +1125,8 @@ mod tests {
 
     #[test]
     fn layout_rejects_26_agents() {
-        let err = supervisor_layout(26, true).expect_err("26 agents should be rejected");
+        let err = supervisor_layout(26, true, &GridSettings::default())
+            .expect_err("26 agents should be rejected");
         let msg = err.to_string();
         assert!(
             msg.contains("26 agents requested"),
@@ -1030,11 +1137,112 @@ mod tests {
             msg.contains("--branches"),
             "error suggests --branches workaround: {msg}"
         );
+        assert!(
+            msg.contains("--max-agents") && msg.contains("[layout] max_agents"),
+            "error names both ways to raise the cap: {msg}"
+        );
+    }
+
+    /// Scenario "Configured columns change the row split": with
+    /// `agents_per_row = 3`, 7 agents fill rows of 3, 3 and 1, each agent row
+    /// taking `50 / 3` percent under the dashboard.
+    #[test]
+    fn configured_columns_change_the_row_split() {
+        let grid = GridSettings {
+            agents_per_row: 3,
+            ..GridSettings::default()
+        };
+        // agent_count, expected agent rows
+        for (agent_count, expected_rows) in [(1, 1), (3, 1), (4, 2), (6, 2), (7, 3), (10, 4)] {
+            let layout = supervisor_layout(agent_count, true, &grid).expect("layout");
+            assert_eq!(layout.agent_rows, expected_rows, "rows for {agent_count}");
+            assert_eq!(layout.agents_per_row, 3, "columns for {agent_count}");
+        }
+        let seven = supervisor_layout(7, true, &grid).expect("layout");
+        assert!(
+            (seven.agent_row_pct - 50.0 / 3.0).abs() < 0.01,
+            "each of 3 agent rows takes 50/3 %, got {}",
+            seven.agent_row_pct
+        );
+    }
+
+    /// The cap is the settings' own: a raised cap admits what the default
+    /// refuses, a lowered one refuses what the default admits, and the error
+    /// names the effective cap.
+    #[test]
+    fn the_cap_follows_the_grid_settings() {
+        for (max_agents, agent_count, admitted) in [
+            (30, 28, true),
+            (30, 31, false),
+            (12, 12, true),
+            (12, 13, false),
+            (2, 3, false),
+        ] {
+            let grid = GridSettings {
+                max_agents,
+                ..GridSettings::default()
+            };
+            let result = supervisor_layout(agent_count, true, &grid);
+            assert_eq!(
+                result.is_ok(),
+                admitted,
+                "{agent_count} agents under a cap of {max_agents}"
+            );
+            if let Err(e) = result {
+                assert!(
+                    e.to_string().contains(&format!("maximum is {max_agents}")),
+                    "error names the effective cap {max_agents}: {e}"
+                );
+            }
+        }
+    }
+
+    /// Geometry without the cap check, as recovery uses it: a count above the
+    /// cap still lays out.
+    #[test]
+    fn geometry_lays_out_past_the_cap() {
+        let grid = GridSettings {
+            max_agents: 10,
+            ..GridSettings::default()
+        };
+        assert!(grid.check_cap(20).is_err());
+        assert_eq!(grid.layout(20, true).agent_rows, 4);
+    }
+
+    /// A tmux "no room" split failure is rewritten to name both settings;
+    /// any other error passes through.
+    #[test]
+    fn a_no_space_failure_names_both_grid_settings() {
+        let grid = GridSettings {
+            max_agents: 30,
+            agents_per_row: 8,
+        };
+        for tmux_message in [
+            "no space for new pane",
+            "no space for a new pane",
+            "create pane failed: pane too small",
+        ] {
+            let msg = grid
+                .explain_no_space(PawError::TmuxError(tmux_message.to_string()))
+                .to_string();
+            assert!(
+                msg.contains("max_agents = 30") && msg.contains("agents_per_row = 8"),
+                "{tmux_message:?} must name both settings: {msg}"
+            );
+        }
+        let other = grid
+            .explain_no_space(PawError::TmuxError("can't find session".to_string()))
+            .to_string();
+        assert!(
+            !other.contains("max_agents"),
+            "unrelated error unchanged: {other}"
+        );
     }
 
     #[test]
     fn layout_rejects_far_above_cap() {
-        let err = supervisor_layout(100, true).expect_err("100 agents should be rejected");
+        let err = supervisor_layout(100, true, &GridSettings::default())
+            .expect_err("100 agents should be rejected");
         assert!(err.to_string().contains("100 agents requested"));
     }
 
@@ -1042,21 +1250,23 @@ mod tests {
     fn layout_for_matches_supervisor_layout_across_the_range() {
         // layout_for is the D1-named alias; it must be identical to
         // supervisor_layout for every valid count and reject the same way.
-        for n in 1..=SUPERVISOR_MAX_AGENTS {
+        for n in 1..=DEFAULT_MAX_AGENTS {
             for has_top_row in [true, false] {
                 assert_eq!(
-                    layout_for(n, has_top_row).expect("layout_for should compute"),
-                    supervisor_layout(n, has_top_row).expect("supervisor_layout should compute"),
-                    "layout_for({n}, {has_top_row}) should match supervisor_layout"
+                    layout_for(n, has_top_row, &GridSettings::default())
+                        .expect("layout_for should compute"),
+                    supervisor_layout(n, has_top_row, &GridSettings::default())
+                        .expect("supervisor_layout should compute"),
+                    "layout_for({n}, {has_top_row}, &GridSettings::default()) should match supervisor_layout"
                 );
             }
         }
         assert!(
-            layout_for(SUPERVISOR_MAX_AGENTS + 1, true).is_err(),
+            layout_for(DEFAULT_MAX_AGENTS + 1, true, &GridSettings::default()).is_err(),
             "layout_for should reject above the cap like supervisor_layout"
         );
         assert!(
-            layout_for(SUPERVISOR_MAX_AGENTS + 1, false).is_err(),
+            layout_for(DEFAULT_MAX_AGENTS + 1, false, &GridSettings::default()).is_err(),
             "the cap applies to a session with no top row too"
         );
     }
@@ -1073,7 +1283,8 @@ mod tests {
             (10, 2, 50.0),
             (25, 5, 20.0),
         ] {
-            let layout = supervisor_layout(agent_count, false).expect("layout should compute");
+            let layout = supervisor_layout(agent_count, false, &GridSettings::default())
+                .expect("layout should compute");
             assert!(!layout.has_top_row, "{agent_count} agents: no top row");
             assert_eq!(
                 layout.agent_rows, expected_rows,
@@ -1099,8 +1310,9 @@ mod tests {
     /// height — the counterpart of `agent_rows_evenly_split_the_lower_half`.
     #[test]
     fn agent_rows_without_a_top_row_sum_to_the_whole_window() {
-        for agent_count in 1..=SUPERVISOR_MAX_AGENTS {
-            let layout = supervisor_layout(agent_count, false).expect("layout should compute");
+        for agent_count in 1..=DEFAULT_MAX_AGENTS {
+            let layout = supervisor_layout(agent_count, false, &GridSettings::default())
+                .expect("layout should compute");
             #[allow(clippy::cast_precision_loss)]
             let total = layout.agent_row_pct * layout.agent_rows as f32;
             assert!(
@@ -1114,9 +1326,11 @@ mod tests {
     /// for a given agent count is the same either way.
     #[test]
     fn row_count_is_the_same_with_and_without_a_top_row() {
-        for agent_count in 1..=SUPERVISOR_MAX_AGENTS {
-            let with = supervisor_layout(agent_count, true).expect("layout");
-            let without = supervisor_layout(agent_count, false).expect("layout");
+        for agent_count in 1..=DEFAULT_MAX_AGENTS {
+            let with =
+                supervisor_layout(agent_count, true, &GridSettings::default()).expect("layout");
+            let without =
+                supervisor_layout(agent_count, false, &GridSettings::default()).expect("layout");
             assert_eq!(
                 with.agent_rows, without.agent_rows,
                 "agent rows for {agent_count} do not depend on the top row"

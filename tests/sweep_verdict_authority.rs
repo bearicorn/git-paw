@@ -110,6 +110,7 @@ fn save_session(home: &Path, repo: &Path, port: u16, credential: Option<&str>) {
         dashboard_pane: None,
         layout: None,
         broker_authority: credential.map(str::to_string),
+        grid: None,
     };
     save_session_in(&session, &dir).expect("save session");
 }

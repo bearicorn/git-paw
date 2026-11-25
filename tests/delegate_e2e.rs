@@ -476,6 +476,7 @@ fn the_delegate_environment_carries_no_broker_url_or_credential() {
             dashboard_pane: None,
             layout: None,
             broker_authority: Some(credential.clone()),
+            grid: None,
         },
         &sessions,
     )

@@ -1043,6 +1043,7 @@ mod tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         session::save_session_in(&session, &sessions_dir).expect("save session");
 
@@ -1129,6 +1130,7 @@ mod tests {
             dashboard_pane: None,
             layout: None,
             broker_authority: None,
+            grid: None,
         };
         session::save_session_in(&session, &sessions_dir).expect("save session");
 

@@ -290,6 +290,7 @@ pub(crate) fn close_agent_surface(
             first_agent: offset,
             agent_count: remaining,
             has_top_row: SessionLayout::of(existing).has_top_row(),
+            agents_per_row: existing.grid_settings().agents_per_row,
         };
         backend.reflow_rows(&existing.session_name, &grid)?;
         // Rebalance the re-flowed agent rows to equal width on the live window

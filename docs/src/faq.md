@@ -119,7 +119,7 @@ git paw add-cli my-tool /path/to/my-tool
 
 ### "no space for new pane" in tmux
 
-This can happen with many branches on a small terminal. Make your terminal window larger before launching, or select fewer branches. In coordinated mode, git-paw caps each agent row at five panes and rebalances every row to equal width, so panes stay as wide as the layout allows; the hard cap is 25 agents per session.
+This happens when the agent grid has more panes than the window can hold. git-paw lays a new session out on a fixed 480x140 canvas (it resizes to your terminal when you attach), so a larger terminal does not help at launch. Select fewer branches, or change `[layout] agents_per_row`: fewer panes per row when a row is too wide, more when there are too many rows. A bigger terminal does help `git paw add`, which splits the live window. git-paw caps each agent row at `agents_per_row` panes (default 5) and rebalances every row to equal width, so panes stay as wide as the layout allows; a session holds at most `[layout] max_agents` agents (default 25, or `git paw start --max-agents <N>`). When tmux finds no room for a pane, the launch fails with an error naming both settings.
 
 ### Session state seems stale
 
