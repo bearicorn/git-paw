@@ -40,6 +40,7 @@ fn spec(cli: Option<&str>, profile: Option<&str>) -> SpecEntry {
         profile: profile.map(String::from),
         prompt: String::new(),
         owned_files: None,
+        ..crate::specs::test_support::spec_entry()
     }
 }
 

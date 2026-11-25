@@ -81,6 +81,7 @@ impl SpecBackend for MarkdownBackend {
         TaskPromptTemplates {
             prose: TASK_PROMPT,
             entry_point: None,
+            ..Default::default()
         }
     }
 

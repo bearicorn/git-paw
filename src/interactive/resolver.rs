@@ -1051,6 +1051,7 @@ mod tests {
             profile: None,
             prompt: String::new(),
             owned_files: None,
+            ..crate::specs::test_support::spec_entry()
         }
     }
 
@@ -1539,6 +1540,7 @@ mod tests {
             profile: None,
             prompt: String::new(),
             owned_files: None,
+            ..crate::specs::test_support::spec_entry()
         }
     }
 

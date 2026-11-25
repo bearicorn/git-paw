@@ -105,7 +105,7 @@ impl AgentAttribution {
 /// Built at broker start from the resolved spec engine, the configured mode,
 /// and the session's worktree roster (each coding agent's
 /// `agent_id -> worktree_path`, plus `(ROOT_AGENT_ID, repo_root)`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RoleGatingContext {
     /// The configured enforcement mode.
     pub mode: RoleGatingMode,

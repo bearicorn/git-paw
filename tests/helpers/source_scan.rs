@@ -43,7 +43,8 @@ pub fn unclosed_test_items(source: &str) -> Vec<usize> {
 /// `source` with every whole comment line emptied, keeping line numbers: a
 /// `//` line, and every line from one that starts with `/*` through the line
 /// holding its `*/`.
-fn uncommented(source: &str) -> String {
+#[must_use]
+pub fn uncommented(source: &str) -> String {
     let mut in_block = false;
     source
         .lines()

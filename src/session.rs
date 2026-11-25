@@ -2418,6 +2418,7 @@ mod tests {
         let grid = crate::surface::GridSettings {
             max_agents: 12,
             agents_per_row: 3,
+            ..Default::default()
         };
         session.grid = Some(grid);
         save_session_in(&session, dir.path()).unwrap();
@@ -3148,5 +3149,84 @@ mod tests {
             .unwrap(),
             None
         );
+    }
+}
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use std::path::PathBuf;
+
+    use super::{
+        RepoAgentEntry, RepoSessionFile, Session, SessionMode, SessionStatus, WorktreeEntry,
+    };
+    use crate::domain::{SessionName, WorktreePath};
+
+    /// An active bare session `paw-test` at `/repo` with no worktrees.
+    #[must_use]
+    pub fn session() -> Session {
+        Session {
+            session_name: SessionName::from_recorded("paw-test".to_string()),
+            repo_path: PathBuf::from("/repo"),
+            project_name: "test".to_string(),
+            created_at: std::time::UNIX_EPOCH,
+            status: SessionStatus::Active,
+            worktrees: Vec::new(),
+            broker_port: None,
+            broker_bind: None,
+            broker_log_path: None,
+            mode: SessionMode::Bare,
+            dashboard_pane: None,
+            layout: None,
+            broker_authority: None,
+            grid: None,
+        }
+    }
+
+    /// A worktree entry for `feat/test` at `/repo-feat-test` running `claude`.
+    #[must_use]
+    pub fn worktree_entry() -> WorktreeEntry {
+        WorktreeEntry {
+            branch: "feat/test".to_string(),
+            worktree_path: WorktreePath::new(PathBuf::from("/repo-feat-test")),
+            cli: "claude".to_string(),
+            branch_created: false,
+            base_branch: None,
+            pending_boot_prompt: None,
+            pending_entry_point: None,
+            runtime_slot: None,
+            profile: None,
+            cli_session_id: None,
+            conversation_started: None,
+            spec_id: None,
+        }
+    }
+
+    /// An agent entry of the repository session file, in the first agent
+    /// pane of a bare session.
+    #[must_use]
+    pub fn repo_agent_entry() -> RepoAgentEntry {
+        RepoAgentEntry {
+            branch_id: "feat-test".to_string(),
+            worktree_path: PathBuf::from("/repo-feat-test"),
+            cli: "claude".to_string(),
+            pane_index: crate::surface::SessionLayout::planned(SessionMode::Bare, false)
+                .first_agent_index(),
+        }
+    }
+
+    /// A repository session file with no agents and no orchestrator.
+    #[must_use]
+    pub fn repo_session_file() -> RepoSessionFile {
+        RepoSessionFile {
+            schema_version: 1,
+            session_name: "paw-test".to_string(),
+            agents: Vec::new(),
+            orchestrator: None,
+        }
     }
 }

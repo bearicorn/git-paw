@@ -570,6 +570,7 @@ fn tmux_session_create_and_kill_lifecycle() {
             branch: "feat/auth".into(),
             worktree: worktree_path.clone(),
             cli_command: "echo hello".into(),
+            ..Default::default()
         })
         .build()
         .expect("build session");
@@ -617,6 +618,7 @@ fn tmux_session_with_five_panes_and_different_clis() {
             branch: (*branch).into(),
             worktree: worktree.clone(),
             cli_command: (*cli).into(),
+            ..Default::default()
         });
     }
 
@@ -679,6 +681,7 @@ fn tmux_mouse_mode_enabled_by_default() {
             branch: "feat/test".into(),
             worktree,
             cli_command: "echo hi".into(),
+            ..Default::default()
         })
         .build()
         .expect("build session");
@@ -739,6 +742,7 @@ fn tmux_session_applies_border_affordances_by_default() {
             branch: "feat/labelled".into(),
             worktree,
             cli_command: "echo hi".into(),
+            ..Default::default()
         })
         .build()
         .expect("build session");
@@ -836,6 +840,7 @@ fn tmux_session_opt_out_inherits_tmux_defaults() {
             branch: "feat/plain".into(),
             worktree,
             cli_command: "echo hi".into(),
+            ..Default::default()
         })
         .border_affordances(false)
         .build()
@@ -1075,6 +1080,7 @@ fn attach_succeeds_for_live_session() {
             branch: "main".into(),
             worktree: "/tmp".into(),
             cli_command: "echo attached".into(),
+            ..Default::default()
         })
         .build()
         .expect("build session");

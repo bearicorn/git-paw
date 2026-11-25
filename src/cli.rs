@@ -234,8 +234,11 @@ pub enum Command {
         )]
         bare: bool,
 
-        /// Bypass uncommitted-spec validation warning.
-        #[arg(long, help = "Bypass uncommitted-spec validation warning")]
+        /// Launch even when selected specs have uncommitted changes.
+        #[arg(
+            long,
+            help = "Launch even when selected specs have uncommitted changes"
+        )]
         force: bool,
 
         /// Skip rebasing existing agent branches onto the default branch

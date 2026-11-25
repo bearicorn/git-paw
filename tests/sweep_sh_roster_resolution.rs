@@ -71,10 +71,12 @@ fn write_discovery_file(repo: &Path, session: &str, agents: &[(&str, &Path, usiz
                     worktree_path: worktree.to_path_buf(),
                     cli: "claude".to_string(),
                     pane_index: *pane,
+                    ..git_paw::session::test_support::repo_agent_entry()
                 },
             )
             .collect(),
         orchestrator: None,
+        ..git_paw::session::test_support::repo_session_file()
     };
     git_paw::session::write_repo_session_file(repo, &file).expect("write discovery file");
     let written = fs::read_to_string(git_paw::session::repo_session_path(

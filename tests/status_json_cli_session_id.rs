@@ -71,6 +71,7 @@ fn receipt(
             cli_session_id: cli_session_id.map(String::from),
             conversation_started: None,
             spec_id: None,
+            ..git_paw::session::test_support::worktree_entry()
         }],
         broker_port: None,
         broker_bind: None,
@@ -80,6 +81,7 @@ fn receipt(
         layout: None,
         broker_authority: None,
         grid: None,
+        ..git_paw::session::test_support::session()
     }
 }
 

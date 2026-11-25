@@ -219,6 +219,7 @@ mod tests {
             target: FileSnapshot::absent(target_path()),
             exclude: FileSnapshot::absent(exclude_path()),
             record_path: record_path(),
+            ..crate::cli_setup::plan::test_support::snapshots()
         }
     }
 

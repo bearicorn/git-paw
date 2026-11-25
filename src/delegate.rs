@@ -332,3 +332,28 @@ pub fn admit(active: &[ActiveRun], level: ApprovalLevel) -> Result<(), String> {
 #[cfg(test)]
 #[path = "delegate_tests.rs"]
 mod tests;
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use super::ActiveRun;
+    use crate::config::ApprovalLevel;
+
+    /// A manual-approval run of profile `explorer` with no deadline.
+    #[must_use]
+    pub fn active_run() -> ActiveRun {
+        ActiveRun {
+            profile: "explorer".to_string(),
+            level: ApprovalLevel::Manual,
+            pid: 0,
+            pgid: None,
+            deadline: None,
+            program: None,
+            leader_start: None,
+        }
+    }
+}

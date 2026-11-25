@@ -666,6 +666,7 @@ mod tests {
             created_dirs: Vec::new(),
             recorded_at: "2026-10-15T00:00:00Z".into(),
             git_paw_version: "0.17.0".into(),
+            ..crate::cli_setup::record::test_support::record_entry()
         }
     }
 
@@ -699,6 +700,7 @@ mod tests {
             target: FileSnapshot::present(target_path(), target),
             exclude: FileSnapshot::absent(exclude_path()),
             record_path: record_file_path(),
+            ..crate::cli_setup::plan::test_support::snapshots()
         }
     }
 

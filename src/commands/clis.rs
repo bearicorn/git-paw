@@ -37,7 +37,7 @@ pub fn list_clis(
     opts: ListClisOptions,
     out: &mut dyn Output,
 ) -> Result<Vec<ListedCli>, PawError> {
-    let custom_defs = config_to_custom_defs(ctx.config()?);
+    let custom_defs = config_to_custom_defs(ctx.config(out)?);
     let clis = detect::detect_clis(&custom_defs);
 
     if opts.json {
@@ -124,7 +124,7 @@ pub fn remove_cli(
     // Try to load config to check if it's a custom CLI
     // If we're not in a repo, just attempt removal directly
     if let Some(ctx) = repo {
-        let config = ctx.config()?;
+        let config = ctx.config(out)?;
         if !config.clis.contains_key(name) {
             // Check if it's a known auto-detected CLI
             let detected = detect::detect_known_clis();

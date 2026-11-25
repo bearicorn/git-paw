@@ -44,6 +44,7 @@ fn make_session_with_broker(suffix: &str) -> Session {
             cli_session_id: None,
             conversation_started: None,
             spec_id: None,
+            ..git_paw::session::test_support::worktree_entry()
         }],
         broker_port: Some(9120),
         broker_bind: Some("127.0.0.1".to_string()),
@@ -53,6 +54,7 @@ fn make_session_with_broker(suffix: &str) -> Session {
         layout: Some(git_paw::session::PaneLayout::Grid),
         broker_authority: None,
         grid: None,
+        ..git_paw::session::test_support::session()
     }
 }
 
@@ -311,6 +313,7 @@ fn test_dashboard_renders_observation_sections() {
             last_seen: now,
             phase: None,
             modified_files: Vec::new(),
+            ..git_paw::broker::test_support::agent_status_entry()
         },
         AgentStatusEntry {
             agent_id: "feat-db".to_string(),
@@ -320,6 +323,7 @@ fn test_dashboard_renders_observation_sections() {
             last_seen: now,
             phase: None,
             modified_files: Vec::new(),
+            ..git_paw::broker::test_support::agent_status_entry()
         },
     ];
     let rows = format_agent_rows(&agents, now);
@@ -371,6 +375,7 @@ fn one_working_agent(now: Instant) -> Vec<AgentStatusEntry> {
         last_seen: now,
         phase: None,
         modified_files: Vec::new(),
+        ..git_paw::broker::test_support::agent_status_entry()
     }]
 }
 
@@ -393,6 +398,7 @@ fn a_stalled_wave_is_shown_in_the_status_line() {
             idle_seconds: 3_600,
             stall_threshold_seconds: 1_800,
             stalled: true,
+            ..git_paw::broker::test_support::wave_status()
         }),
     );
 
@@ -424,6 +430,7 @@ fn the_stalled_indicator_clears_on_the_next_progressing_refresh() {
             idle_seconds: 3_600,
             stall_threshold_seconds: 1_800,
             stalled: true,
+            ..git_paw::broker::test_support::wave_status()
         }),
     );
     assert!(render_to_string(&rows, &stalled, false).contains("wave stalled"));
@@ -439,6 +446,7 @@ fn the_stalled_indicator_clears_on_the_next_progressing_refresh() {
             idle_seconds: 3,
             stall_threshold_seconds: 1_800,
             stalled: false,
+            ..git_paw::broker::test_support::wave_status()
         }),
     );
     let rendered = render_to_string(&rows, &progressing, false);

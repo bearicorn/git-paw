@@ -855,6 +855,7 @@ fn rendered_escalation_context_passes_the_audit_for_every_kind() {
             &HandOff {
                 agent_id: "feat-x".to_string(),
                 kind,
+                ..git_paw::supervisor::escalation::test_support::hand_off()
             },
             ContextInputs {
                 repo_root: std::path::Path::new("/repo"),
@@ -900,6 +901,7 @@ fn rendered_for_every_backend(package: &str, file: &BundledFile) -> Vec<(String,
         metadata: None,
         resource_paths: None,
         origin_path: None,
+        ..git_paw::skills::test_support::skill_template()
     };
     let mut sets: Vec<Vec<SpecBackendKind>> =
         SpecBackendKind::ALL.iter().map(|k| vec![*k]).collect();
@@ -1222,6 +1224,7 @@ fn a_vendor_name_in_a_base_template_fails() {
         metadata: None,
         resource_paths: None,
         origin_path: None,
+        ..git_paw::skills::test_support::skill_template()
     };
     for family in [CliFamily::Claude, CliFamily::Generic] {
         let rendered = render(

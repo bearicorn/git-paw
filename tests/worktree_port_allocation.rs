@@ -103,6 +103,7 @@ fn entry(branch: &str, path: &Path, slot: Option<u16>) -> WorktreeEntry {
         cli_session_id: None,
         conversation_started: None,
         spec_id: None,
+        ..git_paw::session::test_support::worktree_entry()
     }
 }
 

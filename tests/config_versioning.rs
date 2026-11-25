@@ -43,8 +43,12 @@ fn version_1_loads_the_same_as_no_version() {
         let unversioned = repo_with(&source);
         let versioned = repo_with(&format!("version = 1\n{source}"));
         assert_eq!(
-            load_repo_config(versioned.path()).expect("versioned loads"),
-            load_repo_config(unversioned.path()).expect("unversioned loads"),
+            load_repo_config(versioned.path())
+                .expect("versioned loads")
+                .config,
+            load_repo_config(unversioned.path())
+                .expect("unversioned loads")
+                .config,
             "{name}"
         );
     }
@@ -62,8 +66,12 @@ fn a_versioned_global_config_merges_like_an_unversioned_one() {
     fs::write(&versioned, format!("version = 1\n{global_src}")).expect("write global");
 
     assert_eq!(
-        load_config_from(&versioned, repo.path()).expect("versioned global loads"),
-        load_config_from(&plain, repo.path()).expect("unversioned global loads"),
+        load_config_from(&versioned, repo.path())
+            .expect("versioned global loads")
+            .config,
+        load_config_from(&plain, repo.path())
+            .expect("unversioned global loads")
+            .config,
     );
 }
 
@@ -77,8 +85,12 @@ fn loading_leaves_the_file_bytes_and_mtime_unchanged() {
         .and_then(|m| m.modified())
         .expect("mtime");
 
-    load_repo_config(repo.path()).expect("loads");
-    load_config_from(&repo.path().join("no-global.toml"), repo.path()).expect("loads merged");
+    let _ = load_repo_config(repo.path())
+        .expect("loads")
+        .discard_warnings();
+    let _ = load_config_from(&repo.path().join("no-global.toml"), repo.path())
+        .expect("loads merged")
+        .discard_warnings();
 
     assert_eq!(fs::read_to_string(&path).expect("read"), source);
     assert_eq!(
@@ -122,7 +134,7 @@ fn unsupported_versions_are_refused_naming_the_file_and_value() {
 #[test]
 fn an_unknown_key_in_version_1_is_ignored() {
     let repo = repo_with("version = 1\ndefault_cli = \"claude\"\nfrobnicate = true\n");
-    let config = load_repo_config(repo.path()).expect("loads");
+    let config = load_repo_config(repo.path()).expect("loads").config;
     assert_eq!(config.default_cli.as_deref(), Some("claude"));
 }
 

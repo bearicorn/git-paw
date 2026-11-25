@@ -71,3 +71,15 @@ test = "tests/e2e_supervisor_launch.rs::supervisor_cli_is_the_agents_last_fallba
 symptom = "the launch assertion fails with only deprecation warnings on stderr under parallel load; passes alone"
 first_seen = "2026-11-19"
 tracking = "W3-11, v0.21.0 dogfood"
+
+[[flake]]
+test = "src/broker/watcher.rs::watch_worktree_reenters_working_after_commit"
+symptom = "the watcher does not report the worktree as working again within the test's wait under parallel load; passes alone"
+first_seen = "2026-11-20"
+tracking = "W4-05, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/cli_supervisor_no_config.rs::supervisor_without_section_uses_default_when_default_cli_present"
+symptom = "the coordinated launch exits non-zero with only the deprecation warning on stderr under parallel load; passes alone"
+first_seen = "2026-11-23"
+tracking = "W4-05, v0.21.0 dogfood"

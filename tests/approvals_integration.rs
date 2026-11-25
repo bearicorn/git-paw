@@ -81,6 +81,7 @@ fn write_log(repo_root: &Path, session: &str, entries: &[(&str, &str, bool, &str
             agent_id: (*agent).to_string(),
             pattern: (*pattern).to_string(),
             first_seen: *first_seen,
+            ..git_paw::supervisor::manual_approvals::test_support::manual_approval()
         };
         body.push_str(&manual_approvals::wire::encode(&appr).unwrap());
         body.push('\n');
@@ -141,6 +142,7 @@ fn recorded_lines_declare_schema_version_one() {
         agent_id: "feat-a".into(),
         pattern: "cargo test".into(),
         first_seen: true,
+        ..git_paw::supervisor::manual_approvals::test_support::manual_approval()
     };
     manual_approvals::append_line(&appr, &log).unwrap();
     let line: serde_json::Value =

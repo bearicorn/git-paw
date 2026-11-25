@@ -513,6 +513,7 @@ fn agents_md_injection_lands_in_sidecar_and_tracked_file_stays_committable() {
         skill_content: None,
         skill_packages: Vec::new(),
         inter_agent_rules: None,
+        ..Default::default()
     };
     git_paw::agents::setup_worktree_agents_md(tr.path(), &wt.path, &assignment)
         .expect("inject agents md");

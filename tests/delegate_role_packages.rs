@@ -122,6 +122,7 @@ fn delegate_role_packages_never_reach_a_worktree() {
             let selected = packages_for_worktree(WorktreeInputs {
                 broker_enabled,
                 docs_base_url_configured,
+                ..Default::default()
             });
             for role in ROLES {
                 assert!(!selected.iter().any(|p| p.name == role), "{role} selected");

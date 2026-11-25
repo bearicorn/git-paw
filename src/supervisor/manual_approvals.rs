@@ -974,3 +974,24 @@ mod tests {
         assert_eq!(payload.body["suggested_target"], "project-allowlist");
     }
 }
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use super::ManualApproval;
+
+    /// A repeated manual approval of `cargo test` by `feat-test`.
+    #[must_use]
+    pub fn manual_approval() -> ManualApproval {
+        ManualApproval {
+            timestamp: String::new(),
+            agent_id: "feat-test".to_string(),
+            pattern: "cargo test".to_string(),
+            first_seen: false,
+        }
+    }
+}

@@ -244,7 +244,9 @@ pub(crate) fn recover_session_detached(
     out: &mut dyn Output,
 ) -> Result<Recovered, PawError> {
     tmux::ensure_tmux_installed()?;
-    let config = config::load_config(repo_root, None)?;
+    // Shared by `start`, the orchestrator and `recover`; the command emits the
+    // config's warnings, not this helper.
+    let config = config::load_config(repo_root, None)?.discard_warnings();
     let mouse = config.mouse.unwrap_or(true);
 
     // Detect supervisor mode: explicit marker on the saved session wins; if
@@ -768,7 +770,7 @@ pub(crate) fn relaunch_exited_worker(
     pane_index: usize,
     out: &mut dyn Output,
 ) -> Result<(), PawError> {
-    let config = config::load_config(repo_root, None)?;
+    let config = config::load_config(repo_root, None)?.discard_warnings();
     let store = SessionStore::open()?;
     let session = session::find_session_for_repo(repo_root)?
         .filter(|s| s.session_name == *session_name)
@@ -977,6 +979,7 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
                     label: entry.branch.clone(),
                     owner: entry.worktree_path.as_path().to_path_buf(),
                     launch_command: relaunch.command.clone(),
+                    ..Default::default()
                 },
                 relaunch,
             ))
@@ -991,6 +994,7 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
             label: "dashboard".to_string(),
             owner: repo_root.to_path_buf(),
             launch_command: dashboard_command(),
+            ..Default::default()
         }),
         surfaces,
         env: broker_url
@@ -1050,6 +1054,7 @@ fn recover_supervisor_session(
         label: "dashboard".to_string(),
         owner: repo_root.to_path_buf(),
         launch_command: dashboard_command(),
+        ..Default::default()
     };
     let (agent_panes, relaunches): (Vec<SurfaceSpec>, Vec<WorkerRelaunch>) = existing
         .worktrees
@@ -1070,6 +1075,7 @@ fn recover_supervisor_session(
                     label: entry.branch.clone(),
                     owner: entry.worktree_path.as_path().to_path_buf(),
                     launch_command: relaunch.command.clone(),
+                    ..Default::default()
                 },
                 relaunch,
             ))
@@ -1140,6 +1146,7 @@ mod tests {
             cli_session_id: cli_session_id.map(String::from),
             conversation_started: None,
             spec_id: None,
+            ..crate::session::test_support::worktree_entry()
         }
     }
 
@@ -1220,6 +1227,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
 
         let (plan, _, _) = recover_bare_session(
@@ -1412,6 +1420,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
         record_assigned_ids(&mut session, &[relaunch]);
         assert_eq!(
@@ -1514,6 +1523,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
         let store = SessionStore::in_dir(store_dir);
         store.create(&session, |_| {}).expect("save session");
@@ -1944,6 +1954,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
         let clis = HashMap::new();
         let (plan, layout, _) = recover_bare_session(
@@ -2030,6 +2041,7 @@ mod tests {
                     agent_count: 2,
                     has_top_row: true,
                     agents_per_row: crate::surface::DEFAULT_AGENTS_PER_ROW,
+                    ..Default::default()
                 },
             }
         );

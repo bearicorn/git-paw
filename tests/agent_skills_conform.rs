@@ -15,6 +15,7 @@ fn repo_agent_skills_conform_to_agentskills_standard() {
     let roots = git_paw::skills::SkillRoots {
         repo_root: Some(Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()),
         user_config_dir: None,
+        ..Default::default()
     };
 
     let skills_dir = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -47,7 +47,7 @@ use crate::session::{self, Session, SessionStatus};
 
 /// Resolved context for a single `git paw mcp` invocation, constructed once
 /// at startup and shared (read-only) by every tool.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RepoContext {
     /// Absolute repository root (a worktree root resolves to its own root,
     /// not the main repository — see [`resolve_repo`]).
@@ -146,7 +146,10 @@ impl RepoContext {
             .flatten()
             .as_ref()
             .and_then(broker_url_from_session);
-        let config = crate::config::load_config(&root, None).ok();
+        // The MCP server's stdout is the protocol: config warnings are dropped.
+        let config = crate::config::load_config(&root, None)
+            .ok()
+            .map(crate::config::Loaded::discard_warnings);
         let server_name = config.as_ref().map_or_else(
             || "git-paw".to_string(),
             crate::config::PawConfig::mcp_server_name,
@@ -231,6 +234,7 @@ impl crate::command_runner::CommandRunner for LocationNeutralGit {
             code: output.status.code(),
             stdout: output.stdout,
             stderr: output.stderr,
+            ..Default::default()
         })
     }
 
@@ -243,6 +247,7 @@ impl crate::command_runner::CommandRunner for LocationNeutralGit {
         Ok(crate::command_runner::CommandStatus {
             success: status.success(),
             code: status.code(),
+            ..Default::default()
         })
     }
 }
@@ -632,6 +637,7 @@ mod broker_url_from_session_tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         }
     }
 

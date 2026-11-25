@@ -10,7 +10,7 @@ fn load(toml_text: &str) -> Result<PawConfig, String> {
     let path = dir.path().join("config.toml");
     std::fs::write(&path, toml_text).expect("write config");
     load_config_file(&path)
-        .map(|c| c.expect("file exists"))
+        .map(|c| c.expect("file exists").config)
         .map_err(|e| e.to_string())
 }
 
@@ -180,7 +180,7 @@ fn default_profile_loads_and_merges_like_default_cli() {
     let global = dir.path().join("global.toml");
     std::fs::write(&global, "default_profile = \"a\"\n").expect("write");
     let repo = dir.path().join("repo");
-    let merged = load_config_from(&global, &repo).expect("load");
+    let merged = load_config_from(&global, &repo).expect("load").config;
     assert_eq!(
         merged.default_profile.as_ref().map(ProfileName::as_str),
         Some("a")
@@ -191,7 +191,7 @@ fn default_profile_loads_and_merges_like_default_cli() {
         "default_profile = \"b\"\n",
     )
     .expect("write");
-    let merged = load_config_from(&global, &repo).expect("load");
+    let merged = load_config_from(&global, &repo).expect("load").config;
     assert_eq!(
         merged.default_profile.as_ref().map(ProfileName::as_str),
         Some("b")
@@ -216,7 +216,7 @@ fn the_repository_entry_replaces_the_global_entry() {
         "[profiles.routine]\nkind = \"worker\"\ndescription = \"r\"\ncli = \"c\"\n",
     )
     .expect("write");
-    let merged = load_config_from(&global, &repo).expect("load");
+    let merged = load_config_from(&global, &repo).expect("load").config;
     let routine = merged.profile("routine").expect("routine");
     assert_eq!(routine.args, None);
     assert_eq!(routine.description, "r");

@@ -784,12 +784,22 @@ impl Escalation {
                  tell the orchestrator to run `sweep.sh approve`. Command: {}",
                 self.agent_id, self.command
             ),
+            budget::BUDGET_EXHAUSTED_VERDICT | budget::COST_CAP_UNENFORCEABLE_VERDICT => {
+                self.budget_text(budget::BudgetText::Question)
+            }
             _ => format!(
                 "{} is stalled and needs a human decision ({}). Please review the pane. \
                  Detail: {}",
                 self.agent_id, self.verdict, self.command
             ),
         }
+    }
+
+    /// A budget verdict's text, rendered from its bundled template.
+    fn budget_text(&self, text: budget::BudgetText) -> String {
+        let (cap, usage) = budget::detail_parts(&self.command);
+        budget::render_budget_text(&self.verdict, text, cap, usage, &self.command)
+            .unwrap_or_default()
     }
 
     /// Renders the task text a headless orchestrator invocation reads for this
@@ -835,6 +845,12 @@ impl Escalation {
                  asked and run `sweep.sh approve` only if they explicitly tell you to.",
                 self.agent_id, self.command
             ));
+        }
+        if matches!(
+            self.verdict.as_str(),
+            budget::BUDGET_EXHAUSTED_VERDICT | budget::COST_CAP_UNENFORCEABLE_VERDICT
+        ) {
+            return one_line_capped(&self.budget_text(budget::BudgetText::Handoff));
         }
         one_line_capped(&format!(
             "Judgment call handed to you ({} / {}): {}. Decide it now from the specs \
@@ -6727,6 +6743,7 @@ mod tests {
                 code: Some(0),
                 stdout: stdout.into_bytes(),
                 stderr: Vec::new(),
+                ..Default::default()
             })
         });
         let backend = TmuxBackend::with_runner(&runner);
@@ -9893,6 +9910,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
         let trace = trace_one_sweep(
             SessionLayout::of(&legacy),
@@ -10978,6 +10996,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         };
         assert_eq!(
             GitBranchRefresher::for_session(repo.path(), None, sessions.path()).authority,
@@ -12108,6 +12127,7 @@ mod tests {
                 session_id: Some(session.to_string()),
                 profile: None,
                 report,
+                ..crate::supervisor::drive::budget::test_support::attributed()
             }
         }
 
@@ -12139,6 +12159,7 @@ mod tests {
                 max_tokens: Some(cap),
                 max_cost: None,
                 on_exhausted,
+                ..Default::default()
             }
         }
 
@@ -12147,6 +12168,7 @@ mod tests {
                 max_tokens: None,
                 max_cost: Some(cap),
                 on_exhausted: OnExhausted::Escalate,
+                ..Default::default()
             }
         }
 
@@ -12461,6 +12483,7 @@ mod tests {
                 cache_read: 900,
                 cache_write: 98,
                 cost: None,
+                ..Default::default()
             });
             let snapshot = snapshot_of(&[worker("sonnet", "feat/a", "s-a", cached)]);
             let caps = tokens_cap(1000, OnExhausted::Escalate);

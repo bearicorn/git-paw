@@ -103,6 +103,7 @@ fn role_gating_state(mode: RoleGatingMode, roster: Vec<(String, PathBuf)>) -> Ar
         mode,
         engine_is_openspec: true,
         roster,
+        ..Default::default()
     }))
 }
 

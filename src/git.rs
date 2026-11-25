@@ -22,14 +22,14 @@
 //! UTF-8, because the repository root it derives them from is itself decoded
 //! lossily out of `git rev-parse --show-toplevel` in [`validate_repo`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::command_runner::{CommandRunner, RealCommandRunner};
 use crate::config::WorktreePlacement;
 use crate::domain::WorktreePath;
 use crate::error::PawError;
-use crate::specs::SpecEntry;
+use crate::specs::{SpecEntry, SpecLocation};
 
 /// Validates that the given path is inside a git repository.
 ///
@@ -1364,6 +1364,36 @@ fn rebasing_branch_ref(runner: &dyn CommandRunner, worktree: &Path) -> Option<St
     })
 }
 
+/// The registered worktree, at whatever path, whose stopped rebase is
+/// rebasing `branch`, or `None`. Walks `git worktree list --porcelain` and
+/// reads the rebase state of each detached worktree. A listing that fails
+/// finds nothing: the `git worktree add` that follows reports any conflict.
+pub(crate) fn find_rebasing_worktree_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    branch: &str,
+) -> Option<PathBuf> {
+    let cwd = repo_root.to_string_lossy();
+    let list = runner
+        .run("git", &["-C", &cwd, "worktree", "list", "--porcelain"])
+        .ok()
+        .filter(|out| out.success)?;
+    let expected = format!("refs/heads/{branch}");
+    let listing = String::from_utf8_lossy(&list.stdout);
+    let mut current: Option<PathBuf> = None;
+    for line in listing.lines() {
+        if let Some(rest) = line.strip_prefix("worktree ") {
+            current = Some(PathBuf::from(rest));
+        } else if line == "detached"
+            && let Some(path) = &current
+            && rebasing_branch_ref(runner, path).as_deref() == Some(expected.as_str())
+        {
+            return Some(path.clone());
+        }
+    }
+    None
+}
+
 /// Rebases the branch checked out in `workdir` onto the default branch, inside
 /// `workdir` only. On failure the rebase is aborted and a [`REBASE_FAILED`]
 /// error returned, leaving the branch at its pre-rebase HEAD.
@@ -1431,7 +1461,22 @@ pub(crate) fn create_worktree_with(
                         rebase_in_worktree_with(runner, repo_root, &worktree)?;
                     }
                 }
-                None => rebase_after_create = true,
+                None => match find_rebasing_worktree_with(runner, repo_root, branch) {
+                    // A rebase stopped in a worktree at any path, perhaps one
+                    // made under the other placement: it holds the branch.
+                    Some(held) => {
+                        let rebase_skipped = worktree_skip_reason(runner, &held);
+                        if rebase_skipped.is_none() {
+                            rebase_in_worktree_with(runner, repo_root, &held)?;
+                        }
+                        return Ok(WorktreeCreation {
+                            path: held,
+                            branch_created: false,
+                            rebase_skipped,
+                        });
+                    }
+                    None => rebase_after_create = true,
+                },
             }
         }
     }
@@ -1806,45 +1851,80 @@ pub(crate) fn prune_dry_run_with(
         .collect())
 }
 
-/// Checks for uncommitted changes in spec directories or files.
+/// Checks the selected specs for uncommitted changes.
 ///
-/// Returns a list of spec IDs that have uncommitted changes (modified, added,
-/// or untracked files). Uses `git status --porcelain` against the spec's path.
-///
-/// Supports both spec layouts:
-/// - `OpenSpec`: `specs/<id>/` directory; the whole directory is probed.
-/// - `Markdown`: `specs/<id>.md` file; the single file is probed.
-///
-/// If neither layout exists for a spec id, it is silently skipped.
-pub fn check_uncommitted_specs(
+/// Returns the ids of the specs that have modified, added or untracked files.
+/// Each spec is probed with `git status --porcelain` at the location its
+/// format's backend reports for it (`locations`, keyed by spec id, as
+/// [`crate::specs::locate_specs`] returns it), relative to `repo_root`. A spec
+/// with no location is skipped.
+pub fn check_uncommitted_specs<S: std::hash::BuildHasher>(
     repo_root: &Path,
     specs: &[SpecEntry],
+    locations: &HashMap<String, SpecLocation, S>,
 ) -> Result<Vec<String>, PawError> {
-    check_uncommitted_specs_with(&RealCommandRunner, repo_root, specs)
+    check_uncommitted_specs_with(&RealCommandRunner, repo_root, specs, locations)
+}
+
+/// Whether the relative path `rel` stays inside the directory it is
+/// relative to, read lexically: not absolute, and no `..` climbs above it.
+fn stays_inside(rel: &Path) -> bool {
+    let mut depth = 0usize;
+    for part in rel.components() {
+        match part {
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                let Some(up) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = up;
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
+/// `path` relative to `repo_root` when it lies inside the repository, or
+/// `None` when it lies outside. The lexical reading decides first; a path
+/// that reads as outside is resolved through symlinks (`/var` and
+/// `/private/var`, a linked specs directory) before it is ruled out.
+fn path_in_repo(repo_root: &Path, path: &Path) -> Option<PathBuf> {
+    let rel = path.strip_prefix(repo_root).unwrap_or(path);
+    if stays_inside(rel) {
+        return Some(rel.to_path_buf());
+    }
+    let root = repo_root.canonicalize().ok()?;
+    let resolved = path.canonicalize().ok()?;
+    resolved.strip_prefix(&root).ok().map(Path::to_path_buf)
 }
 
 /// [`check_uncommitted_specs`] against an injected runner.
-pub(crate) fn check_uncommitted_specs_with(
+pub(crate) fn check_uncommitted_specs_with<S: std::hash::BuildHasher>(
     runner: &dyn CommandRunner,
     repo_root: &Path,
     specs: &[SpecEntry],
+    locations: &HashMap<String, SpecLocation, S>,
 ) -> Result<Vec<String>, PawError> {
     let mut uncommitted_specs = Vec::new();
 
     let cwd = repo_root.to_string_lossy();
-    let specs_dir = repo_root.join("specs");
 
     for spec in specs {
-        let dir_path = specs_dir.join(&spec.id);
-        let file_path = specs_dir.join(format!("{}.md", spec.id));
-
-        let porcelain_target = if dir_path.is_dir() {
-            format!("specs/{}", spec.id)
-        } else if file_path.is_file() {
-            format!("specs/{}.md", spec.id)
-        } else {
+        let Some(location) = locations.get(&spec.id) else {
             continue;
         };
+        // A spec kept outside the repository (`[specs] dir = "../shared"`)
+        // is not git's to report on here, and `git status` would fail.
+        let Some(rel) = path_in_repo(repo_root, &location.path) else {
+            continue;
+        };
+        let porcelain_target = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
 
         let output = runner
             .run(
@@ -2453,6 +2533,33 @@ mod tests {
 
     use tempfile::TempDir;
 
+    /// A spec reached through a symlink outside the repository that
+    /// resolves inside it is inside; a plain `../` path is outside.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_is_judged_inside_the_repository_after_resolving_symlinks() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(root.join("specs")).unwrap();
+        std::fs::write(root.join("specs").join("a.md"), "x").unwrap();
+        std::os::unix::fs::symlink(root.join("specs"), tmp.path().join("alias")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("shared")).unwrap();
+        std::fs::write(tmp.path().join("shared").join("b.md"), "x").unwrap();
+
+        assert_eq!(
+            super::path_in_repo(&root, &root.join("../alias/a.md")),
+            Some(PathBuf::from("specs/a.md"))
+        );
+        assert_eq!(
+            super::path_in_repo(&root, &root.join("../shared/b.md")),
+            None
+        );
+        assert_eq!(
+            super::path_in_repo(&root, &root.join("specs/a.md")),
+            Some(PathBuf::from("specs/a.md"))
+        );
+    }
+
     use crate::config::WorktreePlacement;
     use crate::error::PawError;
     use crate::git::{
@@ -2737,6 +2844,70 @@ mod tests {
         assert!(
             git_dir.join("rebase-merge").exists(),
             "the rebase in progress must not be aborted"
+        );
+    }
+
+    /// Scenario "A stopped rebase under the previous placement is reused".
+    #[test]
+    fn create_worktree_reuses_a_stopped_rebase_made_under_the_other_placement() {
+        let r = setup_rebase_repo();
+        let sibling = create_worktree(r.path(), "feat/example", false, WorktreePlacement::Sibling)
+            .expect("sibling worktree created")
+            .path;
+        std::fs::write(sibling.join("work.txt"), "work\n").unwrap();
+        run_git(&sibling, &["add", "work.txt"]);
+        run_git(&sibling, &["commit", "-m", "agent work"]);
+        // Stop an interactive rebase at an `edit` of the last commit.
+        let stopped = Command::new("git")
+            .current_dir(&sibling)
+            .env("GIT_SEQUENCE_EDITOR", "sed -i.bak 1s/^pick/edit/")
+            .args(["rebase", "-i", "HEAD~1"])
+            .output()
+            .expect("run git rebase -i");
+        assert!(
+            stopped.status.success(),
+            "the rebase stops at the edit: {}",
+            String::from_utf8_lossy(&stopped.stderr)
+        );
+        let git_dir = PathBuf::from(capture_git(&sibling, &["rev-parse", "--absolute-git-dir"]));
+        assert!(
+            git_dir.join("rebase-merge").exists(),
+            "a rebase is in progress"
+        );
+        advance_main(r.path(), 1);
+        let child =
+            super::resolve_worktree_path(r.path(), "feat/example", WorktreePlacement::Child)
+                .unwrap()
+                .into_path_buf();
+
+        // Git refuses to check the branch out again while it is being rebased
+        // elsewhere: the path the old code took fails with raw git stderr.
+        let refused = Command::new("git")
+            .current_dir(r.path())
+            .args(["worktree", "add", &child.to_string_lossy(), "feat/example"])
+            .output()
+            .expect("run git worktree add");
+        assert!(!refused.status.success(), "git refuses the second checkout");
+        assert!(!child.exists(), "git's refusal leaves no child worktree");
+
+        let created = create_worktree(r.path(), "feat/example", true, WorktreePlacement::Child)
+            .expect("the stopped rebase's worktree is reused");
+
+        assert!(
+            super::same_path(&created.path, &sibling),
+            "got {}",
+            created.path.display()
+        );
+        assert!(!created.branch_created);
+        let reason = created.rebase_skipped.expect("the skip is reported");
+        assert!(
+            reason.contains("rebase is already in progress"),
+            "reason: {reason}"
+        );
+        assert!(!child.exists(), "no worktree is added at the child path");
+        assert!(
+            git_dir.join("rebase-merge").exists(),
+            "the stopped rebase is still in progress"
         );
     }
 
@@ -3062,6 +3233,7 @@ mod tests {
     // `git` is spawned.
 
     mod seam {
+        use std::collections::HashMap;
         use std::path::Path;
 
         use tempfile::TempDir;
@@ -3070,7 +3242,7 @@ mod tests {
         use crate::command_runner::test_support::FakeCommandRunner;
         use crate::config::WorktreePlacement;
         use crate::error::PawError;
-        use crate::specs::{SpecBackendKind, SpecEntry};
+        use crate::specs::{SpecBackendKind, SpecEntry, SpecLocation};
 
         /// A scripted git result: exit 0 with the given stdout.
         fn ok_with(stdout: &str) -> CommandOutput {
@@ -3079,6 +3251,7 @@ mod tests {
                 code: Some(0),
                 stdout: stdout.as_bytes().to_vec(),
                 stderr: Vec::new(),
+                ..Default::default()
             }
         }
 
@@ -3089,6 +3262,7 @@ mod tests {
                 code: Some(code),
                 stdout: Vec::new(),
                 stderr: stderr.as_bytes().to_vec(),
+                ..Default::default()
             }
         }
 
@@ -3123,6 +3297,7 @@ mod tests {
                 profile: None,
                 prompt: String::new(),
                 owned_files: None,
+                ..crate::specs::test_support::spec_entry()
             }
         }
 
@@ -3673,11 +3848,22 @@ mod tests {
         }
 
         #[test]
-        fn check_uncommitted_specs_probes_each_existing_spec_path() {
+        fn check_uncommitted_specs_probes_each_spec_at_its_location() {
             let sandbox = TempDir::new().expect("tempdir");
             let repo = sandbox.path();
-            std::fs::create_dir_all(repo.join("specs").join("alpha")).unwrap();
-            std::fs::write(repo.join("specs").join("beta.md"), "# beta\n").unwrap();
+            let change = repo.join("openspec").join("changes").join("alpha");
+            let locations: HashMap<String, SpecLocation> = [
+                (
+                    "alpha".to_string(),
+                    SpecLocation::directory(change, "tasks.md", "proposal.md"),
+                ),
+                (
+                    "beta".to_string(),
+                    SpecLocation::file(repo.join("docs").join("beta.md")),
+                ),
+            ]
+            .into_iter()
+            .collect();
 
             let specs = [
                 spec_entry("alpha"),
@@ -3685,29 +3871,37 @@ mod tests {
                 spec_entry("absent"),
             ];
             let fake = FakeCommandRunner::scripted(|_, args| {
-                if args.last() == Some(&"specs/alpha") {
-                    Ok(ok_with(" M specs/alpha/spec.md\n"))
+                if args.last() == Some(&"openspec/changes/alpha") {
+                    Ok(ok_with("?? openspec/changes/alpha/\n"))
                 } else {
                     Ok(ok_with(""))
                 }
             });
 
             assert_eq!(
-                super::super::check_uncommitted_specs_with(&fake, repo, &specs).unwrap(),
+                super::super::check_uncommitted_specs_with(&fake, repo, &specs, &locations)
+                    .unwrap(),
                 ["alpha"],
                 "only the spec with porcelain output is reported dirty"
             );
 
             let cwd = repo.to_string_lossy().into_owned();
             let expected: Vec<Vec<&str>> = vec![
-                vec!["-C", &cwd, "status", "--porcelain", "--", "specs/alpha"],
-                vec!["-C", &cwd, "status", "--porcelain", "--", "specs/beta.md"],
+                vec![
+                    "-C",
+                    &cwd,
+                    "status",
+                    "--porcelain",
+                    "--",
+                    "openspec/changes/alpha",
+                ],
+                vec!["-C", &cwd, "status", "--porcelain", "--", "docs/beta.md"],
             ];
             assert_eq!(
                 argv_sequence(&fake),
                 expected,
-                "a directory spec probes the directory, a file spec the file, \
-                 and a spec present in neither layout is skipped without a git call"
+                "each spec is probed at its backend location relative to the repo root, \
+                 and a spec with no location is skipped without a git call"
             );
         }
 
@@ -4588,6 +4782,39 @@ mod tests {
                 "unexpected error: {err:?}"
             );
             assert!(!ran_rebase(&fake), "no rebase without a dirty-tree check");
+        }
+
+        /// Scenario "A detached worktree of another branch is not taken".
+        #[test]
+        fn a_detached_worktree_rebasing_another_branch_is_not_found() {
+            let sandbox = TempDir::new().expect("tempdir");
+            let git_dir = sandbox.path().join("wt-git-dir");
+            std::fs::create_dir_all(git_dir.join("rebase-merge")).unwrap();
+            std::fs::write(
+                git_dir.join("rebase-merge").join("head-name"),
+                "refs/heads/feat/y\n",
+            )
+            .unwrap();
+            let git_dir_out = format!("{}\n", git_dir.display());
+            let fake = FakeCommandRunner::scripted(move |_, args| match args {
+                [.., "worktree", "list", "--porcelain"] => Ok(ok_with(
+                    "worktree /repo\nbranch refs/heads/main\n\n\
+                     worktree /elsewhere/feat-y\nHEAD 0123abcd\ndetached\n\n",
+                )),
+                [.., "rev-parse", "--git-dir"] => Ok(ok_with(&git_dir_out)),
+                _ => Ok(ok_with("")),
+            });
+
+            assert_eq!(
+                super::super::find_rebasing_worktree_with(&fake, Path::new("/repo"), "feat/x"),
+                None,
+                "a stopped rebase of feat/y is not returned for feat/x"
+            );
+            assert_eq!(
+                super::super::find_rebasing_worktree_with(&fake, Path::new("/repo"), "feat/y"),
+                Some(std::path::PathBuf::from("/elsewhere/feat-y")),
+                "the same worktree is found for the branch it is rebasing"
+            );
         }
 
         #[test]

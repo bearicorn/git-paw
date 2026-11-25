@@ -69,6 +69,71 @@ pub(crate) fn apply_spec_mode(
     }
 }
 
+/// The CLI's remedy at the end of the uncommitted-spec refusal; an MCP
+/// client, which has no `--force`, gets [`UNCOMMITTED_SPECS_MCP_HINT`].
+pub(crate) const UNCOMMITTED_SPECS_CLI_HINT: &str =
+    "commit them first, or pass --force to launch anyway";
+
+/// The end of a dry run's uncommitted-spec warning that names the CLI flag;
+/// the MCP wording drops it.
+pub(crate) const UNCOMMITTED_SPECS_DRY_RUN_CLI_TAIL: &str = " without --force";
+
+/// The MCP wording of [`UNCOMMITTED_SPECS_CLI_HINT`].
+pub(crate) const UNCOMMITTED_SPECS_MCP_HINT: &str =
+    "commit them first, then start the session again";
+
+/// Refuses a launch from `specs` when any of them is untracked or has
+/// uncommitted changes, unless `force` is set: worktree agents are cut from a
+/// commit and would not see them. With `force`, prints one line through `out`
+/// and lets the launch proceed; a `dry_run` preview prints one line saying a
+/// launch would refuse and continues. Each spec is checked where its format
+/// keeps it, under the specs directory `config` (and `--specs-format`)
+/// resolve; a spec outside the repository is not checked.
+///
+/// # Errors
+///
+/// [`PawError::NotAttempted`] naming each spec and `--force`, or the error of
+/// a `git status` that could not run.
+pub(crate) fn refuse_uncommitted_specs(
+    config: &crate::config::PawConfig,
+    repo_root: &std::path::Path,
+    specs_format: Option<crate::specs::SpecBackendKind>,
+    specs: &[crate::specs::SpecEntry],
+    force: bool,
+    dry_run: bool,
+    out: &mut dyn super::Output,
+) -> Result<(), PawError> {
+    let Some(resolved) = crate::specs::resolve_specs_dir(config, specs_format, repo_root)? else {
+        return Ok(());
+    };
+    let locations = crate::specs::locate_specs(&repo_root.join(&resolved.dir), specs);
+    let uncommitted = crate::git::check_uncommitted_specs(repo_root, specs, &locations)?;
+    if uncommitted.is_empty() {
+        return Ok(());
+    }
+    if force {
+        out.warn(&format!(
+            "warning: uncommitted changes in {} ignored because of --force",
+            uncommitted.join(", ")
+        ));
+        return Ok(());
+    }
+    if dry_run {
+        out.warn(&format!(
+            "warning: uncommitted changes in {}; a launch would refuse them\
+             {UNCOMMITTED_SPECS_DRY_RUN_CLI_TAIL}",
+            uncommitted.join(", ")
+        ));
+        return Ok(());
+    }
+    Err(PawError::NotAttempted(format!(
+        "{} spec(s) have uncommitted changes and worktree agents would not see them: {}\n\
+         {UNCOMMITTED_SPECS_CLI_HINT}",
+        uncommitted.len(),
+        uncommitted.join(", ")
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

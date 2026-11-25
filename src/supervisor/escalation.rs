@@ -750,6 +750,7 @@ impl HandoffSetup {
             output_log: Some(self.log_path.clone()),
             stdout_log: None,
             timeout: self.timeout,
+            ..Default::default()
         }
     }
 }
@@ -1848,5 +1849,26 @@ mod tests {
             text.contains("unavailable") && text.contains("no orchestrator CLI"),
             "{text}"
         );
+    }
+}
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use super::{HandOff, HandOffKind};
+
+    /// A question hand-off from `feat-test`.
+    #[must_use]
+    pub fn hand_off() -> HandOff {
+        HandOff {
+            agent_id: "feat-test".to_string(),
+            kind: HandOffKind::Question {
+                question: String::new(),
+            },
+        }
     }
 }

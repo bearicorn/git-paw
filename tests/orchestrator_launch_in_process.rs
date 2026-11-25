@@ -93,11 +93,13 @@ fn child_in_process_launch() {
             spec_mode: SpecMode::None,
             specs_format: None,
             dry_run: false,
+            force: false,
             no_rebase: false,
             max_agents: None,
             unattended: false,
             prompter: &TerminalPrompter,
             interactive: false,
+            ..git_paw::commands::supervisor::test_support::supervisor_options(&TerminalPrompter)
         },
         &mut sink,
     );

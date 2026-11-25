@@ -157,7 +157,7 @@ fn load_with_mycli_profile(profile_line: &str) -> Result<HashMap<String, CustomC
     let repo = TempDir::new().expect("repo");
     write_mycli_profile(repo.path(), profile_line);
     load_config_from(&repo.path().join("no-global.toml"), repo.path())
-        .map(|c| c.clis)
+        .map(|loaded| loaded.config.clis)
         .map_err(|e| e.to_string())
 }
 

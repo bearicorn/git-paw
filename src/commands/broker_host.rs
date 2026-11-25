@@ -117,6 +117,7 @@ fn watch_targets_of(session: Option<&Session>) -> Vec<broker::WatchTarget> {
                         .into_string(),
                     cli: wt.cli.clone(),
                     worktree_path: wt.worktree_path.as_path().to_path_buf(),
+                    ..Default::default()
                 })
                 .collect()
         })
@@ -147,10 +148,15 @@ pub fn cmd_broker_host(
     // resume of a session whose config broke since launch still needs its
     // broker, and the saved session supplies the address. Defaults stand in,
     // as they do for the rest of a resume.
-    let config = config::load_config(&repo_root, None).unwrap_or_else(|e| {
-        eprintln!("git-paw broker: could not load config ({e}); continuing with defaults");
-        config::PawConfig::default()
-    });
+    // The host is a background process: the command that launched it showed
+    // the config's warnings already.
+    let config = config::load_config(&repo_root, None).map_or_else(
+        |e| {
+            eprintln!("git-paw broker: could not load config ({e}); continuing with defaults");
+            config::PawConfig::default()
+        },
+        config::Loaded::discard_warnings,
+    );
 
     // The conflict detector subsystem runs only when supervisor mode is
     // enabled — its outputs flow through the supervisor inbox and are tagged
@@ -228,6 +234,7 @@ pub fn cmd_broker_host(
             mode: config.role_gating_mode(),
             engine_is_openspec,
             roster,
+            ..Default::default()
         });
     }
 
@@ -395,6 +402,7 @@ mod tests {
                     cli_session_id: None,
                     conversation_started: None,
                     spec_id: spec_id.map(str::to_string),
+                    ..crate::session::test_support::worktree_entry()
                 })
                 .collect(),
             broker_port: None,
@@ -405,6 +413,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            ..crate::session::test_support::session()
         }
     }
 

@@ -100,7 +100,7 @@ const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 fn openspec_dir(root: &Path, tool: &str) -> Result<String, ErrorData> {
     let repo_cfg = config::load_config_file(&config::repo_config_path(root))
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-    let Some(specs) = repo_cfg.and_then(|c| c.specs) else {
+    let Some(specs) = repo_cfg.and_then(|loaded| loaded.discard_warnings().specs) else {
         return Err(ErrorData::invalid_params(
             format!(
                 "`{tool}`: no spec system configured — add a [specs] section to the \

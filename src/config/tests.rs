@@ -134,7 +134,8 @@ fn absent_optional_config_resolves_to_defaults() {
         write_file(&path, toml);
         let config = load_config_file(&path)
             .unwrap_or_else(|e| panic!("{label}: load failed: {e}"))
-            .unwrap_or_else(|| panic!("{label}: config was None"));
+            .unwrap_or_else(|| panic!("{label}: config was None"))
+            .config;
         check(&config);
     }
 }
@@ -173,7 +174,7 @@ enabled = true
 "#,
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.default_cli.as_deref(), Some("claude"));
     assert_eq!(config.mouse, Some(false));
     assert_eq!(config.default_spec_cli.as_deref(), Some("gemini"));
@@ -202,7 +203,7 @@ fn all_fields_are_optional() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "default_cli = \"gemini\"\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.default_cli.as_deref(), Some("gemini"));
     assert_eq!(config.mouse, None);
     assert!(config.clis.is_empty());
@@ -216,7 +217,7 @@ fn returns_defaults_when_no_files_exist() {
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(&repo_root).unwrap();
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.default_cli, None);
     assert_eq!(config.mouse, None);
     assert!(config.clis.is_empty());
@@ -248,7 +249,7 @@ fn repo_config_overrides_global_scalars() {
         "default_cli = \"gemini\"\n", // mouse intentionally absent
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.default_cli.as_deref(), Some("gemini")); // repo wins
     assert_eq!(config.mouse, Some(true)); // global preserved when repo absent
 }
@@ -266,7 +267,7 @@ fn repo_config_merges_cli_maps() {
         "[clis.agent-b]\ncommand = \"/bin/b\"\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.clis.len(), 2);
     assert!(config.clis.contains_key("agent-a"));
     assert!(config.clis.contains_key("agent-b"));
@@ -285,7 +286,7 @@ fn repo_cli_overrides_global_cli_with_same_name() {
         "[clis.my-agent]\ncommand = \"/new/path\"\ndisplay_name = \"Overridden\"\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.clis["my-agent"].command, "/new/path");
     assert_eq!(
         config.clis["my-agent"].display_name.as_deref(),
@@ -303,7 +304,7 @@ fn load_config_from_reads_global_file_when_no_repo() {
     write_file(&global_path, "default_cli = \"claude\"\nmouse = false\n");
     // No .git-paw/config.toml in repo_root
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.default_cli.as_deref(), Some("claude"));
     assert_eq!(config.mouse, Some(false));
 }
@@ -317,7 +318,7 @@ fn load_config_from_reads_repo_file_when_no_global() {
 
     write_file(&repo_config_path(&repo_root), "default_cli = \"codex\"\n");
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.default_cli.as_deref(), Some("codex"));
 }
 
@@ -335,7 +336,7 @@ fn preset_accessible_by_name() {
         "[presets.backend]\nbranches = [\"feat/api\", \"fix/db\"]\ncli = \"claude\"\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     let preset = config.get_preset("backend").unwrap();
     assert_eq!(preset.cli, "claude");
     assert_eq!(preset.branches, vec!["feat/api", "fix/db"]);
@@ -347,7 +348,7 @@ fn preset_returns_none_when_not_in_config() {
     let global_path = tmp.path().join("config.toml");
     write_file(&global_path, "default_cli = \"claude\"\n");
 
-    let config = load_config_file(&global_path).unwrap().unwrap();
+    let config = load_config_file(&global_path).unwrap().unwrap().config;
     assert!(config.get_preset("nonexistent").is_none());
 }
 
@@ -368,7 +369,7 @@ fn add_cli_writes_to_config_file() {
     .unwrap();
 
     // Verify by loading the file back
-    let config = load_config_file(&config_path).unwrap().unwrap();
+    let config = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(config.clis.len(), 1);
     assert_eq!(config.clis["my-agent"].command, "/usr/local/bin/my-agent");
     assert_eq!(
@@ -385,7 +386,7 @@ fn add_cli_preserves_existing_entries() {
     add_custom_cli_to(&config_path, "first", "/bin/first", None).unwrap();
     add_custom_cli_to(&config_path, "second", "/bin/second", None).unwrap();
 
-    let config = load_config_file(&config_path).unwrap().unwrap();
+    let config = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(config.clis.len(), 2);
     assert!(config.clis.contains_key("first"));
     assert!(config.clis.contains_key("second"));
@@ -416,7 +417,7 @@ fn remove_cli_deletes_entry_from_config_file() {
     remove_custom_cli_from(&config_path, "remove-me").unwrap();
 
     // Verify: only the kept CLI remains
-    let config = load_config_file(&config_path).unwrap().unwrap();
+    let config = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(config.clis.len(), 1);
     assert!(config.clis.contains_key("keep-me"));
     assert!(!config.clis.contains_key("remove-me"));
@@ -459,7 +460,7 @@ fn parses_default_spec_cli_when_present() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "default_spec_cli = \"claude\"\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.default_spec_cli.as_deref(), Some("claude"));
 }
 
@@ -469,7 +470,7 @@ fn default_spec_cli_defaults_to_none() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "default_cli = \"claude\"\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.default_spec_cli, None);
 }
 
@@ -486,7 +487,7 @@ fn repo_overrides_global_default_spec_cli() {
         "default_spec_cli = \"gemini\"\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.default_spec_cli.as_deref(), Some("gemini"));
 }
 
@@ -499,7 +500,7 @@ fn global_default_spec_cli_preserved_when_repo_absent() {
 
     write_file(&global_path, "default_spec_cli = \"claude\"\n");
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.default_spec_cli.as_deref(), Some("claude"));
 }
 
@@ -563,7 +564,7 @@ fn config_survives_save_and_load() {
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(original, loaded);
 }
 
@@ -580,7 +581,7 @@ fn custom_cli_approval_args_parses_and_round_trips() {
              approval_args = { \"full-auto\" = \"--yolo\" }\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let cli = config.clis.get("mycli").expect("mycli entry");
     assert_eq!(
         cli.approval_args.get("full-auto").map(String::as_str),
@@ -589,7 +590,7 @@ fn custom_cli_approval_args_parses_and_round_trips() {
 
     let round_trip_path = tmp.path().join("round-trip.toml");
     save_config_to(&round_trip_path, &config).unwrap();
-    let reloaded = load_config_file(&round_trip_path).unwrap().unwrap();
+    let reloaded = load_config_file(&round_trip_path).unwrap().unwrap().config;
     assert_eq!(reloaded.clis, config.clis);
 }
 
@@ -609,7 +610,7 @@ fn custom_cli_settings_path_parses_and_round_trips() {
              settings_path = \"~/.claude-oss/settings.json\"\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let cli = config.clis.get("claude-oss").expect("claude-oss entry");
     assert_eq!(
         cli.settings_path.as_deref(),
@@ -618,7 +619,7 @@ fn custom_cli_settings_path_parses_and_round_trips() {
 
     let round_trip_path = tmp.path().join("round-trip.toml");
     save_config_to(&round_trip_path, &config).unwrap();
-    let reloaded = load_config_file(&round_trip_path).unwrap().unwrap();
+    let reloaded = load_config_file(&round_trip_path).unwrap().unwrap().config;
     assert_eq!(reloaded.clis, config.clis);
 }
 
@@ -635,7 +636,7 @@ fn an_existing_config_round_trips_without_the_inherit_operator_config_key() {
              args = \"--model opus\"\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert!(!config.clis["opus"].inherit_operator_config);
 
     let round_trip_path = tmp.path().join("round-trip.toml");
@@ -656,11 +657,11 @@ fn inherit_operator_config_parses_and_round_trips() {
         "[clis.claude]\ncommand = \"claude\"\ninherit_operator_config = true\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert!(config.clis["claude"].inherit_operator_config);
     let round_trip_path = tmp.path().join("round-trip.toml");
     save_config_to(&round_trip_path, &config).unwrap();
-    let reloaded = load_config_file(&round_trip_path).unwrap().unwrap();
+    let reloaded = load_config_file(&round_trip_path).unwrap().unwrap().config;
     assert_eq!(reloaded.clis, config.clis);
 }
 
@@ -672,7 +673,7 @@ fn custom_cli_without_approval_args_parses_unchanged() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[clis.mycli]\ncommand = \"mycli\"\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let cli = config.clis.get("mycli").expect("mycli entry");
     assert!(cli.approval_args.is_empty());
 }
@@ -744,7 +745,7 @@ fn custom_cli_non_empty_command_still_loads() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[clis.mycli]\ncommand = \"mycli\"\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(
         config.clis.get("mycli").map(|c| c.command.as_str()),
         Some("mycli")
@@ -759,7 +760,7 @@ fn parses_specs_section_with_populated_fields() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[specs]\ndir = \"my-specs\"\ntype = \"openspec\"\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let specs = config.specs.unwrap();
     assert_eq!(specs.dir.as_deref(), Some("my-specs"));
     assert_eq!(specs.spec_type.as_deref(), Some("openspec"));
@@ -773,7 +774,7 @@ fn parses_logging_section_with_enabled() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[logging]\nenabled = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let logging = config.logging.unwrap();
     assert!(logging.enabled);
 }
@@ -795,7 +796,7 @@ fn round_trip_with_specs_and_logging() {
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(original, loaded);
     assert_eq!(loaded.specs.unwrap().dir.as_deref(), Some("specs"));
     assert!(loaded.logging.unwrap().enabled);
@@ -832,7 +833,7 @@ fn branch_prefix_repo_overrides_global() {
     write_file(&global_path, "branch_prefix = \"feat/\"\n");
     write_file(&repo_config_path(&repo_root), "branch_prefix = \"spec/\"\n");
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.branch_prefix.as_deref(), Some("spec/"));
 }
 
@@ -1099,7 +1100,7 @@ fn empty_config_gets_broker_defaults() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert!(!config.broker.enabled);
     assert_eq!(config.broker.port, None);
     assert_eq!(config.broker.bind, "127.0.0.1");
@@ -1114,7 +1115,7 @@ fn parses_full_broker_section() {
         "[broker]\nenabled = true\nport = 8080\nbind = \"0.0.0.0\"\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert!(config.broker.enabled);
     assert_eq!(config.broker.port, Some(8080));
     assert_eq!(config.broker.bind, "0.0.0.0");
@@ -1126,7 +1127,7 @@ fn parses_partial_broker_section() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[broker]\nenabled = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert!(config.broker.enabled);
     assert_eq!(config.broker.port, None);
     assert_eq!(config.broker.bind, "127.0.0.1");
@@ -1195,7 +1196,7 @@ fn parses_full_supervisor_section() {
              agent_approval = \"full-auto\"\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert!(config.coordinated_by_default());
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.cli.as_deref(), Some("claude"));
@@ -1209,7 +1210,7 @@ fn parses_partial_supervisor_section() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[supervisor]\nenabled = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert!(config.coordinated_by_default());
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.cli, None);
@@ -1226,7 +1227,7 @@ fn verify_on_commit_nudge_defaults_true_when_absent() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[supervisor]\nenabled = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(
         supervisor.verify_on_commit_nudge, None,
@@ -1247,7 +1248,7 @@ fn verify_on_commit_nudge_explicit_false_disables() {
         "[supervisor]\nenabled = true\nverify_on_commit_nudge = false\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.verify_on_commit_nudge, Some(false));
     assert!(
@@ -1265,7 +1266,7 @@ fn verify_on_commit_nudge_explicit_true_enables() {
         "[supervisor]\nenabled = true\nverify_on_commit_nudge = true\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.verify_on_commit_nudge, Some(true));
     assert!(supervisor.verify_on_commit_nudge_enabled());
@@ -1298,7 +1299,7 @@ fn supervisor_approval_parses_all_three_levels() {
         let path = tmp.path().join(format!("config-{value}.toml"));
         write_file(&path, &format!("[supervisor]\napproval = \"{value}\"\n"));
 
-        let config = load_config_file(&path).unwrap().unwrap();
+        let config = load_config_file(&path).unwrap().unwrap().config;
         let supervisor = config.supervisor.unwrap();
         assert_eq!(
             supervisor.approval,
@@ -1378,12 +1379,13 @@ fn supervisor_round_trips_through_save_and_load() {
             resume_nudge: Some(false),
             resume_message: Some("carry on".to_string()),
             wake_gap_seconds: Some(0),
+            ..Default::default()
         }),
         ..Default::default()
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(loaded.supervisor, original.supervisor);
 }
 
@@ -1408,6 +1410,7 @@ fn recovery_and_wake_keys_resolve_from_workers_and_drive() {
         let sup = load_config_file(&path)
             .unwrap()
             .unwrap()
+            .config
             .supervisor
             .unwrap();
         assert_eq!(sup.resume_nudge_enabled(), nudge, "{toml}");
@@ -1428,7 +1431,7 @@ fn manual_approvals_log_defaults_to_true_when_absent() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("config.toml");
     write_file(&path, "[supervisor]\nenabled = true\n");
-    let cfg = load_config_file(&path).unwrap().unwrap();
+    let cfg = load_config_file(&path).unwrap().unwrap().config;
     let sup = cfg.supervisor.unwrap();
     assert_eq!(sup.manual_approvals_log, None);
     assert!(
@@ -1445,7 +1448,7 @@ fn manual_approvals_log_explicit_false_opts_out() {
         &path,
         "[supervisor]\nenabled = true\nmanual_approvals_log = false\n",
     );
-    let cfg = load_config_file(&path).unwrap().unwrap();
+    let cfg = load_config_file(&path).unwrap().unwrap().config;
     let sup = cfg.supervisor.unwrap();
     assert_eq!(sup.manual_approvals_log, Some(false));
     assert!(!sup.manual_approvals_log_enabled());
@@ -1461,7 +1464,7 @@ fn pre_v050_config_parses_with_manual_approvals_log_absent() {
         &path,
         "[supervisor]\nenabled = true\ncli = \"claude\"\nlearnings = true\n",
     );
-    let cfg = load_config_file(&path).unwrap().unwrap();
+    let cfg = load_config_file(&path).unwrap().unwrap().config;
     let sup = cfg.supervisor.unwrap();
     assert_eq!(sup.manual_approvals_log, None);
     assert!(sup.manual_approvals_log_enabled());
@@ -1475,7 +1478,7 @@ fn strict_branch_guard_defaults_to_true_and_honours_opt_out() {
     let on = TempDir::new().unwrap();
     let on_path = on.path().join("config.toml");
     write_file(&on_path, "[supervisor]\nenabled = true\n");
-    let cfg = load_config_file(&on_path).unwrap().unwrap();
+    let cfg = load_config_file(&on_path).unwrap().unwrap().config;
     let sup = cfg.supervisor.unwrap();
     assert_eq!(sup.strict_branch_guard, None);
     assert!(sup.strict_branch_guard(), "default must resolve to true");
@@ -1487,7 +1490,7 @@ fn strict_branch_guard_defaults_to_true_and_honours_opt_out() {
         &off_path,
         "[supervisor]\nenabled = true\nstrict_branch_guard = false\n",
     );
-    let cfg = load_config_file(&off_path).unwrap().unwrap();
+    let cfg = load_config_file(&off_path).unwrap().unwrap().config;
     let sup = cfg.supervisor.unwrap();
     assert_eq!(sup.strict_branch_guard, Some(false));
     assert!(!sup.strict_branch_guard());
@@ -1499,7 +1502,7 @@ fn gate_command_fields_default_to_none() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[supervisor]\nenabled = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.test_command, None);
     assert_eq!(supervisor.lint_command, None);
@@ -1533,7 +1536,7 @@ fn gate_command_fields_round_trip() {
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(loaded.supervisor, original.supervisor);
 }
 
@@ -1581,7 +1584,7 @@ fn stuck_detection_fields_default_to_none() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[supervisor]\nenabled = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.no_progress_window_seconds, None);
     assert_eq!(supervisor.context_bloat_threshold_k, None);
@@ -1604,7 +1607,7 @@ fn stuck_detection_fields_round_trip() {
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(loaded.supervisor, original.supervisor);
     let supervisor = loaded.supervisor.unwrap();
     assert_eq!(supervisor.no_progress_window_seconds, Some(1800));
@@ -1652,7 +1655,7 @@ fn stuck_detection_fields_pre_existing_config_loads() {
              strict_branch_guard = true\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.no_progress_window_seconds, None);
     assert_eq!(supervisor.context_bloat_threshold_k, None);
@@ -1673,7 +1676,7 @@ fn stuck_detection_fields_explicit_values_preserved() {
              blocked_on_supervisor_window_seconds = 1200\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.no_progress_window_seconds, Some(900));
     assert_eq!(supervisor.context_bloat_threshold_k, Some(200));
@@ -1688,7 +1691,7 @@ fn doc_tool_command_default_none() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[supervisor]\nenabled = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.doc_tool_command, None);
 }
@@ -1704,7 +1707,7 @@ fn doc_tool_command_explicit_value_preserved() {
              doc_tool_command = \"sphinx-build -W docs docs/_build\"\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(
         supervisor.doc_tool_command.as_deref(),
@@ -1729,7 +1732,7 @@ fn doc_tool_command_v0_5_config_parses_without_field() {
              doc_build_command = \"mdbook build docs/\"\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.doc_tool_command, None);
     assert_eq!(supervisor.test_command.as_deref(), Some("just check"));
@@ -1759,7 +1762,7 @@ fn learnings_defaults_to_false_when_supervisor_section_absent_field() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[supervisor]\nenabled = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert!(!supervisor.learnings);
     assert_eq!(supervisor.learnings_config.flush_interval_seconds, 60);
@@ -1771,7 +1774,7 @@ fn learnings_true_loads() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[supervisor]\nenabled = true\nlearnings = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert!(supervisor.learnings);
     // Defaults still applied for the nested table.
@@ -1791,7 +1794,7 @@ fn learnings_config_custom_flush_interval_is_honoured() {
              flush_interval_seconds = 30\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let supervisor = config.supervisor.unwrap();
     assert!(supervisor.learnings);
     assert_eq!(supervisor.learnings_config.flush_interval_seconds, 30);
@@ -1815,7 +1818,7 @@ fn learnings_round_trips_through_save_and_load() {
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(loaded.supervisor, original.supervisor);
     let supervisor = loaded.supervisor.unwrap();
     assert!(supervisor.learnings);
@@ -1851,7 +1854,7 @@ fn parses_dashboard_section_with_show_message_log() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[dashboard]\nshow_message_log = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let dashboard = config.dashboard.unwrap();
     assert!(dashboard.show_message_log);
 }
@@ -1869,7 +1872,7 @@ fn dashboard_merge_repo_wins() {
         "[dashboard]\nshow_message_log = true\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     let dashboard = config.dashboard.unwrap();
     assert!(dashboard.show_message_log);
 }
@@ -1888,7 +1891,7 @@ fn dashboard_round_trip_through_save_and_load() {
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(loaded.dashboard, original.dashboard);
     assert!(loaded.dashboard.unwrap().show_message_log);
 }
@@ -1905,7 +1908,7 @@ fn parses_broker_log_section_with_explicit_overrides() {
         "[dashboard.broker_log]\nmax_messages = 100\ndefault_visible = false\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let dashboard = config.dashboard.unwrap();
     assert_eq!(dashboard.broker_log.max_messages, 100);
     assert!(!dashboard.broker_log.default_visible);
@@ -1920,7 +1923,7 @@ fn broker_log_partial_section_fills_remaining_defaults() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[dashboard.broker_log]\nmax_messages = 42\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let broker_log = config.dashboard.unwrap().broker_log;
     assert_eq!(broker_log.max_messages, 42);
     assert!(
@@ -1942,7 +1945,7 @@ fn height_lines_parses_explicit_value() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[dashboard.broker_log]\nheight_lines = 24\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let broker_log = config.dashboard.unwrap().broker_log;
     assert_eq!(broker_log.height_lines, 24);
 }
@@ -1956,7 +1959,7 @@ fn height_lines_absent_uses_default() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[dashboard.broker_log]\ndefault_visible = true\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let broker_log = config.dashboard.unwrap().broker_log;
     assert_eq!(
         broker_log.height_lines,
@@ -1983,7 +1986,7 @@ fn broker_log_round_trips_through_save_and_load() {
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(loaded.dashboard, original.dashboard);
     // Configuration scenario "height_lines round-trips through save and
     // load": the re-parsed value matches what was written.
@@ -2257,7 +2260,7 @@ fn supervisor_merge_repo_wins() {
         "[supervisor]\nenabled = true\nagent_approval = \"full-auto\"\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert!(config.coordinated_by_default());
     let supervisor = config.supervisor.unwrap();
     assert_eq!(supervisor.agent_approval, Some(ApprovalLevel::FullAuto));
@@ -2279,7 +2282,7 @@ fn broker_config_round_trip() {
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(loaded.broker.enabled, original.broker.enabled);
     assert_eq!(loaded.broker.port, original.broker.port);
     assert_eq!(loaded.broker.bind, original.broker.bind);
@@ -2375,7 +2378,7 @@ fn a_save_never_writes_the_deprecated_tables() {
         "[supervisor]\nenabled = true\n[supervisor.conflict]\nwindow_seconds = 5\n".to_string(),
     ] {
         write_file(&path, &raw);
-        let config = load_config_file(&path).unwrap().unwrap();
+        let config = load_config_file(&path).unwrap().unwrap().config;
         save_config_to(&path, &config).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(!saved.contains("[supervisor"), "{saved}");
@@ -2456,7 +2459,7 @@ fn watcher_ttl_parses_from_broker_table() {
         &path,
         "[broker]\nenabled = true\n[broker.watcher]\nrepublish_working_ttl_seconds = 0\n",
     );
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.broker.watcher.republish_working_ttl_seconds, Some(0));
     assert_eq!(config.broker.watcher.republish_working_ttl_seconds(), 0);
 }
@@ -2470,7 +2473,7 @@ fn broker_config_without_wave_stall_minutes_loads_and_defaults_to_thirty() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("config.toml");
     write_file(&path, "[broker]\nenabled = true\nport = 9119\n");
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.broker.wave_stall_minutes, None);
     assert_eq!(config.broker.wave_stall_seconds(), 1800);
 }
@@ -2480,7 +2483,7 @@ fn broker_config_wave_stall_minutes_parses_to_seconds() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("config.toml");
     write_file(&path, "[broker]\nenabled = true\nwave_stall_minutes = 5\n");
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.broker.wave_stall_minutes, Some(5));
     assert_eq!(config.broker.wave_stall_seconds(), 300);
 }
@@ -2491,7 +2494,7 @@ fn broker_config_wave_stall_minutes_zero_resolves_to_zero_seconds() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("config.toml");
     write_file(&path, "[broker]\nenabled = true\nwave_stall_minutes = 0\n");
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.broker.wave_stall_seconds(), 0);
 }
 
@@ -2509,7 +2512,7 @@ fn every_documented_broker_field_round_trips() {
         "[broker]\nenabled = true\nport = 9200\nbind = \"127.0.0.1\"\n\
          wave_stall_minutes = 45\n[broker.watcher]\nrepublish_working_ttl_seconds = 90\n",
     );
-    let broker = load_config_file(&path).unwrap().unwrap().broker;
+    let broker = load_config_file(&path).unwrap().unwrap().config.broker;
 
     assert!(broker.enabled);
     assert_eq!(broker.port, Some(9200));
@@ -2529,6 +2532,7 @@ fn supervisor_with_no_conflict_section_loads_defaults() {
     let supervisor = load_config_file(&path)
         .unwrap()
         .unwrap()
+        .config
         .supervisor
         .unwrap();
     assert_eq!(supervisor.conflict.window_seconds, 120);
@@ -2552,6 +2556,7 @@ fn conflict_section_with_all_fields_overrides_defaults() {
     let conflict = load_config_file(&path)
         .unwrap()
         .unwrap()
+        .config
         .supervisor
         .unwrap()
         .conflict;
@@ -2571,6 +2576,7 @@ fn conflict_section_with_partial_fields_keeps_other_defaults() {
     let conflict = load_config_file(&path)
         .unwrap()
         .unwrap()
+        .config
         .supervisor
         .unwrap()
         .conflict;
@@ -2591,7 +2597,7 @@ fn pre_v05_config_without_conflict_section_loads() {
              enabled = true\n\
              agent_approval = \"auto\"\n",
     );
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert!(config.coordinated_by_default());
     let supervisor = config.supervisor.unwrap();
     // The conflict sub-table defaults to ConflictConfig::default().
@@ -2614,7 +2620,7 @@ fn conflict_config_round_trips_through_save_and_load() {
         ..Default::default()
     };
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(loaded.supervisor, original.supervisor);
 }
 
@@ -2646,7 +2652,7 @@ fn governance_all_paths_populated() {
              constitution = \".specify/memory/constitution.md\"\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(
         config.governance.adr.as_deref(),
         Some(Path::new("docs/adr"))
@@ -2681,7 +2687,7 @@ fn governance_partial_paths_only_some_fields_populated() {
              security = \"docs/security.md\"\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(
         config.governance.dod.as_deref(),
         Some(Path::new("docs/dod.md"))
@@ -2702,7 +2708,7 @@ fn governance_absolute_path_preserved_as_is() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[governance]\nadr = \"/absolute/path/to/adr\"\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(
         config.governance.adr,
         Some(PathBuf::from("/absolute/path/to/adr"))
@@ -2716,7 +2722,7 @@ fn governance_nonexistent_path_loads_cleanly() {
     let path = tmp.path().join("config.toml");
     write_file(&path, "[governance]\ndod = \"docs/never-existed.md\"\n");
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(
         config.governance.dod,
         Some(PathBuf::from("docs/never-existed.md"))
@@ -2743,7 +2749,7 @@ fn governance_round_trips_through_save_and_load() {
     };
 
     save_config_to(&config_path, &original).unwrap();
-    let loaded = load_config_file(&config_path).unwrap().unwrap();
+    let loaded = load_config_file(&config_path).unwrap().unwrap().config;
     assert_eq!(loaded.governance, original.governance);
 }
 
@@ -2783,7 +2789,7 @@ fn governance_parses_readme_and_docs_fields() {
              readme = \"README.md\"\n\
              docs = \"docs/src\"\n",
     );
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.governance.readme, Some(PathBuf::from("README.md")));
     assert_eq!(config.governance.docs, Some(PathBuf::from("docs/src")));
 }
@@ -2794,7 +2800,7 @@ fn governance_readme_and_docs_default_to_none_when_omitted() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("config.toml");
     write_file(&path, "[governance]\ndod = \"docs/dod.md\"\n");
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert!(config.governance.readme.is_none());
     assert!(config.governance.docs.is_none());
     assert_eq!(config.governance.dod, Some(PathBuf::from("docs/dod.md")));
@@ -2835,7 +2841,9 @@ fn governance_auto_wires_constitution_when_speckit_detected() {
              dir = \".specify/specs\"\n",
     );
 
-    let config = load_config_from(&missing_global(&tmp), &repo_root).unwrap();
+    let config = load_config_from(&missing_global(&tmp), &repo_root)
+        .unwrap()
+        .config;
     assert_eq!(
         config.governance.constitution.as_deref(),
         Some(constitution.as_path())
@@ -2863,7 +2871,9 @@ fn governance_explicit_constitution_preserved_over_auto_wiring() {
              constitution = \"docs/principles.md\"\n",
     );
 
-    let config = load_config_from(&missing_global(&tmp), &repo_root).unwrap();
+    let config = load_config_from(&missing_global(&tmp), &repo_root)
+        .unwrap()
+        .config;
     assert_eq!(
         config.governance.constitution,
         Some(PathBuf::from("docs/principles.md"))
@@ -2888,7 +2898,9 @@ fn governance_auto_wiring_skipped_when_specs_type_is_openspec() {
              dir = \"specs\"\n",
     );
 
-    let config = load_config_from(&missing_global(&tmp), &repo_root).unwrap();
+    let config = load_config_from(&missing_global(&tmp), &repo_root)
+        .unwrap()
+        .config;
     assert!(config.governance.constitution.is_none());
 }
 
@@ -2904,7 +2916,9 @@ fn governance_auto_wiring_skipped_when_specs_section_absent() {
 
     write_repo_config(&repo_root, "default_cli = \"claude\"\n");
 
-    let config = load_config_from(&missing_global(&tmp), &repo_root).unwrap();
+    let config = load_config_from(&missing_global(&tmp), &repo_root)
+        .unwrap()
+        .config;
     assert!(config.governance.constitution.is_none());
 }
 
@@ -2924,7 +2938,9 @@ fn governance_auto_wiring_skipped_when_constitution_md_absent() {
              dir = \".specify/specs\"\n",
     );
 
-    let config = load_config_from(&missing_global(&tmp), &repo_root).unwrap();
+    let config = load_config_from(&missing_global(&tmp), &repo_root)
+        .unwrap()
+        .config;
     assert!(config.governance.constitution.is_none());
 }
 
@@ -2949,7 +2965,9 @@ fn governance_explicit_empty_string_constitution_suppresses_auto_wiring() {
              constitution = \"\"\n",
     );
 
-    let config = load_config_from(&missing_global(&tmp), &repo_root).unwrap();
+    let config = load_config_from(&missing_global(&tmp), &repo_root)
+        .unwrap()
+        .config;
     assert_eq!(config.governance.constitution, Some(PathBuf::from("")));
 }
 
@@ -2967,7 +2985,7 @@ fn governance_merge_fields_independently_across_global_and_repo() {
         "[governance]\ndod = \"docs/dod.md\"\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.governance.adr, Some(PathBuf::from("docs/adr")));
     assert_eq!(config.governance.dod, Some(PathBuf::from("docs/dod.md")));
 }
@@ -2986,7 +3004,7 @@ fn governance_merge_repo_wins_per_field_when_both_set() {
         "[governance]\nadr = \"docs/repo-adr\"\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.governance.adr, Some(PathBuf::from("docs/repo-adr")));
 }
 
@@ -3010,7 +3028,7 @@ fn governance_load_repo_config_also_auto_wires_constitution() {
              dir = \".specify/specs\"\n",
     );
 
-    let config = load_repo_config(&repo_root).unwrap();
+    let config = load_repo_config(&repo_root).unwrap().config;
     assert_eq!(
         config.governance.constitution.as_deref(),
         Some(constitution.as_path())
@@ -3030,7 +3048,7 @@ fn load_config_with_some_pins_global_to_override_path() {
     write_file(&global_a, "[clis.cli-A]\ncommand = \"/bin/a\"\n");
     write_file(&global_b, "[clis.cli-B]\ncommand = \"/bin/b\"\n");
 
-    let config = load_config(&repo_root, Some(&global_a)).unwrap();
+    let config = load_config(&repo_root, Some(&global_a)).unwrap().config;
     assert!(config.clis.contains_key("cli-A"));
     assert!(!config.clis.contains_key("cli-B"));
 }
@@ -3042,7 +3060,7 @@ fn load_config_with_some_nonexistent_returns_defaults() {
     fs::create_dir_all(&repo_root).unwrap();
     let missing = tmp.path().join("does-not-exist.toml");
 
-    let config = load_config(&repo_root, Some(&missing)).unwrap();
+    let config = load_config(&repo_root, Some(&missing)).unwrap().config;
     assert_eq!(config, PawConfig::default());
 }
 
@@ -3065,7 +3083,7 @@ fn load_config_override_does_not_affect_repo_resolution() {
     let global_path = tmp.path().join("global.toml");
     write_file(&global_path, "default_cli = \"gemini\"\n");
 
-    let config = load_config(&repo_root, Some(&global_path)).unwrap();
+    let config = load_config(&repo_root, Some(&global_path)).unwrap().config;
     assert_eq!(config.default_cli.as_deref(), Some("claude"));
 }
 
@@ -3252,17 +3270,17 @@ fn grid_keys_round_trip_and_stay_absent_when_unset() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("config.toml");
     write_file(&path, "[layout]\nmax_agents = 30\nagents_per_row = 3\n");
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let round_trip_path = tmp.path().join("round-trip.toml");
     save_config_to(&round_trip_path, &config).unwrap();
-    let reloaded = load_config_file(&round_trip_path).unwrap().unwrap();
+    let reloaded = load_config_file(&round_trip_path).unwrap().unwrap().config;
     assert_eq!(reloaded.grid_settings(None), config.grid_settings(None));
     assert_eq!(reloaded.grid_settings(None).max_agents, 30);
     assert_eq!(reloaded.grid_settings(None).agents_per_row, 3);
 
     let old_path = tmp.path().join("old.toml");
     write_file(&old_path, "[layout]\nborder_affordances = false\n");
-    let old = load_config_file(&old_path).unwrap().unwrap();
+    let old = load_config_file(&old_path).unwrap().unwrap().config;
     save_config_to(&round_trip_path, &old).unwrap();
     let written = std::fs::read_to_string(&round_trip_path).unwrap();
     assert!(
@@ -3549,7 +3567,7 @@ fn mcp_allow_repo_writes_parses_from_the_repository_config() {
         &tmp.path().join(".git-paw/config.toml"),
         "[mcp]\nallow_repo_writes = true\n",
     );
-    let config = load_config_from(&global, tmp.path()).expect("loads");
+    let config = load_config_from(&global, tmp.path()).expect("loads").config;
     assert!(config.mcp.allow_repo_writes);
 }
 
@@ -3574,7 +3592,7 @@ fn user_level_config_cannot_enable_repo_writes() {
         &tmp.path().join(".git-paw/config.toml"),
         "[mcp]\nname = \"repo\"\n",
     );
-    let config = load_config_from(&global, tmp.path()).expect("loads");
+    let config = load_config_from(&global, tmp.path()).expect("loads").config;
     assert!(!config.mcp.allow_repo_writes);
     assert_eq!(config.mcp.name.as_deref(), Some("repo"));
 }
@@ -3656,7 +3674,7 @@ fn worktree_placement_repo_overrides_global() {
         "worktree_placement = \"child\"\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.worktree_placement(), WorktreePlacement::Child);
 }
 
@@ -3700,7 +3718,7 @@ fn worktree_runtime_tables_parse() {
          vars = [\"PORT\", \"VITE_PORT\"]\n",
     );
 
-    let config = load_repo_config(&repo_root).unwrap();
+    let config = load_repo_config(&repo_root).unwrap().config;
     let runtime = config.worktree_runtime();
     assert!(!runtime.is_inert());
     assert_eq!(
@@ -3730,7 +3748,7 @@ fn config_without_worktree_tables_loads_with_provisioning_inert() {
         "default_cli = \"claude\"\nworktree_placement = \"child\"\n[broker]\nenabled = true\n",
     );
 
-    let config = load_repo_config(&repo_root).unwrap();
+    let config = load_repo_config(&repo_root).unwrap().config;
     assert!(config.worktree.is_none());
     assert!(config.worktree_runtime().is_inert());
     assert!(worktree_runtime_warnings(&config).is_empty());
@@ -3895,7 +3913,7 @@ fn worktree_runtime_repo_overrides_global() {
         "[worktree.ports]\nbase = 5000\nstride = 10\n",
     );
 
-    let config = load_config_from(&global_path, &repo_root).unwrap();
+    let config = load_config_from(&global_path, &repo_root).unwrap().config;
     assert_eq!(config.worktree_runtime().ports.unwrap().base, 5000);
 }
 
@@ -4206,7 +4224,7 @@ fn a_known_cli_family_loads() {
         &path,
         "[clis.claude-oss]\ncommand = \"claude\"\nfamily = \"claude\"\nargs = \"--model opus\"\n",
     );
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     let entry = &config.clis["claude-oss"];
     assert_eq!(entry.family.as_deref(), Some("claude"));
     assert_eq!(entry.args.as_deref(), Some("--model opus"));
@@ -4283,7 +4301,7 @@ fn native_and_wrapper_sandboxes_with_resolvable_arguments_load() {
          [clis.foo]\ncommand = \"foo\"\nsandbox = \"native\"\nsandbox_args = \"--confine .\"\n\n\
          [clis.sbx]\ncommand = \"/bin/sbx\"\nsandbox = \"wrapper\"\n",
     );
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.clis["sbx"].sandbox.as_deref(), Some("wrapper"));
 }
 
@@ -4310,10 +4328,10 @@ fn escalation_section_round_trips_through_save_and_load() {
         &path,
         "[supervisor]\nenabled = true\n\n[supervisor.escalation]\nenabled = false\ntimeout_seconds = 600\n",
     );
-    let loaded = load_config_file(&path).unwrap().unwrap();
+    let loaded = load_config_file(&path).unwrap().unwrap().config;
     let saved = tmp.path().join("saved.toml");
     save_config_to(&saved, &loaded).unwrap();
-    let reloaded = load_config_file(&saved).unwrap().unwrap();
+    let reloaded = load_config_file(&saved).unwrap().unwrap().config;
     let escalation = reloaded.supervisor.unwrap().escalation;
     assert!(!escalation.enabled);
     assert_eq!(escalation.timeout_seconds, 600);
@@ -4452,7 +4470,7 @@ fn a_config_without_the_finish_table_loads_and_resolves_to_ff_only() {
         "default_cli = \"claude\"\n[layout]\nborder_affordances = false\n",
     );
 
-    let config = load_config_file(&path).unwrap().unwrap();
+    let config = load_config_file(&path).unwrap().unwrap().config;
     assert_eq!(config.finish, None);
     assert_eq!(config.finish_strategy(), FinishStrategy::FfOnly);
 
@@ -4475,12 +4493,12 @@ fn finish_strategy_parses_and_round_trips() {
         let path = tmp.path().join("config.toml");
         write_file(&path, &format!("[finish]\nstrategy = \"{value}\"\n"));
 
-        let config = load_config_file(&path).unwrap().unwrap();
+        let config = load_config_file(&path).unwrap().unwrap().config;
         assert_eq!(config.finish_strategy(), expected, "for {value}");
 
         let round_trip_path = tmp.path().join("round-trip.toml");
         save_config_to(&round_trip_path, &config).unwrap();
-        let reloaded = load_config_file(&round_trip_path).unwrap().unwrap();
+        let reloaded = load_config_file(&round_trip_path).unwrap().unwrap().config;
         assert_eq!(reloaded.finish, config.finish, "for {value}");
     }
 }
@@ -4538,7 +4556,9 @@ fn speckit_constitution_auto_wires_for_specs_and_the_legacy_layout() {
         );
         write_repo_config(&repo_root, toml);
 
-        let config = load_config_from(&missing_global(&tmp), &repo_root).unwrap();
+        let config = load_config_from(&missing_global(&tmp), &repo_root)
+            .unwrap()
+            .config;
 
         let constitution = config
             .governance
@@ -4562,11 +4582,108 @@ fn broker_port_merges_field_wise_across_global_and_repo() {
     let repo_root = tmp.path().join("repo");
 
     write_repo_config(&repo_root, "[broker]\nenabled = true\n");
-    let merged = load_config_from(&global, &repo_root).unwrap();
+    let merged = load_config_from(&global, &repo_root).unwrap().config;
     assert!(merged.broker.enabled);
     assert_eq!(merged.broker.port, Some(9300));
 
     write_repo_config(&repo_root, "[broker]\nenabled = true\nport = 9400\n");
-    let merged = load_config_from(&global, &repo_root).unwrap();
+    let merged = load_config_from(&global, &repo_root).unwrap().config;
     assert_eq!(merged.broker.port, Some(9400));
+}
+
+/// Golden: `BudgetCost::new` returning a typed error leaves the config error
+/// a user sees for a non-positive cost cap byte for byte as it was.
+#[test]
+fn a_negative_cost_cap_config_error_text_is_unchanged() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("config.toml");
+    write_file(&path, "[drive]\nbudget_max_cost = -1\n");
+
+    let err = load_config_file(&path).unwrap_err();
+
+    match err {
+        PawError::ConfigError(message) => assert_eq!(
+            message,
+            format!(
+                "{}: TOML parse error at line 2, column 19\n  |\n2 | budget_max_cost = -1\n  \
+                 |                   ^^\n[drive] budget_max_cost must be a positive number, \
+                 got -1\n",
+                path.display()
+            )
+        ),
+        other => panic!("expected ConfigError, got: {other}"),
+    }
+}
+
+// --- Warnings as values ---
+
+const DEPRECATED_TABLE: &str = "[supervisor.auto_approve]\nenabled = true\n";
+
+/// Spec scenario "Two loads in one process each return the warning".
+#[test]
+fn two_loads_in_one_process_each_return_the_warning() {
+    let tmp = TempDir::new().unwrap();
+    let repo_root = tmp.path().join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    write_file(&repo_config_path(&repo_root), DEPRECATED_TABLE);
+    let global = tmp.path().join("absent.toml");
+
+    let first = load_config_from(&global, &repo_root).unwrap().warnings;
+    let second = load_config_from(&global, &repo_root).unwrap().warnings;
+
+    assert_eq!(first.len(), 1, "{first:#?}");
+    assert!(first[0].line.contains("[supervisor.auto_approve]"));
+    assert_eq!(first[0].path, repo_config_path(&repo_root));
+    assert_eq!(first, second);
+}
+
+#[test]
+fn a_warning_both_files_produce_is_returned_once_per_file() {
+    let tmp = TempDir::new().unwrap();
+    let repo_root = tmp.path().join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    write_file(&repo_config_path(&repo_root), DEPRECATED_TABLE);
+    let global = tmp.path().join("global.toml");
+    write_file(&global, DEPRECATED_TABLE);
+
+    let warnings = load_config_from(&global, &repo_root).unwrap().warnings;
+
+    let paths: Vec<_> = warnings.iter().map(|w| w.path.clone()).collect();
+    assert_eq!(paths, [global, repo_config_path(&repo_root)]);
+}
+
+/// Spec scenario "An in-process caller captures the warning" (the sink side;
+/// `tests/config_v2_warnings.rs` checks the process's stderr stays empty).
+#[test]
+fn a_command_context_writes_the_warning_to_its_sink_once() {
+    let tmp = TempDir::new().unwrap();
+    write_file(&repo_config_path(tmp.path()), DEPRECATED_TABLE);
+    let ctx = crate::commands::CommandContext::new(tmp.path().to_path_buf());
+    let mut out = crate::commands::CaptureOutput::default();
+
+    ctx.config(&mut out).unwrap();
+    ctx.config(&mut out).unwrap();
+
+    let deprecated: Vec<_> = out
+        .warnings
+        .iter()
+        .filter(|w| w.contains("[supervisor.auto_approve]"))
+        .collect();
+    assert_eq!(deprecated.len(), 1, "{:#?}", out.warnings);
+}
+
+#[test]
+fn a_rejected_load_keeps_its_migration_notes_after_the_reason() {
+    let error = super::with_notes(
+        PawError::ConfigError("/c.toml: bad command".to_string()),
+        &["note: /c.toml: moved [broker] port".to_string()],
+    );
+    let PawError::ConfigError(message) = error else {
+        panic!("stays a config error: {error}");
+    };
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(
+        lines,
+        ["/c.toml: bad command", "note: /c.toml: moved [broker] port"]
+    );
 }

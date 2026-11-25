@@ -173,7 +173,9 @@ impl GitPawMcpServer {
         let root = &self.ctx.root;
         match skills::resolve(&p.name, root) {
             Ok(template) => {
-                let cfg = config::load_config(root, None).unwrap_or_default();
+                let cfg = config::load_config(root, None)
+                    .map(config::Loaded::discard_warnings)
+                    .unwrap_or_default();
                 let project = git::project_name(root);
                 let branch = git::current_branch(root).unwrap_or_else(|_| "main".to_string());
                 let broker_url = self
@@ -311,6 +313,7 @@ mod tests {
                 &crate::skills::SkillRoots::default(),
             )
             .unwrap(),
+            ..crate::skills::test_support::resolved_package()
         };
         // The package as `git paw init` installs it: the standardized
         // `SKILL.md`, then each reference under its heading.
@@ -324,6 +327,7 @@ mod tests {
                 gates: supervisor.gate_commands(),
                 backends: &[],
                 family: crate::agent_cli::CliFamily::Generic,
+                ..crate::skills::test_support::render_inputs()
             },
         );
 

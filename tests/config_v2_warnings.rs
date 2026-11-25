@@ -273,3 +273,111 @@ fn init_stamps_a_layout_neutral_file() {
     let after = fs::read_to_string(&file).unwrap();
     assert!(after.lines().any(|l| l == "version = 2"), "{after}");
 }
+
+/// Spec scenario "A deprecated table warns once per command": with no mode
+/// flag, `start` loads the configuration to pick the launch mode (stdin is
+/// not a terminal, so the mode prompt answers bare) and again for the
+/// launch, and shows the warning from one load only.
+#[test]
+fn start_prints_the_deprecated_table_warning_exactly_once() {
+    let repo = setup_test_repo();
+    let home = tempfile::tempdir().unwrap();
+    write_repo_config(
+        repo.path(),
+        "default_cli = \"echo\"\n\n[clis.echo]\ncommand = \"echo\"\n\n\
+         [supervisor.auto_approve]\nenabled = true\n",
+    );
+    git_ok(repo.path(), &["branch", "feat/a"]);
+
+    let out = git_paw(
+        repo.path(),
+        home.path(),
+        &[
+            "start",
+            "--dry-run",
+            "--cli",
+            "echo",
+            "--branches",
+            "feat/a",
+        ],
+    );
+
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines = warning_lines(&out.stderr);
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(
+        lines[0].contains("[supervisor.auto_approve]"),
+        "{}",
+        lines[0]
+    );
+}
+
+fn git_ok(repo: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git {args:?}");
+}
+
+/// Set in the child process [`an_in_process_command_captures_the_warning`]
+/// spawns, so the child runs the command and the parent reads its stderr.
+const IN_PROCESS_CHILD: &str = "GIT_PAW_TEST_IN_PROCESS_CHILD";
+
+/// Spec scenario "An in-process caller captures the warning": a command run
+/// in-process with a capturing sink holds the warning, and the process
+/// writes nothing about it to stderr. The test re-runs itself in a child
+/// process so that process's stderr can be read.
+#[test]
+fn an_in_process_command_captures_the_warning() {
+    if let Ok(repo) = std::env::var(IN_PROCESS_CHILD) {
+        let ctx = git_paw::commands::CommandContext::new(PathBuf::from(repo));
+        let mut out = git_paw::commands::CaptureOutput::default();
+        git_paw::commands::clis::list_clis(
+            &ctx,
+            git_paw::commands::clis::ListClisOptions { json: true },
+            &mut out,
+        )
+        .expect("list-clis runs");
+        let captured = out
+            .warnings
+            .iter()
+            .filter(|w| w.contains("[supervisor.auto_approve]"))
+            .count();
+        assert_eq!(captured, 1, "{:#?}", out.warnings);
+        return;
+    }
+
+    let repo = setup_test_repo();
+    write_repo_config(repo.path(), "[supervisor.auto_approve]\nenabled = true\n");
+    let home = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "an_in_process_command_captures_the_warning",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(IN_PROCESS_CHILD, repo.path())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .output()
+        .expect("child test runs");
+
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    assert!(child.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("1 passed"),
+        "the child ran the check: {stdout}"
+    );
+    assert!(
+        !stderr.contains("auto_approve"),
+        "nothing about the warning reached stderr: {stderr}"
+    );
+}

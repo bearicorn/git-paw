@@ -78,6 +78,7 @@ fn ctx_for(root: &Path) -> RepoContext {
         is_main_worktree: false,
         allow_repo_writes: false,
         authority: None,
+        ..Default::default()
     }
 }
 
@@ -102,7 +103,9 @@ fn snapshot(kind: SpecBackendKind) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     fixture(kind, root);
-    let config: PawConfig = config::load_config(root, Some(&root.join("no-user.toml"))).unwrap();
+    let config: PawConfig = config::load_config(root, Some(&root.join("no-user.toml")))
+        .unwrap()
+        .config;
 
     let entries = specs::scan_specs(&config, root).unwrap();
     let entry = entries.first().expect("fixture yields an entry");

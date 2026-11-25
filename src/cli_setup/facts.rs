@@ -235,7 +235,7 @@ pub const PROTECTION_RULES: &[ProtectionRule] = &[
 ];
 
 /// One row of the per-CLI setup fact table.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CliSetupFacts {
     /// The CLI identity this row describes, keyed exactly as per-CLI
     /// resolution keys it (a built-in roster name or a `[clis.<name>]` key).

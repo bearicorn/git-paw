@@ -26,6 +26,103 @@ pub const BUDGET_EXHAUSTED_VERDICT: &str = "budget-exhausted";
 /// is set but not every worker CLI reports cost.
 pub const COST_CAP_UNENFORCEABLE_VERDICT: &str = "budget-cost-unenforceable";
 
+/// The budget-exhausted escalation's question and hand-off prose.
+const BUDGET_EXHAUSTED_TEMPLATE: &str =
+    include_str!("../../../assets/escalation/budget-exhausted.md");
+
+/// The unevaluable-cost-cap escalation's question and hand-off prose.
+const COST_CAP_UNENFORCEABLE_TEMPLATE: &str =
+    include_str!("../../../assets/escalation/budget-cost-unenforceable.md");
+
+/// Which text of a budget escalation to render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetText {
+    /// The question put to a human.
+    Question,
+    /// The task text a headless orchestrator invocation reads.
+    Handoff,
+}
+
+/// Renders the `text` of a budget escalation with `verdict` from its bundled
+/// template, substituting the cap, the usage and the detail, as one line.
+/// `None` when `verdict` is not a budget verdict.
+#[must_use]
+pub fn render_budget_text(
+    verdict: &str,
+    text: BudgetText,
+    cap: &str,
+    usage: &str,
+    detail: &str,
+) -> Option<String> {
+    let template = match verdict {
+        BUDGET_EXHAUSTED_VERDICT => BUDGET_EXHAUSTED_TEMPLATE,
+        COST_CAP_UNENFORCEABLE_VERDICT => COST_CAP_UNENFORCEABLE_TEMPLATE,
+        _ => return None,
+    };
+    let section = template_section(
+        template,
+        match text {
+            BudgetText::Question => "question",
+            BudgetText::Handoff => "handoff",
+        },
+    );
+    let rendered = fill_placeholders(
+        section,
+        &[
+            ("{{CAP}}", cap),
+            ("{{USAGE}}", usage),
+            ("{{DETAIL}}", detail),
+        ],
+    );
+    Some(rendered.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// `template` with each placeholder replaced by its value in one pass over
+/// the template, so a value that itself contains a placeholder is kept as
+/// written rather than expanded.
+fn fill_placeholders(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        if let Some((key, value)) = values.iter().find(|(key, _)| tail.starts_with(key)) {
+            out.push_str(value);
+            rest = &tail[key.len()..];
+        } else {
+            out.push_str("{{");
+            rest = &tail[2..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The cap and the usage named by a budget escalation's detail, as [`breach`]
+/// and [`BudgetGuard::start`] write it (`<cap> reached: <usage>`, or
+/// `<cap> cannot be evaluated: <reason>`). Empty when the detail has neither.
+#[must_use]
+pub fn detail_parts(detail: &str) -> (&str, &str) {
+    let Some((head, tail)) = detail.split_once(": ") else {
+        return ("", "");
+    };
+    let cap = head
+        .strip_suffix(" reached")
+        .or_else(|| head.strip_suffix(" cannot be evaluated"))
+        .unwrap_or(head);
+    (cap, tail)
+}
+
+/// The body of the `## <name>` section of `template`, trimmed.
+fn template_section<'a>(template: &'a str, name: &str) -> &'a str {
+    let heading = format!("## {name}\n");
+    let Some(start) = template.find(&heading) else {
+        return "";
+    };
+    let body = &template[start + heading.len()..];
+    body.find("\n## ").map_or(body, |end| &body[..end]).trim()
+}
+
 /// Whether `escalation` makes a finished wave `escalated-for-review`. The
 /// unevaluable-cost-cap notice does not: it describes the config, not the
 /// wave, so a clean run with that cap still ends `completed`.
@@ -635,5 +732,141 @@ impl UsageReader for SessionUsageReader {
         self.workers()
             .iter()
             .all(|e| CliProfile::resolve(&e.cli, &self.clis).reports_cost())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_holding_a_placeholder_is_not_expanded() {
+        let text = render_budget_text(
+            BUDGET_EXHAUSTED_VERDICT,
+            BudgetText::Question,
+            "cap {{USAGE}}",
+            "used",
+            "d",
+        )
+        .expect("renders");
+        assert!(text.contains("cap {{USAGE}}"), "{text}");
+    }
+
+    const DETAIL: &str = "budget_max_tokens 1000000 reached: 1000400 tokens of known usage";
+
+    fn escalation(verdict: &str, command: &str) -> Escalation {
+        Escalation {
+            agent_id: crate::surface::ROOT_AGENT_ID.to_string(),
+            verdict: verdict.to_string(),
+            command: command.to_string(),
+        }
+    }
+
+    /// `template`'s section `name` with every placeholder left empty, as one
+    /// line: the fixed prose the renderer must reproduce.
+    fn fixed_prose(template: &str, name: &str) -> String {
+        template_section(template, name)
+            .replace("{{CAP}}", "")
+            .replace("{{USAGE}}", "")
+            .replace("{{DETAIL}}", "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn assert_budget_framing(text: &str, detail: &str) {
+        assert!(text.contains(detail), "carries the detail: {text}");
+        assert!(text.contains("budget"), "says budget: {text}");
+        for banned in ["stalled", "review the pane"] {
+            assert!(!text.contains(banned), "must not say {banned:?}: {text}");
+        }
+    }
+
+    /// Scenario "A budget breach question names the cap".
+    #[test]
+    fn a_budget_breach_question_names_the_cap_and_the_detail() {
+        let question = escalation(BUDGET_EXHAUSTED_VERDICT, DETAIL).question();
+
+        assert_budget_framing(&question, DETAIL);
+        assert!(
+            question.contains("budget_max_tokens 1000000 was reached"),
+            "{question}"
+        );
+        assert!(
+            question.contains("1000400 tokens of known usage"),
+            "{question}"
+        );
+    }
+
+    #[test]
+    fn a_budget_breach_handoff_names_the_cap_and_the_detail() {
+        let handoff = escalation(BUDGET_EXHAUSTED_VERDICT, DETAIL).handoff_text();
+
+        assert_budget_framing(&handoff, DETAIL);
+    }
+
+    #[test]
+    fn an_unenforceable_cost_cap_question_and_handoff_say_budget() {
+        let detail = "budget_max_cost 2.5 cannot be evaluated: not every worker CLI reports cost";
+        let e = escalation(COST_CAP_UNENFORCEABLE_VERDICT, detail);
+
+        for text in [e.question(), e.handoff_text()] {
+            assert_budget_framing(&text, detail);
+            assert!(text.contains("cost cap budget_max_cost 2.5"), "{text}");
+        }
+    }
+
+    /// Scenario "The template is the bundled asset".
+    #[test]
+    fn the_rendered_fixed_prose_is_the_bundled_asset() {
+        for (verdict, template) in [
+            (BUDGET_EXHAUSTED_VERDICT, BUDGET_EXHAUSTED_TEMPLATE),
+            (
+                COST_CAP_UNENFORCEABLE_VERDICT,
+                COST_CAP_UNENFORCEABLE_TEMPLATE,
+            ),
+        ] {
+            for (text, name) in [
+                (BudgetText::Question, "question"),
+                (BudgetText::Handoff, "handoff"),
+            ] {
+                let rendered = render_budget_text(verdict, text, "", "", "").unwrap();
+                let expected = fixed_prose(template, name);
+                assert!(!expected.is_empty(), "{verdict} has a {name} section");
+                assert_eq!(rendered, expected, "{verdict} {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_non_budget_verdict_renders_nothing() {
+        assert_eq!(
+            render_budget_text("danger", BudgetText::Question, "", "", ""),
+            None
+        );
+    }
+}
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use super::{Attributed, UsageRole};
+    use crate::agent_cli::{UsageReport, UsageTotals};
+
+    /// A worker on `claude` with zero known usage.
+    #[must_use]
+    pub fn attributed() -> Attributed {
+        Attributed {
+            role: UsageRole::Worker,
+            cli: "claude".to_string(),
+            label: "feat-test".to_string(),
+            session_id: None,
+            profile: None,
+            report: UsageReport::Known(UsageTotals::default()),
+        }
     }
 }

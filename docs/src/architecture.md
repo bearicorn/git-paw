@@ -890,5 +890,47 @@ All errors flow through `PawError` (defined with `thiserror`). Each variant carr
 
 Exit codes:
 - **0** — success
-- **1** — operational error
-- **2** — user cancelled
+- **1** — operational error, including `PawError::BudgetExhausted`, an
+  unattended run abandoned on a budget cap (`error: Budget: …`)
+- **2** — not attempted (`PawError::NotAttempted`): the user cancelled, or a
+  check refused before anything changed, such as a spec-mode `start` whose
+  specs have uncommitted changes
+- **3** — `finish` refused the integration under its merge policy
+
+## Configuration warnings
+
+Loading configuration never prints. `config::load_config`,
+`load_config_from`, `load_repo_config` and the file loader return a
+`#[must_use]` `Loaded { config, warnings }`, where each `ConfigWarning` names
+its file and carries the line to show: a migration note, a worktree-runtime
+warning, or a deprecated key or table. The loader keeps no process-global
+state, so two loads in one process each return the same warnings.
+
+The command emits them through its output sink, once:
+`CommandContext::config(out)` writes them on the load that reads the files,
+and returns the cached config afterwards. A second load in the same command,
+a background process (the broker host, the dashboard), an agent helper and
+the MCP server call `Loaded::discard_warnings` instead, so dropping them is a
+visible choice rather than a forgotten value. An in-process caller with a
+`CaptureOutput` sink holds the warnings, and nothing reaches stderr.
+
+## Struct-literal rule
+
+A struct built by a literal at more than three sites outside its defining
+module is built from a base outside it, so adding a field with a default
+edits only the struct, its default and the code that reads the field:
+
+- Most such structs implement `Default`, and every literal of them outside
+  the module ends with `..Default::default()`.
+- A struct that persists to disk or crosses the wire (`Session`,
+  `WorktreeEntry`, the broker's status records), or that holds a value with
+  no neutral default (a domain enum, a borrowed package), has a fixture
+  builder in its module's `test_support`. Test literals end with
+  `..test_support::<builder>()`; production literals stay exhaustive, so the
+  compiler still flags a forgotten field where it matters.
+
+`tests/struct_literal_audit.rs` enforces it. Its `COVERED` table lists the
+structs (adding one is one line), it fails naming the file, line and struct
+of an exhaustive literal outside the module, and it fails when a struct not
+in the table crosses the threshold. `clippy::needless_update` is allowed, so a
+literal that lists every field today keeps its base.

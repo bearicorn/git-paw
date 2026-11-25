@@ -90,6 +90,7 @@ fn worktree(branch: &str, path: &Path) -> WorktreeEntry {
         cli_session_id: None,
         conversation_started: None,
         spec_id: None,
+        ..git_paw::session::test_support::worktree_entry()
     }
 }
 
@@ -314,6 +315,7 @@ fn rewrite_with_discovery(
                         worktree_path: wt.worktree_path.as_path().to_path_buf(),
                         cli: wt.cli.clone(),
                         pane_index: idx,
+                        ..git_paw::session::test_support::repo_agent_entry()
                     })
                     .collect();
                 let file = RepoSessionFile {
@@ -321,6 +323,7 @@ fn rewrite_with_discovery(
                     session_name: saved.session_name.to_string(),
                     agents,
                     orchestrator: None,
+                    ..git_paw::session::test_support::repo_session_file()
                 };
                 write_repo_session_file(repo, &file).expect("write discovery file");
             },

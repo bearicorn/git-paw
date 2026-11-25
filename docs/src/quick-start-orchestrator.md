@@ -171,13 +171,11 @@ git paw start --bare --cli claude --branches feat/quick-fix
 
 The flag only affects the current session. Your config is untouched, so the next `git paw start` returns to coordinated mode as configured.
 
-A spec-mode launch in bare mode prints a warning when the selected specs have uncommitted changes. Pass `--force` to bypass it:
+A spec-mode launch refuses to start when a selected spec has uncommitted changes, because worktree agents would not see them. It exits with code 2 before creating anything and names each spec. The refusal applies in coordinated mode as well as bare mode. Commit the specs, or pass `--force` to launch anyway:
 
 ```bash
-git paw start --bare --from-all-specs --force
+git paw start --from-all-specs --force
 ```
-
-The check does not run in coordinated mode, so `start --force` has no effect in coordinated mode.
 
 ## Key Config Knobs
 

@@ -9623,3 +9623,54 @@ Your role this session is escalation-driven, in this order each cycle:\n\
         assert!(!context.contains("_HELPER}}"), "{context}");
     }
 }
+
+/// Fixture builders for tests outside this module: a test builds one of
+/// these structs as `Struct { field, ..test_support::builder() }`, so adding
+/// a field edits only the struct and its builder (the struct-literal rule in
+/// `tests/struct_literal_audit.rs`). Production code keeps exhaustive
+/// literals, so the compiler still flags a forgotten field there.
+#[doc(hidden)]
+pub mod test_support {
+    use super::{
+        GateCommands, RenderInputs, ResolvedPackage, SkillFormat, SkillTemplate, Source,
+        bundled_packages,
+    };
+    use crate::agent_cli::CliFamily;
+
+    /// An empty embedded skill `test`.
+    #[must_use]
+    pub fn skill_template() -> SkillTemplate {
+        SkillTemplate {
+            name: "test".to_string(),
+            content: String::new(),
+            source: Source::Embedded,
+            format: SkillFormat::Standardized,
+            metadata: None,
+            resource_paths: None,
+            origin_path: None,
+        }
+    }
+
+    /// The first bundled package with an empty template.
+    #[must_use]
+    pub fn resolved_package() -> ResolvedPackage {
+        ResolvedPackage {
+            package: &bundled_packages()[0],
+            template: skill_template(),
+        }
+    }
+
+    /// Worker inputs for `feat/test` with no broker, gates or spec backends.
+    #[must_use]
+    pub fn render_inputs() -> RenderInputs<'static> {
+        RenderInputs {
+            branch: "feat/test",
+            root: false,
+            broker_url: "",
+            project: "test",
+            gates: GateCommands::default(),
+            backends: &[],
+            family: CliFamily::Claude,
+        }
+    }
+}

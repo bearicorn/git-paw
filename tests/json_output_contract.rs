@@ -454,6 +454,7 @@ fn approvals_json_is_versioned_with_entry_keys() {
                 agent_id: "feat-x".to_string(),
                 pattern: "cargo test".to_string(),
                 first_seen: true,
+                ..git_paw::supervisor::manual_approvals::test_support::manual_approval()
             },
             &log,
         )

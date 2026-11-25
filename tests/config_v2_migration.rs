@@ -156,7 +156,9 @@ fn a_version1_file_is_never_rewritten() {
     fs::write(&file, raw).unwrap();
     let before = fs::metadata(&file).unwrap().modified().unwrap();
 
-    let config = load_config_from(&dir.path().join("none.toml"), &repo).unwrap();
+    let config = load_config_from(&dir.path().join("none.toml"), &repo)
+        .unwrap()
+        .config;
 
     assert_eq!(fs::read_to_string(&file).unwrap(), raw);
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), before);

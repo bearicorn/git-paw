@@ -59,8 +59,9 @@ fn write_repo_config(repo_root: &Path, content: &str) {
 #[test]
 fn load_config_returns_defaults_when_no_files_exist() {
     let tmp = TempDir::new().expect("create temp dir");
-    let config =
-        load_config(tmp.path(), Some(&tmp.path().join("global.toml"))).expect("load config");
+    let config = load_config(tmp.path(), Some(&tmp.path().join("global.toml")))
+        .expect("load config")
+        .config;
 
     assert_eq!(config.default_cli, None);
     assert_eq!(config.mouse, None);
@@ -84,8 +85,9 @@ mouse = false
 "#,
     );
 
-    let config =
-        load_config(tmp.path(), Some(&tmp.path().join("global.toml"))).expect("load config");
+    let config = load_config(tmp.path(), Some(&tmp.path().join("global.toml")))
+        .expect("load config")
+        .config;
 
     assert_eq!(config.default_cli, Some("claude".to_string()));
     assert_eq!(config.mouse, Some(false));
@@ -107,8 +109,9 @@ command = "/usr/bin/ollama-code"
 "#,
     );
 
-    let config =
-        load_config(tmp.path(), Some(&tmp.path().join("global.toml"))).expect("load config");
+    let config = load_config(tmp.path(), Some(&tmp.path().join("global.toml")))
+        .expect("load config")
+        .config;
 
     assert_eq!(config.clis.len(), 2);
 
@@ -145,8 +148,9 @@ cli = "gemini"
 "#,
     );
 
-    let config =
-        load_config(tmp.path(), Some(&tmp.path().join("global.toml"))).expect("load config");
+    let config = load_config(tmp.path(), Some(&tmp.path().join("global.toml")))
+        .expect("load config")
+        .config;
 
     assert_eq!(config.presets.len(), 2);
 
@@ -181,8 +185,9 @@ mouse = true
 "#,
     );
 
-    let config =
-        load_config(tmp.path(), Some(&tmp.path().join("global.toml"))).expect("load config");
+    let config = load_config(tmp.path(), Some(&tmp.path().join("global.toml")))
+        .expect("load config")
+        .config;
 
     // These should come from the repo config
     assert_eq!(config.default_cli, Some("gemini".to_string()));
@@ -224,8 +229,9 @@ fn empty_config_file_is_valid() {
 
     write_repo_config(tmp.path(), "");
 
-    let config =
-        load_config(tmp.path(), Some(&tmp.path().join("global.toml"))).expect("load config");
+    let config = load_config(tmp.path(), Some(&tmp.path().join("global.toml")))
+        .expect("load config")
+        .config;
     assert_eq!(config, PawConfig::default());
 }
 
@@ -240,7 +246,9 @@ fn add_custom_cli_with_absolute_path() {
 
     add_custom_cli_to(&config_path, "my-agent", "/usr/local/bin/my-agent", None).expect("add CLI");
 
-    let config = load_config_from(&config_path, tmp.path()).expect("load");
+    let config = load_config_from(&config_path, tmp.path())
+        .expect("load")
+        .config;
     let cli = config.clis.get("my-agent").expect("CLI should exist");
     assert_eq!(cli.command, "/usr/local/bin/my-agent");
     assert_eq!(cli.display_name, None);
@@ -259,7 +267,9 @@ fn add_custom_cli_with_display_name() {
     )
     .expect("add CLI");
 
-    let config = load_config_from(&config_path, tmp.path()).expect("load");
+    let config = load_config_from(&config_path, tmp.path())
+        .expect("load")
+        .config;
     let cli = config.clis.get("my-agent").expect("CLI should exist");
     assert_eq!(cli.display_name, Some("My Custom Agent".to_string()));
 }
@@ -275,7 +285,9 @@ fn add_multiple_custom_clis_preserves_all() {
     add_custom_cli_to(&config_path, "agent-c", "/bin/agent-c", Some("Agent C")).expect("add third");
     add_custom_cli_to(&config_path, "agent-d", "/bin/agent-d", None).expect("add fourth");
 
-    let config = load_config_from(&config_path, tmp.path()).expect("load");
+    let config = load_config_from(&config_path, tmp.path())
+        .expect("load")
+        .config;
     assert_eq!(config.clis.len(), 4);
     assert!(config.clis.contains_key("agent-a"));
     assert!(config.clis.contains_key("agent-b"));
@@ -299,7 +311,9 @@ fn add_cli_overwrites_existing_entry() {
     add_custom_cli_to(&config_path, "my-agent", "/bin/new-path", Some("New Name"))
         .expect("add second");
 
-    let config = load_config_from(&config_path, tmp.path()).expect("load");
+    let config = load_config_from(&config_path, tmp.path())
+        .expect("load")
+        .config;
     assert_eq!(config.clis.len(), 1);
     let cli = config.clis.get("my-agent").unwrap();
     assert_eq!(cli.command, "/bin/new-path");
@@ -331,7 +345,9 @@ fn remove_custom_cli() {
 
     remove_custom_cli_from(&config_path, "agent-a").expect("remove a");
 
-    let config = load_config_from(&config_path, tmp.path()).expect("load");
+    let config = load_config_from(&config_path, tmp.path())
+        .expect("load")
+        .config;
     assert_eq!(config.clis.len(), 1);
     assert!(!config.clis.contains_key("agent-a"));
     assert!(config.clis.contains_key("agent-b"));
@@ -354,7 +370,9 @@ fn remove_all_custom_clis_leaves_empty_config() {
     add_custom_cli_to(&config_path, "agent-a", "/bin/a", None).expect("add");
     remove_custom_cli_from(&config_path, "agent-a").expect("remove");
 
-    let config = load_config_from(&config_path, tmp.path()).expect("load");
+    let config = load_config_from(&config_path, tmp.path())
+        .expect("load")
+        .config;
     assert!(config.clis.is_empty());
 }
 
@@ -396,7 +414,9 @@ command = "/bin/repo-agent"
 "#,
     );
 
-    let config = load_config_from(&global_path, &repo_root).expect("load merged");
+    let config = load_config_from(&global_path, &repo_root)
+        .expect("load merged")
+        .config;
 
     // Should have 3 CLIs total: global-agent, shared-agent (repo wins), repo-agent
     assert_eq!(config.clis.len(), 3);
@@ -440,8 +460,9 @@ display_name = "Agent {i}"
 
     write_repo_config(tmp.path(), &toml);
 
-    let config =
-        load_config(tmp.path(), Some(&tmp.path().join("global.toml"))).expect("load config");
+    let config = load_config(tmp.path(), Some(&tmp.path().join("global.toml")))
+        .expect("load config")
+        .config;
     assert_eq!(config.clis.len(), 10);
 
     for i in 0..10 {
@@ -479,7 +500,9 @@ fn merged(global: &str, repo_text: &str) -> git_paw::config::PawConfig {
     let repo = dir.path().join("repo");
     fs::create_dir_all(repo.join(".git-paw")).unwrap();
     fs::write(repo.join(".git-paw").join("config.toml"), repo_text).unwrap();
-    git_paw::config::load_config_from(&global_path, &repo).unwrap()
+    git_paw::config::load_config_from(&global_path, &repo)
+        .unwrap()
+        .config
 }
 
 #[test]

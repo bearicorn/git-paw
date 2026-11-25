@@ -2845,9 +2845,14 @@ fn a_budget_breach_under_abandon_exits_non_zero_and_leaves_the_worker_running() 
     kill_session(tmux_env.socket_dir(), &stdout);
 
     let status = status.unwrap_or_else(|| panic!("child did not exit; stdout:\n{stdout}"));
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a budget-exhausted run exits 1; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     assert!(
-        !status.success(),
-        "a budget-exhausted run exits non-zero; stdout:\n{stdout}\nstderr:\n{stderr}"
+        stderr.contains("error: Budget:") && !stderr.contains("Session:"),
+        "the abandon is reported as a budget error; stderr:\n{stderr}"
     );
     assert!(
         stdout.contains("Unattended drive loop exited: budget-exhausted"),

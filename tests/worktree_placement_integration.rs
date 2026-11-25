@@ -82,6 +82,7 @@ fn session_with_worktree(repo: &Path, branch: &str, wt_path: &Path) -> Session {
             cli_session_id: None,
             conversation_started: None,
             spec_id: None,
+            ..git_paw::session::test_support::worktree_entry()
         }],
         broker_port: None,
         broker_bind: None,
@@ -91,6 +92,7 @@ fn session_with_worktree(repo: &Path, branch: &str, wt_path: &Path) -> Session {
         layout: None,
         broker_authority: None,
         grid: None,
+        ..git_paw::session::test_support::session()
     }
 }
 

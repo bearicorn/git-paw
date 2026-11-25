@@ -111,6 +111,7 @@ fn save_session(home: &Path, repo: &Path, port: u16, credential: Option<&str>) {
         layout: None,
         broker_authority: credential.map(str::to_string),
         grid: None,
+        ..git_paw::session::test_support::session()
     };
     save_session_in(&session, &dir).expect("save session");
 }

@@ -199,7 +199,7 @@ fn detach_agent(
     // the departed agent's edits and its last files raise no conflict.
     if existing.broker_port.is_some() {
         let broker_url = session::effective_broker_of(
-            &ctx.config_or_default().broker,
+            &ctx.config_or_default(out).broker,
             &repo_root,
             Some(&existing),
         )
@@ -227,7 +227,7 @@ fn detach_agent(
         }
         None
     } else {
-        let worktree_runtime = ctx.config_or_default().worktree_runtime();
+        let worktree_runtime = ctx.config_or_default(out).worktree_runtime();
         let default_branch = git::default_branch(&repo_root).ok();
         detach_worktree(
             &repo_root,
@@ -291,6 +291,7 @@ pub(crate) fn close_agent_surface(
             agent_count: remaining,
             has_top_row: SessionLayout::of(existing).has_top_row(),
             agents_per_row: existing.grid_settings().agents_per_row,
+            ..Default::default()
         };
         backend.reflow_rows(&existing.session_name, &grid)?;
         // Rebalance the re-flowed agent rows to equal width on the live window

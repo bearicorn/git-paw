@@ -837,6 +837,7 @@ mod tests {
             last_seen_seconds: 0,
             phase: None,
             modified_files: Vec::new(),
+            ..crate::broker::test_support::agent_status_entry()
         }
     }
 
@@ -1004,6 +1005,7 @@ mod tests {
                 idle_seconds,
                 stall_threshold_seconds: 1_800,
                 stalled,
+                ..crate::broker::test_support::wave_status()
             })
         };
         let mut model = Model::new(500, false, default_panel_height());
@@ -1124,6 +1126,7 @@ mod tests {
                     idle_seconds: 3_600,
                     stall_threshold_seconds: 1_800,
                     stalled: true,
+                    ..crate::broker::test_support::wave_status()
                 }),
                 uptime_seconds: Some(5),
             },

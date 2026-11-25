@@ -351,7 +351,26 @@ git paw start --from-all-specs
 git paw start --from-all-specs --bare
 ```
 
-A spec-mode launch in bare mode prints a warning when it finds uncommitted changes in the selected specs; `git paw start --from-all-specs --force` bypasses that warning. The check does not run in coordinated mode, so `start --force` has no effect in coordinated mode.
+A spec-mode launch refuses to start when a selected spec has uncommitted
+changes, in bare and coordinated mode alike. Worktree agents check out
+committed history, so they would not see an untracked or modified spec. The
+launch exits with code 2 before it creates any worktree, session file or tmux
+server, and names each spec:
+
+```text
+error: 1 spec(s) have uncommitted changes and worktree agents would not see them: my-change
+commit them first, or pass --force to launch anyway
+```
+
+Commit the specs and launch again, or launch anyway with
+`git paw start --from-all-specs --force`, which prints one warning naming the
+specs it ignored. The refusal applies in coordinated mode as well as bare
+mode. A `--dry-run` preview never refuses: it prints one warning naming the
+specs and shows the plan. Specs kept outside the repository (for example
+`[specs] dir = "../shared-specs"`) are not checked. Each spec is
+checked where its format keeps it: an `OpenSpec` change under
+`openspec/changes/<id>/`, a Spec Kit feature directory, or a Markdown spec
+file.
 
 When `[broker] enabled = true` — the broker defaults to disabled and must be
 opted into explicitly in config (coordinated mode does not turn it on for

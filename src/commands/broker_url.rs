@@ -6,20 +6,22 @@
 
 use std::path::Path;
 
+use crate::commands::Output;
 use crate::error::PawError;
 
 /// The broker URL readers use for the repository containing `cwd`: the
 /// session's recorded address, else the pinned port, else the
 /// per-repository default. A config that will not load uses the defaults.
 ///
-/// The caller prints it; this function writes nothing.
+/// The caller prints it; this function writes only the config's warnings,
+/// to `out`.
 ///
 /// # Errors
 /// Returns an error when `cwd` is not inside a git repository.
-pub fn broker_url(cwd: &Path) -> Result<String, PawError> {
+pub fn broker_url(cwd: &Path, out: &mut dyn Output) -> Result<String, PawError> {
     let repo_root = crate::git::validate_repo(cwd)?;
     let broker = crate::config::load_config(&repo_root, None)
-        .map(|c| c.broker)
+        .map(|loaded| loaded.emit(out).broker)
         .unwrap_or_default();
     Ok(crate::session::effective_broker(&broker, &repo_root).url())
 }

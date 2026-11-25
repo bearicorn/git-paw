@@ -59,6 +59,7 @@ impl SpecBackend for OpenSpecBackend {
         TaskPromptTemplates {
             prose: TASK_PROMPT,
             entry_point: Some(TASK_PROMPT_ENTRY),
+            ..Default::default()
         }
     }
 

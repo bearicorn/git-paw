@@ -68,7 +68,7 @@ pub struct DelegateHost<'a> {
 #[allow(clippy::too_many_lines)]
 pub fn delegate(
     host: &mut DelegateHost<'_>,
-    load_config: impl FnOnce(&Path) -> Result<PawConfig, PawError>,
+    load_config: impl FnOnce(&Path) -> Result<crate::config::Loaded, PawError>,
     opts: DelegateOptions,
     out: &mut dyn Output,
 ) -> Result<i32, PawError> {
@@ -85,7 +85,7 @@ pub fn delegate(
         )));
     }
     let root = layout.main_checkout;
-    let config = load_config(&root)?;
+    let config = load_config(&root)?.emit(out);
 
     if opts.list {
         list(&config, out);
@@ -537,6 +537,7 @@ fn run_admitted(
         output_log: Some(log.clone()),
         stdout_log: Some(stdout_path.clone()),
         timeout: Duration::from_secs(run.profile.effective_timeout_seconds()),
+        ..Default::default()
     };
     let clock = Instant::now();
     let mut child = host.spawner.spawn(&spec).map_err(|e| {

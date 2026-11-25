@@ -313,7 +313,7 @@ Test: `tests/production_panic_free.rs::static_regex_helper_is_the_only_panic_lin
 
 ### Requirement: README-only facts move into the docs before removal
 
-`docs/src/user-guide/agents-md.md` SHALL document the `CLAUDE.md` import of `AGENTS.md`, and `docs/src/cli-reference.md` and `docs/src/user-guide/spec-driven-launch.md` SHALL state that `start --force` has no effect under supervisor mode, so the README can link these facts instead of stating them.
+`docs/src/user-guide/agents-md.md` SHALL document the `CLAUDE.md` import of `AGENTS.md`, and `docs/src/cli-reference.md` and `docs/src/user-guide/spec-driven-launch.md` SHALL state that a spec-mode `start` refuses specs with uncommitted changes in coordinated mode as well as bare mode, and that `start --force` launches anyway, so the README can link these facts instead of stating them.
 
 #### Scenario: The CLAUDE.md import tip lives in the AGENTS.md guide
 
@@ -325,9 +325,9 @@ Test: `tests/readme_features.rs::claude_md_import_tip_lives_in_the_agents_md_gui
 #### Scenario: start --force under supervisor mode is documented
 
 - **WHEN** `docs/src/cli-reference.md` and `docs/src/user-guide/spec-driven-launch.md` are inspected
-- **THEN** each SHALL state that `start --force` has no effect under supervisor mode
+- **THEN** each SHALL state that `start --force` launches despite uncommitted specs, and that the refusal applies in coordinated mode too
 
-Test: `tests/readme_features.rs::start_force_no_effect_under_supervisor_is_documented`
+Test: `tests/readme_features.rs::start_force_and_the_coordinated_refusal_are_documented`
 
 ### Requirement: README Security note states the trust model in brief
 

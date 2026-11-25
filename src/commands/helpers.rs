@@ -117,6 +117,7 @@ pub(crate) fn launch_session(
             agent_count: plan.surfaces.len(),
             has_top_row: layout.has_top_row(),
             agents_per_row: plan.grid.agents_per_row,
+            ..Default::default()
         },
     ) {
         out.warn(&format!(
@@ -542,6 +543,7 @@ mod tests {
             cli_session_id: None,
             conversation_started: None,
             spec_id: spec_id.map(str::to_string),
+            ..crate::session::test_support::worktree_entry()
         };
         register_agents_with_host(
             &format!("http://{addr}"),
@@ -782,11 +784,13 @@ mod tests {
                 label: "feat/a".to_string(),
                 owner: repo.path().join("wt-a"),
                 launch_command: "claude".to_string(),
+                ..Default::default()
             }],
             env: Vec::new(),
             mouse: false,
             show_labels: false,
             grid: crate::surface::GridSettings::default(),
+            ..crate::terminal::test_support::session_plan()
         };
         let fake = FakeBackend::new();
         fake.script_session("paw-proj", true, SessionLiveness::Alive);
@@ -830,6 +834,7 @@ mod tests {
             label: format!("feat/{x}"),
             owner: repo.path().join(format!("wt-{x}")),
             launch_command: "claude".to_string(),
+            ..Default::default()
         };
         let plan = SessionPlan {
             name: crate::domain::SessionName::from_recorded("paw-proj".to_string()),
@@ -838,12 +843,14 @@ mod tests {
                 label: "dashboard".to_string(),
                 owner: repo.path().to_path_buf(),
                 launch_command: "git-paw __dashboard".to_string(),
+                ..Default::default()
             }),
             surfaces: vec![spec("a"), spec("b")],
             env: Vec::new(),
             mouse: false,
             show_labels: false,
             grid: crate::surface::GridSettings::default(),
+            ..crate::terminal::test_support::session_plan()
         };
         let mut config = PawConfig::default();
         config.logging = Some(crate::config::LoggingConfig { enabled: true });

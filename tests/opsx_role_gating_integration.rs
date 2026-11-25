@@ -110,6 +110,7 @@ fn e2e_warn_mode_produces_feedback_and_learning() {
                 PathBuf::from("/nonexistent-supervisor"),
             ),
         ],
+        ..Default::default()
     });
 
     delivery::publish_message(
@@ -164,6 +165,7 @@ fn e2e_block_mode_signals_supervisor_revert() {
                 PathBuf::from("/nonexistent-supervisor"),
             ),
         ],
+        ..Default::default()
     });
 
     delivery::publish_message(
@@ -201,6 +203,7 @@ fn e2e_off_mode_is_silent() {
         mode: RoleGatingMode::Off,
         engine_is_openspec: true,
         roster: vec![("feat-x".to_string(), wt.path().to_path_buf())],
+        ..Default::default()
     });
 
     delivery::publish_message(
@@ -229,6 +232,7 @@ fn e2e_supervisor_archive_does_not_fire() {
         mode: RoleGatingMode::Block,
         engine_is_openspec: true,
         roster: vec![("orchestrator".to_string(), repo.path().to_path_buf())],
+        ..Default::default()
     });
 
     // The supervisor publishes the committed artifact under its own agent_id.
@@ -265,6 +269,7 @@ fn e2e_diff_shape_fires_without_canonical_message() {
         mode: RoleGatingMode::Warn,
         engine_is_openspec: true,
         roster: vec![("feat-x".to_string(), wt.path().to_path_buf())],
+        ..Default::default()
     });
 
     delivery::publish_message(
@@ -297,6 +302,7 @@ fn e2e_unresolvable_worktree_is_a_violation() {
         engine_is_openspec: true,
         // Roster does NOT contain the committing agent.
         roster: vec![("orchestrator".to_string(), PathBuf::from("/nonexistent"))],
+        ..Default::default()
     });
 
     delivery::publish_message(
@@ -337,6 +343,7 @@ fn e2e_guard_inert_under_non_openspec_engine() {
         mode: RoleGatingMode::Block,
         engine_is_openspec: false, // e.g. [specs] type = "markdown"
         roster: vec![("feat-x".to_string(), wt.path().to_path_buf())],
+        ..Default::default()
     });
 
     delivery::publish_message(
@@ -373,6 +380,7 @@ fn e2e_non_archive_openspec_commit_does_not_fire() {
         mode: RoleGatingMode::Warn,
         engine_is_openspec: true,
         roster: vec![("feat-x".to_string(), wt.path().to_path_buf())],
+        ..Default::default()
     });
 
     delivery::publish_message(

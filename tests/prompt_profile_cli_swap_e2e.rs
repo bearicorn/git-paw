@@ -164,6 +164,7 @@ fn a_cli_swap_on_a_kept_worktree_re_resolves_the_profile() {
 
         let clis = load_config_from(&repo.join("no-global.toml"), repo)
             .expect("config loads")
+            .config
             .clis;
 
         // The drive loop reads the pane's CLI from the session receipt.

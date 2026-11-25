@@ -20,7 +20,10 @@ use super::{read_optional_doc, resolve_under_root};
 /// Auto-wiring (e.g. populating `constitution` from a detected `.specify/`)
 /// is applied by [`config::load_config`].
 pub fn load(repo_root: &Path) -> Result<GovernanceConfig, PawError> {
-    Ok(config::load_config(repo_root, None)?.governance)
+    // An MCP query: stdout is the protocol, so warnings are not shown.
+    Ok(config::load_config(repo_root, None)?
+        .discard_warnings()
+        .governance)
 }
 
 /// One ADR entry.

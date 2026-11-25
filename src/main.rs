@@ -113,7 +113,7 @@ fn run(command: Command) -> Result<(), PawError> {
                         PawError::SessionError(format!("cannot read current directory: {e}"))
                     })?;
                     let repo_root = git::validate_repo(&cwd)?;
-                    let config = config::load_config(&repo_root, None)?;
+                    let config = config::load_config(&repo_root, None)?.emit(&mut CliOutput);
                     commands::supervisor::supervisor(
                         &CommandContext::with_config(repo_root, config),
                         commands::supervisor::SupervisorOptions {
@@ -123,6 +123,7 @@ fn run(command: Command) -> Result<(), PawError> {
                             spec_mode,
                             specs_format,
                             dry_run,
+                            force,
                             no_rebase,
                             max_agents,
                             unattended,
@@ -326,7 +327,10 @@ fn run(command: Command) -> Result<(), PawError> {
             let cwd = std::env::current_dir().map_err(|e| {
                 PawError::SessionError(format!("cannot read current directory: {e}"))
             })?;
-            println!("{}", commands::broker_url::broker_url(&cwd)?);
+            println!(
+                "{}",
+                commands::broker_url::broker_url(&cwd, &mut CliOutput)?
+            );
             Ok(())
         }
         Command::Authority => cmd_authority(),
@@ -497,7 +501,11 @@ fn resolve_start_mode_from_cwd(
     let Ok(repo_root) = git::validate_repo(&cwd) else {
         return Ok(false);
     };
-    let config = config::load_config(&repo_root, None).unwrap_or_default();
+    // The command this resolves for loads the config again and shows its
+    // warnings then.
+    let config = config::load_config(&repo_root, None)
+        .map(config::Loaded::discard_warnings)
+        .unwrap_or_default();
     resolve_start_mode(
         bare_flag,
         coordinated_flag,
@@ -792,7 +800,7 @@ fn run_drive_loop(run: commands::supervisor::UnattendedRun) -> Result<(), PawErr
         run.options,
     )?;
     if summary.outcome == git_paw::supervisor::drive::DriveOutcome::BudgetExhausted {
-        return Err(PawError::SessionError(
+        return Err(PawError::BudgetExhausted(
             "the unattended run ended on a budget cap (budget-exhausted); the agents are \
              still running"
                 .to_string(),
@@ -868,7 +876,7 @@ fn cmd_prompt_profile(cli: Option<&str>, field: &str) -> Result<(), PawError> {
     // A config that fails to load must not print the defaults as if they
     // were the configured profile: exit non-zero, and `sweep.sh` falls back
     // to its own compiled literals.
-    let config = config::load_config(&repo_root, None)?;
+    let config = config::load_config(&repo_root, None)?.emit(&mut CliOutput);
     let resolved_cli = cli
         .map(str::to_string)
         .or_else(|| config.supervisor.as_ref().and_then(|s| s.cli.clone()))
@@ -937,7 +945,7 @@ fn cmd_dashboard() -> Result<(), PawError> {
     // blank.
     let broker_log_cfg = config::load_config(&repo_root, None)
         .ok()
-        .and_then(|c| c.dashboard.map(|d| d.broker_log))
+        .and_then(|loaded| loaded.discard_warnings().dashboard.map(|d| d.broker_log))
         .unwrap_or_default();
 
     let mut resolve = || match session::find_session_for_repo(&repo_root).ok().flatten() {
@@ -1617,7 +1625,7 @@ fn cmd_setup_cli(args: &SetupCliArgs<'_>) -> Result<(), PawError> {
     let cwd = std::env::current_dir()
         .map_err(|e| PawError::SessionError(format!("cannot read current directory: {e}")))?;
     let repo_root = git_paw::git::validate_repo(&cwd)?;
-    let config = git_paw::config::load_config(&repo_root, None)?;
+    let config = git_paw::config::load_config(&repo_root, None)?.emit(&mut CliOutput);
     let runner = git_paw::command_runner::RealCommandRunner;
 
     let request = commands::setup_cli::SetupRequest {

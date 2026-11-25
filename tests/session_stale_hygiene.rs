@@ -81,6 +81,7 @@ fn receipt(session_name: &str, repo_path: &Path, status: SessionStatus) -> Sessi
         layout: None,
         broker_authority: None,
         grid: None,
+        ..git_paw::session::test_support::session()
     }
 }
 
@@ -124,6 +125,7 @@ fn worktree_entry(branch: &str, path: &Path) -> WorktreeEntry {
         cli_session_id: None,
         conversation_started: None,
         spec_id: None,
+        ..git_paw::session::test_support::worktree_entry()
     }
 }
 
