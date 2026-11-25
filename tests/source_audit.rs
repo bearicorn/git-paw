@@ -495,7 +495,7 @@ fn spec_format_dispatch_happens_only_inside_specs() {
 }
 
 // ---------------------------------------------------------------------------
-// code-architecture: "Source audits read every production line".
+// code-architecture: "Source audits check every production line".
 // ---------------------------------------------------------------------------
 
 /// Scenario "Production code after an early test item is audited".

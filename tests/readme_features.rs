@@ -68,10 +68,9 @@ fn assert_contains_all(label: &str, haystack: &str, needles: &[&str]) {
     assert!(missing.is_empty(), "{label}: missing {missing:?}");
 }
 
-// --- Requirement: README Highlights section enumerates the current
-// user-facing surface ---
+// --- Requirement: README Highlights section links each capability family ---
 
-/// Scenario: README Features section mentions Spec Kit.
+/// Scenario: README Highlights section mentions Spec Kit.
 #[test]
 fn highlights_mention_spec_kit_and_link_its_page() {
     assert_contains_all(
@@ -86,8 +85,7 @@ fn highlights_mention_spec_kit_and_link_its_page() {
     );
 }
 
-/// Scenario: README Features section mentions forward coordination and
-/// conflict detection.
+/// Scenario: README Highlights section mentions conflict detection.
 #[test]
 fn highlights_mention_conflict_detection() {
     assert_contains_all(
@@ -127,7 +125,7 @@ fn every_highlights_bullet_links_a_page() {
     }
 }
 
-/// Scenario: README Features section mentions learnings mode.
+/// Scenario: README Highlights section mentions learnings mode.
 #[test]
 fn highlights_mention_learnings_and_link_its_page() {
     assert_contains_all(
@@ -142,7 +140,7 @@ fn highlights_mention_learnings_and_link_its_page() {
     );
 }
 
-/// Scenario: README Features section mentions every CLI flag.
+/// Scenario: README Commands section links a reference naming every CLI flag.
 #[test]
 fn commands_link_the_cli_reference_which_names_every_flag() {
     assert_contains_all(
@@ -157,7 +155,7 @@ fn commands_link_the_cli_reference_which_names_every_flag() {
     );
 }
 
-/// Scenario: README Features section does not advertise auto-approval.
+/// Scenario: README Highlights section does not advertise auto-approval.
 ///
 /// git-paw approves no permission prompt. Offering automatic approval as a
 /// feature would be the most consequential doc overclaim available: a reader

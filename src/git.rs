@@ -455,7 +455,7 @@ pub(crate) fn rebase_branch_onto_with(
 }
 
 /// Mid-session rebase of a live worker branch onto the repo's default branch
-/// (`supervisor-branch-refresh`).
+/// (`git-operations` "Mid-session rebase runs in the worktree holding the branch").
 ///
 /// Separate from `create_worktree`'s creation-time `rebase_onto_main`, which
 /// runs once when a worktree is (re)created. This entry point is called

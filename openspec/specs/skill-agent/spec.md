@@ -151,17 +151,23 @@ The embedded `coordination.md` skill content SHALL reflect the v0.5 state in whi
 - **THEN** no line contains `curl` together with `{{GIT_PAW_BROKER_URL}}`, `/publish` or `/messages`
 - **AND** every `agent.intent`, `agent.question`, `agent.blocked`, `agent.artifact` and `agent.status` example invokes `.git-paw/scripts/broker.sh`
 
+Test: `tests/coordination_helper_only_skill_content.rs::coordination_skill_contains_no_broker_curl`, `tests/coordination_helper_only_skill_content.rs::each_broker_verb_has_a_helper_example`
+
 #### Scenario: Coordination skill asks for bare helper calls
 
 - **WHEN** the embedded coordination skill is inspected
 - **THEN** it instructs the agent to run each `.git-paw/scripts/broker.sh` call bare, without an appended exit-status probe or a pipe
 - **AND** the instruction names no specific agent CLI
 
+Test: `tests/coordination_helper_only_skill_content.rs::coordination_skill_asks_for_bare_helper_calls`
+
 #### Scenario: Activity and region examples use the helper
 
 - **WHEN** the embedded coordination skill's "Saying what you are doing" and "Declaring regions" sections are inspected
 - **THEN** the activity example uses `broker.sh status --activity`
 - **AND** the region example uses `broker.sh intent` with `--region`
+
+Test: `tests/coordination_helper_only_skill_content.rs::activity_and_region_examples_use_the_helper`
 
 ### Requirement: Skill resolution order
 
@@ -1754,6 +1760,8 @@ operator; treat `null` usage as unknown, not zero; never stop or kill a worker f
 - **WHEN** the supervisor skill is rendered for any consumer project
 - **THEN** it SHALL contain the budget step: read usage from `git paw status --json`, keep a running total of removed workers' usage, stop dispatching on a breach, report to the operator, unknown is not zero, never kill a worker
 
+Test: `tests/orchestrator_budget_skill_content.rs::the_rendered_skill_carries_the_budget_step`
+
 ### Requirement: The budget step is vendor-agnostic
 
 The supervisor skill's budget step SHALL name no specific agent CLI, vendor or model.
@@ -1762,6 +1770,8 @@ The supervisor skill's budget step SHALL name no specific agent CLI, vendor or m
 
 - **WHEN** the budget step is inspected by the agnostic-asset audit
 - **THEN** it SHALL contain no agent CLI product name, vendor name or model name
+
+Test: `tests/orchestrator_budget_skill_content.rs::the_budget_step_is_vendor_agnostic`
 
 ### Requirement: Orchestrator skill confirms a merge landed before archiving
 

@@ -638,24 +638,6 @@ wins) and SHALL survive round-trip serialization.
 - **WHEN** the config is serialized to TOML and re-parsed
 - **THEN** the re-parsed `dashboard.broker_log.height_lines` SHALL be `30`
 
-### Requirement: Configuration reference documents the specs type value
-
-`docs/src/configuration/README.md`'s commented `[specs]` example SHALL document `type` as accepting `"openspec"`, `"markdown"`, `"speckit"` AND `"superpowers"`, every value `--specs-format` accepts.
-
-#### Scenario: Configuration reference lists all three specs.type values
-
-- **WHEN** the `[specs]` example in `docs/src/configuration/README.md` is inspected
-- **THEN** it documents `"speckit"` as a valid value alongside `"openspec"` and `"markdown"`
-
-Test: `tests/configuration_reference_docs.rs::the_specs_example_lists_every_specs_type_value`
-
-#### Scenario: Configuration reference lists superpowers as a specs.type value
-
-- **WHEN** the `[specs]` example in `docs/src/configuration/README.md` is inspected
-- **THEN** it documents `"superpowers"` as a valid value
-
-Test: `tests/configuration_reference_docs.rs::the_specs_example_lists_every_specs_type_value`
-
 ### Requirement: Configuration reference has no dangling internal links
 
 `docs/src/configuration/README.md` SHALL NOT contain Markdown
@@ -1059,3 +1041,14 @@ Loading configuration SHALL NOT write to stderr. It SHALL return every warning i
 - **GIVEN** a config that produces a warning, and a command run in-process with a capturing output sink
 - **WHEN** the command loads the configuration
 - **THEN** the sink SHALL hold the warning and the process SHALL NOT have written it to stderr
+
+### Requirement: Configuration reference documents every specs type value
+
+`docs/src/configuration/README.md`'s commented `[specs]` example SHALL document `type` as accepting `"openspec"`, `"markdown"`, `"speckit"` and `"superpowers"`, every value `--specs-format` accepts.
+
+#### Scenario: Configuration reference lists every specs.type value
+
+- **WHEN** the `[specs]` example in `docs/src/configuration/README.md` is inspected
+- **THEN** it SHALL document `"openspec"`, `"markdown"`, `"speckit"` and `"superpowers"` as valid values
+
+Test: `tests/configuration_reference_docs.rs::the_specs_example_lists_every_specs_type_value`

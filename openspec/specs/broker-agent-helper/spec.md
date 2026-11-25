@@ -206,6 +206,8 @@ done.
   and `payload.message = "checking gates"`
 - **AND** `broker.sh status booting` SHALL publish a payload with no `activity` key
 
+Test: `tests/helper_publish_contract.rs::status_carries_an_activity_phrase_only_when_given`
+
 #### Scenario: intent carries declared regions
 
 - **WHEN** `broker.sh intent "harden token checks" src/a.rs --region 'src/a.rs#function=validate_token' --region 'src/a.rs#range=10-40'` is invoked
@@ -213,6 +215,8 @@ done.
   regions: `{kind: "function", name: "validate_token"}` and
   `{kind: "range", start_line: 10, end_line: 40}`
 - **AND** a file listed without a `--region` SHALL stay a bare path string
+
+Test: `tests/helper_publish_contract.rs::intent_carries_declared_regions`
 
 #### Scenario: a malformed region is refused
 

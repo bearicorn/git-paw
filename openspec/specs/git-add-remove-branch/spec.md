@@ -835,11 +835,15 @@ When a rebase that `add` does attempt fails (for example a conflict, or git refu
 - **THEN** the command SHALL succeed and create a pane, worktree and session entry for `feat/next`
 - **AND** SHALL NOT print `is stopped — recover it with \`git paw start\``
 
+Test: `tests/emptied_session_refill_e2e.rs::add_refills_a_live_session_emptied_by_remove`
+
 #### Scenario: add on a genuinely stopped session is still refused
 
 - **GIVEN** a session whose tmux session no longer exists
 - **WHEN** the user runs `git paw add feat/next`
 - **THEN** the command SHALL still refuse and name `git paw start`
+
+Test: `tests/emptied_session_refill_e2e.rs::add_on_a_stopped_session_is_refused_naming_start` (added by this change; it kills the tmux session directly, while `a_stopped_empty_session_is_replaced_by_the_selection_and_otherwise_recovered` checks the same refusal after `git paw stop`)
 
 ### Requirement: git paw add reports its result as JSON
 

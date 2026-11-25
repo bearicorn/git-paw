@@ -221,7 +221,7 @@ fn reference_documents_governance_with_all_five_fields() {
     );
 }
 
-/// Requirement *Configuration reference documents the specs type value*: the
+/// Requirement *Configuration reference documents every specs type value*: the
 /// `[specs]` example names every value `--specs-format` accepts.
 #[test]
 fn the_specs_example_lists_every_specs_type_value() {

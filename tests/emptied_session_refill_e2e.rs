@@ -180,6 +180,31 @@ fn add_refills_a_live_session_emptied_by_remove() {
     );
 }
 
+/// git-add-remove-branch scenario "add on a genuinely stopped session is still
+/// refused": the tmux session is gone, so `add` has nothing to attach to.
+#[test]
+#[serial]
+fn add_on_a_stopped_session_is_refused_naming_start() {
+    let tr = setup_test_repo();
+    write_supervisor_config(tr.path());
+    let home = TempDir::new().expect("home");
+    let tmux_env = tmux_test_env();
+    let session = start(tr.path(), home.path(), &tmux_env, "a");
+    kill(&tmux_env, &session);
+    backdate(home.path(), &session);
+
+    let add = paw(tr.path(), home.path(), &tmux_env, &["add", "b"]);
+
+    assert!(!add.status.success(), "add must refuse; {}", text(&add));
+    assert!(text(&add).contains("git paw start"), "{}", text(&add));
+    // "git paw start" alone would also match the no-session refusal.
+    assert!(
+        text(&add).contains(&format!("session '{session}' is stopped")),
+        "{}",
+        text(&add)
+    );
+}
+
 /// session-state scenario "A session whose agents' panes were all closed still
 /// reports Stopped": the receipt still records an agent, so a window with no
 /// agent pane means it exited, and `start` recovers it instead of reattaching
