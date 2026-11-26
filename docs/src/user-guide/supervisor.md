@@ -132,7 +132,7 @@ name `orchestrator` (the deprecated name `supervisor` still works and warns).
   to. `get_session_status`, `sweep.sh status` and `sweep.sh inbox` read the
   roster and the orchestrator's inbox. A sampled pane capture can miss a
   prompt that was answered and replaced between two samples, so capture
-  (`sweep.sh capture <pane>`) is for inspection, not detection.
+  (`sweep.sh capture <agent|pane>`) is for inspection, not detection.
 - **Publish verdicts** only through the credential-carrying helpers:
   `sweep.sh verified`, `sweep.sh feedback-gate` and `sweep.sh conflict-ack`
   (in the root session, the MCP `publish_verified` and `publish_feedback` tools
@@ -150,7 +150,7 @@ name `orchestrator` (the deprecated name `supervisor` still works and warns).
 in-process drive loop: it keeps the panes moving and escalates every live
 permission prompt to the broker, approving none. The orchestrator reads those
 escalations first each cycle, relays each prompt to you in its own session, and
-runs `sweep.sh approve <pane>` only on your explicit instruction. It merges as
+runs `sweep.sh approve <agent|pane>` only on your explicit instruction. It merges as
 soon as every expected agent is verified and escalates only on a conflict, an
 exhausted correction cycle or a regression (see
 [Merge orchestration](#merge-orchestration)). If the loop exits on its
@@ -534,7 +534,7 @@ MCP server — and so does a human reading the dashboard's broker log.
 **A permission prompt is relayed, not decided.** Deciding it from the pane text
 would make the orchestrator a classifier — one reading untrusted output, and so
 reachable by prompt injection. The orchestrator puts the prompt in front of the
-human, naming the agent and the command, and runs `sweep.sh approve <pane>`
+human, naming the agent and the command, and runs `sweep.sh approve <agent|pane>`
 only when the human explicitly says to.
 
 **A nudge is sent reliably, not fired and forgotten.** Typing text into a pane
@@ -1103,6 +1103,27 @@ The skill also nudges any agent whose uncommitted working set exceeds ~10
 files to commit its completed section, preserving per-section verification
 granularity.
 
+### Addressing a worker — agent id or pane index
+
+The `sweep.sh` verbs that act on one worker take either spelling:
+
+| Verb | Agent id (`feat-auth`) | Pane index (`2`) |
+|---|---|---|
+| `capture` | captures the pane that agent's worktree owns now | captures that pane, as before |
+| `approve` | resolves to the agent's pane, then runs the usual checks | runs the usual checks, as before |
+| `tell` | sends to that agent | sends to the agent whose worktree owns that pane; a pane no agent owns is refused |
+
+Digits are a pane index; anything else is an agent id (no agent id is digits
+only). Prefer the id, as `sweep.sh status` and the broker print it: it is
+resolved through the hidden `git paw __pane`, by the same rule `__send` uses,
+to the pane the agent's worktree owns right now, so it stays right after
+`git paw add` or `git paw remove` renumbers the panes. A target that is
+neither digits nor a known agent id is refused before any pane is read or
+typed into. Each result line names the agent and the pane.
+
+`sweep.sh status` lists every agent in the session roster: one the broker has
+not heard from yet shows as `not-seen`, with no age, until its first publish.
+
 ### Sending a message to a worker — `sweep.sh tell`
 
 Every message the orchestrator types into a coding agent — a `/tell` prompt
@@ -1131,10 +1152,10 @@ with its status:
 
 | Result | Exit | Meaning |
 |---|---|---|
-| `delivered` | `0` | The message shows in the pane as a submitted user turn. |
+| `delivered` | `0` | The message shows in the pane as a submitted user turn, or the agent, idle before the send, has started its turn. |
 | `wedged` | `2` | Typed but not confirmed submitted — still on the input line, stopped by a prompt or menu, or the input emptied without a new turn. A note on stderr says which. Escalate, or use the broker feedback mode. |
 | `refused: <reason>` | `3` | Nothing was typed. |
-| (no result line) | `4` | `git paw __send` failed or does not exist — for example a git-paw older than this helper. |
+| (no result line) | `4` | `git paw __send` (or, for a pane index, `git paw __pane`) failed or does not exist — for example a git-paw older than this helper. |
 
 It refuses, typing nothing, when:
 
@@ -1206,7 +1227,7 @@ starts there: it detects the live prompt and escalates it for a human decision
 (the broker `agent.question` the orchestrator reads, the
 [manual-decision log](#manual-approvals), and the exit summary) without
 blocking the rest of the wave. Then a human decides, and the approval is typed
-only by an explicit [`sweep.sh approve <pane>`](#the-explicit-approve-action).
+only by an explicit [`sweep.sh approve <agent|pane>`](#the-explicit-approve-action).
 
 A fully prompt-free unattended run therefore needs the decision made *before*
 the prompt exists: either CLI allow rules covering everything the agents do, or
@@ -1247,7 +1268,7 @@ classifying. With no classifier there is nothing to normalise for, and the
 
 ### The explicit approve action
 
-`sweep.sh approve <pane>` is the **only** path by which an approval keystroke
+`sweep.sh approve <agent|pane>` is the **only** path by which an approval keystroke
 reaches a pane, and nothing in git-paw runs it for you. A human runs it, or
 tells the orchestrator to run it. It answers the prompt **once**, with option
 `1`, and consults nothing about the command.
@@ -1717,7 +1738,7 @@ not invent new channels:
 
 1. **Status question** ("how's feat-auth going?", "anything blocked?") —
    answered conversationally in the orchestrator's session using `sweep.sh status`,
-   `sweep.sh inbox`, and `sweep.sh capture <pane>`. **Nothing is published
+   `sweep.sh inbox`, and `sweep.sh capture <agent|pane>`. **Nothing is published
    to the broker** — this is a conversation with the user, not a
    session-wide event.
 2. **Directive** ("ask feat-auth to use bcrypt", "tell feat-api to skip

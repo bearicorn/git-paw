@@ -81,7 +81,7 @@ in front of you — on the broker, in the exit summary and in the manual-decisio
 log — without stalling the rest of the wave. Under
 `git paw start --unattended` every live prompt is escalated this way. Approval
 keystrokes reach a pane only when a human explicitly runs
-`sweep.sh approve <pane>`, which answers once with option 1 and refuses an
+`sweep.sh approve <agent|pane>`, which answers once with option 1 and refuses an
 option 1 that would grant a durable "don't ask again" permission.
 
 **No LLM process runs at the repository root inside a session.** A coordinated

@@ -334,7 +334,9 @@ fn run(command: Command) -> Result<(), PawError> {
             Ok(())
         }
         Command::Authority => cmd_authority(),
-        Command::PromptProfile { cli, field } => cmd_prompt_profile(cli.as_deref(), &field),
+        Command::PromptProfile { cli, field, all: _ } => {
+            cmd_prompt_profile(cli.as_deref(), field.as_deref())
+        }
         Command::Send { agent } => {
             use std::io::Read as _;
             let cwd = std::env::current_dir().map_err(|e| {
@@ -343,6 +345,21 @@ fn run(command: Command) -> Result<(), PawError> {
             let mut message = String::new();
             std::io::stdin().read_to_string(&mut message)?;
             let code = commands::send::send(&cwd, &agent, &message, &mut CliOutput)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Command::Pane { agent, pane } => {
+            let cwd = std::env::current_dir().map_err(|e| {
+                PawError::SessionError(format!("cannot read current directory: {e}"))
+            })?;
+            let query = match (agent, pane) {
+                (Some(agent), _) => commands::pane::PaneQuery::Agent(agent),
+                (None, Some(pane)) => commands::pane::PaneQuery::Pane(pane),
+                (None, None) => unreachable!("clap requires --agent or --pane"),
+            };
+            let code = commands::pane::pane(&cwd, &query, &mut CliOutput)?;
             if code != 0 {
                 std::process::exit(code);
             }
@@ -869,7 +886,7 @@ fn broad_grant_marker_regex(marker: &str) -> String {
 ///
 /// `cli-prompt-profiles` capability: this is the single source `sweep.sh`
 /// reads instead of carrying its own copies of the markers/regexes.
-fn cmd_prompt_profile(cli: Option<&str>, field: &str) -> Result<(), PawError> {
+fn cmd_prompt_profile(cli: Option<&str>, field: Option<&str>) -> Result<(), PawError> {
     let cwd = std::env::current_dir()
         .map_err(|e| PawError::SessionError(format!("cannot read current directory: {e}")))?;
     let repo_root = git::validate_repo(&cwd)?;
@@ -884,6 +901,57 @@ fn cmd_prompt_profile(cli: Option<&str>, field: &str) -> Result<(), PawError> {
         .unwrap_or_default();
     let profile = config::resolve_prompt_profile(&resolved_cli, &config.clis);
 
+    match field {
+        Some(field) => match prompt_profile_field(&profile, field) {
+            Some(value) => println!("{value}"),
+            None => {
+                return Err(PawError::SessionError(format!(
+                    "unknown prompt-profile field '{field}'"
+                )));
+            }
+        },
+        // One `<field>=<value>` line per field, so the helper reads every
+        // field with one call. A value never holds a newline; one that did
+        // would be left out, and the helper would keep its fallback.
+        None => {
+            for field in PROMPT_PROFILE_FIELDS {
+                if let Some(value) = prompt_profile_field(&profile, field)
+                    && !value.contains('\n')
+                {
+                    println!("{field}={value}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every field `__prompt-profile` prints, in `--all` order.
+const PROMPT_PROFILE_FIELDS: &[&str] = &[
+    "readiness_markers",
+    "approval_markers",
+    "live_prompt_markers",
+    "mid_response_markers",
+    "prompt_boilerplate_markers",
+    "command_header_markers",
+    "mode_accept_edits_markers",
+    "mode_interactive_markers",
+    "stream_error_markers",
+    "input_sigils",
+    "file_prompt_pattern",
+    "option_line_pattern",
+    "broad_grant_marker",
+    "context_bloat_pattern",
+    "paste_buffer_pattern",
+    "cli_unavailable_markers",
+    "menu_cursor_glyphs",
+    "menu_footer_markers",
+];
+
+/// One profile field as `__prompt-profile` prints it: a marker list as a
+/// regex-escaped `|` alternation, a pattern as its raw source; `None` for an
+/// unknown field.
+fn prompt_profile_field(profile: &config::CliPromptProfile, field: &str) -> Option<String> {
     let marker_alternation = |markers: &[String]| {
         // An empty alternative would match every line under `grep -E`.
         markers
@@ -893,8 +961,7 @@ fn cmd_prompt_profile(cli: Option<&str>, field: &str) -> Result<(), PawError> {
             .collect::<Vec<_>>()
             .join("|")
     };
-
-    let value = match field {
+    Some(match field {
         "readiness_markers" => marker_alternation(&profile.readiness_markers),
         "approval_markers" => marker_alternation(&profile.approval_markers),
         "live_prompt_markers" => marker_alternation(&profile.live_prompt_markers),
@@ -913,14 +980,8 @@ fn cmd_prompt_profile(cli: Option<&str>, field: &str) -> Result<(), PawError> {
         "cli_unavailable_markers" => marker_alternation(&profile.cli_unavailable_markers),
         "menu_cursor_glyphs" => marker_alternation(&profile.menu_cursor_glyphs),
         "menu_footer_markers" => marker_alternation(&profile.menu_footer_markers),
-        other => {
-            return Err(PawError::SessionError(format!(
-                "unknown prompt-profile field '{other}'"
-            )));
-        }
-    };
-    println!("{value}");
-    Ok(())
+        _ => return None,
+    })
 }
 
 // ---------------------------------------------------------------------------

@@ -45,6 +45,7 @@ pub mod finish;
 pub mod helpers;
 pub mod launch;
 pub mod output;
+pub mod pane;
 pub mod pause;
 pub mod purge;
 pub mod recover;

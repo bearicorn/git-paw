@@ -444,7 +444,7 @@ The section SHALL be produced by the same assembly the supervisor launch uses to
 When a session runs `--unattended` (an in-process drive loop that escalates every live permission prompt and approves none), git-paw SHALL include in the orchestrator context (the repo-root sidecar `.git-paw/AGENTS.local.md`) a directive stating that:
 
 - a drive loop is running; it sweeps every coding-agent surface and records each live permission prompt, judgment call and merge decision on the broker, where the orchestrator reads them;
-- no git-paw component approves permission prompts. The orchestrator SHALL relay each escalated permission prompt to the human and SHALL run `sweep.sh approve <pane>` only when the human explicitly tells it to;
+- no git-paw component approves permission prompts. The orchestrator SHALL relay each escalated permission prompt to the human and SHALL run `sweep.sh approve <agent|pane>` only when the human explicitly tells it to;
 - the orchestrator handles the reasoning-level work the loop cannot: relaying prompts, verification, merge orchestration, and conflict handling.
 
 When the session is NOT unattended (no drive loop), the orchestrator context SHALL NOT contain this directive. The orchestrator then finds stuck-on-prompt agents through its own sweep and relays their prompts to the human in the same way.

@@ -306,6 +306,75 @@ fn status_without_a_discovery_file_uses_the_broker_id_rule() {
     );
 }
 
+/// Runs `sweep.sh status` against a broker stub answering `body`.
+fn status_against(repo: &Path, body: &str) -> String {
+    let sweep = install_sweep(repo);
+    let (port, stop) = spawn_http_stub(body);
+    write_broker_config(repo, port);
+    let out = script_cmd::bash()
+        .arg(&sweep)
+        .arg("status")
+        .current_dir(repo)
+        .env_remove("TMUX")
+        .output()
+        .expect("run sweep.sh status");
+    stop.store(true, Ordering::SeqCst);
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The whitespace-separated fields of the row for `agent`.
+fn row<'a>(stdout: &'a str, agent: &str) -> Option<Vec<&'a str>> {
+    stdout
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .find(|fields| fields.first() == Some(&agent))
+}
+
+/// Spec scenario "A booting worker is shown": a roster agent the broker has
+/// not heard from gets a `not-seen` row with no age, after the broker rows.
+#[test]
+fn status_shows_a_roster_agent_the_broker_has_not_seen() {
+    let repo = TempDir::new().expect("repo");
+    init_git_repo(repo.path());
+    let wt_a = repo.path().join(".git-paw/worktrees/feat-a");
+    let wt_b = repo.path().join(".git-paw/worktrees/feat-b");
+    write_discovery_file(
+        repo.path(),
+        "paw-booting",
+        &[("feat-a", wt_a.as_path(), 1), ("feat-b", wt_b.as_path(), 2)],
+    );
+    let stdout = status_against(
+        repo.path(),
+        r#"{"agents":[{"agent_id":"feat-a","status":"working","last_seen_seconds":4}]}"#,
+    );
+    assert_eq!(
+        row(&stdout, "feat-a"),
+        Some(vec!["feat-a", "working", "4s"]),
+        "{stdout}"
+    );
+    assert_eq!(
+        row(&stdout, "feat-b"),
+        Some(vec!["feat-b", "not-seen", "-"]),
+        "{stdout}"
+    );
+    let position = |id: &str| stdout.find(id).expect("row present");
+    assert!(position("feat-a") < position("feat-b"), "{stdout}");
+    assert!(!stdout.contains("phantoms"), "{stdout}");
+}
+
+/// Spec scenario "Without a roster nothing is added".
+#[test]
+fn status_without_a_discovery_file_adds_no_not_seen_rows() {
+    let repo = TempDir::new().expect("repo");
+    init_git_repo(repo.path());
+    let stdout = status_against(
+        repo.path(),
+        r#"{"agents":[{"agent_id":"feat-a","status":"working","last_seen_seconds":4}]}"#,
+    );
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(!stdout.contains("not-seen"), "{stdout}");
+}
+
 /// Spec scenario "No active session is reported explicitly": with no
 /// discovery file and no live multiplexer to infer from, a subcommand that
 /// needs the session says so and exits non-zero, rather than degrading to an

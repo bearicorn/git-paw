@@ -267,6 +267,38 @@ discover_prompt_profile_field() {
   fi
 }
 
+# Loads EVERY prompt-profile field for one CLI (the session CLI when no
+# argument is given) with a single `git paw __prompt-profile --all` call, into
+# shell variables `_PAWF_<field>`, each in the form the per-field lookup above
+# prints. Fields from a previous load are cleared first, so a failed call
+# leaves none set and every reader keeps its fallback.
+paw_load_profile_fields() {
+  local cli=${1:-} out="" line key
+  for key in ${!_PAWF_@}; do
+    unset "${key}"
+  done
+  if [[ -n "${cli}" ]]; then
+    out=$(git paw __prompt-profile --all --cli "${cli}" 2>/dev/null) || out=""
+  else
+    out=$(git paw __prompt-profile --all 2>/dev/null) || out=""
+  fi
+  while IFS= read -r line; do
+    key=${line%%=*}
+    [[ "${line}" == *=* && "${key}" =~ ^[a-z_]+$ ]] || continue
+    printf -v "_PAWF_${key}" '%s' "${line#*=}"
+  done <<<"${out}"
+}
+
+# Sets variable <var> to loaded profile field <field> (see
+# paw_load_profile_fields); leaves <var> unchanged when the field was not
+# loaded or is empty, so its current value is the fallback.
+paw_profile_field_into() {
+  local var=$1 slot="_PAWF_$2"
+  if [[ -n "${!slot:-}" ]]; then
+    printf -v "${var}" '%s' "${!slot}"
+  fi
+}
+
 # POST a JSON BrokerMessage to `<broker-url>/publish` and CHECK the answer.
 #
 #   paw_publish <broker-url> <payload-json>

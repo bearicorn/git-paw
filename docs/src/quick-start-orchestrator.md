@@ -107,7 +107,7 @@ When every branch has merged (or been skipped), it publishes a final `agent.stat
 git paw start --unattended --from-all-specs
 ```
 
-`--unattended` adds an in-process drive loop: it keeps the coding-agent panes moving and escalates every live permission prompt to the broker, approving none. Your orchestrator reads those escalations through the event surface and relays each prompt to you. It runs `sweep.sh approve <pane>` only when you say so. In an unattended run the orchestrator merges as soon as every expected agent is verified, without asking first. It escalates only on a conflict (a non-fast-forward branch or a dependency cycle), an exhausted correction cycle, or a regression. If the loop exits on its heartbeat, re-run `git paw start --unattended` to re-attach a drive loop to the still-live session.
+`--unattended` adds an in-process drive loop: it keeps the coding-agent panes moving and escalates every live permission prompt to the broker, approving none. Your orchestrator reads those escalations through the event surface and relays each prompt to you. It runs `sweep.sh approve <agent|pane>` only when you say so. In an unattended run the orchestrator merges as soon as every expected agent is verified, without asking first. It escalates only on a conflict (a non-fast-forward branch or a dependency cycle), an exhausted correction cycle, or a regression. If the loop exits on its heartbeat, re-run `git paw start --unattended` to re-attach a drive loop to the still-live session.
 
 Your driving session can itself be remote-controlled from a phone through its own agent CLI. git-paw needs no extra topology for that. See [Remote control](user-guide/remote-control.md).
 
@@ -222,7 +222,7 @@ When a run misbehaves, these places have everything you need:
    - The name carries the session, so two repositories each keep their own log.
    - Tail it live with `tail -f` to watch coordination as it happens. The file is appended every five seconds; see [Agent Coordination](user-guide/coordination.md) for the message types.
 
-To inspect an individual agent's pane history, run `.git-paw/skills/orchestrator/scripts/sweep.sh capture <pane>`, or `tmux capture-pane -p -t <session>:0.<pane>` against the session named in `.git-paw/AGENTS.local.md`. The agent panes are in window 0; the session's second window, `broker`, hosts the broker.
+To inspect an individual agent's pane history, run `.git-paw/skills/orchestrator/scripts/sweep.sh capture <agent|pane>`, or `tmux capture-pane -p -t <session>:0.<pane>` against the session named in `.git-paw/AGENTS.local.md`. The agent panes are in window 0; the session's second window, `broker`, hosts the broker.
 
 ## Governance
 

@@ -15,32 +15,40 @@ use crate::terminal::TerminalBackend;
 // Launch-readiness gate (design D1, G1)
 // ---------------------------------------------------------------------------
 
+/// Splits a digit option (`1. …`, `2) …`) into its digit and its text.
+fn digit_option(line: &str) -> Option<(u8, &str)> {
+    let mut chars = line.chars();
+    let digit = chars.next().filter(char::is_ascii_digit)?;
+    matches!(chars.next(), Some('.' | ')')).then_some(())?;
+    let digit = digit.to_digit(10).and_then(|d| u8::try_from(d).ok())?;
+    Some((digit, chars.as_str()))
+}
+
 /// Scans `captured` for a numbered option line (`1. …`, `2) …`, optionally
-/// prefixed with common TUI decoration) whose text contains `affirmative`
-/// (case-insensitive), returning its leading digit.
+/// prefixed with TUI decoration or one of `profile`'s `menu_cursor_glyphs`)
+/// whose text contains `affirmative` (case-insensitive), returning its
+/// leading digit. A cursor glyph is skipped only before a digit option.
 ///
 /// Used to answer a recognised dialog by selecting the option whose WORDING
 /// is affirmative, rather than a hardcoded digit or position — the
 /// bypass-permissions dialog defaults its highlighted option to `No, exit`,
 /// so answering by position risks accepting the wrong choice.
-fn find_option_digit(captured: &str, affirmative: &str) -> Option<u8> {
-    for raw in captured.lines() {
+fn find_option_digit(captured: &str, affirmative: &str, profile: &CliPromptProfile) -> Option<u8> {
+    captured.lines().find_map(|raw| {
         let line = raw.trim_start_matches(|c: char| {
-            c.is_whitespace() || matches!(c, '│' | '❯' | '●' | '•' | '*' | '·' | '>')
+            c.is_whitespace() || matches!(c, '│' | '●' | '•' | '*' | '·')
         });
-        let mut chars = line.chars();
-        let Some(digit_char) = chars.next().filter(char::is_ascii_digit) else {
-            continue;
-        };
-        match chars.next() {
-            Some('.' | ')') => {}
-            _ => continue,
-        }
-        if chars.as_str().to_ascii_lowercase().contains(affirmative) {
-            return digit_char.to_digit(10).and_then(|d| u8::try_from(d).ok());
-        }
-    }
-    None
+        let (digit, text) = digit_option(line).or_else(|| {
+            profile
+                .menu_cursor_glyphs
+                .iter()
+                .find_map(|glyph| line.strip_prefix(glyph.as_str()))
+                .and_then(|rest| digit_option(rest.trim_start()))
+        })?;
+        text.to_ascii_lowercase()
+            .contains(affirmative)
+            .then_some(digit)
+    })
 }
 
 /// Default per-attempt readiness timeout (ms). Matches the prior fixed
@@ -155,7 +163,7 @@ pub fn classify_pane_readiness(
         return PaneReadiness::Ready;
     }
     if let Some(marker) = dialogs.iter().find(|d| captured.contains(d.heading)) {
-        return PaneReadiness::Dialog(find_option_digit(captured, marker.affirmative));
+        return PaneReadiness::Dialog(find_option_digit(captured, marker.affirmative, profile));
     }
     if looks_like_bare_shell(captured) {
         PaneReadiness::BareShell
