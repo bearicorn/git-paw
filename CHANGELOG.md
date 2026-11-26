@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Features
 
+- *(config,worktree)* Share repo-local download caches across worktrees with `[worktree.shared_deps] links`: each listed gitignored directory becomes a symlink to the same directory in the main checkout, made before `on_create` and removed before a worktree is torn down. Build and install output (`target`, `node_modules`, `.venv`, `venv`), tracked or non-ignored paths, paths already in the worktree, an entry ignored only by a directory pattern (`entry/`, which does not match the link), and an entry reached through a symlink in the main checkout are refused with a warning — see [Runtime isolation](https://bearicorn.github.io/git-paw/user-guide/runtime-isolation.html#sharing-a-repo-local-download-cache)
 - *(cli)* Version every json document and replace tmux_running with terminal_alive **BREAKING**: `git paw status --json` no longer carries `tmux_running`; read `terminal_alive`, which carries the same value
 - *(cli)* Add --json to add, remove and list-clis
 - *(doctor,init,start)* Name one upgrade command and flag tracked generated files: doctor reports a repository set up by an older release with the remedy `git paw init` and lists generated files still tracked in the index with the `git rm -r --cached` command, which `init` and `start` print too — see [Upgrading git-paw](https://bearicorn.github.io/git-paw/user-guide/doctor.html#upgrading-git-paw)

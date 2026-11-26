@@ -6,8 +6,8 @@
 //! `assets/agent-skills/coordination/SKILL.md` so a future edit can't silently
 //! regress it: `Operation not permitted` framed as policy (not a fault) with
 //! don't-probe guidance, gitignored install artifacts with an
-//! install-if-genuinely-missing directive, and the setuid-`ps`-under-sandbox
-//! note.
+//! install-if-genuinely-missing directive, the shared-cache rule, and the
+//! setuid-`ps`-under-sandbox note.
 
 fn coordination_skill() -> String {
     git_paw::skills::bundled_package("coordination")
@@ -102,6 +102,25 @@ fn orientation_covers_setuid_ps_under_sandbox() {
     assert!(
         section.contains("expected") && section.contains("not fixable"),
         "orientation section must state the setuid failure is expected and not fixable"
+    );
+}
+
+// Requirement: Coordination skill — worktree environment orientation /
+// Scenario: The coordination skill protects shared caches.
+#[test]
+fn orientation_protects_shared_cache_links() {
+    let section = orientation_section();
+    assert!(
+        section.contains("symlink to the main working tree"),
+        "orientation section must describe the git-paw-created shared-cache link"
+    );
+    assert!(
+        section.contains("shared by every worktree"),
+        "orientation section must state the cache is shared by every worktree"
+    );
+    assert!(
+        section.contains("delete, clean, prune or replace"),
+        "orientation section must forbid deleting, cleaning, pruning or replacing it"
     );
 }
 

@@ -95,6 +95,7 @@ fn on_create(command: &str) -> WorktreeConfig {
             on_create: Some(command.to_string()),
             on_remove: None,
         }),
+        shared_deps: None,
     }
 }
 

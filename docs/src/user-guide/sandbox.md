@@ -275,6 +275,10 @@ legitimately needs to write:
 - **`TMPDIR`** and device nodes (`/dev/null`, `/dev/tty`, the pane pty).
 - **Toolchain caches** the workers write to (`~/.cargo`, `~/.rustup`, …) — these
   are **stack-specific**; source them from your stack, don't assume.
+- **Shared repo-local caches** — each `[worktree.shared_deps] links` entry is a
+  symlink to a directory in the **main checkout**, outside the worktree. Add
+  that main-checkout path (for example `<repo>/.yarn/cache`) to the writable
+  set, or the worker's writes into the cache are denied.
 - **Network** stays open by default: agents need the loopback broker and outbound
   model-API egress.
 

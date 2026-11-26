@@ -643,6 +643,24 @@ The MCP server's spec-authoring tools (`create_spec`, `write_spec_artifact`) are
 
 **The limit.** The switch is a file in the repository, so anything that can edit the root's `.git-paw/config.toml` can turn it on. That includes an unsandboxed worker writing outside its worktree, or a merged branch that carries the key. The change shows up in the diff a human reviews and in the server's startup log line, and the [sandbox](./sandbox.md) confines a worker's writes to its worktree. Against an unsandboxed rogue worker, though, the switch is no defence, as with [broker verdict authority](#broker-verdict-authority). Likewise, a local process that can already write inside the change directory could swap a directory that was just checked for a symbolic link before the write lands. That is out of scope for the same reason: it already has write access.
 
+## Shared download caches
+
+`[worktree.shared_deps]` links each listed directory in a worktree to the same
+directory in the main checkout, so every worktree writes into one cache. A
+rogue or prompt-injected worker can therefore **poison the shared cache** —
+plant a bad archive that other worktrees, and you, then install. That is the
+same exposure as the download caches in your home directory that every worktree
+already shares; how much it matters depends on whether your tool verifies
+checksums or a lockfile hash when it reads from its cache.
+
+What git-paw bounds: an entry must stay inside the repository, be gitignored,
+hold no tracked file and never be build or install output, and a link never
+replaces anything. Links are removed before a worktree is deleted, so teardown
+cannot delete the cache through one. Under an FS-scoped [sandbox](./sandbox.md)
+the cache is outside the worktree and stays read-only to workers until you add
+it to the writable set. Leave a cache out of `links` if you do not trust every
+worker to write to it.
+
 ## Delegate runs
 
 `git paw delegate <name>` runs a delegate profile's CLI once, headless, at the

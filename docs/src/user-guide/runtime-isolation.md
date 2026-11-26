@@ -202,6 +202,56 @@ half-built runtime.
 > privileges — the same trust model as a custom CLI's `command`. git-paw never
 > builds one from anything an agent or the network supplied.
 
+## Sharing a repo-local download cache
+
+Every worktree is a fresh checkout, so a download cache your project keeps
+**inside the repository** (gitignored) starts empty in each one, and every agent
+downloads it again. `[worktree.shared_deps]` shares such a cache instead:
+
+```toml
+[worktree.shared_deps]
+links = [".yarn/cache"]
+```
+
+Each entry is a directory, relative to the repository root. When a worktree is
+created — after the env copies and ports, before `on_create` — git-paw makes
+that path in the worktree a **symlink to the same directory in the main
+checkout**, which already holds what you downloaded. If the main checkout has
+no such directory yet, it is created empty first. When the worktree is removed
+or purged, the link is removed **before** anything else, so tearing down a
+worktree never deletes the shared cache.
+
+**Linked, unlike env files.** An env file is copied because each agent must be
+free to change it. A download cache is the opposite: its content is keyed by
+what it holds, agents only add to it, and sharing it is the point.
+
+**When it helps.** Only for a cache that lives inside the repository. Most
+toolchains keep their download cache in your home directory — the cargo
+registry, the npm, pip and uv caches, the Go module cache, the pnpm store — and
+every worktree already shares those, so there is nothing to configure.
+
+**Never build or install output.** Build output (`target`) and install trees
+(`node_modules`, `.venv`, `venv`) are written by each agent's build and must
+stay per worktree. An entry is skipped with a warning, and the worktree is
+still created, when it:
+
+- is absolute or leaves the repository (`..`);
+- is not ignored by git in the main checkout, or has tracked files under it;
+- is ignored only by a directory pattern such as `.wheels/` — git sees the link
+  as a file, which that pattern does not match, so it would show up as
+  untracked; write the rule as `.wheels`;
+- is reached through a symlink in the main checkout, so it could point outside
+  the repository;
+- equals, lies inside, or contains `target`, `node_modules`, `.venv` or `venv`
+  — whatever your stack;
+- already exists in the worktree — git-paw never deletes or replaces anything to
+  make a link.
+
+Only the entries you list are shared; nothing is enabled by default. Under an
+FS-scoped [sandbox](sandbox.md#the-writable-set-to-get-right) the linked
+directory is outside the worktree, so add it to the writable set or the
+agents' writes into the cache are denied.
+
 ## Checking it worked
 
 After starting a session, look inside any agent's worktree (under
@@ -224,7 +274,7 @@ script prints it on **stdout** in exact `KEY=value` form.
 ## See also
 
 - [Configuration](../configuration/README.md#worktree-runtime-provisioning) —
-  the full `[worktree.env]` / `[worktree.ports]` / `[worktree.hooks]` key
-  reference
+  the full `[worktree.env]` / `[worktree.ports]` / `[worktree.hooks]` /
+  `[worktree.shared_deps]` key reference
 - [Worktree Placement](worktree-placement.md) — where the worktrees themselves
   are created

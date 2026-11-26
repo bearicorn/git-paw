@@ -76,6 +76,7 @@ fn spec_ports() -> WorktreeConfig {
             vars: vec!["PORT".to_string(), "VITE_PORT".to_string()],
         }),
         hooks: None,
+        shared_deps: None,
     }
 }
 
@@ -164,6 +165,7 @@ fn port_allocation_does_not_mutate_the_copied_env_file() {
         }),
         ports: spec_ports().ports,
         hooks: None,
+        shared_deps: None,
     };
     provision_worktree(&sb.repo, &worktree, "feat-x", &config, 1).unwrap();
 

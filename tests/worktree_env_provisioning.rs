@@ -85,6 +85,7 @@ fn env_only(copy: &[&str]) -> WorktreeConfig {
         }),
         ports: None,
         hooks: None,
+        shared_deps: None,
     }
 }
 
@@ -208,6 +209,7 @@ fn empty_vars_list_writes_no_port_lines() {
             vars: Vec::new(),
         }),
         hooks: None,
+        shared_deps: None,
     };
     provision_worktree(&sb.repo, &worktree, "feat-x", &config, 0).unwrap();
 

@@ -420,8 +420,11 @@ pub fn purge_stale(
 /// `stderr` and does not abort — a resource git-paw could not drop must never
 /// cost the operator a stranded worktree.
 ///
-/// `on_remove` is the configured `[worktree.hooks] on_remove` command, or `None`
-/// when the consumer declared no hook (in which case nothing is run).
+/// `runtime` is the repository's `[worktree]` config. Its declared shared-cache
+/// links are unlinked first, before the hook and before the directory is
+/// removed, so no recursive delete can reach the main working tree's cache
+/// through a link. Its `[worktree.hooks] on_remove` command, when declared, runs
+/// next.
 ///
 /// `compare_to` is the branch a created branch must be contained in to be
 /// deleted (see [`retire_created_branch`]): the default branch for `remove`
@@ -432,12 +435,20 @@ pub fn purge_stale(
 pub(crate) fn detach_worktree(
     repo_root: &Path,
     entry: &WorktreeEntry,
-    on_remove: Option<&str>,
+    runtime: &config::WorktreeConfig,
     compare_to: Option<&str>,
     out: &mut dyn Output,
 ) -> Option<BranchFate> {
+    for warning in crate::worktree_provision::unlink_shared_caches(
+        repo_root,
+        entry.worktree_path.as_path(),
+        runtime.shared_links(),
+    ) {
+        out.warn(&format!("warning: {warning}"));
+    }
+
     // Before the directory is deleted, so the hook can still read the checkout.
-    if let Some(command) = on_remove
+    if let Some(command) = runtime.on_remove_hook()
         && let Some(warning) = crate::worktree_provision::run_remove_hook(
             command,
             &entry.branch,
@@ -828,14 +839,13 @@ pub(crate) fn teardown(
         .map(config::Loaded::discard_warnings)
         .unwrap_or_default()
         .worktree_runtime();
-    let on_remove = worktree_runtime.on_remove_hook();
     let default_branch = git::default_branch(repo_root).ok();
     let mut fates = Vec::new();
     for entry in &session.worktrees {
         fates.extend(detach_worktree(
             repo_root,
             entry,
-            on_remove,
+            &worktree_runtime,
             default_branch.as_deref(),
             out,
         ));
@@ -1175,7 +1185,7 @@ mod tests {
         detach_worktree(
             &sb.repo,
             entry,
-            None,
+            &config::WorktreeConfig::default(),
             crate::git::default_branch(&sb.repo).ok().as_deref(),
             &mut stderr,
         );
@@ -1216,7 +1226,7 @@ mod tests {
         detach_worktree(
             &sb.repo,
             entry,
-            None,
+            &config::WorktreeConfig::default(),
             crate::git::default_branch(&sb.repo).ok().as_deref(),
             &mut stderr,
         );
@@ -1247,7 +1257,7 @@ mod tests {
         detach_worktree(
             &sb.repo,
             entry,
-            None,
+            &config::WorktreeConfig::default(),
             crate::git::default_branch(&sb.repo).ok().as_deref(),
             &mut stderr,
         );
@@ -1286,7 +1296,7 @@ mod tests {
         detach_worktree(
             &sb.repo,
             entry,
-            None,
+            &config::WorktreeConfig::default(),
             crate::git::default_branch(&sb.repo).ok().as_deref(),
             &mut stderr,
         );
@@ -1314,7 +1324,7 @@ mod tests {
         detach_worktree(
             &sb.repo,
             entry,
-            None,
+            &config::WorktreeConfig::default(),
             crate::git::default_branch(&sb.repo).ok().as_deref(),
             &mut stderr,
         );
@@ -1340,7 +1350,7 @@ mod tests {
         detach_worktree(
             &sb.repo,
             entry,
-            None,
+            &config::WorktreeConfig::default(),
             crate::git::default_branch(&sb.repo).ok().as_deref(),
             &mut stderr,
         );
@@ -1387,7 +1397,7 @@ mod tests {
         detach_worktree(
             &sb.repo,
             entry,
-            None,
+            &config::WorktreeConfig::default(),
             crate::git::default_branch(&sb.repo).ok().as_deref(),
             &mut stderr,
         );
@@ -1416,7 +1426,7 @@ mod tests {
         detach_worktree(
             &sb.repo,
             entry,
-            None,
+            &config::WorktreeConfig::default(),
             crate::git::default_branch(&sb.repo).ok().as_deref(),
             &mut stderr,
         );
@@ -1447,7 +1457,7 @@ mod tests {
         detach_worktree(
             &sb.repo,
             entry,
-            None,
+            &config::WorktreeConfig::default(),
             crate::git::default_branch(&sb.repo).ok().as_deref(),
             &mut stderr,
         );
