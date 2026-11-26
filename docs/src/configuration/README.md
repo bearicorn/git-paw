@@ -82,6 +82,8 @@ worktree_placement = "child"
 # [worktree.hooks]
 # on_create = "scripts/paw-db-branch.sh {worktree_id}"
 # on_remove = "scripts/paw-db-drop.sh {worktree_id}"
+# [worktree.shared_deps]
+# links = [".yarn/cache"]   # a gitignored, repo-local download cache
 
 # Custom CLI definitions
 [clis.my-agent]
@@ -633,6 +635,37 @@ The two hooks fail in deliberately opposite directions:
 > agent-supplied input. Treat write access to `.git-paw/config.toml` as
 > equivalent to command execution on your machine, and review changes to it in
 > the same way you review a build script.
+
+### `[worktree.shared_deps]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `links` | list of strings | `[]` | Repository-relative cache directories each worktree reaches through a symlink to the main checkout |
+
+```toml
+[worktree.shared_deps]
+links = [".yarn/cache"]        # or: [".pip-wheels"], [".cache/downloads"]
+```
+
+For each entry, a new worktree gets a symlink at that path pointing at the same
+directory in the main checkout, created after the env copies and ports and
+before `on_create`. A missing main-checkout directory is created empty first.
+`git paw remove`, `git paw purge` and `git paw finish` remove the links before
+the `on_remove` hook and before deleting the worktree, so the cache survives.
+
+An entry is **skipped with a warning** — the worktree is still created — when it
+is absolute or escapes the repository, is not gitignored in the main checkout,
+is ignored only by a directory pattern (`entry/`, which does not match the
+link — drop the trailing slash), is reached through a symlink in the main
+checkout, has tracked files under it, equals, lies inside or contains build or install
+output (`target`, `node_modules`, `.venv`, `venv`, checked whatever your stack),
+or already exists in the worktree. Nothing is ever deleted or replaced to make
+a link.
+
+Only the listed entries are shared and none is enabled by default. An absent
+table, or an empty `links`, creates no link. Most toolchains keep their download
+cache outside the repository, where every worktree already shares it; see
+[Runtime Isolation](../user-guide/runtime-isolation.md#sharing-a-repo-local-download-cache).
 
 ## Custom CLIs
 

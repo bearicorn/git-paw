@@ -326,6 +326,7 @@ fn port_allocation_never_mutates_the_copied_env_file() {
         }),
         ports: Some(ports(3000, 10, &["PORT"])),
         hooks: None,
+        shared_deps: None,
     };
     let result = provision_worktree(&repo, &worktree, "feat-x", &config, 2).unwrap();
 
@@ -354,6 +355,7 @@ fn env_only_configuration_records_no_slot() {
         }),
         ports: None,
         hooks: None,
+        shared_deps: None,
     };
     let result = provision_worktree(&repo, &worktree, "feat-x", &config, 7).unwrap();
 
@@ -413,6 +415,7 @@ fn on_create(command: &str) -> WorktreeConfig {
             on_create: Some(command.to_string()),
             on_remove: None,
         }),
+        shared_deps: None,
     }
 }
 
@@ -711,4 +714,290 @@ fn an_unspawnable_on_remove_returns_a_warning_rather_than_failing() {
         .expect("a hook that cannot spawn must produce a warning");
 
     assert!(warning.contains("no such shell"), "got {warning}");
+}
+
+// --- shared caches: forbidden outputs ---
+
+#[test]
+fn every_forbidden_output_is_refused_as_equal_and_inside() {
+    for output in FORBIDDEN_OUTPUTS {
+        for path in [
+            (*output).to_string(),
+            format!("{output}/debug"),
+            format!("packages/web/{output}"),
+        ] {
+            assert_eq!(
+                forbidden_component(Path::new(&path)),
+                Some(*output),
+                "{path} must be refused"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn every_forbidden_output_is_found_inside_a_containing_directory() {
+    for output in FORBIDDEN_OUTPUTS {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join("pkgs").join(output).join("x")).unwrap();
+        assert_eq!(
+            find_forbidden_below(tmp.path()),
+            Some(Path::new("pkgs").join(output)),
+            "{output} below the entry must be found"
+        );
+    }
+}
+
+#[test]
+fn an_unrelated_path_is_not_forbidden() {
+    let tmp = TempDir::new().unwrap();
+    std::fs::create_dir_all(tmp.path().join("archives/v1")).unwrap();
+    std::fs::write(tmp.path().join("archives/target"), "a file, not a dir").unwrap();
+
+    assert_eq!(
+        forbidden_component(Path::new(".offline-cache/archives")),
+        None
+    );
+    assert_eq!(forbidden_component(Path::new("targets")), None);
+    assert_eq!(find_forbidden_below(tmp.path()), None);
+}
+
+// --- shared caches: plan_shared_links ---
+
+fn linkable() -> LinkFacts {
+    LinkFacts {
+        ignore: IgnoreState::Ignored,
+        tracked: false,
+        contains_forbidden: None,
+        exists_in_worktree: false,
+        main_tree: MainTreeState::Directory,
+    }
+}
+
+fn plan_one(entry: &str, facts: &LinkFacts) -> LinkDecision {
+    let mut plan = plan_shared_links(&[entry.to_string()], |_| Ok(facts.clone()));
+    assert_eq!(plan.len(), 1);
+    plan.remove(0)
+}
+
+#[test]
+fn a_safe_entry_is_linked_or_created_then_linked() {
+    assert_eq!(
+        plan_one("cache/pkgs", &linkable()),
+        LinkDecision::Link(PathBuf::from("cache/pkgs"))
+    );
+    assert_eq!(
+        plan_one(
+            "./cache/pkgs",
+            &LinkFacts {
+                main_tree: MainTreeState::Missing,
+                ..linkable()
+            }
+        ),
+        LinkDecision::CreateThenLink(PathBuf::from("cache/pkgs"))
+    );
+}
+
+#[test]
+fn every_refusal_skips_with_a_warning_naming_the_entry_and_reason() {
+    let cases: &[(&str, LinkFacts, &str)] = &[
+        ("../shared", linkable(), "stay inside the repository"),
+        ("/abs/cache", linkable(), "stay inside the repository"),
+        ("", linkable(), "stay inside the repository"),
+        (
+            "cache",
+            LinkFacts {
+                ignore: IgnoreState::NotIgnored,
+                ..linkable()
+            },
+            "not ignored",
+        ),
+        (
+            ".pip-wheels",
+            LinkFacts {
+                ignore: IgnoreState::DirectoryPatternOnly,
+                ..linkable()
+            },
+            "drop the trailing slash",
+        ),
+        (
+            "cache",
+            LinkFacts {
+                main_tree: MainTreeState::ThroughSymlink,
+                ..linkable()
+            },
+            "is a symlink in the main working tree",
+        ),
+        (
+            "vendor",
+            LinkFacts {
+                tracked: true,
+                ..linkable()
+            },
+            "tracked files",
+        ),
+        ("node_modules", linkable(), "build or install output"),
+        ("target/debug", linkable(), "build or install output"),
+        (
+            "pkgs",
+            LinkFacts {
+                contains_forbidden: Some(PathBuf::from("a/.venv")),
+                ..linkable()
+            },
+            "contains build or install output ('pkgs/a/.venv')",
+        ),
+        (
+            "cache",
+            LinkFacts {
+                exists_in_worktree: true,
+                ..linkable()
+            },
+            "already exists",
+        ),
+        (
+            "cache",
+            LinkFacts {
+                main_tree: MainTreeState::NotDirectory,
+                ..linkable()
+            },
+            "other than a directory",
+        ),
+    ];
+    for (entry, facts, reason) in cases {
+        let LinkDecision::Skip(warning) = plan_one(entry, facts) else {
+            panic!("'{entry}' must be skipped");
+        };
+        assert!(
+            warning.contains(&format!("'{entry}'")) && warning.contains(reason),
+            "'{entry}': expected reason {reason:?}; got {warning:?}"
+        );
+    }
+}
+
+#[test]
+fn a_facts_error_skips_only_that_entry() {
+    let plan = plan_shared_links(&["bad".to_string(), "good".to_string()], |p| {
+        if p == Path::new("bad") {
+            Err("git check-ignore failed".to_string())
+        } else {
+            Ok(linkable())
+        }
+    });
+    assert!(matches!(&plan[0], LinkDecision::Skip(w) if w.contains("git check-ignore failed")));
+    assert_eq!(plan[1], LinkDecision::Link(PathBuf::from("good")));
+}
+
+#[test]
+fn a_duplicate_entry_is_decided_once() {
+    let plan = plan_shared_links(
+        &[
+            "cache".to_string(),
+            "./cache".to_string(),
+            "cache/".to_string(),
+        ],
+        |_| Ok(linkable()),
+    );
+    assert_eq!(plan, vec![LinkDecision::Link(PathBuf::from("cache"))]);
+}
+
+#[cfg(unix)]
+#[test]
+fn main_tree_state_refuses_a_symlinked_parent_or_entry() {
+    let tmp = TempDir::new().unwrap();
+    let main = tmp.path().join("main");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(main.join("real/dir")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(main.join("file"), "x").unwrap();
+    std::os::unix::fs::symlink(&outside, main.join("cache")).unwrap();
+
+    for (relative, expected) in [
+        ("real/dir", MainTreeState::Directory),
+        ("real/missing", MainTreeState::Missing),
+        ("file", MainTreeState::NotDirectory),
+        ("file/below", MainTreeState::NotDirectory),
+        ("cache", MainTreeState::ThroughSymlink),
+        ("cache/pkgs", MainTreeState::ThroughSymlink),
+    ] {
+        assert_eq!(
+            main_tree_state(&main, Path::new(relative)),
+            expected,
+            "{relative}"
+        );
+    }
+}
+
+#[test]
+fn path_only_refusals_never_probe_git_or_the_filesystem() {
+    let plan = plan_shared_links(
+        &["../shared".to_string(), "node_modules".to_string()],
+        |p| panic!("facts must not be gathered for {}", p.display()),
+    );
+    assert!(plan.iter().all(|d| matches!(d, LinkDecision::Skip(_))));
+}
+
+// --- shared caches: unlink on teardown ---
+
+#[cfg(unix)]
+#[test]
+fn unlinking_removes_only_links_into_the_main_tree() {
+    let (tmp, repo, worktree) = sandbox();
+    std::fs::create_dir_all(repo.join("cache")).unwrap();
+    std::fs::write(repo.join("cache/blob"), "kept").unwrap();
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(repo.join("cache"), worktree.join("cache")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, worktree.join("other")).unwrap();
+    std::fs::create_dir_all(worktree.join("plain")).unwrap();
+    // A link left by an earlier config, no longer declared.
+    std::fs::create_dir_all(repo.join("stale")).unwrap();
+    std::os::unix::fs::symlink(repo.join("stale"), worktree.join("stale")).unwrap();
+    // A link into the worktree itself is the checkout's own business.
+    std::os::unix::fs::symlink(worktree.join("plain"), worktree.join("self")).unwrap();
+
+    let warnings = unlink_shared_caches(
+        &repo,
+        &worktree,
+        &[
+            "cache".into(),
+            "other".into(),
+            "plain".into(),
+            "absent".into(),
+        ],
+    );
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(std::fs::symlink_metadata(worktree.join("cache")).is_err());
+    assert!(std::fs::symlink_metadata(worktree.join("stale")).is_err());
+    assert!(std::fs::symlink_metadata(worktree.join("self")).is_ok());
+    assert!(std::fs::symlink_metadata(worktree.join("other")).is_ok());
+    assert!(worktree.join("plain").is_dir());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("cache/blob")).unwrap(),
+        "kept"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tracked_relative_symlink_resolving_into_the_main_tree_survives_unlinking() {
+    let tmp = TempDir::new().unwrap();
+    let main = tmp.path().join("main");
+    // Child placement: the worktree lives inside the main checkout.
+    let worktree = main.join(".git-paw/worktrees/wt");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(main.join(".git-paw/worktrees/other")).unwrap();
+    std::os::unix::fs::symlink("../other", worktree.join("x")).unwrap();
+    std::fs::create_dir_all(main.join("cache")).unwrap();
+    std::os::unix::fs::symlink(main.join("cache"), worktree.join("cache")).unwrap();
+
+    let warnings = unlink_shared_caches(&main, &worktree, &["cache".into()]);
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        std::fs::symlink_metadata(worktree.join("x")).is_ok(),
+        "a checkout's own symlink must not be removed"
+    );
+    assert!(std::fs::symlink_metadata(worktree.join("cache")).is_err());
 }

@@ -3819,6 +3819,7 @@ fn absent_worktree_hooks_skipped_on_serialize() {
                 vars: vec!["PORT".to_string()],
             }),
             hooks: None,
+            shared_deps: None,
         }),
         ..PawConfig::default()
     };
@@ -3879,6 +3880,9 @@ fn worktree_runtime_survives_round_trip() {
             hooks: Some(WorktreeHooksConfig {
                 on_create: Some("scripts/branch-db.sh {worktree_id}".to_string()),
                 on_remove: Some("scripts/drop-db.sh {worktree_id}".to_string()),
+            }),
+            shared_deps: Some(WorktreeSharedDepsConfig {
+                links: vec![".offline-cache".to_string(), "vendor/cache".to_string()],
             }),
         }),
         worktree_placement: Some(WorktreePlacement::Child),
@@ -4686,4 +4690,79 @@ fn a_rejected_load_keeps_its_migration_notes_after_the_reason() {
         lines,
         ["/c.toml: bad command", "note: /c.toml: moved [broker] port"]
     );
+}
+
+// --- [worktree.shared_deps] (worktree-shared-dep-cache) ---
+
+#[test]
+fn config_without_shared_deps_loads_with_no_links() {
+    let config: PawConfig = crate::config::wire::test_support::parse_config(
+        "[worktree.hooks]\non_create = \"setup.sh\"\n",
+    )
+    .expect("parse");
+    let runtime = config.worktree_runtime();
+    assert!(runtime.shared_deps.is_none());
+    assert!(runtime.shared_links().is_empty());
+}
+
+#[test]
+fn shared_deps_links_are_exactly_the_declared_entries() {
+    for (fixture, expected) in [
+        (
+            "[worktree.shared_deps]\nlinks = [\"cache/pkgs\"]\n",
+            vec!["cache/pkgs"],
+        ),
+        ("[worktree.shared_deps]\nlinks = []\n", vec![]),
+        ("[worktree.shared_deps]\n", vec![]),
+    ] {
+        let config: PawConfig =
+            crate::config::wire::test_support::parse_config(fixture).expect("parse");
+        let runtime = config.worktree_runtime();
+        assert_eq!(runtime.shared_links(), expected.as_slice(), "{fixture}");
+        assert!(
+            !runtime.is_inert(),
+            "a declared table is not inert: {fixture}"
+        );
+    }
+}
+
+#[test]
+fn shared_deps_alone_makes_the_worktree_table_active() {
+    let runtime = WorktreeConfig {
+        shared_deps: Some(WorktreeSharedDepsConfig::default()),
+        ..WorktreeConfig::default()
+    };
+    assert!(!runtime.is_inert());
+    assert!(WorktreeConfig::default().is_inert());
+}
+
+#[test]
+fn generated_template_shows_shared_deps_commented_for_several_stacks() {
+    let template = generate_default_config();
+    let section: Vec<&str> = template
+        .lines()
+        .skip_while(|l| !l.contains("[worktree.shared_deps] links"))
+        .take_while(|l| !l.trim().is_empty())
+        .collect();
+    assert!(
+        section
+            .iter()
+            .any(|l| l.contains("# [worktree.shared_deps]")),
+        "template must show the table; got:\n{}",
+        section.join("\n")
+    );
+    assert!(
+        section.iter().all(|l| l.trim_start().starts_with('#')),
+        "every shared_deps line must be commented; got:\n{}",
+        section.join("\n")
+    );
+    let examples = section.iter().filter(|l| l.contains("links = [")).count();
+    assert!(
+        examples > 1,
+        "more than one stack's example; got {examples}"
+    );
+
+    let config: PawConfig =
+        crate::config::wire::test_support::parse_config(&template).expect("template parses");
+    assert!(config.worktree_runtime().shared_deps.is_none());
 }

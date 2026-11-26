@@ -83,3 +83,15 @@ test = "tests/cli_supervisor_no_config.rs::supervisor_without_section_uses_defau
 symptom = "the coordinated launch exits non-zero with only the deprecation warning on stderr under parallel load; passes alone"
 first_seen = "2026-11-23"
 tracking = "W4-05, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/e2e_supervisor_approval_flags.rs::approval_changes_no_pane_command"
+symptom = "fails in the full parallel run (launch timing); passes alone"
+first_seen = "2026-11-24"
+tracking = "W5, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/e2e_supervisor_returns.rs::cmd_supervisor_returns_immediately_with_attach_hint"
+symptom = "fails in the full parallel run (launch timing); passes alone"
+first_seen = "2026-11-24"
+tracking = "W5, v0.21.0 dogfood"

@@ -312,11 +312,26 @@ pub struct WorktreeHooksConfig {
     pub on_remove: Option<String>,
 }
 
+/// Repo-local download caches shared into each worktree
+/// (`[worktree.shared_deps]`).
+///
+/// Each `links` entry is a repository-relative, gitignored directory that every
+/// worktree reaches through a symlink to the same path in the main working
+/// tree, so a cache the operator already populated is not re-downloaded per
+/// worktree. Only the listed entries are shared — no entry is derived from a
+/// stack or enabled by default. Build and install output is always refused (see
+/// [`crate::worktree_provision::FORBIDDEN_OUTPUTS`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorktreeSharedDepsConfig {
+    /// Repository-relative cache directories to share. Empty shares nothing.
+    pub links: Vec<String>,
+}
+
 /// Per-worktree runtime provisioning (`[worktree]`).
 ///
 /// Every sub-table is optional and opt-in: with none present git-paw creates
 /// worktrees exactly as it did before this table existed — copying no files,
-/// generating no `.env.local`, and running no hook.
+/// generating no `.env.local`, linking no cache, and running no hook.
 ///
 /// This table is independent of the top-level `worktree_placement` field, which
 /// is deliberately left where it is so pre-existing configs keep parsing
@@ -329,6 +344,8 @@ pub struct WorktreeConfig {
     pub ports: Option<WorktreePortsConfig>,
     /// Consumer commands run at worktree create and remove.
     pub hooks: Option<WorktreeHooksConfig>,
+    /// Repo-local caches shared into each worktree by symlink.
+    pub shared_deps: Option<WorktreeSharedDepsConfig>,
 }
 
 impl WorktreeConfig {
@@ -336,7 +353,19 @@ impl WorktreeConfig {
     /// no-op and worktree creation behaves exactly as in prior versions.
     #[must_use]
     pub fn is_inert(&self) -> bool {
-        self.env.is_none() && self.ports.is_none() && self.hooks.is_none()
+        self.env.is_none()
+            && self.ports.is_none()
+            && self.hooks.is_none()
+            && self.shared_deps.is_none()
+    }
+
+    /// Returns the declared shared-cache entries, empty when
+    /// `[worktree.shared_deps]` is absent or lists no `links`.
+    #[must_use]
+    pub fn shared_links(&self) -> &[String] {
+        self.shared_deps
+            .as_ref()
+            .map_or(&[], |s| s.links.as_slice())
     }
 
     /// Returns the configured `on_create` command, or `None` when no hook is
@@ -1520,6 +1549,20 @@ worktree_placement = "child"
 # [worktree.hooks]
 # on_create = "scripts/paw-db-branch.sh {worktree_id}"
 # on_remove = "scripts/paw-db-drop.sh {worktree_id}"
+#
+# [worktree.shared_deps] links — repo-local download caches shared by every
+# worktree. Each entry is a gitignored directory, relative to the repo root;
+# each new worktree gets a symlink to the same directory in the main checkout
+# (created empty if missing), made before on_create runs and removed before the
+# worktree is deleted. Only the listed entries are shared. Most toolchains
+# keep their download cache outside the repo, where every worktree already
+# shares it, so you only need this for a cache your project keeps in the repo.
+# Build and install output (target, node_modules, .venv, venv) is always
+# refused, as is anything tracked, not ignored, or already in the worktree.
+# [worktree.shared_deps]
+# links = [".yarn/cache"]          # Yarn offline cache
+# or: links = [".pip-wheels"]      # pip wheelhouse
+# or: links = [".cache/downloads"] # any tool you point at an in-repo cache
 
 # Dashboard message log configuration.
 # [dashboard]

@@ -320,6 +320,15 @@ pub(crate) fn provision_worktree_with(
         None => None,
     };
 
+    // Before the hook, so a consumer's install step in `on_create` already
+    // sees the shared cache.
+    warnings.extend(link_shared_caches(
+        runner,
+        repo_root,
+        worktree_path,
+        config.shared_links(),
+    ));
+
     let mut hook_env_keys = Vec::new();
     if let Some(command) = config.on_create_hook() {
         let id = worktree_id(branch);
@@ -550,6 +559,436 @@ fn strip_managed_block(contents: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Build and install outputs a shared-cache entry may never equal, lie inside,
+/// or contain, whatever the project's stack.
+///
+/// Each is a directory name matched against every path component, so a nested
+/// output (a workspace member's `node_modules`) is caught too. The list only
+/// refuses; it never adds an entry. The download caches these stacks fill by
+/// default (the cargo registry, the pip / uv / npm caches, the Go module cache,
+/// the pnpm store) live outside the repository and are already shared by every
+/// worktree.
+pub const FORBIDDEN_OUTPUTS: &[&str] = &[
+    // Cargo build output.
+    "target",
+    // npm / pnpm / yarn install tree.
+    "node_modules",
+    // Python virtual environments (uv's default and the common convention).
+    ".venv",
+    "venv",
+];
+
+/// The forbidden output `relative` equals or lies inside, if any.
+fn forbidden_component(relative: &Path) -> Option<&'static str> {
+    relative.components().find_map(|c| match c {
+        Component::Normal(part) => FORBIDDEN_OUTPUTS.iter().copied().find(|f| part == *f),
+        _ => None,
+    })
+}
+
+/// The first forbidden output found below `dir`, relative to `dir`, or `None`.
+///
+/// Symlinks are not followed, so the walk never leaves `dir`.
+fn find_forbidden_below(dir: &Path) -> Option<PathBuf> {
+    let mut stack = vec![PathBuf::new()];
+    while let Some(relative) = stack.pop() {
+        let Ok(children) = fs::read_dir(dir.join(&relative)) else {
+            continue;
+        };
+        for child in children.flatten() {
+            let Ok(kind) = child.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() {
+                continue;
+            }
+            let path = relative.join(child.file_name());
+            if forbidden_component(Path::new(&child.file_name())).is_some() {
+                return Some(path);
+            }
+            stack.push(path);
+        }
+    }
+    None
+}
+
+/// What exists at a shared-cache entry's path in the main working tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MainTreeState {
+    /// Nothing; the directory is created empty before linking.
+    Missing,
+    /// A real directory, reached through no symlink, to link to.
+    Directory,
+    /// Something that is not a directory, at the entry or one of its parents.
+    NotDirectory,
+    /// The entry or one of its parents is a symlink, so the target could
+    /// resolve outside the main working tree.
+    ThroughSymlink,
+}
+
+/// How git's ignore rules treat a shared-cache entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IgnoreState {
+    /// Ignored as a directory in the main working tree and as the symlink the
+    /// worktree will hold.
+    Ignored,
+    /// Ignored only by a directory pattern (`entry/`), which does not match the
+    /// symlink git sees in the worktree — the link would show as untracked.
+    DirectoryPatternOnly,
+    /// Not ignored in the main working tree.
+    NotIgnored,
+}
+
+/// The filesystem and git facts [`plan_shared_links`] decides an entry on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinkFacts {
+    /// How git's ignore rules treat the entry.
+    pub ignore: IgnoreState,
+    /// At least one tracked file lies under the entry.
+    pub tracked: bool,
+    /// A forbidden output found below the entry in the main working tree.
+    pub contains_forbidden: Option<PathBuf>,
+    /// Anything (a dangling symlink included) already exists at the entry's
+    /// path in the worktree.
+    pub exists_in_worktree: bool,
+    /// What the main working tree holds at the entry's path.
+    pub main_tree: MainTreeState,
+}
+
+/// What to do with one shared-cache entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LinkDecision {
+    /// Link the worktree path to the existing main-tree directory.
+    Link(PathBuf),
+    /// Create the main-tree directory empty, then link to it.
+    CreateThenLink(PathBuf),
+    /// Leave the entry alone; the text is the warning naming it and the reason.
+    Skip(String),
+}
+
+/// Decides, per entry, whether to link it — refusing anything that escapes the
+/// repository, is not gitignored as a link, holds tracked files, overlaps a
+/// build or install output, reaches the main working tree through a symlink, or
+/// would replace something in the worktree. An entry listed more than once is
+/// decided once.
+///
+/// Pure: every filesystem and git fact comes from `facts`, which is asked only
+/// for entries that pass the path-only checks. A `facts` error skips the entry.
+pub(crate) fn plan_shared_links(
+    entries: &[String],
+    facts: impl Fn(&Path) -> Result<LinkFacts, String>,
+) -> Vec<LinkDecision> {
+    let mut seen = std::collections::HashSet::new();
+    let mut decisions = Vec::new();
+    for entry in entries {
+        let skip = |reason: &str| {
+            LinkDecision::Skip(format!(
+                "[worktree.shared_deps] skipping '{entry}': {reason}"
+            ))
+        };
+        let Some(relative) = contained_relative_path(entry) else {
+            decisions.push(skip(
+                "only repository-relative paths that stay inside the repository are linked",
+            ));
+            continue;
+        };
+        if !seen.insert(relative.clone()) {
+            continue;
+        }
+        decisions.push(decide(&relative, &facts, skip));
+    }
+    decisions
+}
+
+/// Why an entry reached through a symlink in the main working tree is refused.
+const THROUGH_SYMLINK: &str = "it or one of its parents is a symlink in the main working tree, so \
+                               it could resolve outside the repository";
+
+/// The decision for one contained, first-seen entry.
+fn decide(
+    relative: &Path,
+    facts: &impl Fn(&Path) -> Result<LinkFacts, String>,
+    skip: impl Fn(&str) -> LinkDecision,
+) -> LinkDecision {
+    if let Some(output) = forbidden_component(relative) {
+        return skip(&format!(
+            "'{output}' is build or install output, which is never shared"
+        ));
+    }
+    let facts = match facts(relative) {
+        Ok(facts) => facts,
+        Err(e) => return skip(&e),
+    };
+    if facts.main_tree == MainTreeState::ThroughSymlink {
+        return skip(THROUGH_SYMLINK);
+    }
+    match facts.ignore {
+        IgnoreState::Ignored => {}
+        IgnoreState::NotIgnored => {
+            return skip("it is not ignored by git in the main working tree");
+        }
+        IgnoreState::DirectoryPatternOnly => {
+            return skip(&format!(
+                "it is ignored only by a directory pattern ('{}/'), which does not match the \
+                 symlink git sees in the worktree, so the link would show as untracked; drop \
+                 the trailing slash from that ignore rule",
+                relative.display()
+            ));
+        }
+    }
+    if facts.tracked {
+        return skip("tracked files lie under it");
+    }
+    if let Some(output) = &facts.contains_forbidden {
+        return skip(&format!(
+            "it contains build or install output ('{}'), which is never shared",
+            relative.join(output).display()
+        ));
+    }
+    if facts.exists_in_worktree {
+        return skip("something already exists at that path in the worktree");
+    }
+    match facts.main_tree {
+        MainTreeState::Directory => LinkDecision::Link(relative.to_path_buf()),
+        MainTreeState::Missing => LinkDecision::CreateThenLink(relative.to_path_buf()),
+        MainTreeState::NotDirectory => {
+            skip("the main working tree holds something other than a directory there")
+        }
+        MainTreeState::ThroughSymlink => skip(THROUGH_SYMLINK),
+    }
+}
+
+/// Walks `relative` component by component under `main_root` without following
+/// symlinks.
+fn main_tree_state(main_root: &Path, relative: &Path) -> MainTreeState {
+    let mut path = main_root.to_path_buf();
+    for component in relative.components() {
+        path.push(component);
+        match fs::symlink_metadata(&path) {
+            Err(_) => return MainTreeState::Missing,
+            Ok(meta) if meta.file_type().is_symlink() => return MainTreeState::ThroughSymlink,
+            Ok(meta) if !meta.is_dir() => return MainTreeState::NotDirectory,
+            Ok(_) => {}
+        }
+    }
+    MainTreeState::Directory
+}
+
+/// Gathers the [`LinkFacts`] for one contained, repository-relative entry.
+///
+/// The ignore rules are asked twice: as a directory in the main working tree,
+/// and as a plain path in the worktree, where nothing exists yet — which is how
+/// git will judge the symlink once it is made. An entry reached through a
+/// symlink in the main working tree is refused on that alone, so git is not
+/// asked about it (it refuses paths beyond a symlink).
+fn gather_link_facts(
+    runner: &dyn CommandRunner,
+    main_root: &Path,
+    worktree_path: &Path,
+    relative: &Path,
+) -> Result<LinkFacts, String> {
+    let main_tree = main_tree_state(main_root, relative);
+    if main_tree == MainTreeState::ThroughSymlink {
+        return Ok(LinkFacts {
+            ignore: IgnoreState::NotIgnored,
+            tracked: false,
+            contains_forbidden: None,
+            exists_in_worktree: false,
+            main_tree,
+        });
+    }
+    let as_directory = crate::git::check_ignore_with(runner, main_root, relative, true)
+        .map_err(|e| e.to_string())?;
+    let ignore = if !as_directory {
+        IgnoreState::NotIgnored
+    } else if crate::git::check_ignore_with(runner, worktree_path, relative, false)
+        .map_err(|e| e.to_string())?
+    {
+        IgnoreState::Ignored
+    } else {
+        IgnoreState::DirectoryPatternOnly
+    };
+    let tracked = !crate::git::tracked_files_under_with(runner, main_root, relative)
+        .map_err(|e| e.to_string())?
+        .is_empty();
+    let contains_forbidden = match main_tree {
+        MainTreeState::Directory => find_forbidden_below(&main_root.join(relative)),
+        _ => None,
+    };
+    Ok(LinkFacts {
+        ignore,
+        tracked,
+        contains_forbidden,
+        exists_in_worktree: fs::symlink_metadata(worktree_path.join(relative)).is_ok(),
+        main_tree,
+    })
+}
+
+/// The canonical main working tree of the repository containing `repo_root`,
+/// so links point at the main checkout even when git-paw runs from inside a
+/// linked worktree. Falls back to `repo_root` when git cannot say.
+fn resolve_main_root(runner: &dyn CommandRunner, repo_root: &Path) -> PathBuf {
+    let main = crate::git::main_worktree_root_with(runner, repo_root)
+        .unwrap_or_else(|| repo_root.to_path_buf());
+    fs::canonicalize(&main).unwrap_or(main)
+}
+
+/// Links each declared shared cache from the worktree to the same path in the
+/// main working tree, returning a warning for every entry skipped.
+///
+/// Never fails: a refused entry or a link that cannot be made costs only that
+/// entry, never the worktree.
+fn link_shared_caches(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    worktree_path: &Path,
+    entries: &[String],
+) -> Vec<String> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let main_root = resolve_main_root(runner, repo_root);
+    let decisions = plan_shared_links(entries, |relative| {
+        gather_link_facts(runner, &main_root, worktree_path, relative)
+    });
+    decisions
+        .into_iter()
+        .filter_map(|decision| {
+            let (relative, create) = match decision {
+                LinkDecision::Skip(warning) => return Some(warning),
+                LinkDecision::Link(relative) => (relative, false),
+                LinkDecision::CreateThenLink(relative) => (relative, true),
+            };
+            create_link(&main_root, worktree_path, &relative, create)
+                .err()
+                .map(|e| {
+                    format!(
+                        "[worktree.shared_deps] skipping '{}': could not link it: {e}",
+                        relative.display()
+                    )
+                })
+        })
+        .collect()
+}
+
+/// Creates one shared-cache symlink, creating the main-tree directory first
+/// when `create` is set. `main_root` is canonical.
+fn create_link(
+    main_root: &Path,
+    worktree_path: &Path,
+    relative: &Path,
+    create: bool,
+) -> Result<(), String> {
+    if !cfg!(unix) {
+        return Err("shared-cache links are supported on macOS and Linux only".to_string());
+    }
+    let target = main_root.join(relative);
+    let link = worktree_path.join(relative);
+    // Checked before anything is created: the deepest part of the target that
+    // exists must resolve under the main working tree.
+    let existing = target
+        .ancestors()
+        .find(|p| fs::symlink_metadata(p).is_ok())
+        .unwrap_or(main_root);
+    let resolved = fs::canonicalize(existing).map_err(|e| e.to_string())?;
+    if !resolved.starts_with(main_root) {
+        return Err("its target resolves outside the main working tree".to_string());
+    }
+    if create {
+        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+    }
+    if let Some(parent) = link.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        // A symlinked ancestor would place the link outside the worktree.
+        let inside = fs::canonicalize(parent)
+            .and_then(|p| Ok(p.starts_with(fs::canonicalize(worktree_path)?)))
+            .unwrap_or(false);
+        if !inside {
+            return Err("its parent resolves outside the worktree".to_string());
+        }
+    }
+    symlink_dir(&target, &link)
+}
+
+#[cfg(unix)]
+fn symlink_dir(target: &Path, link: &Path) -> Result<(), String> {
+    std::os::unix::fs::symlink(target, link).map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+fn symlink_dir(_target: &Path, _link: &Path) -> Result<(), String> {
+    Err("shared-cache links are supported on macOS and Linux only".to_string())
+}
+
+/// Removes, before a worktree is deleted, every shared-cache link in it: each
+/// declared entry, and any symlink directly in the worktree's top level (a link
+/// made under an earlier config). Returns a warning for each one that could not
+/// be removed.
+///
+/// Call this before anything deletes the worktree recursively, so no delete
+/// can reach the shared cache through a link. A symlink is removed only when
+/// its target is exactly the same path in the main working tree — what
+/// [`create_link`] makes — so a tracked symlink of the checkout is left alone.
+#[must_use]
+pub fn unlink_shared_caches(
+    repo_root: &Path,
+    worktree_path: &Path,
+    entries: &[String],
+) -> Vec<String> {
+    unlink_shared_caches_with(&RealCommandRunner, repo_root, worktree_path, entries)
+}
+
+/// [`unlink_shared_caches`] against an injected runner.
+pub(crate) fn unlink_shared_caches_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    worktree_path: &Path,
+    entries: &[String],
+) -> Vec<String> {
+    let mut candidates: Vec<PathBuf> = entries
+        .iter()
+        .filter_map(|entry| contained_relative_path(entry))
+        .map(|relative| worktree_path.join(relative))
+        .collect();
+    if let Ok(children) = fs::read_dir(worktree_path) {
+        candidates.extend(
+            children
+                .flatten()
+                .filter(|c| c.file_type().is_ok_and(|t| t.is_symlink()))
+                .map(|c| c.path()),
+        );
+    }
+    candidates.sort();
+    candidates.dedup();
+    let links: Vec<PathBuf> = candidates
+        .into_iter()
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
+        .collect();
+    if links.is_empty() {
+        return Vec::new();
+    }
+    let main_root = resolve_main_root(runner, repo_root);
+    links
+        .into_iter()
+        .filter(|link| {
+            let Ok(relative) = link.strip_prefix(worktree_path) else {
+                return false;
+            };
+            fs::read_link(link).is_ok_and(|target| {
+                target == main_root.join(relative) || target == repo_root.join(relative)
+            })
+        })
+        .filter_map(|link| {
+            fs::remove_file(&link).err().map(|e| {
+                format!(
+                    "[worktree.shared_deps] could not remove the link '{}': {e}",
+                    link.display()
+                )
+            })
+        })
+        .collect()
 }
 
 /// Resolves a configured `copy` entry to a repository-relative path, or `None`

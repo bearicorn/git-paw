@@ -225,6 +225,12 @@ burning budget diagnosing them:
   genuinely missing, run your stack's install/restore step in your own
   worktree — this is expected first-run setup, not something to diagnose
   further.
+- **Shared caches are shared by every worktree.** A directory in your
+  worktree that git-paw created as a symlink to the main working tree is an
+  operator-configured shared download cache, used by every worktree at once.
+  Treat it as read-mostly: let your stack's install step use it, but do
+  **NOT** delete, clean, prune or replace it, and do not turn it into a
+  regular directory.
 - **FS-confinement is policy, not a broken machine.** If your worktree is
   FS-confined by an operator-configured sandbox, writes are permitted inside
   your worktree (and the shared `.git`, your CLI's caches, `TMPDIR`) and

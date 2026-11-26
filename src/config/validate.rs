@@ -690,6 +690,7 @@ const ROOT: Node = Table(&[
                 Table(&[("base", Leaf), ("stride", Leaf), ("vars", Leaf)]),
             ),
             ("hooks", Table(&[("on_create", Leaf), ("on_remove", Leaf)])),
+            ("shared_deps", Table(&[("links", Leaf)])),
         ]),
     ),
 ]);

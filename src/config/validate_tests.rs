@@ -390,6 +390,9 @@ fn every_field() -> wire::ConfigFile {
                 on_create: s(),
                 on_remove: s(),
             }),
+            shared_deps: Some(wire::WorktreeSharedDepsConfig {
+                links: vec!["x".into()],
+            }),
         }),
     }
 }
@@ -432,6 +435,7 @@ fn every_wire_field_is_a_known_key() {
         "clis.c.inherit_operator_config",
         "clis.c.prompt_profile.menu_footer_markers",
         "worktree.hooks.on_remove",
+        "worktree.shared_deps.links",
     ] {
         assert!(
             paths.iter().any(|p| p == expected),

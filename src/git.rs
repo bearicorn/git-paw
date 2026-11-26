@@ -936,6 +936,76 @@ pub fn unmerged_commit_count(
     unmerged_commit_count_with(&RealCommandRunner, repo_root, branch, default_branch)
 }
 
+/// Whether an ignore rule of the working tree at `repo_root` matches
+/// `relative` — `git check-ignore -q --no-index -- <relative>[/]`.
+///
+/// With `as_directory` the path is passed with a trailing slash, so a
+/// directory-only pattern (`cache/`) matches even when the directory does not
+/// exist. Without it, a path that does not exist is judged as a plain file — the
+/// way git sees a symlink — so a directory-only pattern does not match it.
+/// `--no-index` judges the rules alone, whether or not files under the path are
+/// tracked; [`tracked_files_under_with`] answers that separately.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if `git check-ignore` cannot be spawned
+/// or exits with a code other than `0` (ignored) or `1` (not ignored).
+pub(crate) fn check_ignore_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    relative: &Path,
+    as_directory: bool,
+) -> Result<bool, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let mut path = relative.to_string_lossy().into_owned();
+    if as_directory {
+        path.push('/');
+    }
+    let output = runner
+        .run(
+            "git",
+            &["-C", &cwd, "check-ignore", "-q", "--no-index", "--", &path],
+        )
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git check-ignore: {e}")))?;
+    match output.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(PawError::WorktreeError(format!(
+            "git check-ignore failed for '{path}': {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
+/// The tracked files under `relative` in the index of the working tree at
+/// `repo_root` — `git ls-files -- <relative>`. Empty when nothing under it is
+/// tracked.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if `git ls-files` cannot be spawned or
+/// exits non-zero.
+pub(crate) fn tracked_files_under_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    relative: &Path,
+) -> Result<Vec<String>, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let path = relative.to_string_lossy();
+    let output = runner
+        .run("git", &["-C", &cwd, "ls-files", "--", &path])
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git ls-files: {e}")))?;
+    if !output.success {
+        return Err(PawError::WorktreeError(format!(
+            "git ls-files failed for '{path}': {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// The commit `git merge-base` finds for branches `a` and `b`.
 ///
 /// # Errors
@@ -5327,5 +5397,76 @@ mod finish_helper_tests {
 
         assert_eq!(tip(&repo, "main"), tested);
         assert_ne!(tip(&repo, "main"), tip(&repo, "feat/x"));
+    }
+
+    fn exiting(code: i32, stdout: &str) -> crate::command_runner::test_support::FakeCommandRunner {
+        let stdout = stdout.to_owned();
+        crate::command_runner::test_support::FakeCommandRunner::scripted(move |_, _| {
+            Ok(crate::command_runner::CommandOutput {
+                success: code == 0,
+                code: Some(code),
+                stdout: stdout.clone().into_bytes(),
+                ..Default::default()
+            })
+        })
+    }
+
+    #[test]
+    fn check_ignore_passes_the_path_with_or_without_a_slash_and_maps_exit_codes() {
+        for (as_directory, expected) in [(true, "cache/pkgs/"), (false, "cache/pkgs")] {
+            let runner = exiting(0, "");
+            assert!(
+                super::check_ignore_with(
+                    &runner,
+                    Path::new("/repo"),
+                    Path::new("cache/pkgs"),
+                    as_directory
+                )
+                .unwrap()
+            );
+            assert_eq!(
+                runner.calls()[0].1,
+                [
+                    "-C",
+                    "/repo",
+                    "check-ignore",
+                    "-q",
+                    "--no-index",
+                    "--",
+                    expected
+                ]
+            );
+        }
+        assert!(
+            !super::check_ignore_with(&exiting(1, ""), Path::new("/r"), Path::new("c"), false)
+                .unwrap()
+        );
+        assert!(
+            super::check_ignore_with(&exiting(128, ""), Path::new("/r"), Path::new("c"), true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn tracked_files_under_lists_ls_files_output_and_fails_on_error() {
+        let runner = exiting(0, "vendor/a.rb\nvendor/b/c.rb\n");
+        assert_eq!(
+            super::tracked_files_under_with(&runner, Path::new("/repo"), Path::new("vendor"))
+                .unwrap(),
+            vec!["vendor/a.rb".to_string(), "vendor/b/c.rb".to_string()]
+        );
+        assert_eq!(
+            runner.calls()[0].1,
+            ["-C", "/repo", "ls-files", "--", "vendor"]
+        );
+        assert!(
+            super::tracked_files_under_with(&exiting(0, ""), Path::new("/r"), Path::new("v"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            super::tracked_files_under_with(&exiting(128, ""), Path::new("/r"), Path::new("v"))
+                .is_err()
+        );
     }
 }

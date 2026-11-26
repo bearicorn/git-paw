@@ -232,7 +232,7 @@ fn detach_agent(
         detach_worktree(
             &repo_root,
             &target,
-            worktree_runtime.on_remove_hook(),
+            &worktree_runtime,
             default_branch.as_deref(),
             out,
         )

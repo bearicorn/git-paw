@@ -89,7 +89,7 @@ It describes the code as it is today. For the structure the code is moving towar
 | **Doctor** | `src/doctor.rs` | `git paw doctor`. Preflight diagnostics: a probe layer gathers environment/CLI/config/spec/script/broker/coordination/session/hygiene facts, and pure check functions map them to grouped ✓/⚠/✗ results with remedies. The Session group runs `session::reconcile` over observations gathered through the terminal backend, git, the broker probe and the filesystem; `--fix` applies its `repair_plan` through the session store, then re-checks. Read-only without `--fix`. Renders human or `--json`; exits non-zero only when a check fails (warnings exit 0). `--live` folds in the `selftest` verdict. |
 | **Selftest** | `src/selftest.rs` | `git paw selftest`. Isolated end-to-end lifecycle smoke check (start → add → remove → stop) against a throwaway repo and a dummy CLI (`cat`) — private tmux socket, ephemeral broker port, isolated `HOME`, no LLM backend. The shipped form of the dogfood isolation recipe. |
 | **Logging** | `src/logging.rs` | Per-pane log capture via `tmux pipe-pane`. Files at `.git-paw/logs/<session>/<branch>.log`. |
-| **Worktree provisioning** | `src/worktree_provision.rs` | Per-worktree runtime isolation driven by `[worktree]` config: copies declared env files into a new worktree, allocates its port block (`base + slot * stride`) into a managed `.env.local` block, and runs the consumer's `on_create` / `on_remove` hooks. |
+| **Worktree provisioning** | `src/worktree_provision.rs` | Per-worktree runtime isolation driven by `[worktree]` config: copies declared env files into a new worktree, allocates its port block (`base + slot * stride`) into a managed `.env.local` block, links the declared `[worktree.shared_deps]` caches to the main checkout (refusing build/install output, tracked or non-ignored paths), and runs the consumer's `on_create` / `on_remove` hooks. |
 | **Process seam** | `src/command_runner.rs` | The `CommandRunner` trait every `git` / `tmux` invocation goes through: production wires `RealCommandRunner`, tests inject a fake that records argv and returns scripted output. |
 | **Domain** | `src/domain.rs` | Domain value objects — `BranchName` (the one construction point for branch-derived names), `AgentId`, `SessionName`, `BranchSlug`, `WorktreePath` — plus `shell_quote` for paths interpolated into shell commands. See [Domain value objects](#domain-value-objects). |
 | **Lock** | `src/lock.rs` | Advisory OS file lock on `<repo>/.git-paw/.add-remove.lock`, taken without waiting by `git paw add` and `git paw remove` so two concurrent pane splices cannot interleave. The OS releases it when its holder exits, so a crash never leaves it held; the file itself persists. |
@@ -714,7 +714,8 @@ create_worktree()          stop              start (recover)
 Key points:
 - **Stop** preserves worktrees — uncommitted work survives
 - **Recover** reuses existing worktrees — no data loss
-- **Purge** removes worktrees — per worktree it runs the configured
+- **Purge** removes worktrees — per worktree it removes the
+  `[worktree.shared_deps]` cache links, runs the configured
   `[worktree.hooks] on_remove` command, then `git worktree remove --force`, then
   decides the branch's fate. There is no prune step. The branch is deleted only
   when git-paw created it **and** `git merge-base --is-ancestor

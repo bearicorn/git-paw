@@ -889,14 +889,8 @@ fn teardown(
         return Ok(());
     }
 
-    let on_remove = ctx.config_or_default(out).worktree_runtime();
-    let fate = detach_worktree(
-        repo_root,
-        &entry,
-        on_remove.on_remove_hook(),
-        Some(target),
-        out,
-    );
+    let worktree_runtime = ctx.config_or_default(out).worktree_runtime();
+    let fate = detach_worktree(repo_root, &entry, &worktree_runtime, Some(target), out);
     outcome.worktree_removed = !entry.worktree_path.as_path().exists();
     outcome.branch_deleted = matches!(fate, Some(BranchFate::Deleted { .. }));
     drop_session_entry(repo_root, existing, &entry.branch, out)?;

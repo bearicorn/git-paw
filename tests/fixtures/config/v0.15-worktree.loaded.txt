@@ -204,6 +204,7 @@ PawConfig {
                     ),
                 },
             ),
+            shared_deps: None,
         },
     ),
 }

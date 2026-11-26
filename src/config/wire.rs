@@ -1044,9 +1044,11 @@ pub struct WorktreeConfig {
     pub ports: Option<WorktreePortsConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<WorktreeHooksConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_deps: Option<WorktreeSharedDepsConfig>,
 }
 
-mirror!(WorktreeConfig <=> super::WorktreeConfig { env, ports, hooks } default);
+mirror!(WorktreeConfig <=> super::WorktreeConfig { env, ports, hooks, shared_deps } default);
 
 /// `[worktree.env]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1080,6 +1082,15 @@ pub struct WorktreeHooksConfig {
 }
 
 mirror!(WorktreeHooksConfig <=> super::WorktreeHooksConfig { on_create, on_remove } default);
+
+/// `[worktree.shared_deps]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorktreeSharedDepsConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+}
+
+mirror!(WorktreeSharedDepsConfig <=> super::WorktreeSharedDepsConfig { links } default);
 
 /// Test helpers: serialize or parse a model value through its wire form, the
 /// way `toml::to_string` / `toml::from_str` worked on the model before the
