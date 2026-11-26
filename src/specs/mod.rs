@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::config::PawConfig;
+use crate::config::{PawConfig, WaveMode};
 use crate::error::PawError;
 use crate::task_prompts::{TaskPrompt, TaskPromptTemplates};
 use openspec::OpenSpecBackend;
@@ -104,6 +104,64 @@ pub struct SpecTask {
     pub complete: bool,
 }
 
+/// The entries one all-specs launch takes, and what it leaves for later.
+#[derive(Debug, Clone, Default)]
+pub struct WavePlan {
+    /// The entries to launch now.
+    pub launch: Vec<SpecEntry>,
+    /// Features with open work left out of this wave.
+    pub held: Vec<HeldFeature>,
+    /// The entries the held features launch in a later wave, checked now
+    /// so a later wave cannot collide with an agent this one starts.
+    pub held_entries: Vec<SpecEntry>,
+    /// Features whose current phase has only human-only open tasks.
+    pub waiting: Vec<WaitingFeature>,
+}
+
+/// A feature an all-specs wave leaves for a later wave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldFeature {
+    /// The feature's directory name, such as `002-voting`.
+    pub feature: String,
+    /// Its current phase number.
+    pub phase_number: u32,
+    /// Its current phase name (empty for the implicit phase).
+    pub phase_name: String,
+}
+
+/// A feature whose current phase waits on a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingFeature {
+    /// The feature's directory name.
+    pub feature: String,
+    /// The human-only task ids it waits on.
+    pub tasks: Vec<String>,
+}
+
+impl WavePlan {
+    /// One stderr line per held or waiting feature.
+    #[must_use]
+    pub fn report_lines(&self) -> Vec<String> {
+        let held = self.held.iter().map(|h| {
+            let phase = if h.phase_name.is_empty() {
+                format!("phase {}", h.phase_number)
+            } else {
+                format!("phase {}: {}", h.phase_number, h.phase_name)
+            };
+            format!(
+                "held: {} ({phase}) waits for the current wave to merge; \
+                 set [specs] wave = \"all-features\" to launch it now",
+                h.feature
+            )
+        });
+        let waiting = self
+            .waiting
+            .iter()
+            .map(|w| format!("waiting on a human: {} ({})", w.feature, w.tasks.join(", ")));
+        waiting.chain(held).collect()
+    }
+}
+
 /// Everything that differs between spec formats. Each format implements it
 /// once, deciding every method itself; code outside `src/specs/` uses a
 /// format only through [`SpecBackendKind::backend`].
@@ -118,6 +176,16 @@ pub trait SpecBackend: fmt::Debug {
 
     /// Scans `dir` for pending specs and returns them as `SpecEntry` values.
     fn scan(&self, dir: &Path) -> Result<Vec<SpecEntry>, PawError>;
+
+    /// The wave an all-specs launch takes from `dir` under `mode`: the
+    /// entries to launch and the specs held back. A format with no notion of
+    /// a wave launches every scanned entry and holds nothing.
+    fn plan_all(&self, dir: &Path, _mode: WaveMode) -> Result<WavePlan, PawError> {
+        Ok(WavePlan {
+            launch: self.scan(dir)?,
+            ..WavePlan::default()
+        })
+    }
 
     /// The one-sentence spec-path doctrine rendered into the supervisor and
     /// orchestrator skills (the bundled asset, verbatim).
@@ -569,6 +637,40 @@ pub fn scan_specs_with_override(
     repo_root: &Path,
     format_override: Option<SpecBackendKind>,
 ) -> Result<Vec<SpecEntry>, PawError> {
+    let entries = with_specs_dir(config, repo_root, format_override, |backend, dir| {
+        backend.scan(dir)
+    })?;
+    Ok(with_derived_branches(config, entries))
+}
+
+/// The wave `--from-all-specs` launches: like [`scan_specs_with_override`],
+/// but narrowed by the format's wave rule under `[specs] wave`.
+pub fn plan_all_specs(
+    config: &PawConfig,
+    repo_root: &Path,
+    format_override: Option<SpecBackendKind>,
+) -> Result<WavePlan, PawError> {
+    let mode = config
+        .specs
+        .as_ref()
+        .map(crate::config::SpecsConfig::wave_mode)
+        .unwrap_or_default();
+    let mut plan = with_specs_dir(config, repo_root, format_override, |backend, dir| {
+        backend.plan_all(dir, mode)
+    })?;
+    plan.launch = with_derived_branches(config, plan.launch);
+    plan.held_entries = with_derived_branches(config, plan.held_entries);
+    Ok(plan)
+}
+
+/// Resolves the specs directory and its format, checks the directory, and
+/// runs `read` with the format's backend on it.
+fn with_specs_dir<T>(
+    config: &PawConfig,
+    repo_root: &Path,
+    format_override: Option<SpecBackendKind>,
+    read: impl FnOnce(&dyn SpecBackend, &Path) -> Result<T, PawError>,
+) -> Result<T, PawError> {
     let resolved = resolve_specs_dir(config, format_override, repo_root)?.ok_or_else(|| {
         PawError::SpecError(
             "no spec system configured: add a [specs] section to .git-paw/config.toml \
@@ -593,19 +695,20 @@ pub fn scan_specs_with_override(
         )));
     }
 
-    let branch_prefix = config.branch_prefix.as_deref().unwrap_or("spec/");
-    let mut entries = resolved.kind.backend().scan(&specs_dir)?;
+    read(resolved.kind.backend(), &specs_dir)
+}
 
-    // Backends that set their own branch name (e.g. SpecKit's `task/` and
-    // `phase/` prefixes) keep it. Backends that leave `branch` empty get the
-    // `<branch_prefix><id>` convention applied here.
+/// Backends that set their own branch name (e.g. Spec Kit's `task/` and
+/// `phase/` prefixes) keep it. Backends that leave `branch` empty get the
+/// `<branch_prefix><id>` convention applied here.
+fn with_derived_branches(config: &PawConfig, mut entries: Vec<SpecEntry>) -> Vec<SpecEntry> {
+    let branch_prefix = config.branch_prefix.as_deref().unwrap_or("spec/");
     for entry in &mut entries {
         if entry.branch.is_empty() {
             entry.branch = derive_branch(branch_prefix, &entry.id);
         }
     }
-
-    Ok(entries)
+    entries
 }
 
 #[cfg(test)]
@@ -896,6 +999,7 @@ mod tests {
         fs::create_dir(tmp.path().join("specs")).unwrap();
         let config = PawConfig {
             specs: Some(SpecsConfig {
+                wave: None,
                 dir: Some("specs".to_string()),
                 spec_type: Some("unknown".to_string()),
             }),
@@ -915,6 +1019,7 @@ mod tests {
     fn opsx_guard_applies_only_to_openspec() {
         let with = |ty: &str| PawConfig {
             specs: Some(SpecsConfig {
+                wave: None,
                 dir: None,
                 spec_type: Some(ty.to_string()),
             }),
@@ -938,6 +1043,7 @@ mod tests {
     fn scan_specs_nonexistent_directory() {
         let config = PawConfig {
             specs: Some(SpecsConfig {
+                wave: None,
                 dir: Some("nonexistent".to_string()),
                 spec_type: Some("openspec".to_string()),
             }),
@@ -957,6 +1063,7 @@ mod tests {
         fs::write(&file_path, "not a directory").unwrap();
         let config = PawConfig {
             specs: Some(SpecsConfig {
+                wave: None,
                 dir: Some("specs".to_string()),
                 spec_type: Some("openspec".to_string()),
             }),
@@ -973,6 +1080,7 @@ mod tests {
         fs::create_dir(tmp.path().join("specs")).unwrap();
         let config = PawConfig {
             specs: Some(SpecsConfig {
+                wave: None,
                 dir: Some("specs".to_string()),
                 spec_type: Some("openspec".to_string()),
             }),
@@ -1023,6 +1131,7 @@ mod tests {
         fs::create_dir_all(tmp.path().join(".specify").join("specs")).unwrap();
         let config = PawConfig {
             specs: Some(SpecsConfig {
+                wave: None,
                 dir: Some("my-specs".to_string()),
                 spec_type: Some("markdown".to_string()),
             }),
@@ -1040,6 +1149,7 @@ mod tests {
         for kind in SpecBackendKind::ALL {
             let config = PawConfig {
                 specs: Some(SpecsConfig {
+                    wave: None,
                     dir: None,
                     spec_type: Some(kind.as_str().to_string()),
                 }),
@@ -1054,6 +1164,7 @@ mod tests {
     fn format_override_wins_over_config() {
         let config = PawConfig {
             specs: Some(SpecsConfig {
+                wave: None,
                 dir: Some("my-specs".to_string()),
                 spec_type: Some("markdown".to_string()),
             }),
@@ -1109,6 +1220,7 @@ mod tests {
     fn speckit_config(dir: Option<&str>) -> PawConfig {
         PawConfig {
             specs: Some(SpecsConfig {
+                wave: None,
                 dir: dir.map(String::from),
                 spec_type: Some("speckit".to_string()),
             }),
@@ -1182,6 +1294,7 @@ mod tests {
 
         let config = PawConfig {
             specs: Some(SpecsConfig {
+                wave: None,
                 dir: Some("specs".to_string()),
                 spec_type: Some("openspec".to_string()),
             }),

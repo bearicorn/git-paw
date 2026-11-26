@@ -98,6 +98,7 @@ fn build_fixture(root: &std::path::Path) -> std::path::PathBuf {
 fn config_with_superpowers() -> PawConfig {
     PawConfig {
         specs: Some(SpecsConfig {
+            wave: None,
             dir: Some(PLANS_DIR.to_string()),
             spec_type: Some("superpowers".to_string()),
         }),
@@ -283,6 +284,7 @@ fn unknown_spec_type_error_lists_superpowers_among_known_types() {
     build_fixture(tmp.path());
     let config = PawConfig {
         specs: Some(SpecsConfig {
+            wave: None,
             dir: Some(PLANS_DIR.to_string()),
             spec_type: Some("unrecognised".to_string()),
         }),

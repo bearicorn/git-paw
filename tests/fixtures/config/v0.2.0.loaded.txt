@@ -52,6 +52,7 @@ PawConfig {
             spec_type: Some(
                 "openspec",
             ),
+            wave: None,
         },
     ),
     logging: Some(

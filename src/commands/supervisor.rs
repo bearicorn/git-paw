@@ -31,13 +31,14 @@ use crate::tmux;
 
 use super::entry_points::{PendingEntryPoint, submit_entry_points};
 use super::helpers::{
-    config_to_custom_defs, dashboard_command, launch_session, register_agents_with_host,
-    start_broker_host, to_interactive_cli, warn_if_broker_is_exposed,
+    config_to_custom_defs, dashboard_command, fill_session_grid, launch_session,
+    register_agents_with_host, start_broker_host, to_interactive_cli, warn_if_broker_is_exposed,
 };
 use super::launch::{
     AttachContext, LaunchOutcome, LaunchWarnings, attach_agent, dry_run_launch_line,
     gate_pane_or_fail_on_dialog, submit_prompt_to_pane, write_repo_discovery_file,
 };
+use super::launch_guard::HalfLaunched;
 use super::recover::recover_session_detached;
 use super::spec_mode::{SpecMode, apply_spec_mode};
 use super::start::{
@@ -545,8 +546,13 @@ pub fn supervisor(
         spec_cli_overrides.extend(picked_clis);
         picked_branches
     } else {
-        let discovered =
-            crate::specs::scan_specs_with_override(config, repo_root, specs_format_override)?;
+        let discovered = super::spec_mode::discover_specs(
+            spec_mode,
+            config,
+            repo_root,
+            specs_format_override,
+            out,
+        )?;
         if discovered.is_empty() {
             return Err(PawError::ConfigError(
                 "supervisor mode found no branches: pass --branches or define specs".to_string(),
@@ -829,6 +835,69 @@ pub fn supervisor(
     let gate_commands = supervisor_cfg.gate_commands();
     let worktree_runtime = config.worktree_runtime();
 
+    let env_vars: Vec<(String, String)> = broker_config
+        .enabled
+        .then(|| ("GIT_PAW_BROKER_URL".to_string(), broker_config.url()))
+        .into_iter()
+        .chain(crate::terminal_env::launch_no_color_entry())
+        .collect();
+    let backend = TmuxBackend::new();
+    // The coding-agent surfaces join the plan once every agent is attached.
+    let mut plan = SessionPlan {
+        name: session_name.clone(),
+        mode: SessionMode::Coordinated,
+        dashboard: Some(dashboard_pane),
+        surfaces: Vec::new(),
+        env: env_vars,
+        mouse,
+        show_labels: config.border_affordances_enabled(),
+        grid,
+    };
+
+    // Every reserved-index fact for this launch — the logging offset, the
+    // recorded `dashboard_pane`, the discovery-file offset, and the
+    // gate/submit targets below — comes from this one layout record.
+    // (`layout` above is the grid GEOMETRY for `agent_count` panes; this is
+    // the index record for the window those panes land in.)
+    let session_layout = SessionLayout::planned(SessionMode::Coordinated, broker_config.enabled);
+
+    // The per-session broker authority credential, minted before anything
+    // is launched; the host gets it through the one-shot hand-off file and
+    // the receipt saved below persists the same value.
+    let authority = if broker_config.enabled {
+        Some(session::mint_authority()?)
+    } else {
+        None
+    };
+
+    // Broker first (design D8): open the session with only its dashboard,
+    // bring the broker host up in its detached service surface and wait for
+    // it to answer as this repository's broker — all before any worktree's
+    // `on_create` runs, so an orchestrator that backgrounded the launch can
+    // publish as soon as `broker ready` appears. The receipt is still saved
+    // only after the grid exists, so a host that never answers fails the
+    // launch with persisted session state untouched.
+    // Until the receipt is saved nothing else can find this session, so an
+    // error, a panic or an interrupt before then takes it — and its broker
+    // host — down with it.
+    let mut half_launched = None;
+    if broker_config.enabled {
+        backend.open_session(&plan)?;
+        half_launched = Some(HalfLaunched::arm(&backend, &session_name));
+        let started = session::broker_log_path(&session_name).and_then(|log| {
+            start_broker_host(
+                &backend,
+                &session_name,
+                repo_root,
+                &broker_config,
+                &log,
+                authority.as_deref(),
+            )
+        });
+        started?;
+        out.warn(&broker_ready_line(&broker_config));
+    }
+
     for branch in &branches {
         // A spec can set a different CLI per branch, so each branch needs
         // its own context.
@@ -857,82 +926,50 @@ pub fn supervisor(
         // Each agent takes the lowest slot not held by an already-attached
         // peer, so the port blocks in this session never overlap.
         let slot = crate::worktree_provision::allocate_slot(&worktree_entries);
+        // A failed provisioning (e.g. an `on_create` that exits non-zero)
+        // takes the session and its broker host down through the guard.
         let attached = attach_agent(&attach_ctx, branch, spec_by_branch.get(branch), slot, out)?;
         if let Some(reason) = &attached.rebase_skipped {
             out.warn(&super::launch::rebase_skip_notice(branch, reason));
+        }
+        // Register the agent with the broker as it attaches, so it is known
+        // before its peers finish provisioning.
+        if broker_config.enabled {
+            register_agents_with_host(
+                &broker_config.url(),
+                std::slice::from_ref(&attached.entry),
+                out,
+            );
         }
         agent_panes.push(attached.pane);
         agent_prompts.push(attached.prompt);
         agent_entry_points.push(attached.entry_point);
         worktree_entries.push(attached.entry);
     }
+    plan.surfaces = agent_panes;
 
-    let env_vars: Vec<(String, String)> = broker_config
-        .enabled
-        .then(|| ("GIT_PAW_BROKER_URL".to_string(), broker_config.url()))
-        .into_iter()
-        .chain(crate::terminal_env::launch_no_color_entry())
-        .collect();
-    let backend = TmuxBackend::new();
-    let plan = SessionPlan {
-        name: session_name.clone(),
-        mode: SessionMode::Coordinated,
-        dashboard: Some(dashboard_pane),
-        surfaces: agent_panes,
-        env: env_vars,
-        mouse,
-        show_labels: config.border_affordances_enabled(),
-        grid,
-    };
-
-    // Every reserved-index fact for this launch — the logging offset, the
-    // recorded `dashboard_pane`, the discovery-file offset, and the
-    // gate/submit targets below — comes from this one layout record.
-    // (`layout` above is the grid GEOMETRY for `agent_count` panes; this is
-    // the index record for the window those panes land in.)
-    let session_layout = SessionLayout::planned(SessionMode::Coordinated, broker_config.enabled);
-
-    // The per-session broker authority credential, minted before anything
-    // is launched; the host gets it through the one-shot hand-off file and
-    // the receipt saved below persists the same value.
-    let authority = if broker_config.enabled {
-        Some(session::mint_authority()?)
-    } else {
-        None
-    };
-
-    // Open the session, attach session logging (no-op unless `[logging]
+    // Create the agent grid, attach session logging (no-op unless `[logging]
     // enabled`) — the supervised layout reserves pane 0 for the dashboard, so
     // coding agents start at the layout's first agent index — and even the
-    // grid's columns.
-    launch_session(
-        &backend,
-        &plan,
-        &session_layout,
-        Some((config, repo_root)),
-        out,
-    )?;
-
-    // Bring the broker host up in its detached service surface, wait for it
-    // to answer as this repository's broker, and register every agent with
-    // it — before the receipt is saved, so a host that never answers fails the
-    // launch with persisted session state untouched, and before any boot
-    // prompt is injected.
+    // grid's columns. With the broker the session is already open, and the
+    // grid is filled with exactly the splits opening it at once would make.
     if broker_config.enabled {
-        // A host that fails takes the half-launched session down with it: no
-        // receipt names that session, so nothing else could stop it.
-        if let Err(e) = start_broker_host(
+        fill_session_grid(
             &backend,
-            &session_name,
-            repo_root,
-            &broker_config,
-            &session::broker_log_path(&session_name)?,
-            authority.as_deref(),
-        ) {
-            let _ = backend.close_session(&session_name);
-            return Err(e);
-        }
-        register_agents_with_host(&broker_config.url(), &worktree_entries, out);
+            &plan,
+            &session_layout,
+            Some((config, repo_root)),
+            out,
+        )?;
+    } else {
+        launch_session(
+            &backend,
+            &plan,
+            &session_layout,
+            Some((config, repo_root)),
+            out,
+        )?;
+        half_launched = Some(HalfLaunched::arm(&backend, &session_name));
     }
     let agent_commands: Vec<String> = plan
         .surfaces
@@ -979,6 +1016,10 @@ pub fn supervisor(
             out,
         );
     })?;
+    // The receipt names the session now: `git paw stop` can end it.
+    if let Some(guard) = half_launched {
+        guard.disarm();
+    }
 
     // Inject the initial prompt into each coding agent pane (indices 1..N).
     // The dashboard pane (index 0) is a TUI process and does NOT receive a
@@ -1228,8 +1269,57 @@ pub fn revive_for_drive(
     ));
     announce_orchestrator_paths(out);
     out.line("Attach from another terminal with:  git paw attach");
+    announce_broker_ready(repo_root, &state, &broker_config, out);
 
     Ok((state, broker_config))
+}
+
+/// Prints `broker ready: <url>` on stderr once the session's broker answers
+/// as this repository's broker — the line an orchestrator that backgrounded
+/// `git paw start --unattended` waits for before it publishes, on every path
+/// that reaches the drive loop: a re-attach to a live session, a paused
+/// restart and a recovery alike. A broker that does not answer within the
+/// launch budget gets a warning instead, so the wait never hangs silently.
+fn announce_broker_ready(
+    repo_root: &Path,
+    state: &Session,
+    broker: &crate::config::BrokerConfig,
+    out: &mut dyn Output,
+) {
+    if !broker.enabled {
+        return;
+    }
+    let budget = super::helpers::BROKER_HOST_READY_BUDGET;
+    if super::helpers::wait_for_broker_host(
+        &broker.url(),
+        broker.url_port(),
+        repo_root,
+        budget,
+        || true,
+    )
+    .is_ok()
+    {
+        out.warn(&broker_ready_line(broker));
+        return;
+    }
+    // The session is live, so `git paw start` would only re-attach: point at
+    // the host's log and at stopping the session instead.
+    let log = state.broker_log_path.as_ref().map_or_else(
+        || "its broker log".to_string(),
+        |path| path.display().to_string(),
+    );
+    out.warn(&format!(
+        "warning: the session's broker did not answer on port {} within {}s; check {log}, \
+         or end the session with `git paw stop` and launch it again",
+        broker.url_port(),
+        budget.as_secs()
+    ));
+}
+
+/// The `broker ready: <url>` line every coordinated launch prints once its
+/// broker answers.
+fn broker_ready_line(broker: &crate::config::BrokerConfig) -> String {
+    format!("broker ready: {}", broker.url())
 }
 
 /// Installs the bundled packages at the repository root

@@ -19,12 +19,13 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+use crate::config::WaveMode;
 use crate::error::PawError;
 use crate::specs::branch_segment_slug;
 use crate::specs::resolve::feature_id_of;
 use crate::specs::{
-    SpecArtifact, SpecBackend, SpecBackendKind, SpecEntry, SpecLocation, SpecTask,
-    read_named_artifact,
+    HeldFeature, SpecArtifact, SpecBackend, SpecBackendKind, SpecEntry, SpecLocation, SpecTask,
+    WaitingFeature, WavePlan, read_named_artifact,
 };
 use crate::static_regex::static_regex;
 use crate::task_prompts::TaskPromptTemplates;
@@ -39,6 +40,9 @@ pub struct Task {
     pub id: String,
     /// `true` if the task line carried the `[P]` parallel marker.
     pub p_marker: bool,
+    /// `true` if the task line carried the `[HUMAN]` marker: the task is for
+    /// a person and is never given to a worker.
+    pub human: bool,
     /// `true` if the task is checked (`- [x]` / `- [X]`).
     pub complete: bool,
     /// Description text following the marker.
@@ -175,34 +179,16 @@ impl SpecBackend for SpecKitBackend {
     }
 
     fn scan(&self, dir: &Path) -> Result<Vec<SpecEntry>, PawError> {
-        let read = fs::read_dir(dir).map_err(|e| {
-            PawError::SpecError(format!("cannot read directory {}: {e}", dir.display()))
-        })?;
+        let features = read_features(dir)?;
+        refuse_capped_collisions(&features)?;
+        Ok(features.iter().flat_map(decompose_feature).collect())
+    }
 
-        let mut features: Vec<Feature> = Vec::new();
-        for raw in read {
-            let raw = raw
-                .map_err(|e| PawError::SpecError(format!("error reading directory entry: {e}")))?;
-            let path = raw.path();
-            if !path.is_dir() {
-                continue;
-            }
-
-            let Some(feature) = read_feature(&path)? else {
-                continue;
-            };
-
-            features.push(feature);
-        }
-
-        // Stable ordering: by feature directory name.
-        features.sort_by(|a, b| a.dir.file_name().cmp(&b.dir.file_name()));
-
-        let mut entries: Vec<SpecEntry> = Vec::new();
-        for feature in &features {
-            entries.extend(decompose_feature(feature));
-        }
-        Ok(entries)
+    fn plan_all(&self, dir: &Path, mode: WaveMode) -> Result<WavePlan, PawError> {
+        let features = read_features(dir)?;
+        // Held features too: they launch in a later wave, beside this one.
+        refuse_capped_collisions(&features)?;
+        Ok(plan_wave(&features, mode))
     }
 }
 
@@ -281,14 +267,38 @@ fn phase_heading_re() -> &'static Regex {
     RE.get_or_init(|| static_regex(r"^##\s+Phase\s+(\d+)\s*[:\-\u{2014}]\s*(.+?)\s*$"))
 }
 
+// The marker group takes `[P]` and a case-insensitive `[HUMAN]`, in either
+// order.
 fn incomplete_task_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| static_regex(r"^-\s+\[\s\]\s+(T\d+)(\s+\[P\])?\s+(.+?)\s*$"))
+    RE.get_or_init(|| {
+        static_regex(r"^-\s+\[\s\]\s+(T\d+)((?:\s+(?:\[P\]|(?i:\[HUMAN\])))*)\s+(.+?)\s*$")
+    })
 }
 
 fn complete_task_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| static_regex(r"^-\s+\[[xX]\]\s+(T\d+)(\s+\[P\])?\s+(.+?)\s*$"))
+    RE.get_or_init(|| {
+        static_regex(r"^-\s+\[[xX]\]\s+(T\d+)((?:\s+(?:\[P\]|(?i:\[HUMAN\])))*)\s+(.+?)\s*$")
+    })
+}
+
+fn task_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| static_regex(r"\bT\d+\b"))
+}
+
+/// Builds a [`Task`] from a task-line match.
+fn task_from(caps: &regex::Captures<'_>, complete: bool, phase: u32) -> Task {
+    let markers = caps.get(2).map_or("", |m| m.as_str());
+    Task {
+        id: caps[1].to_string(),
+        p_marker: markers.contains("[P]"),
+        human: markers.to_ascii_uppercase().contains("[HUMAN]"),
+        complete,
+        description: caps[3].to_string(),
+        phase,
+    }
 }
 
 /// Parses Spec Kit `tasks.md` content into a list of [`Phase`] values.
@@ -336,33 +346,17 @@ pub(crate) fn parse_tasks_md(content: &str) -> Vec<Phase> {
             continue;
         }
 
-        if let Some(caps) = incomplete_task_re().captures(line) {
-            let idx = ensure_implicit_phase(&mut phases, &mut current_phase_idx);
-            let phase_number = phases[idx].number;
-            let task = Task {
-                id: caps[1].to_string(),
-                p_marker: caps.get(2).is_some(),
-                complete: false,
-                description: caps[3].to_string(),
-                phase: phase_number,
-            };
-            phases[idx].tasks.push(task);
-            continue;
-        }
-
-        if let Some(caps) = complete_task_re().captures(line) {
-            let idx = ensure_implicit_phase(&mut phases, &mut current_phase_idx);
-            let phase_number = phases[idx].number;
-            let task = Task {
-                id: caps[1].to_string(),
-                p_marker: caps.get(2).is_some(),
-                complete: true,
-                description: caps[3].to_string(),
-                phase: phase_number,
-            };
-            phases[idx].tasks.push(task);
-        }
-        // Unrecognised lines are ignored — preserves intra-phase commentary.
+        let (caps, complete) = match incomplete_task_re().captures(line) {
+            Some(caps) => (caps, false),
+            None => match complete_task_re().captures(line) {
+                Some(caps) => (caps, true),
+                // Unrecognised lines are ignored — preserves intra-phase commentary.
+                None => continue,
+            },
+        };
+        let idx = ensure_implicit_phase(&mut phases, &mut current_phase_idx);
+        let task = task_from(&caps, complete, phases[idx].number);
+        phases[idx].tasks.push(task);
     }
 
     phases
@@ -379,9 +373,14 @@ pub(crate) fn current_phase(phases: &[Phase]) -> Option<&Phase> {
 
 /// Kind of `SpecEntry` produced by Spec Kit decomposition.
 pub(crate) enum EntryKind<'a> {
-    /// A single `[P]` task — its own worktree.
-    Single { task: &'a Task },
-    /// All incomplete non-`[P]` tasks in the current phase — one worktree.
+    /// A single parallel-ready `[P]` task — its own worktree — and the other
+    /// `[P]` entries of its phase, which run beside it.
+    Single {
+        task: &'a Task,
+        siblings: &'a [Sibling],
+    },
+    /// Every other open, non-human task of the current phase, in `tasks.md`
+    /// order — one worktree.
     Consolidated {
         tasks: Vec<&'a Task>,
         phase_number: u32,
@@ -389,19 +388,121 @@ pub(crate) enum EntryKind<'a> {
     },
 }
 
-/// Decomposes a feature's current phase into the canonical worktree layout
-/// (one entry per `[P]` task plus one consolidated entry for the non-`[P]`
-/// remainder).
+/// A `[P]` entry running beside another, as named in that one's prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sibling {
+    /// Task id, such as `T010`.
+    pub id: String,
+    /// The task's description.
+    pub description: String,
+    /// The sibling's branch.
+    pub branch: String,
+}
+
+/// The longest segment a Spec Kit branch carries after `task/` or `phase/`.
+pub(crate) const BRANCH_SEGMENT_CAP: usize = 48;
+
+/// Caps a branch segment at `max` characters: cut at the last `-` within
+/// the first `max` characters (or at `max` when there is none), then trim
+/// trailing `-` and `_`. A segment already within `max` is returned as is.
 ///
-/// Returns an empty vector when the feature has no incomplete tasks. Emits a
-/// stderr warning for fully completed features and parse-empty `tasks.md`
-/// files.
-pub(crate) fn decompose_feature(feature: &Feature) -> Vec<SpecEntry> {
-    let feature_dir = feature
+/// `slug` is the ASCII output of [`branch_segment_slug`].
+pub(crate) fn cap_segment(slug: &str, max: usize) -> String {
+    if slug.len() <= max {
+        return slug.to_string();
+    }
+    let head = &slug[..max];
+    let cut = match head.rfind('-') {
+        Some(at) if at > 0 => &head[..at],
+        _ => head,
+    };
+    cut.trim_end_matches(['-', '_']).to_string()
+}
+
+/// The `task/` or `phase/` branch for `input`, slugged and capped.
+fn capped_branch(prefix: &str, input: &str) -> String {
+    format!(
+        "{prefix}/{}",
+        cap_segment(&branch_segment_slug(input), BRANCH_SEGMENT_CAP)
+    )
+}
+
+/// The branch input of a `[P]` task's entry.
+fn task_branch_input(task: &Task) -> String {
+    format!("{}-{}", task.id, task.description)
+}
+
+/// The branch input of a phase's consolidated entry.
+fn phase_branch_input(feature_dir: &str, phase: &Phase) -> String {
+    format!("{feature_dir}-{}", phase.name)
+}
+
+/// How the open tasks of a phase split up.
+struct PhaseSplit<'a> {
+    /// Parallel-ready `[P]` tasks, each its own entry.
+    singles: Vec<&'a Task>,
+    /// The rest of the worker tasks, in `tasks.md` order.
+    consolidated: Vec<&'a Task>,
+    /// Open human-only tasks, given to no worker.
+    human: Vec<&'a Task>,
+}
+
+/// Splits `phase`'s open tasks. A `[P]` task is parallel-ready when no open,
+/// non-human, non-`[P]` task comes before it and its description names no
+/// other open task of the phase; any other worker task joins the
+/// consolidated list at its position.
+fn split_phase(phase: &Phase) -> PhaseSplit<'_> {
+    let open: Vec<&Task> = phase.tasks.iter().filter(|t| !t.complete).collect();
+    let names_open_task = |task: &Task| {
+        task_id_re()
+            .find_iter(&task.description)
+            .any(|m| m.as_str() != task.id && open.iter().any(|o| o.id == m.as_str()))
+    };
+    let mut split = PhaseSplit {
+        singles: Vec::new(),
+        consolidated: Vec::new(),
+        human: Vec::new(),
+    };
+    let mut sequential_before = false;
+    for &task in &open {
+        if task.human {
+            split.human.push(task);
+        } else if task.p_marker && !sequential_before && !names_open_task(task) {
+            split.singles.push(task);
+        } else {
+            sequential_before |= !task.p_marker;
+            split.consolidated.push(task);
+        }
+    }
+    split
+}
+
+/// A feature's directory name.
+fn feature_name(feature: &Feature) -> String {
+    feature
         .dir
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The human-only tasks a feature waits on: the open tasks of its current
+/// phase when every one of them is human-only, else `None`.
+fn waiting_on_human(feature: &Feature) -> Option<Vec<String>> {
+    let split = split_phase(current_phase(&feature.phases)?);
+    (split.singles.is_empty() && split.consolidated.is_empty() && !split.human.is_empty())
+        .then(|| split.human.iter().map(|t| t.id.clone()).collect())
+}
+
+/// Decomposes a feature's current phase into the canonical worktree layout
+/// (one entry per parallel-ready `[P]` task plus one consolidated entry for
+/// the other worker tasks). Human-only tasks produce and join no entry.
+///
+/// Returns an empty vector when the feature has no incomplete tasks, or only
+/// human-only ones. Emits a stderr warning for fully completed features and
+/// parse-empty `tasks.md` files.
+pub(crate) fn decompose_feature(feature: &Feature) -> Vec<SpecEntry> {
+    let feature_dir = feature_name(feature);
 
     let total_tasks: usize = feature.phases.iter().map(|p| p.tasks.len()).sum();
     let Some(phase) = current_phase(&feature.phases) else {
@@ -414,19 +515,37 @@ pub(crate) fn decompose_feature(feature: &Feature) -> Vec<SpecEntry> {
         // Empty / parse-empty: skip silently per spec.
         return Vec::new();
     };
+    let split = split_phase(phase);
+
+    let siblings: Vec<Sibling> = split
+        .singles
+        .iter()
+        .map(|task| Sibling {
+            id: task.id.clone(),
+            description: task.description.clone(),
+            branch: capped_branch("task", &task_branch_input(task)),
+        })
+        .collect();
 
     let mut entries: Vec<SpecEntry> = Vec::new();
-
-    // One entry per incomplete [P] task, in source order.
-    for task in phase.tasks.iter().filter(|t| !t.complete && t.p_marker) {
-        let id = format!("{feature_dir}-{}", task.id);
-        let branch_input = format!("{}-{}", task.id, task.description);
-        let branch = format!("task/{}", branch_segment_slug(&branch_input));
-        let prompt = build_prompt(feature, &EntryKind::Single { task });
+    for (i, task) in split.singles.iter().enumerate() {
+        let others: Vec<Sibling> = siblings
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != i)
+            .map(|(_, s)| s.clone())
+            .collect();
+        let prompt = build_prompt(
+            feature,
+            &EntryKind::Single {
+                task,
+                siblings: &others,
+            },
+        );
         entries.push(SpecEntry {
-            id,
+            id: format!("{feature_dir}-{}", task.id),
             backend: SpecBackendKind::SpecKit,
-            branch,
+            branch: siblings[i].branch.clone(),
             cli: None,
             profile: None,
             prompt,
@@ -434,34 +553,134 @@ pub(crate) fn decompose_feature(feature: &Feature) -> Vec<SpecEntry> {
         });
     }
 
-    // One consolidated entry for the union of incomplete non-[P] tasks.
-    let non_p: Vec<&Task> = phase
-        .tasks
-        .iter()
-        .filter(|t| !t.complete && !t.p_marker)
-        .collect();
-    if !non_p.is_empty() {
-        let id = format!("{feature_dir}-phase-{}", phase.number);
-        let branch_input = format!("{feature_dir}-{}", phase.name);
-        let branch = format!("phase/{}", branch_segment_slug(&branch_input));
+    if !split.consolidated.is_empty() {
         let kind = EntryKind::Consolidated {
-            tasks: non_p,
+            tasks: split.consolidated,
             phase_number: phase.number,
             phase_name: &phase.name,
         };
-        let prompt = build_prompt(feature, &kind);
         entries.push(SpecEntry {
-            id,
+            id: format!("{feature_dir}-phase-{}", phase.number),
             backend: SpecBackendKind::SpecKit,
-            branch,
+            branch: capped_branch("phase", &phase_branch_input(&feature_dir, phase)),
             cli: None,
             profile: None,
-            prompt,
+            prompt: build_prompt(feature, &kind),
             owned_files: None,
         });
     }
 
     entries
+}
+
+/// Refuses a scan of `features` when the length cap gives two entries the
+/// same branch, naming both ids. Entries whose full names already match are
+/// left to the launch's agent-id check, as before the cap.
+///
+/// # Errors
+///
+/// [`PawError::SpecError`] naming the first colliding pair.
+pub(crate) fn refuse_capped_collisions<'a>(
+    features: impl IntoIterator<Item = &'a Feature>,
+) -> Result<(), PawError> {
+    // (entry id, full branch, capped branch) for every entry of the scan.
+    let mut named: Vec<(String, String, String)> = Vec::new();
+    for feature in features {
+        let Some(phase) = current_phase(&feature.phases) else {
+            continue;
+        };
+        let feature_dir = feature_name(feature);
+        let split = split_phase(phase);
+        for task in &split.singles {
+            let input = task_branch_input(task);
+            named.push((
+                format!("{feature_dir}-{}", task.id),
+                format!("task/{}", branch_segment_slug(&input)),
+                capped_branch("task", &input),
+            ));
+        }
+        if !split.consolidated.is_empty() {
+            let input = phase_branch_input(&feature_dir, phase);
+            named.push((
+                format!("{feature_dir}-phase-{}", phase.number),
+                format!("phase/{}", branch_segment_slug(&input)),
+                capped_branch("phase", &input),
+            ));
+        }
+    }
+    for (i, (a_id, a_full, a_capped)) in named.iter().enumerate() {
+        let clash = named[i + 1..]
+            .iter()
+            .find(|(_, full, capped)| capped == a_capped && full != a_full);
+        if let Some((b_id, _, _)) = clash {
+            return Err(PawError::SpecError(format!(
+                "{a_id} and {b_id} would share branch {a_capped} (branch names are cut to \
+                 {BRANCH_SEGMENT_CAP} characters after the prefix); reword one task so they \
+                 differ earlier"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Plans an all-specs wave over `features` (in directory order).
+///
+/// In [`WaveMode::Feature`], `launch` holds the entries of the first feature
+/// with an open task, and every later open feature is held with its current
+/// phase. That first feature may launch nothing when it waits on a human:
+/// the stated gate wins over skipping ahead. [`WaveMode::AllFeatures`]
+/// launches every feature's current phase. Every feature whose current phase
+/// has only human-only open tasks is listed in `waiting`.
+pub(crate) fn plan_wave(features: &[Feature], mode: WaveMode) -> WavePlan {
+    let mut plan = WavePlan::default();
+    let mut wave_taken = false;
+    for feature in features {
+        let Some(phase) = current_phase(&feature.phases) else {
+            continue;
+        };
+        if let Some(tasks) = waiting_on_human(feature) {
+            plan.waiting.push(WaitingFeature {
+                feature: feature_name(feature),
+                tasks,
+            });
+        }
+        if wave_taken && mode == WaveMode::Feature {
+            plan.held.push(HeldFeature {
+                feature: feature_name(feature),
+                phase_number: phase.number,
+                phase_name: phase.name.clone(),
+            });
+            plan.held_entries.extend(decompose_feature(feature));
+            continue;
+        }
+        wave_taken = true;
+        plan.launch.extend(decompose_feature(feature));
+    }
+    plan
+}
+
+/// Reads every feature directory under `dir`, in directory-name order.
+fn read_features(dir: &Path) -> Result<Vec<Feature>, PawError> {
+    let read = fs::read_dir(dir).map_err(|e| {
+        PawError::SpecError(format!("cannot read directory {}: {e}", dir.display()))
+    })?;
+
+    let mut features: Vec<Feature> = Vec::new();
+    for raw in read {
+        let raw =
+            raw.map_err(|e| PawError::SpecError(format!("error reading directory entry: {e}")))?;
+        let path = raw.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Some(feature) = read_feature(&path)? {
+            features.push(feature);
+        }
+    }
+
+    // Stable ordering: by feature directory name.
+    features.sort_by(|a, b| a.dir.file_name().cmp(&b.dir.file_name()));
+    Ok(features)
 }
 
 /// Boot-prompt delimiter between sections.
@@ -483,6 +702,8 @@ const CONSOLIDATED_INTRO: &str =
     include_str!("../../assets/task-prompts/speckit/consolidated-intro.md");
 const CONSOLIDATED_FOOTER: &str =
     include_str!("../../assets/task-prompts/speckit/consolidated-footer.md");
+const PARALLEL_SIBLINGS: &str =
+    include_str!("../../assets/task-prompts/speckit/parallel-siblings.md");
 
 /// Builds the boot-prompt content for a Spec Kit `SpecEntry`.
 ///
@@ -527,10 +748,20 @@ pub(crate) fn build_prompt(feature: &Feature, kind: &EntryKind<'_>) -> String {
 fn your_task_section(kind: &EntryKind<'_>) -> String {
     let mut out = format!("{YOUR_TASK_HEADING}\n\n");
     match kind {
-        EntryKind::Single { task } => {
+        EntryKind::Single { task, siblings } => {
             let id = &task.id;
             let desc = &task.description;
             let _ = write!(out, "{id} — {desc}");
+            if !siblings.is_empty() {
+                let _ = write!(out, "\n\n{PARALLEL_SIBLINGS}\n");
+                for s in *siblings {
+                    let _ = write!(
+                        out,
+                        "\n- {} — {} (branch `{}`)",
+                        s.id, s.description, s.branch
+                    );
+                }
+            }
         }
         EntryKind::Consolidated {
             tasks,
@@ -984,6 +1215,7 @@ mod tests {
             &feat,
             &EntryKind::Single {
                 task: &phase.tasks[0],
+                siblings: &[],
             },
         );
         assert_eq!(
@@ -1018,7 +1250,13 @@ mod tests {
         let feat = feature_fixture("003-user-list", "## Phase 1: Setup\n- [ ] T001 one\n");
         let phase = current_phase(&feat.phases).unwrap();
         let task = &phase.tasks[0];
-        let prompt = build_prompt(&feat, &EntryKind::Single { task });
+        let prompt = build_prompt(
+            &feat,
+            &EntryKind::Single {
+                task,
+                siblings: &[],
+            },
+        );
         assert!(prompt.contains("## Feature Context"));
         assert!(prompt.contains("SPEC"));
         assert!(prompt.contains("## Implementation Plan"));
@@ -1032,7 +1270,13 @@ mod tests {
         feat.plan_md = None;
         let phase = current_phase(&feat.phases).unwrap();
         let task = &phase.tasks[0];
-        let prompt = build_prompt(&feat, &EntryKind::Single { task });
+        let prompt = build_prompt(
+            &feat,
+            &EntryKind::Single {
+                task,
+                siblings: &[],
+            },
+        );
         assert!(prompt.contains("## Feature Context"));
         assert!(!prompt.contains("## Implementation Plan"));
     }
@@ -1046,7 +1290,13 @@ mod tests {
         ];
         let phase = current_phase(&feat.phases).unwrap();
         let task = &phase.tasks[0];
-        let prompt = build_prompt(&feat, &EntryKind::Single { task });
+        let prompt = build_prompt(
+            &feat,
+            &EntryKind::Single {
+                task,
+                siblings: &[],
+            },
+        );
         assert!(prompt.contains("## Validation Criteria (advisory)"));
         assert!(prompt.contains("### auth.md"));
         assert!(prompt.contains("auth criteria"));
@@ -1060,7 +1310,13 @@ mod tests {
         let feat = feature_fixture("003-user-list", "## Phase 1: Setup\n- [ ] T001 one\n");
         let phase = current_phase(&feat.phases).unwrap();
         let task = &phase.tasks[0];
-        let prompt = build_prompt(&feat, &EntryKind::Single { task });
+        let prompt = build_prompt(
+            &feat,
+            &EntryKind::Single {
+                task,
+                siblings: &[],
+            },
+        );
         assert!(!prompt.contains("Validation Criteria"));
     }
 
@@ -1101,7 +1357,13 @@ mod tests {
         );
         let phase = current_phase(&feat.phases).unwrap();
         let task = &phase.tasks[0];
-        let prompt = build_prompt(&feat, &EntryKind::Single { task });
+        let prompt = build_prompt(
+            &feat,
+            &EntryKind::Single {
+                task,
+                siblings: &[],
+            },
+        );
         assert!(prompt.contains("T009"));
         assert!(prompt.contains("only one task"));
         assert!(!prompt.contains("sequentially"));
@@ -1113,7 +1375,13 @@ mod tests {
         let feat = feature_fixture("003-user-list", "## Phase 1: Setup\n- [ ] T001 one\n");
         let phase = current_phase(&feat.phases).unwrap();
         let task = &phase.tasks[0];
-        let prompt = build_prompt(&feat, &EntryKind::Single { task });
+        let prompt = build_prompt(
+            &feat,
+            &EntryKind::Single {
+                task,
+                siblings: &[],
+            },
+        );
         assert!(prompt.contains("\n\n---\n\n"));
     }
 
@@ -1137,7 +1405,13 @@ mod tests {
         let feature = read_feature(&feat_dir).unwrap().expect("feature loads");
         let phase = current_phase(&feature.phases).unwrap();
         let task = &phase.tasks[0];
-        let prompt = build_prompt(&feature, &EntryKind::Single { task });
+        let prompt = build_prompt(
+            &feature,
+            &EntryKind::Single {
+                task,
+                siblings: &[],
+            },
+        );
         assert!(
             !prompt.contains("Implementation Plan"),
             "boot prompt must omit the Implementation Plan section when plan.md is missing; got:\n{prompt}"
@@ -1172,7 +1446,13 @@ mod tests {
         let feature = read_feature(&feat_dir).unwrap().expect("feature loads");
         let phase = current_phase(&feature.phases).unwrap();
         let task = &phase.tasks[0];
-        let prompt = build_prompt(&feature, &EntryKind::Single { task });
+        let prompt = build_prompt(
+            &feature,
+            &EntryKind::Single {
+                task,
+                siblings: &[],
+            },
+        );
         assert!(
             prompt.contains("Validation Criteria"),
             "boot prompt should include the Validation Criteria section; got:\n{prompt}"
@@ -1197,7 +1477,13 @@ mod tests {
         );
         let phase = current_phase(&feat.phases).unwrap();
         let task = &phase.tasks[0];
-        let prompt = build_prompt(&feat, &EntryKind::Single { task });
+        let prompt = build_prompt(
+            &feat,
+            &EntryKind::Single {
+                task,
+                siblings: &[],
+            },
+        );
         assert!(
             prompt.contains("T009"),
             "prompt should include task id; got:\n{prompt}"
@@ -1362,5 +1648,356 @@ mod tests {
         let entries = backend.scan(&specs_dir).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, "001-feature-phase-2");
+    }
+
+    // --- [HUMAN] marker ---
+
+    #[test]
+    fn human_marker_parses_in_any_position_and_case() {
+        let cases = [
+            ("- [ ] T005 [HUMAN] Register the app", false, true),
+            ("- [ ] T005 [human] Register the app", false, true),
+            ("- [ ] T005 [P] [HUMAN] Register the app", true, true),
+            ("- [ ] T005 [Human] [P] Register the app", true, true),
+            ("- [x] T005 [HUMAN] Register the app", false, true),
+            ("- [ ] T005 [P] Register the app", true, false),
+            ("- [ ] T005 Register the app", false, false),
+        ];
+        for (line, p, human) in cases {
+            let phases = parse_tasks_md(line);
+            let t = &phases[0].tasks[0];
+            assert_eq!(t.id, "T005", "{line}");
+            assert_eq!(t.p_marker, p, "{line}");
+            assert_eq!(t.human, human, "{line}");
+            assert_eq!(t.description, "Register the app", "{line}");
+        }
+    }
+
+    #[test]
+    fn human_task_is_left_out_of_the_consolidated_list() {
+        let feat = feature_fixture(
+            "003-users",
+            "## Phase 1: Setup\n\
+             - [ ] T004 Create schema\n\
+             - [ ] T005 [HUMAN] Register the OAuth app\n",
+        );
+        let entries = decompose_feature(&feat);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].prompt.contains("T004"));
+        assert!(!entries[0].prompt.contains("T005"));
+    }
+
+    #[test]
+    fn phase_of_only_human_tasks_produces_no_entry_and_waits() {
+        let feat = feature_fixture(
+            "003-users",
+            "## Phase 1: Setup\n\
+             - [x] T001 done\n\
+             - [ ] T010 [HUMAN] [P] Approve copy\n\
+             ## Phase 2: Build\n\
+             - [ ] T011 later\n",
+        );
+        assert!(decompose_feature(&feat).is_empty());
+        assert_eq!(waiting_on_human(&feat), Some(vec!["T010".to_string()]));
+    }
+
+    #[test]
+    fn a_phase_with_worker_tasks_is_not_waiting() {
+        let feat = feature_fixture(
+            "003-users",
+            "## Phase 1: Setup\n- [ ] T004 work\n- [ ] T005 [HUMAN] sign off\n",
+        );
+        assert_eq!(waiting_on_human(&feat), None);
+    }
+
+    // --- parallel-ready [P] ---
+
+    /// (tasks.md body, task ids with their own entry, consolidated ids in order)
+    #[test]
+    fn parallel_ready_rule() {
+        let cases: [(&str, &[&str], &[&str]); 6] = [
+            (
+                "- [ ] T004 Create models\n- [ ] T005 [P] Add login form\n- [ ] T006 [P] Add list view\n",
+                &[],
+                &["T004", "T005", "T006"],
+            ),
+            (
+                "- [ ] T001 [P] Add lint config\n- [ ] T002 Create models\n",
+                &["T001"],
+                &["T002"],
+            ),
+            (
+                "- [ ] T009 [P] Add store\n- [ ] T010 [P] Add view using the store from T009\n",
+                &["T009"],
+                &["T010"],
+            ),
+            (
+                "- [x] T009 [P] Add store\n- [ ] T010 [P] Add view using T009\n",
+                &["T010"],
+                &[],
+            ),
+            // A human task before a [P] task does not hold it back.
+            (
+                "- [ ] T001 [HUMAN] Sign off\n- [ ] T002 [P] Add form\n",
+                &["T002"],
+                &[],
+            ),
+            // A completed sequential task does not hold a [P] task back.
+            (
+                "- [x] T001 Create models\n- [ ] T002 [P] Add form\n- [ ] T003 [P] Add list\n",
+                &["T002", "T003"],
+                &[],
+            ),
+        ];
+        for (body, singles, consolidated) in cases {
+            let feat = feature_fixture("003-users", &format!("## Phase 2: Build\n{body}"));
+            let entries = decompose_feature(&feat);
+            let single_ids: Vec<&str> = entries
+                .iter()
+                .filter(|e| e.branch.starts_with("task/"))
+                .map(|e| e.id.trim_start_matches("003-users-"))
+                .collect();
+            assert_eq!(single_ids, singles, "{body}");
+            let phase = entries.iter().find(|e| e.branch.starts_with("phase/"));
+            match phase {
+                None => assert!(consolidated.is_empty(), "{body}"),
+                Some(entry) => {
+                    let task_list = entry.prompt.split("## Your Task").nth(1).unwrap();
+                    let positions: Vec<usize> = consolidated
+                        .iter()
+                        .map(|id| task_list.find(&format!("- {id} —")).expect(id))
+                        .collect();
+                    assert!(positions.is_sorted(), "{body}: order {positions:?}");
+                    for id in singles {
+                        assert!(!task_list.contains(&format!("- {id} —")), "{body}");
+                    }
+                }
+            }
+        }
+    }
+
+    // --- sibling list ---
+
+    #[test]
+    fn p_prompt_lists_its_siblings_with_the_no_import_rule() {
+        let feat = feature_fixture(
+            "003-users",
+            "## Phase 2: Build\n- [ ] T009 [P] Add store\n- [ ] T010 [P] Add form\n",
+        );
+        let entries = decompose_feature(&feat);
+        let t009 = entries.iter().find(|e| e.id == "003-users-T009").unwrap();
+        assert!(t009.prompt.contains(PARALLEL_SIBLINGS));
+        assert!(
+            t009.prompt
+                .contains("- T010 — Add form (branch `task/t010-add-form`)"),
+            "{}",
+            t009.prompt
+        );
+        assert!(!t009.prompt.contains("- T009 —"));
+        assert!(PARALLEL_SIBLINGS.contains("not available"));
+        assert!(PARALLEL_SIBLINGS.contains("ask the orchestrator"));
+    }
+
+    #[test]
+    fn a_lone_p_task_has_no_sibling_list() {
+        let feat = feature_fixture(
+            "003-users",
+            "## Phase 2: Build\n- [ ] T009 [P] Add store\n- [ ] T010 Wire it\n",
+        );
+        let entries = decompose_feature(&feat);
+        let t009 = entries.iter().find(|e| e.id == "003-users-T009").unwrap();
+        assert!(!t009.prompt.contains("Running in parallel"));
+    }
+
+    // --- branch cap ---
+
+    #[test]
+    fn cap_segment_cuts_at_a_word_boundary() {
+        let cases = [
+            (
+                "t009-add-login-form-component",
+                "t009-add-login-form-component",
+            ),
+            (
+                "t012-implement-the-websocket-reconnection-handler-with-exponential",
+                "t012-implement-the-websocket-reconnection",
+            ),
+            (&"a".repeat(60), &"a".repeat(48)),
+            (
+                "t001-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_-bbbbbbbbbb",
+                "t001-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            ),
+        ];
+        for (input, want) in cases {
+            let got = cap_segment(input, BRANCH_SEGMENT_CAP);
+            assert_eq!(got, want, "{input}");
+            assert!(got.len() <= BRANCH_SEGMENT_CAP);
+        }
+    }
+
+    #[test]
+    fn long_task_description_yields_a_short_branch() {
+        let feat = feature_fixture(
+            "004-voting",
+            "## Phase 1: Setup\n- [ ] T012 [P] Implement the websocket reconnection handler with exponential backoff and jitter for the voting room\n",
+        );
+        let entries = decompose_feature(&feat);
+        assert_eq!(
+            entries[0].branch,
+            "task/t012-implement-the-websocket-reconnection"
+        );
+        assert!(entries[0].branch["task/".len()..].len() <= BRANCH_SEGMENT_CAP);
+    }
+
+    #[test]
+    fn capped_branch_collision_refuses_the_scan_naming_both_ids() {
+        // `task/` branches carry no feature name, so the same task id in two
+        // features meets once the cap drops the words that told them apart.
+        let tmp = tempfile::tempdir().unwrap();
+        let long = "implement the websocket reconnection handler";
+        for (dir, tail) in [("001-rooms", "with backoff"), ("002-votes", "with jitter")] {
+            let feat = tmp.path().join(dir);
+            fs::create_dir(&feat).unwrap();
+            fs::write(
+                feat.join("tasks.md"),
+                format!("## Phase 1: Setup\n- [ ] T012 [P] {long} {tail}\n"),
+            )
+            .unwrap();
+        }
+        let backend = SpecKitBackend;
+        for result in [
+            backend.scan(tmp.path()).map(|_| ()),
+            backend
+                .plan_all(tmp.path(), WaveMode::AllFeatures)
+                .map(|_| ()),
+        ] {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("001-rooms-T012"), "{err}");
+            assert!(err.contains("002-votes-T012"), "{err}");
+        }
+    }
+
+    #[test]
+    fn identical_uncapped_branches_are_not_a_cap_collision() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in ["001-rooms", "002-votes"] {
+            let feat = tmp.path().join(dir);
+            fs::create_dir(&feat).unwrap();
+            fs::write(
+                feat.join("tasks.md"),
+                "## Phase 1: Setup\n- [ ] T001 [P] build\n",
+            )
+            .unwrap();
+        }
+        assert_eq!(SpecKitBackend.scan(tmp.path()).unwrap().len(), 2);
+    }
+
+    // --- plan_wave ---
+
+    fn open_feature(dir: &str, body: &str) -> Feature {
+        feature_fixture(dir, &format!("## Phase 1: Setup\n{body}"))
+    }
+
+    fn launched_features(plan: &WavePlan) -> Vec<String> {
+        let mut out: Vec<String> = plan.launch.iter().map(|e| feature_id_of(&e.id)).collect();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    fn feature_wave_launches_the_first_open_feature_and_holds_the_rest() {
+        let features = [
+            feature_fixture("000-done", "## Phase 1: Setup\n- [x] T001 done\n"),
+            open_feature("001-setup", "- [ ] T001 a\n"),
+            open_feature("002-voting", "- [ ] T001 b\n"),
+            open_feature("003-users", "- [ ] T001 c\n"),
+        ];
+        let plan = plan_wave(&features, WaveMode::Feature);
+        assert_eq!(launched_features(&plan), ["001-setup"]);
+        let held: Vec<(&str, u32, &str)> = plan
+            .held
+            .iter()
+            .map(|h| (h.feature.as_str(), h.phase_number, h.phase_name.as_str()))
+            .collect();
+        assert_eq!(
+            held,
+            [("002-voting", 1, "Setup"), ("003-users", 1, "Setup")]
+        );
+        assert!(plan.waiting.is_empty());
+    }
+
+    #[test]
+    fn all_features_wave_launches_every_current_phase() {
+        let features = [
+            open_feature("001-setup", "- [ ] T001 a\n"),
+            open_feature("002-voting", "- [ ] T001 b\n"),
+            open_feature("003-users", "- [ ] T001 c\n"),
+        ];
+        let plan = plan_wave(&features, WaveMode::AllFeatures);
+        assert_eq!(
+            launched_features(&plan),
+            ["001-setup", "002-voting", "003-users"]
+        );
+        assert!(plan.held.is_empty());
+    }
+
+    #[test]
+    fn a_feature_waiting_on_a_human_holds_the_wave() {
+        let features = [
+            open_feature("001-setup", "- [ ] T010 [HUMAN] [P] Approve copy\n"),
+            open_feature("002-voting", "- [ ] T001 b\n"),
+        ];
+        let plan = plan_wave(&features, WaveMode::Feature);
+        assert!(plan.launch.is_empty());
+        assert_eq!(plan.waiting.len(), 1);
+        assert_eq!(plan.waiting[0].feature, "001-setup");
+        assert_eq!(plan.waiting[0].tasks, ["T010"]);
+        assert_eq!(plan.held.len(), 1);
+        let report = plan.report_lines().join("\n");
+        assert!(
+            report.contains("waiting on a human: 001-setup (T010)"),
+            "{report}"
+        );
+        assert!(
+            report.contains("held: 002-voting (phase 1: Setup)"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_short_task_id_in_a_description_folds_like_a_long_one() {
+        let feat = feature_fixture(
+            "003-users",
+            "## Phase 2: Build\n- [ ] T9 [P] Add store\n- [ ] T10 [P] Add view using T9\n",
+        );
+        let ids: Vec<String> = decompose_feature(&feat)
+            .into_iter()
+            .filter(|e| e.branch.starts_with("task/"))
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, ["003-users-T9"]);
+    }
+
+    #[test]
+    fn a_held_feature_branch_collision_refuses_the_wave() {
+        // 002 and 003 collide under the cap; only 001 launches now, but the
+        // held two launch together later.
+        let tmp = tempfile::tempdir().unwrap();
+        let long = "implement the websocket reconnection handler";
+        for (dir, body) in [
+            ("001-setup", "- [ ] T001 Scaffold\n".to_string()),
+            ("002-rooms", format!("- [ ] T012 [P] {long} with backoff\n")),
+            ("003-votes", format!("- [ ] T012 [P] {long} with jitter\n")),
+        ] {
+            let feat = tmp.path().join(dir);
+            fs::create_dir(&feat).unwrap();
+            fs::write(feat.join("tasks.md"), format!("## Phase 1: Setup\n{body}")).unwrap();
+        }
+        for mode in [WaveMode::Feature, WaveMode::AllFeatures] {
+            assert!(
+                SpecKitBackend.plan_all(tmp.path(), mode).is_err(),
+                "{mode:?}"
+            );
+        }
     }
 }

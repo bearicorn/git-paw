@@ -82,6 +82,7 @@ fn build_fixture(root: &std::path::Path) -> std::path::PathBuf {
 fn config_with_specify(_specs_dir_relative: &str) -> PawConfig {
     PawConfig {
         specs: Some(SpecsConfig {
+            wave: None,
             dir: Some(".specify/specs".to_string()),
             spec_type: Some("speckit".to_string()),
         }),

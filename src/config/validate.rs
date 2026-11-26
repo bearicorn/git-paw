@@ -549,7 +549,10 @@ const ROOT: Node = Table(&[
     ("clis", Map(&CUSTOM_CLI)),
     ("presets", Map(&PRESET)),
     ("profiles", Map(&PROFILE)),
-    ("specs", Table(&[("dir", Leaf), ("type", Leaf)])),
+    (
+        "specs",
+        Table(&[("dir", Leaf), ("type", Leaf), ("wave", Leaf)]),
+    ),
     ("logging", Table(&[("enabled", Leaf)])),
     (
         "dashboard",

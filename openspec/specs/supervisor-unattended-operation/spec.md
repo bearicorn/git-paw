@@ -1189,3 +1189,25 @@ On the tick a wake is detected, a worker pane that is busy SHALL NOT be typed in
 - **WHEN** the tick re-engages workers
 - **THEN** no keystroke SHALL be sent to `feat/c`
 - **AND** one escalation addressed to the orchestrator SHALL name `feat/c` and the sleep length
+
+### Requirement: Unattended launch announces broker readiness before provisioning
+
+`git paw start --unattended` with the broker enabled SHALL print one line `broker ready: <url>` on stderr as soon as the broker host answers, before any worktree's `on_create` runs. When `--unattended` re-attaches to a live session, restarts a paused one or recovers a stopped one, it SHALL print the same line once the session's broker answers. An orchestrator that runs the blocking launch in the background SHALL be able to wait for that line before publishing.
+
+#### Scenario: The ready line precedes hook output
+
+- **GIVEN** an unattended launch whose `on_create` prints `hook running`
+- **WHEN** stderr and stdout are captured in order
+- **THEN** `broker ready: http://127.0.0.1:<port>` SHALL appear before the first `hook running`
+
+#### Scenario: A publish after the ready line succeeds
+
+- **GIVEN** an unattended launch running in the background with a slow `on_create`
+- **WHEN** the orchestrator publishes through the broker helper right after `broker ready` appears
+- **THEN** the publish SHALL succeed
+
+#### Scenario: A re-attach prints the ready line
+
+- **GIVEN** a live coordinated session with the broker enabled
+- **WHEN** `git paw start --unattended` runs against it
+- **THEN** stderr SHALL carry `broker ready: http://127.0.0.1:<port>` once the broker answers

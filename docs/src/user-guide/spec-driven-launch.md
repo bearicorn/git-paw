@@ -195,8 +195,10 @@ git paw start --from-all-specs --specs-format superpowers
 
 **`tasks.md` decomposition.** Spec Kit's `tasks.md` files use `## Phase N: <Name>` headings and `- [ ] T<NNN>` task lines. git-paw decomposes the **current phase** (the first phase with any incomplete task) into one worktree per kind:
 
-- Each incomplete `[P]`-marked task → its own worktree on `task/<task-id>-<slug>` (one agent per task, parallel).
-- All remaining incomplete non-`[P]` tasks → one *consolidated* worktree on `phase/<feature>-<phase-slug>` (one agent works through them sequentially, since the absence of `[P]` indicates shared files or context).
+- Each incomplete, *parallel-ready* `[P]`-marked task → its own worktree on `task/<task-id>-<slug>` (one agent per task, parallel).
+- All remaining incomplete tasks → one *consolidated* worktree on `phase/<feature>-<phase-slug>`, in `tasks.md` order (one agent works through them sequentially, since the absence of `[P]` indicates shared files or context).
+
+A `[P]` task is parallel-ready only when no open non-`[P]` task comes before it in the phase, and its description names no other open task id of the phase (such as `uses the store from T009`). Any other `[P]` task joins the consolidated worktree at its position, so it never runs ahead of the work it needs.
 
 ```
 ## Phase 2: Foundational
@@ -211,6 +213,18 @@ In this example, one feature directory produces three worktrees and three branch
 
 **Phase advancement.** Phases earlier than the current one are assumed complete (all `- [x]`). Phases later than the current one are deferred — they only produce worktrees on a future scan, after every task in the current phase has been ticked off. Fully completed features (every task in every phase is `- [x]`) are skipped silently.
 
+**One feature per wave.** `--from-all-specs` (and the MCP `from_all_specs` option) launches only the first feature, in directory order, that has an open task. Every other open feature is named on stderr as held, with its current phase:
+
+```
+held: 002-voting (phase 1: Setup) waits for the current wave to merge; set [specs] wave = "all-features" to launch it now
+```
+
+Because the current phase is read from the main checkout's `tasks.md`, a feature's next phase only launches after the current phase's checkbox writebacks have merged — the "Phase 1 must merge first" rule a Spec Kit plan states. Set `[specs] wave = "all-features"` to launch the current phase of every feature at once. A `--specs` or picker selection is never narrowed.
+
+**Human-only tasks.** Mark a task a person must do with `[HUMAN]` (any case), before or after `[P]`: `- [ ] T005 [HUMAN] Register the OAuth app`. Such a task is never given to a worker. When a current phase's only open tasks are human-only, that feature launches nothing and the launch prints `waiting on a human: <feature> (<task ids>)` and stops without launching anything. In the default one-feature wave this holds the whole wave: git-paw does not skip past a stated gate.
+
+**Parallel siblings.** Each `[P]` worker's prompt lists the other `[P]` tasks of its phase, with their branches, under *Running in parallel*. Those siblings are on unmerged branches, so their exports are not available: a worker that needs a sibling's type or function asks the orchestrator instead of re-declaring it. A lone `[P]` task gets no list.
+
 **Boot prompts.** Each Spec Kit worktree's `.git-paw/AGENTS.local.md` sidecar contains:
 
 1. **Feature Context** — the full `spec.md` content.
@@ -218,7 +232,7 @@ In this example, one feature directory produces three worktrees and three branch
 3. **Validation Criteria (advisory)** — each `checklists/<file>.md` content under its own heading. Checklists are advisory.
 4. **Your Task** — the single task description (`task/...` worktrees) or the ordered task list plus sequential-execution + `- [x]` writeback + `agent.artifact` (with `status: "done"`) instructions (`phase/...` worktrees).
 
-**Task writeback.** Agents working in a `phase/...` worktree flip `- [ ]` to `- [x]` in the worktree's `tasks.md` as they complete each task. The writeback may be committed alongside the task's code change or as a separate commit. Per-line edits across worktrees are merged by git in the normal way. The [conflict detector](conflict-detection.md#ownership-violation) exempts writebacks to the shared `tasks.md` from ownership-violation detection; concurrent edits to it by two worktrees can still raise in-flight warnings.
+**Task writeback.** Agents working in a `phase/...` worktree flip `- [ ]` to `- [x]` in the worktree's `tasks.md` as they complete each task. The writeback may be committed alongside the task's code change or as a separate commit. Per-line edits across worktrees are merged by git in the normal way. The [conflict detector](conflict-detection.md#ownership-violation) exempts the shared `tasks.md` from forward-conflict, in-flight and ownership-violation detection.
 
 **Constitution wiring.** With `[specs] type = "speckit"` and no explicit `[governance] constitution` setting, git-paw probes `<specs dir>/../memory/constitution.md`, then `<specs dir>/../.specify/memory/constitution.md` (normally `.specify/memory/constitution.md`) and, when it exists, wires it in as the governance constitution automatically — so a project that already has a Spec Kit constitution gets it configured for free. An explicit `[governance] constitution` value always wins; see [Configuration → Spec Kit constitution auto-wiring](../configuration/README.md#spec-kit-constitution-auto-wiring).
 
@@ -272,7 +286,7 @@ Branch names depend on the format:
 
 - **OpenSpec:** `<branch_prefix><id>` where ID is the subdirectory name. `specs/add-auth/` with prefix `spec/` becomes branch `spec/add-auth`.
 - **Markdown:** `<branch_prefix><id>` where ID is `paw_branch` (if set) or the filename stem. `specs/add-auth.md` with prefix `spec/` becomes branch `spec/add-auth`.
-- **Spec Kit:** branch prefix is `task/` or `phase/` depending on the entry kind; `branch_prefix` is **not** applied. Example: `specs/003-user-list/tasks.md` with task `- [ ] T009 [P] Add login form` produces branch `task/t009-add-login-form`.
+- **Spec Kit:** branch prefix is `task/` or `phase/` depending on the entry kind; `branch_prefix` is **not** applied. Example: `specs/003-user-list/tasks.md` with task `- [ ] T009 [P] Add login form` produces branch `task/t009-add-login-form`. The part after `task/` or `phase/` is capped at 48 characters, cut at the last `-` within them: `T012 [P] Implement the websocket reconnection handler with exponential backoff` produces `task/t012-implement-the-websocket-reconnection`. When the cap would give two entries of one scan the same branch, the launch is refused before any worktree is created, naming both ids. A worktree created before the cap keeps its long branch; `finish` or `remove` it before relaunching that task, or the new short branch sits beside it.
 - **Superpowers:** `plan/<slugified plan-file stem>`; `branch_prefix` is **not** applied. Example: `docs/superpowers/plans/2026-07-20-add-auth.md` produces branch `plan/2026-07-20-add-auth`.
 
 Spec Kit and Superpowers derive their branch name from spec text — a task

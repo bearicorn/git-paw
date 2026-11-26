@@ -136,6 +136,7 @@ cli = "codex"
 # [specs]
 # dir = "specs"
 # type = "openspec"    # "openspec", "markdown", "speckit", or "superpowers"
+# wave = "feature"     # Spec Kit: "feature" (default) or "all-features"
 
 # opsx (OpenSpec) role gating — active only under the OpenSpec engine
 # [opsx]
@@ -970,12 +971,14 @@ Configure spec file scanning for `--from-all-specs` and `--specs` mode.
 [specs]
 dir = "specs"         # Directory containing spec files (relative to repo root)
 type = "openspec"     # "openspec" (OpenSpec changes), "markdown" (flat .md files), "speckit" (GitHub Spec Kit), or "superpowers" (obra/superpowers plans)
+wave = "feature"      # Spec Kit only: how many features --from-all-specs launches at once
 ```
 
 | Field | Default | Description |
 |-------|---------|-------------|
 | `dir` | `"specs"` | Directory to scan for spec files. Spec Kit keeps its features in `specs/<NNN-feature>/`; with `type = "speckit"` and no `dir`, the legacy `.specify/specs` is scanned only when `specs/` does not exist and it does |
 | `type` | `"openspec"` | Spec backend: `"openspec"` (directory-based OpenSpec changes), `"markdown"` (flat `.md` files with YAML frontmatter), `"speckit"` ([GitHub Spec Kit](https://github.com/github/spec-kit) `specs/<feature>/`), or `"superpowers"` ([obra/superpowers](https://github.com/obra/superpowers) `docs/superpowers/plans/*.md`) |
+| `wave` | `"feature"` | Spec Kit only. How many features `--from-all-specs` (and MCP `from_all_specs`) launches at once: `"feature"` takes the first feature, in directory order, with an open task, and names every other open feature on stderr as held; `"all-features"` takes the current phase of every feature. A `--specs` or picker selection is never narrowed. Other formats ignore it |
 
 git-paw does not auto-detect the spec system from the filesystem: the `[specs]`
 section is the source of truth. `git paw init` prompts you to choose the spec

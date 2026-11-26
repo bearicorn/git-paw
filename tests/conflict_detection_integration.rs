@@ -871,3 +871,87 @@ fn unacknowledged_conflict_survives_a_commit_without_reescalating_over_http() {
         "a commit must not re-escalate an already-escalated conflict"
     );
 }
+
+// =========================================================================
+// The shared task-tracking file (`tasks.md`) every worker ticks its own
+// checkbox in is exempt from forward and in-flight overlap; a source
+// overlap beside it still conflicts.
+// =========================================================================
+
+/// Publishes an intent for `files` as `agent`.
+fn publish_intent(url: &str, agent: &str, files: &[&str]) {
+    let files = serde_json::to_string(files).unwrap();
+    publish(
+        url,
+        &format!(
+            r#"{{"type":"agent.intent","agent_id":"{agent}","payload":{{"files":{files},"summary":"s","valid_for_seconds":600}}}}"#
+        ),
+    );
+}
+
+#[test]
+#[serial]
+fn two_intents_naming_tasks_md_raise_no_forward_conflict() {
+    let (_handle, url) = spawn_test_broker(Some(&ConflictConfig::default()));
+    for agent in ["task-t009", "task-t010"] {
+        register_agent(&url, agent);
+        drain_inbox(&url, agent);
+    }
+    publish_intent(&url, "task-t009", &["specs/003/tasks.md", "src/store.ts"]);
+    publish_intent(&url, "task-t010", &["specs/003/tasks.md", "src/form.ts"]);
+
+    assert_no_forward_feedback(&url, "task-t009");
+    assert_no_forward_feedback(&url, "task-t010");
+}
+
+#[test]
+#[serial]
+fn two_tasks_md_writebacks_raise_no_in_flight_conflict() {
+    let (_handle, url) = spawn_test_broker(Some(&ConflictConfig::default()));
+    for agent in ["task-t009", "task-t010"] {
+        register_agent(&url, agent);
+        drain_inbox(&url, agent);
+    }
+    for agent in ["task-t009", "task-t010"] {
+        publish(
+            &url,
+            &format!(
+                r#"{{"type":"agent.status","agent_id":"{agent}","payload":{{"status":"working","modified_files":["specs/003/tasks.md"]}}}}"#
+            ),
+        );
+    }
+
+    std::thread::sleep(Duration::from_millis(1200));
+    for agent in ["task-t009", "task-t010"] {
+        let resp = poll(&url, agent);
+        let errors: Vec<&str> = resp["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["type"] == "agent.feedback")
+            .filter_map(|m| m["payload"]["errors"][0].as_str())
+            .collect();
+        assert!(
+            !errors.iter().any(|e| e.contains("in-flight conflict")),
+            "{agent} got in-flight feedback: {errors:?}"
+        );
+    }
+}
+
+#[test]
+#[serial]
+fn a_source_overlap_beside_tasks_md_still_conflicts_without_naming_it() {
+    let (_handle, url) = spawn_test_broker(Some(&ConflictConfig::default()));
+    for agent in ["task-t009", "task-t010"] {
+        register_agent(&url, agent);
+        drain_inbox(&url, agent);
+    }
+    publish_intent(&url, "task-t009", &["specs/003/tasks.md", "src/store.ts"]);
+    publish_intent(&url, "task-t010", &["specs/003/tasks.md", "src/store.ts"]);
+
+    let fb = poll_until(&url, "task-t010", forward_feedback)
+        .expect("a shared source file must still raise a forward conflict");
+    let err = fb["payload"]["errors"][0].as_str().unwrap();
+    assert!(err.contains("src/store.ts"), "{err}");
+    assert!(!err.contains("tasks.md"), "{err}");
+}

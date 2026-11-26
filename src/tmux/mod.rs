@@ -14,8 +14,8 @@ mod tests;
 
 pub use command::{
     PaneSpec, TmuxCommand, TmuxSession, TmuxSessionBuilder, build_add_agent_commands,
-    build_boot_inject_args, build_remove_retile_commands, build_supervisor_session,
-    build_supervisor_submit_argv_pair,
+    build_agent_grid_commands, build_boot_inject_args, build_remove_retile_commands,
+    build_supervisor_session, build_supervisor_submit_argv_pair,
 };
 pub use layout::{agent_row_widths, rebalance_agent_rows};
 pub use readiness::{

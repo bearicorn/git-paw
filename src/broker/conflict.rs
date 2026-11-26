@@ -497,12 +497,21 @@ fn is_managed_bookkeeping_path(path: &str) -> bool {
 /// `tasks.md`). git-paw's writeback protocol has every agent tick its own
 /// line in that single shared file, so a writeback there is expected
 /// coordination, not a collision, and is excluded from
-/// [`ConflictTracker::ownership_violations`]. Both spec backends name the
+/// [`ConflictTracker::ownership_violations`], [`ConflictTracker::forward_overlaps`]
+/// and [`ConflictTracker::in_flight_overlaps`]. Both spec backends name the
 /// file identically, so a filename match identifies it without needing the
 /// per-agent spec path or filesystem access; ownership detection on every
 /// other file, including a real source-file collision, is unaffected.
 fn is_shared_task_tracking_path(path: &str) -> bool {
     Path::new(path).file_name().and_then(|f| f.to_str()) == Some("tasks.md")
+}
+
+/// Returns `true` when `path` is left out of forward and in-flight overlap:
+/// git-paw's managed bookkeeping ([`is_managed_bookkeeping_path`]) and the
+/// shared task-tracking file ([`is_shared_task_tracking_path`]), which every
+/// worker is directed to tick its own checkbox in.
+fn is_overlap_exempt_path(path: &str) -> bool {
+    is_managed_bookkeeping_path(path) || is_shared_task_tracking_path(path)
 }
 
 /// Lex-ordered agent-id pair used as the dedup key for forward
@@ -682,9 +691,10 @@ impl ConflictTracker {
     /// Returns every forward conflict between `x_id`'s intent and every other
     /// non-expired intent in the tracker.
     ///
-    /// git-paw's own managed bookkeeping paths (under `.git-paw/`) are
-    /// excluded from the shared-file set before conflicts are computed
-    /// (GP-04a) — see [`is_managed_bookkeeping_path`].
+    /// git-paw's own managed bookkeeping paths (under `.git-paw/`) and the
+    /// shared task-tracking file are excluded from the shared-file set
+    /// before conflicts are computed (GP-04a) — see
+    /// [`is_overlap_exempt_path`].
     ///
     /// For each file shared by both intents:
     /// - If either side declared no regions (`None`), the file is a
@@ -709,7 +719,7 @@ impl ConflictTracker {
                 .files
                 .keys()
                 .filter(|path| y.files.contains_key(*path))
-                .filter(|path| !is_managed_bookkeeping_path(path))
+                .filter(|path| !is_overlap_exempt_path(path))
                 .collect();
             shared.sort();
             let mut file_conflicts = Vec::new();
@@ -750,10 +760,10 @@ impl ConflictTracker {
     /// Returns every `(min_id, max_id, file)` triple currently in the
     /// intersection of two agents' modified-file sets.
     ///
-    /// git-paw's own managed bookkeeping paths are excluded from the
-    /// intersection (GP-04a) — see [`is_managed_bookkeeping_path`] — so a
-    /// shared untracked `.git-paw/` entry never fabricates an in-flight
-    /// conflict.
+    /// git-paw's own managed bookkeeping paths and the shared task-tracking
+    /// file are excluded from the intersection (GP-04a) — see
+    /// [`is_overlap_exempt_path`] — so a shared untracked `.git-paw/` entry
+    /// or two checkbox writebacks never fabricate an in-flight conflict.
     #[must_use]
     pub fn in_flight_overlaps(&self) -> Vec<(String, String, String)> {
         let ids: Vec<&String> = self.current_files.keys().collect();
@@ -773,7 +783,7 @@ impl ConflictTracker {
                 let (lo, hi) = ordered_pair(a, b);
                 let mut files: Vec<String> = a_files
                     .intersection(b_files)
-                    .filter(|f| !is_managed_bookkeeping_path(f))
+                    .filter(|f| !is_overlap_exempt_path(f))
                     .cloned()
                     .collect();
                 files.sort();

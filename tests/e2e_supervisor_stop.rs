@@ -25,6 +25,11 @@ use helpers::*;
 
 const BIN: &str = env!("CARGO_BIN_EXE_git-paw");
 
+/// How long a launch may take. A launch provisions every worktree and starts
+/// the broker; on a loaded machine that alone can approach ten seconds, so the
+/// budget only catches a launch that hangs.
+const START_BUDGET: Duration = Duration::from_secs(30);
+
 fn cmd() -> Command {
     Command::cargo_bin("git-paw").expect("binary exists")
 }
@@ -112,11 +117,15 @@ fn stop_kills_tmux_and_shuts_down_broker() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "a,b"])
-        .timeout(Duration::from_secs(10))
+        .timeout(START_BUDGET)
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(out.status.success(), "start failed; stdout:\n{stdout}");
+    assert!(
+        out.status.success(),
+        "start failed; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let session_name = extract_session_name(&stdout).expect("session name in stdout");
 
     // Run `git paw stop`.
@@ -209,7 +218,7 @@ fn stop_tears_down_cleanly_with_the_deprecated_auto_approve_table() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "a,b"])
-        .timeout(Duration::from_secs(10))
+        .timeout(START_BUDGET)
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
