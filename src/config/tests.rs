@@ -788,6 +788,7 @@ fn round_trip_with_specs_and_logging() {
 
     let original = PawConfig {
         specs: Some(SpecsConfig {
+            wave: None,
             dir: Some("specs".into()),
             spec_type: Some("openspec".into()),
         }),

@@ -37,6 +37,53 @@ impl SpecMode {
     }
 }
 
+/// Discovers the specs a launch in `mode` chooses from. `SpecMode::All`
+/// takes the format's wave under `[specs] wave` (for Spec Kit, one feature by
+/// default) and prints each held-back or human-waiting spec on stderr through
+/// `out`; every other mode scans every pending spec.
+///
+/// # Errors
+///
+/// A scan error, [`PawError::ConfigError`] when two launched or held
+/// branches derive one broker agent id, or [`PawError::NotAttempted`] when
+/// the wave launches nothing because it waits on a human.
+pub(crate) fn discover_specs(
+    mode: &SpecMode,
+    config: &crate::config::PawConfig,
+    repo_root: &std::path::Path,
+    specs_format: Option<crate::specs::SpecBackendKind>,
+    out: &mut dyn super::Output,
+) -> Result<Vec<crate::specs::SpecEntry>, PawError> {
+    if *mode != SpecMode::All {
+        return crate::specs::scan_specs_with_override(config, repo_root, specs_format);
+    }
+    let plan = crate::specs::plan_all_specs(config, repo_root, specs_format)?;
+    for line in plan.report_lines() {
+        out.warn(&line);
+    }
+    // A held feature launches beside this wave's agents later, so its
+    // branches must not derive one of their broker agent ids either.
+    if config.broker.enabled {
+        let branches: Vec<&str> = plan
+            .launch
+            .iter()
+            .chain(&plan.held_entries)
+            .map(|e| e.branch.as_str())
+            .collect();
+        if let Some(clash) = crate::broker::messages::ensure_distinct_agent_ids(&branches, &[]) {
+            return Err(PawError::ConfigError(clash.to_string()));
+        }
+    }
+    if plan.launch.is_empty() && !plan.waiting.is_empty() {
+        return Err(PawError::NotAttempted(
+            "nothing to launch: the current wave waits on a human; complete the [HUMAN] \
+             tasks named above, then launch again"
+                .to_string(),
+        ));
+    }
+    Ok(plan.launch)
+}
+
 /// Applies the `SpecMode` filter to the discovered `SpecEntry` set.
 ///
 /// - `SpecMode::None` and `SpecMode::All` return the input unchanged.

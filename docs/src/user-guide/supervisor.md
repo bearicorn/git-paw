@@ -173,6 +173,25 @@ foreground `git paw start` process. It is designed for detached operation: it
 does not attach a terminal and does not replace your shell with an interactive
 orchestrator CLI. It is mutually exclusive with `--bare`.
 
+**Knowing when the broker answers.** With the broker enabled, a coordinated
+launch opens the session with its dashboard and starts the broker *before* any
+worktree's `on_create` hook runs, then prints one line on stderr:
+
+```
+broker ready: http://127.0.0.1:<port>
+```
+
+Agents are registered with the broker as each one attaches, and their panes
+join the grid once every worktree is provisioned, laid out exactly as before.
+An orchestrator that runs `git paw start --unattended` in the background should
+wait for that line before it publishes; from then on the broker accepts
+publishes while the slower `on_create` hooks still run. `--unattended` against
+a live, paused or stopped session prints the same line once the session's broker
+answers. If a hook fails, or the launch is interrupted (Ctrl-C, SIGTERM, SIGHUP)
+or panics before its session is recorded, it tears down the session and its
+broker together, so the next `git paw start` is not blocked by a session nothing
+can stop.
+
 > **`--unattended` approves nothing.** The loop detects live permission prompts
 > and escalates every one of them for a human decision; it never answers one.
 > For a run that genuinely does not stop for prompts, the decision has to be

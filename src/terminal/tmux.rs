@@ -149,6 +149,23 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
             .map_err(|e| plan.grid.explain_no_space(e))
     }
 
+    fn fill_grid(&self, plan: &SessionPlan) -> Result<(), PawError> {
+        if plan.mode != SessionMode::Coordinated {
+            return Err(PawError::TmuxError(
+                "only a supervised session's grid is filled after it opens".to_string(),
+            ));
+        }
+        let agents: Vec<substrate::PaneSpec> = plan.surfaces.iter().map(Self::pane_spec).collect();
+        substrate::build_agent_grid_commands(
+            plan.name.as_str(),
+            &agents,
+            plan.grid.layout(agents.len(), true),
+            plan.show_labels,
+        )
+        .execute_via(&self.runner)
+        .map_err(|e| plan.grid.explain_no_space(e))
+    }
+
     fn session_alive(&self, session: &SessionName) -> Result<bool, PawError> {
         let session = session.as_str();
         substrate::is_session_alive_with(&self.runner, session)

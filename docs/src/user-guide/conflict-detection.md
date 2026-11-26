@@ -178,11 +178,13 @@ can decide whether to override the boundary or block the work.
 **Exemption.** The shared spec-task-tracking artifact — the tasks file
 git-paw directs every agent to update with its own checkbox (a Spec Kit
 `specs/<feature>/tasks.md` or the OpenSpec `tasks.md`) — is exempt from
-ownership-violation detection. git-paw's own writeback protocol has every
-agent tick its own line in that single shared file, so a writeback there
-is expected coordination, not a collision. The exemption only covers that
-designated task-tracking artifact; ownership violations on source files
-are still reported.
+all three shapes: forward conflict, in-flight conflict and ownership
+violation. git-paw's own writeback protocol has every agent tick its own
+line in that single shared file, so a writeback there is expected
+coordination, not a collision. The exemption only covers that designated
+task-tracking artifact: when two intents share `tasks.md` and a source
+file, the forward conflict is still reported, naming only the source file.
+Edits to adjacent `tasks.md` lines are merged by git at `finish`.
 
 ## The `[conflict-detector]` Tag
 

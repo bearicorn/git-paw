@@ -109,12 +109,15 @@ fn run(command: Command) -> Result<(), PawError> {
             let out = &mut CliOutput;
             let outcome = match resolve_dispatch_target(&spec_mode, supervisor_enabled) {
                 DispatchTarget::Supervisor { spec_mode } => {
+                    if !dry_run {
+                        commands::guard_launch_interrupts(Box::new(CliOutput));
+                    }
                     let cwd = std::env::current_dir().map_err(|e| {
                         PawError::SessionError(format!("cannot read current directory: {e}"))
                     })?;
                     let repo_root = git::validate_repo(&cwd)?;
                     let config = config::load_config(&repo_root, None)?.emit(&mut CliOutput);
-                    commands::supervisor::supervisor(
+                    let launched = commands::supervisor::supervisor(
                         &CommandContext::with_config(repo_root, config),
                         commands::supervisor::SupervisorOptions {
                             cli: cli_flag,
@@ -131,7 +134,24 @@ fn run(command: Command) -> Result<(), PawError> {
                             interactive: is_interactive_stdin(),
                         },
                         out,
-                    )?
+                    );
+                    match launched {
+                        Ok(outcome) => outcome,
+                        // An interrupt also kills the running hook, so the
+                        // launch may fail first; the handler then owns the
+                        // exit (130 for Ctrl-C) and its one message.
+                        Err(_)
+                            if !dry_run
+                                && commands::launch_interrupted(
+                                    std::time::Duration::from_secs(2),
+                                ) =>
+                        {
+                            loop {
+                                std::thread::park();
+                            }
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
                 DispatchTarget::StartWithSpecs(spec_mode) => commands::start::start_with_specs(
                     &repo_context()?,

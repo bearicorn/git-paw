@@ -272,6 +272,7 @@ fn every_field() -> wire::ConfigFile {
             },
         )]),
         specs: Some(wire::SpecsConfig {
+            wave: None,
             dir: s(),
             spec_type: s(),
         }),

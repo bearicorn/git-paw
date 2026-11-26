@@ -46,7 +46,7 @@ pub use prompt_profile::{
     claude_prompt_profile, resolve_prompt_profile,
 };
 pub(crate) use prompt_profile::{default_compiled_prompt_profile, merge_prompt_profile};
-pub use specs::SpecsConfig;
+pub use specs::{SpecsConfig, WaveMode};
 pub use supervisor::{
     ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, ConflictConfig,
     CorrectionConfig, DEFAULT_WAKE_GAP_SECONDS, DefaultMode, EscalationConfig, LearningsConfig,
@@ -1607,6 +1607,11 @@ worktree_placement = "child"
 #   paw_status  — "pending" | "done" | "in-progress" (required)
 #   paw_branch  — branch name suffix (optional, falls back to filename)
 #   paw_cli     — CLI override for this spec (optional)
+#
+# Spec Kit only: how many features `--from-all-specs` launches at once.
+# "feature" (default) takes the first feature with an open task and names the
+# rest as held; "all-features" takes the current phase of every feature.
+# wave = "feature"
 
 # Session logging configuration.
 # [logging]

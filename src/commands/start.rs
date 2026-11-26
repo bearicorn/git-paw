@@ -744,11 +744,16 @@ pub fn start_with_specs(
     tmux::ensure_tmux_installed()?;
     let config = ctx.config(out)?.clone();
 
-    // Scan for pending specs (honouring `--specs-format` override), then
-    // apply the spec-mode filter (Picker / Narrow). For SpecMode::All, the
-    // filter is the identity transform.
-    let discovered =
-        crate::specs::scan_specs_with_override(&config, &repo_root, specs_format_override)?;
+    // Scan for pending specs (honouring `--specs-format` override; for
+    // SpecMode::All, the format's wave), then apply the spec-mode filter
+    // (Picker / Narrow).
+    let discovered = super::spec_mode::discover_specs(
+        spec_mode,
+        &config,
+        &repo_root,
+        specs_format_override,
+        out,
+    )?;
     if discovered.is_empty() {
         out.line("No pending specs found.");
         return Ok(LaunchOutcome::Done);

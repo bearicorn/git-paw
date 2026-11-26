@@ -92,6 +92,40 @@ pub(crate) fn launch_session(
     // The backend tears down a session it half-built, and never one it did
     // not create.
     backend.open_session(plan)?;
+    finish_session_grid(backend, plan, layout, logging, out)
+}
+
+/// Fills the agent grid of a coordinated session opened earlier from `plan`
+/// with no surfaces — the broker-first launch — then finishes it like
+/// [`launch_session`]: log streams, then even column widths. The grid ends
+/// exactly as [`launch_session`] would have laid it out.
+///
+/// # Errors
+/// Returns [`PawError`] when the grid cannot be filled or a log stream cannot
+/// be started; the session, this launch's own, is closed first.
+pub(crate) fn fill_session_grid(
+    backend: &dyn crate::terminal::TerminalBackend,
+    plan: &crate::terminal::SessionPlan,
+    layout: &crate::surface::SessionLayout,
+    logging: Option<(&PawConfig, &std::path::Path)>,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
+    if let Err(e) = backend.fill_grid(plan) {
+        let _ = backend.close_session(&plan.name);
+        return Err(e);
+    }
+    finish_session_grid(backend, plan, layout, logging, out)
+}
+
+/// The tail every launch shares once its grid exists: each coding-agent
+/// surface's log stream, then the grid's even column widths.
+fn finish_session_grid(
+    backend: &dyn crate::terminal::TerminalBackend,
+    plan: &crate::terminal::SessionPlan,
+    layout: &crate::surface::SessionLayout,
+    logging: Option<(&PawConfig, &std::path::Path)>,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
     if let Some((config, repo_root)) = logging {
         let branches: Vec<&str> = plan.surfaces.iter().map(|s| s.label.as_str()).collect();
         if let Err(e) = attach_session_logging(

@@ -21,7 +21,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::profiles::{self, ProfileKind, ProfileName};
 use super::{
     ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, DefaultMode, FinishStrategy,
-    OnExhausted, PawConfig, RoleGatingMode, TellMode, WorktreePlacement, migrate,
+    OnExhausted, PawConfig, RoleGatingMode, TellMode, WaveMode, WorktreePlacement, migrate,
 };
 
 /// Model → wire conversion of one field value.
@@ -68,6 +68,7 @@ shared!(
     ProfileKind,
     ProfileName,
     RoleGatingMode,
+    WaveMode,
     TellMode,
     WorktreePlacement,
 );
@@ -423,9 +424,11 @@ pub struct SpecsConfig {
     pub dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "type")]
     pub spec_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wave: Option<WaveMode>,
 }
 
-mirror!(SpecsConfig <=> super::SpecsConfig { dir, spec_type } default);
+mirror!(SpecsConfig <=> super::SpecsConfig { dir, spec_type, wave } default);
 
 /// `[logging]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

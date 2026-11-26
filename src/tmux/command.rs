@@ -1019,6 +1019,33 @@ fn push_agent_grid(
     push_supervisor_resize_pass(commands, session_name, layout, first_agent, agents.len());
 }
 
+/// Build the tmux commands that populate the agent grid of a supervised
+/// session whose dashboard (pane 0) [`build_supervisor_session`] already
+/// opened with no agents: the same splits, launches and resize pass, in the
+/// same order, that it would have emitted with `agents` — so a grid filled
+/// after the session opened is laid out exactly like one built at once.
+#[must_use]
+pub fn build_agent_grid_commands(
+    session_name: &str,
+    agents: &[PaneSpec],
+    layout: crate::surface::SupervisorLayout,
+    border_affordances: bool,
+) -> TmuxSession {
+    let mut commands: Vec<TmuxCommand> = Vec::new();
+    push_agent_grid(
+        &mut commands,
+        session_name,
+        agents,
+        layout,
+        border_affordances,
+        true,
+    );
+    TmuxSession {
+        name: session_name.to_string(),
+        commands,
+    }
+}
+
 /// Columns of the canvas every session is built on (`new-session -x`); the
 /// window resizes to the terminal when a client attaches.
 const LAUNCH_CANVAS_COLS: usize = 480;

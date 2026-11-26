@@ -214,6 +214,16 @@ pub trait TerminalBackend {
     /// Returns [`PawError`] when the session cannot be created.
     fn open_session(&self, plan: &SessionPlan) -> Result<(), PawError>;
 
+    /// Creates `plan`'s coding-agent surfaces in its coordinated session,
+    /// which [`Self::open_session`] opened from the same plan with no
+    /// surfaces. The grid ends exactly as opening the full plan at once
+    /// would have laid it out.
+    ///
+    /// # Errors
+    /// Returns [`PawError`] when a surface cannot be created, or `plan` is
+    /// not a coordinated session.
+    fn fill_grid(&self, plan: &SessionPlan) -> Result<(), PawError>;
+
     /// Whether `session` exists.
     ///
     /// # Errors

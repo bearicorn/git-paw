@@ -2802,6 +2802,7 @@ fn a_specs_profile_resolves_to_its_cli() {
     .unwrap();
     let mut config = PawConfig::default();
     config.specs = Some(crate::config::SpecsConfig {
+        wave: None,
         spec_type: Some("markdown".into()),
         dir: Some("specs".into()),
     });

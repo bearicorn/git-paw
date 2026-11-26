@@ -177,6 +177,13 @@ escalated prompt to the human, naming the agent and the command, and run
 can exit on its heartbeat while the session and its agents keep running. Re-run `git paw start --unattended` at the repository root:
 it re-attaches a drive loop to the live session without relaunching it.
 
+**Launch `--unattended` in the background, then wait for `broker ready`.** `git paw start
+--unattended` blocks: it runs the drive loop in the foreground until the wave ends. Run it in
+the background with its stderr sent to a file, and publish nothing until that file holds the
+line `broker ready: <url>`. The broker answers from that line on, while worktrees are still
+being provisioned; a publish sent before it is refused. A re-attach to a live session, a
+paused restart and a recovery print the same line once the broker answers.
+
 **Recovered workers carry on by themselves.** When `git paw start` (with or without
 `--unattended`) recovers a stopped session, git-paw sends each resumed worker a short
 message telling it to continue, and a worker it had to start fresh gets its launch

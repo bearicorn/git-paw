@@ -281,6 +281,7 @@ fn openspec_change_is_checked_without_any_specs_dir_entry() {
     assert!(!tr.path().join("specs").join("add-x").exists());
     let config = PawConfig {
         specs: Some(SpecsConfig {
+            wave: None,
             dir: Some("openspec/changes".to_string()),
             spec_type: Some("openspec".to_string()),
         }),
@@ -307,6 +308,7 @@ fn speckit_feature_is_checked_in_its_feature_directory() {
     .unwrap();
     let config = PawConfig {
         specs: Some(SpecsConfig {
+            wave: None,
             dir: Some("specs".to_string()),
             spec_type: Some("speckit".to_string()),
         }),
@@ -402,6 +404,7 @@ fn a_spec_outside_the_repository_is_not_checked() {
     .unwrap();
     let config = PawConfig {
         specs: Some(SpecsConfig {
+            wave: None,
             dir: Some("../shared-specs".to_string()),
             spec_type: Some("markdown".to_string()),
         }),

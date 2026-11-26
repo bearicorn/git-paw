@@ -28,6 +28,8 @@ use super::{
 pub enum Operation {
     /// [`TerminalBackend::open_session`].
     OpenSession(SessionPlan),
+    /// [`TerminalBackend::fill_grid`].
+    FillGrid(SessionPlan),
     /// [`TerminalBackend::close_session`].
     CloseSession(String),
     /// [`TerminalBackend::set_session_env`].
@@ -344,6 +346,17 @@ impl TerminalBackend for FakeBackend {
         let listed = state.surfaces.entry(plan.name.to_string()).or_default();
         for (position, spec) in plan.dashboard.iter().chain(&plan.surfaces).enumerate() {
             listed.push((position, Some(spec.owner.clone())));
+        }
+        Ok(())
+    }
+
+    fn fill_grid(&self, plan: &SessionPlan) -> Result<(), PawError> {
+        self.record(Operation::FillGrid(plan.clone()));
+        let mut state = self.state.borrow_mut();
+        let listed = state.surfaces.entry(plan.name.to_string()).or_default();
+        let first = listed.len();
+        for (i, spec) in plan.surfaces.iter().enumerate() {
+            listed.push((first + i, Some(spec.owner.clone())));
         }
         Ok(())
     }
