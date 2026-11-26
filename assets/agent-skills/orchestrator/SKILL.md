@@ -161,7 +161,7 @@ blocks until something happens or the wait elapses and returns
 cursor, and start again from `0` whenever `epoch` changes (the broker restarted and
 its sequence numbers began again). Why not pane captures: a sampled capture can miss
 a prompt that is answered and replaced between two samples, while the event log keeps
-every one. Capture a pane (`sweep.sh capture <pane>`) when an event or a stalled wave
+every one. Capture a pane (`sweep.sh capture <agent>`) when an event or a stalled wave
 tells you to look — capture is for inspection, not detection.
 
 **Act on a stalled wave.** When a read (or `git paw status`) reports the wave as
@@ -171,7 +171,7 @@ quiet agents' panes and run `sweep.sh detect-stuck` — rather than waiting long
 **Escalated prompts arrive as events.** When the in-process drive loop is running it
 escalates every live permission prompt to the broker and approves none. Relay each
 escalated prompt to the human, naming the agent and the command, and run
-`{{SWEEP_HELPER}} approve <pane>` only on the human's explicit instruction.
+`{{SWEEP_HELPER}} approve <agent>` only on the human's explicit instruction.
 
 **Re-attach a drive loop after a heartbeat exit.** An unattended session's drive loop
 can exit on its heartbeat while the session and its agents keep running. Re-run `git paw start --unattended` at the repository root:
@@ -357,8 +357,18 @@ session name yourself):
 
 ```bash
 {{SWEEP_HELPER}} snapshot                          # every pane
-{{SWEEP_HELPER}} capture __FILL_IN_PANE_INDEX__    # one pane, tail-50
+{{SWEEP_HELPER}} capture __FILL_IN_AGENT_ID__      # one agent's pane, tail-50
 ```
+
+`capture`, `approve` and `tell` each take an agent id (as `sweep.sh status` and
+the broker print it) or a numeric pane index. Prefer the id: it resolves to the
+pane the agent's worktree owns right now, so it stays right after `git paw add` /
+`git paw remove` renumber the panes, while a remembered index may point at
+another agent. A pane index still works as before.
+
+`sweep.sh status` lists every agent in the session roster. A worker the broker
+has not heard from yet shows as `not-seen`, with no age, until its first
+publish: during boot that is normal, not a failed launch.
 
 ### Typing a message into an agent — `sweep.sh tell`
 
@@ -370,7 +380,8 @@ Every message you type into a coding agent's input — a reply, a nudge, a
 {{SWEEP_HELPER}} tell __FILL_IN_AGENT_ID__ "__FILL_IN_MESSAGE__"
 ```
 
-It addresses the agent by `agent_id`, not pane index, types the text, waits
+It addresses the agent by `agent_id` (a numeric pane index resolves to the
+agent whose worktree owns that pane, and a pane no agent owns is refused), types the text, waits
 the CLI's settle delay, sends a separate `Enter`, checks the input emptied,
 and retries a bounded number of times, re-reading the pane before every key.
 With no message arguments it reads the message from stdin, which keeps it
@@ -390,8 +401,8 @@ with its status:
   `refused: selection menu showing`, **relay what is on screen to the
   human** — the message must never answer it — and run `sweep.sh approve`
   only on the human's instruction.
-- **exit `4`**, no result line — `git paw __send` failed or is missing (an
-  older git-paw). Tell the human; do not fall back to raw keystrokes.
+- **exit `4`**, no result line — `git paw __send` (or, for a pane index,
+  `git paw __pane`) failed or is missing (an older git-paw). Tell the human; do not fall back to raw keystrokes.
 
 ### Driving agent panes — use the helper, never loops, never a non-agent surface
 
@@ -430,7 +441,7 @@ The loop is the pump; you are the brain. You drive the session from outside it, 
 
 Your role this session is escalation-driven, in this order each cycle:
 
-1. **Drain the loop's escalations first.** Read each escalated permission prompt from the broker. Relay each one to the human in your session, naming the agent and the pending command, and run `{{SWEEP_HELPER}} approve <pane>` only when the human explicitly tells you to. For any other escalation, reason about it and publish feedback or an answer — before anything else, so blocked agents unblock fastest.
+1. **Drain the loop's escalations first.** Read each escalated permission prompt from the broker. Relay each one to the human in your session, naming the agent and the pending command, and run `{{SWEEP_HELPER}} approve <agent|pane>` only when the human explicitly tells you to. For any other escalation, reason about it and publish feedback or an answer — before anything else, so blocked agents unblock fastest.
 2. **Then run your normal sweep** — verification, merge, conflict handling, detect-stuck, and status — as usual. Do not wait for prompts to clear on their own; nothing will clear them but the human's decision.
 <!-- drive-loop-directive:end -->
 
@@ -1679,7 +1690,7 @@ When the batch is done (every branch integrated or skipped), publish a final
     permission prompt that reaches you — escalated by the drive loop, found by
     the §1.5 launch sweep, or flagged by `detect-stuck` in §2 — to the human,
     naming the agent and the pending command.
-    Run `{{SWEEP_HELPER}} approve <pane>` only when the human
+    Run `{{SWEEP_HELPER}} approve <agent>` only when the human
     explicitly tells you to — a command looking familiar is not a reason, and
     there is no routine family you may wave through. See **Who decides a
     permission prompt**. The human remains the audience for the other

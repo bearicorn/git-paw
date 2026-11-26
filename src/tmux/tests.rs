@@ -3040,6 +3040,25 @@ fn classify_recognises_bypass_permissions_dialog_and_selects_by_text() {
     }
 }
 
+/// Spec scenario "The readiness gate answers a dialog drawn with an
+/// overridden glyph": the cursor glyph comes from the profile, so a `»`
+/// cursor is skipped for a profile that names it, and not for one that
+/// does not.
+#[test]
+fn classify_answers_a_dialog_drawn_with_an_overridden_cursor_glyph() {
+    let cap = "WARNING: Claude Code running in Bypass Permissions mode\n\
+               Are you sure you want to enable bypass permissions mode?\n  \
+               1. No, exit\n\
+               \u{bb} 2. Yes, I accept";
+    let mut profile = claude_prompt_profile().clone();
+    profile.menu_cursor_glyphs = vec!["\u{bb}".to_string()];
+    assert_eq!(
+        classify_pane_readiness(cap, &profile, DEFAULT_DIALOG_MARKERS),
+        PaneReadiness::Dialog(Some(2))
+    );
+    assert_eq!(classify(cap), PaneReadiness::Dialog(None));
+}
+
 #[test]
 fn classify_recognises_trust_folder_dialog() {
     let cap = "Do you trust the files in this folder?\n\u{276f} 1. Yes, proceed\n  2. No, exit";

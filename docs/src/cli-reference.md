@@ -1568,7 +1568,12 @@ git-paw also has hidden subcommands that it runs itself; they are not listed in
 - `__dashboard` — renders the dashboard in pane 0 as a thin client of that
   broker.
 - `__prompt-profile` — prints one resolved prompt-shape profile field for the
-  bundled `sweep.sh` helper.
+  bundled `sweep.sh` helper, or with `--all` every field as one
+  `<field>=<value>` line each.
+- `__pane (--agent <id> | --pane <n>)` — resolves an agent id to the pane its
+  worktree owns, or a pane index to the agent that owns it, for `sweep.sh`'s
+  `approve`, `capture` and `tell`. Prints `<agent_id> <pane_index> <cli>`, or
+  `refused: <reason>` with exit `3`.
 - `__send --agent <id>` — the backend of `sweep.sh tell`: reads a message on
   stdin, types it into that coding agent with verified submission, prints
   `delivered`, `wedged` or `refused: <reason>` and exits `0`, `2` or `3`.

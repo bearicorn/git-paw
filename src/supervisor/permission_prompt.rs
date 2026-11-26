@@ -68,12 +68,14 @@ pub fn extract_path_from_file_prompt(
     None
 }
 
-/// Strips leading TUI decoration (box-drawing glyphs, bullets, the selection
-/// caret, and surrounding whitespace) from a captured line so command
-/// extraction and boundary detection are not confused by pane chrome.
+/// Strips leading TUI decoration (box-drawing glyphs, bullets and
+/// surrounding whitespace) from a captured line so command extraction and
+/// boundary detection are not confused by pane chrome.
 ///
-/// A bare `>` is deliberately NOT stripped: it is significant to the
-/// `> /dev/` danger pattern when it appears mid-line as a redirect.
+/// A selection cursor is not decoration: it is CLI prompt shape, read from
+/// the profile by [`option_text`]. A bare `>` is deliberately never stripped
+/// here: it is significant to the `> /dev/` danger pattern when it appears
+/// mid-line as a redirect.
 pub(crate) fn strip_decoration(line: &str) -> &str {
     line.trim_start_matches(|c: char| {
         c.is_whitespace()
@@ -91,7 +93,6 @@ pub(crate) fn strip_decoration(line: &str) -> &str {
                     | '┘'
                     | '┌'
                     | '⎿'
-                    | '❯'
                     | '●'
                     | '•'
                     | '*'
@@ -99,6 +100,20 @@ pub(crate) fn strip_decoration(line: &str) -> &str {
             )
     })
     .trim_end()
+}
+
+/// [`strip_decoration`], then one of `profile`'s `menu_cursor_glyphs` — but
+/// only where an option line follows the glyph, as `menu_showing` reads a
+/// menu. So `❯ 1. Yes` cleans to `1. Yes`, while `> /dev/null` keeps its `>`.
+pub(crate) fn option_text<'a>(line: &'a str, profile: &CompiledPromptProfile) -> &'a str {
+    let cleaned = strip_decoration(line);
+    profile
+        .menu_cursor_glyphs
+        .iter()
+        .find_map(|glyph| cleaned.strip_prefix(glyph.as_str()))
+        .map(str::trim_start)
+        .filter(|rest| is_option_line(rest, profile))
+        .unwrap_or(cleaned)
 }
 
 /// Returns `true` when a cleaned line is a numbered option (`1. …`, `2) …`)
@@ -160,7 +175,7 @@ pub fn extract_command_slice(capture: &str, profile: &CompiledPromptProfile) -> 
         .collect();
     let lines: Vec<&str> = capture.lines().collect();
     for (idx, raw) in lines.iter().enumerate().rev() {
-        let line = strip_decoration(raw);
+        let line = option_text(raw, profile);
 
         // Inline `Bash(<cmd>)` form.
         if let Some((start, marker)) = inline_markers
@@ -180,7 +195,7 @@ pub fn extract_command_slice(capture: &str, profile: &CompiledPromptProfile) -> 
         // cleaned line that follows, up to the confirmation question.
         if is_bash_command_header(line, profile) {
             for next in &lines[idx + 1..] {
-                let cleaned = strip_decoration(next);
+                let cleaned = option_text(next, profile);
                 if cleaned.is_empty() {
                     continue;
                 }
@@ -254,8 +269,16 @@ const LIVE_PROMPT_FOOTER_MARKERS: &[&str] = &["esc to cancel"];
 /// this with an [`is_option_line`] requirement elsewhere
 /// ([`live_prompt_markers_at_tail`]) closes that gap: a shifted-anchor match
 /// now requires the modal's actual shape, not a lone string.
-fn is_footer_line(line: &str) -> bool {
+///
+/// A leading `profile` cursor glyph is skipped too, as the helper's footer
+/// pattern (`LIVE_PROMPT_FOOTER_LINE_REGEX` in `sweep.sh`) skips it.
+fn is_footer_line(line: &str, profile: &CompiledPromptProfile) -> bool {
     let stripped = strip_decoration(line);
+    let stripped = profile
+        .menu_cursor_glyphs
+        .iter()
+        .find_map(|glyph| stripped.strip_prefix(glyph.as_str()))
+        .map_or(stripped, str::trim_start);
     let stripped = stripped.strip_prefix('(').unwrap_or(stripped);
     let lower = stripped.to_ascii_lowercase();
     LIVE_PROMPT_FOOTER_MARKERS
@@ -407,7 +430,7 @@ pub fn live_prompt_markers_at_tail(
             let block = &lines[lines.len().saturating_sub(LIVE_PROMPT_BLOCK)..];
             return tail
                 .iter()
-                .any(|l| is_option_line(strip_decoration(l), profile))
+                .any(|l| is_option_line(option_text(l, profile), profile))
                 && has_textual(block, textual_markers);
         }
         // Beyond the true end: a bare substring match would also fire on
@@ -421,10 +444,10 @@ pub fn live_prompt_markers_at_tail(
         let block = &lines[lines.len().saturating_sub(LIVE_PROMPT_BLOCK)..];
         let tail_start = lines.len() - tail.len();
         tail.iter().enumerate().any(|(i, l)| {
-            is_footer_line(l)
+            is_footer_line(l, profile)
                 && block
                     .iter()
-                    .any(|l2| is_option_line(strip_decoration(l2), profile))
+                    .any(|l2| is_option_line(option_text(l2, profile), profile))
                 && !(tail_start + i + 1..nonblank.len())
                     .any(|k| is_idle_input_box_line(nonblank[k], Some(nonblank[k - 1]), profile))
         })
@@ -463,6 +486,61 @@ mod tests {
     /// override.
     fn embedded() -> &'static CompiledPromptProfile {
         crate::config::default_compiled_prompt_profile()
+    }
+
+    /// The embedded default with `glyphs` as its menu cursor glyphs.
+    fn with_cursor_glyphs(glyphs: &[&str]) -> CompiledPromptProfile {
+        let mut shape = crate::config::claude_prompt_profile().clone();
+        shape.menu_cursor_glyphs = glyphs.iter().map(|g| (*g).to_string()).collect();
+        CompiledPromptProfile::compile(shape).expect("the default patterns compile")
+    }
+
+    /// Spec scenario "An overridden cursor glyph marks a live permission
+    /// prompt": the option line behind a `»` cursor is found with the profile
+    /// that names `»`, and not with one that does not.
+    #[test]
+    fn an_overridden_cursor_glyph_marks_a_live_permission_prompt() {
+        let capture = "Bash command\n  cargo test\nRun the tests\n\n\
+                       Do you want to proceed?\n\u{bb} 1. Yes\n  2. No";
+        let mycli = with_cursor_glyphs(&["\u{bb}"]);
+        assert_eq!(option_text("\u{bb} 1. Yes", &mycli), "1. Yes");
+        // The question sits above the 4-line tail, so only the option line
+        // behind the cursor anchors the prompt as live.
+        let tail_anchored = "Do you want to proceed?\na\nb\nc\nd\n\u{bb} 1. Yes";
+        assert!(live_prompt_markers_at_tail(
+            tail_anchored,
+            &["do you want to"],
+            &mycli
+        ));
+        assert!(!live_prompt_markers_at_tail(
+            tail_anchored,
+            &["do you want to"],
+            embedded()
+        ));
+        assert_eq!(
+            extract_command_slice(capture, &mycli).as_deref(),
+            Some("cargo test")
+        );
+    }
+
+    /// The footer reader skips a cursor glyph from the profile, as the
+    /// helper's footer pattern does.
+    #[test]
+    fn a_footer_behind_a_profile_cursor_glyph_is_a_footer() {
+        let mycli = with_cursor_glyphs(&["\u{bb}"]);
+        assert!(is_footer_line("\u{bb} Esc to cancel", &mycli));
+        assert!(is_footer_line("  (esc to cancel)", &mycli));
+        assert!(!is_footer_line("\u{bb} Esc to cancel", embedded()));
+        assert!(!is_footer_line("the footer reads Esc to cancel", &mycli));
+    }
+
+    /// Spec scenario "A leading redirect is not taken for a cursor": `>` is
+    /// a default cursor glyph, but it is stripped only before an option line.
+    #[test]
+    fn a_leading_redirect_is_not_taken_for_a_cursor() {
+        assert_eq!(option_text("> /dev/null", embedded()), "> /dev/null");
+        assert_eq!(option_text("  > 1. Yes", embedded()), "1. Yes");
+        assert_eq!(option_text("\u{276f} 2. No", embedded()), "2. No");
     }
 
     /// `core-project-conventions`' "Every static pattern compiles under test":

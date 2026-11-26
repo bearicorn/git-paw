@@ -14,8 +14,8 @@
 #
 # Subcommands implemented (per supervisor-bugfixes-v0-5-x §3.2):
 #   snapshot                            — capture-pane tail of every coding pane
-#   capture <pane>                      — single-pane full tail-50 capture
-#   approve <pane>                      — take the pane's exclusive approval claim,
+#   capture <agent|pane>                — single-pane full tail-50 capture
+#   approve <agent|pane>                — take the pane's exclusive approval claim,
 #                                         re-confirm live prompt on a fresh capture,
 #                                         then answer it ONCE with option 1 + Enter;
 #                                         judges no command, never selects a durable
@@ -228,8 +228,14 @@ PY
 
 SESSION=$(discover_session_name || true)
 SESSION_FILE=$(discover_session_file || true)
-BROKER=$(discover_broker_url)
-TEST_COMMAND=$(discover_test_command)
+# The broker URL resolves on first use, once per process: a verb that never
+# talks to the broker, and the usage text, start no `git paw __broker-url`.
+BROKER=""
+ensure_broker() {
+  if [[ -z "${BROKER}" ]]; then
+    BROKER=$(discover_broker_url)
+  fi
+}
 
 # --- Bug 4: stuck-on-prompt detection tuning ---------------------------------
 # A pane is "stuck on prompt" when its capture matches a permission/paste-buffer
@@ -239,13 +245,13 @@ TEST_COMMAND=$(discover_test_command)
 # stuck agent produces exactly one synthetic publish per detection window.
 STUCK_THRESHOLD_SECONDS=30
 STUCK_DEDUP_WINDOW_SECONDS=300
-# Sourced from the resolved CLI prompt-shape profile (cli-prompt-profiles
-# capability, D3) via `git paw __prompt-profile`, so this and the compiled
-# Rust detector cannot drift; the literal here is only the fallback used when
-# the binary is not resolvable. See discover_prompt_profile_field in
-# _paw_common.sh.
-STUCK_MARKERS_REGEX=$(discover_prompt_profile_field approval_markers \
-  'Do you want to proceed|Do you want to allow|requires approval|Allow this command|\(y/n\)|\[y/N\]')
+# Every prompt-shape value below is sourced from the resolved CLI profile
+# (cli-prompt-profiles capability, D3) via `git paw __prompt-profile --all`,
+# so this and the compiled Rust detector cannot drift. The literals assigned
+# here are only the fallbacks used when the binary is not resolvable; the
+# profile is read on first use by ensure_session_profile (one binary call for
+# the session CLI, one per other pane CLI), never at load.
+STUCK_MARKERS_REGEX='Do you want to proceed|Do you want to allow|requires approval|Allow this command|\(y/n\)|\[y/N\]'
 STUCK_DEDUP_FILE="${MAIN_ROOT}/.git-paw/.sweep-stuck-dedup"
 
 # Live-prompt structural markers (approve-send gate). Textual markers of a
@@ -257,8 +263,7 @@ STUCK_DEDUP_FILE="${MAIN_ROOT}/.git-paw/.sweep-stuck-dedup"
 # footer-shape discipline. Sourced from the resolved profile so this helper
 # and the compiled detector (src/supervisor/permission_prompt.rs) agree on
 # what "live" means.
-LIVE_PROMPT_MARKERS_REGEX=$(discover_prompt_profile_field live_prompt_markers \
-  'do you want to|esc to cancel')
+LIVE_PROMPT_MARKERS_REGEX='do you want to|esc to cancel'
 # Widest number of trailing non-blank lines of non-prompt content (a task
 # list, a status strip, a progress footer) tolerated between a modal's own
 # footer and the end of the capture. Mirrors LIVE_PROMPT_TRAILING_BOUND in
@@ -281,7 +286,24 @@ LIVE_PROMPT_FOOTER_REGEX='esc to cancel'
 # text -- neither is a live modal. This anchored form, combined with the
 # option-line check in LIVE_PROMPT_OPTION_REGEX, requires the modal's actual
 # shape instead of a lone string.
-LIVE_PROMPT_FOOTER_LINE_REGEX="^[[:space:]│─╭╮╰╯├┤┐└┘┌⎿❯●•*·]*\(?(${LIVE_PROMPT_FOOTER_REGEX})"
+# Leading TUI decoration: box-drawing glyphs and bullets, a terminal-rendering
+# detail shared by every CLI. The selection cursor is NOT in this class: it is
+# CLI prompt shape, read from the resolved profile's menu_cursor_glyphs (each
+# glyph regex-escaped by the binary; the literal is only the fallback used
+# when the binary cannot answer) and matched only where an option line or the
+# footer follows it, so a leading `>` in command text is never taken for one.
+DECORATION_CLASS='[[:space:]│─╭╮╰╯├┤┐└┘┌⎿●•*·]'
+MENU_CURSOR_GLYPHS_REGEX='❯|›|>'
+# The optional cursor-glyph group, empty when the profile names no glyph.
+cursor_group() {
+  if [[ -n "${MENU_CURSOR_GLYPHS_REGEX}" ]]; then
+    printf '(%s)?' "${MENU_CURSOR_GLYPHS_REGEX}"
+  fi
+}
+derive_footer_regex() {
+  LIVE_PROMPT_FOOTER_LINE_REGEX="^${DECORATION_CLASS}*$(cursor_group)[[:space:]]*\(?(${LIVE_PROMPT_FOOTER_REGEX})"
+}
+derive_footer_regex
 # A numbered option line once its leading TUI decoration (box-drawing glyphs,
 # bullets, the selection caret) is skipped. The decoration class is a
 # terminal-rendering detail shared by every CLI, not vendor prompt shape, so
@@ -297,14 +319,15 @@ LIVE_PROMPT_FOOTER_LINE_REGEX="^[[:space:]│─╭╮╰╯├┤┐└┘┌�
 # any-digit pattern.
 derive_option_regexes() {
   local digit=$1 one
-  LIVE_PROMPT_OPTION_REGEX="^[[:space:]│─╭╮╰╯├┤┐└┘┌⎿❯●•*·]*${digit#^}"
+  LIVE_PROMPT_OPTION_REGEX="^${DECORATION_CLASS}*$(cursor_group)[[:space:]]*${digit#^}"
   one=${digit//\[0-9\]/1}
   if [[ "${one}" == "${digit}" ]]; then
     one='^1[.)]'
   fi
-  LIVE_PROMPT_OPTION_ONE_REGEX="^[[:space:]│─╭╮╰╯├┤┐└┘┌⎿❯●•*·]*${one#^}"
+  LIVE_PROMPT_OPTION_ONE_REGEX="^${DECORATION_CLASS}*$(cursor_group)[[:space:]]*${one#^}"
 }
-derive_option_regexes "$(discover_prompt_profile_field option_line_pattern '^[0-9][.)]')"
+OPTION_LINE_PATTERN_FALLBACK='^[0-9][.)]'
+derive_option_regexes "${OPTION_LINE_PATTERN_FALLBACK}"
 # The CLI's composer/input-line sigils (e.g. `>`, `❯`), sourced from the
 # resolved profile's input_sigils. A line carrying one of these with no
 # option-line text following it is a CANDIDATE idle input box -- mirrors
@@ -338,10 +361,10 @@ derive_option_regexes "$(discover_prompt_profile_field option_line_pattern '^[0-
 # The compiled fallback is punctuation-free on purpose: this file must stay
 # free of apostrophes, which desync quoting inside its `$(cat <<'PY' ... )`
 # heredocs.
-BROAD_GRANT_MARKER_REGEX=$(discover_prompt_profile_field broad_grant_marker 'ask again')
+BROAD_GRANT_MARKER_REGEX='ask again'
 BROAD_GRANT_COMPILED_REGEX='ask again'
 
-INPUT_SIGILS_REGEX=$(discover_prompt_profile_field input_sigils '>|❯')
+INPUT_SIGILS_REGEX='>|❯'
 INPUT_BOX_LINE_REGEX="^[[:space:]]*│?[[:space:]]*(${INPUT_SIGILS_REGEX})"
 RULE_LINE_REGEX='^[─━═-]+$'
 
@@ -351,24 +374,23 @@ RULE_LINE_REGEX='^[─━═-]+$'
 # the point where the CLI surfaces a `/clear to save <N>k tokens` hint. Both are
 # pane-text markers sourced from the resolved profile, same as
 # STUCK_MARKERS_REGEX above.
-STREAM_TIMEOUT_MARKERS_REGEX=$(discover_prompt_profile_field stream_error_markers \
-  'Request timed out|Request timeout|stream error|stream timed out|stream disconnected|transport error|Connection error|error streaming')
+STREAM_TIMEOUT_MARKERS_REGEX='Request timed out|Request timeout|stream error|stream timed out|stream disconnected|transport error|Connection error|error streaming'
 # Group 2 captures N (thousands of tokens) from a `/clear to save <N>k tokens`
 # (or `/compact ...`) hint; the leading slash is optional for CLI variants.
-CONTEXT_BLOAT_MARKER_REGEX=$(discover_prompt_profile_field context_bloat_pattern \
-  '/?(clear|compact) to save ([0-9]+)k tokens')
+CONTEXT_BLOAT_MARKER_REGEX='/?(clear|compact) to save ([0-9]+)k tokens'
 # A paste-aware CLI's own "N lines pasted" acknowledgement, e.g. `Pasted text
 # #1`; also sourced from the resolved profile.
-PASTE_BUFFER_MARKER_REGEX=$(discover_prompt_profile_field paste_buffer_pattern \
-  'Pasted text #[0-9]')
+PASTE_BUFFER_MARKER_REGEX='Pasted text #[0-9]'
 
 # --- Per-pane profile (cli-profile-threading) --------------------------------
 # Every field above resolves for the session CLI. A pane whose roster entry
 # records its own CLI is read with the profile of THAT CLI instead, the same
 # resolution the compiled detectors use: use_pane_profile re-resolves the
-# fields through `git paw __prompt-profile --cli`, at most once per distinct
-# CLI per invocation, and a pane with no recorded CLI keeps the session set.
-PROFILE_VARS=(STUCK_MARKERS_REGEX LIVE_PROMPT_MARKERS_REGEX LIVE_PROMPT_OPTION_REGEX
+# fields through `git paw __prompt-profile --all --cli`, at most once per
+# distinct CLI per invocation, and a pane with no recorded CLI keeps the
+# session set.
+PROFILE_VARS=(STUCK_MARKERS_REGEX LIVE_PROMPT_MARKERS_REGEX MENU_CURSOR_GLYPHS_REGEX
+  LIVE_PROMPT_FOOTER_LINE_REGEX LIVE_PROMPT_OPTION_REGEX
   LIVE_PROMPT_OPTION_ONE_REGEX BROAD_GRANT_MARKER_REGEX INPUT_SIGILS_REGEX
   INPUT_BOX_LINE_REGEX STREAM_TIMEOUT_MARKERS_REGEX CONTEXT_BLOAT_MARKER_REGEX
   PASTE_BUFFER_MARKER_REGEX)
@@ -385,34 +407,61 @@ profile_set() {
     fi
   done
 }
-profile_set save session
+# Resolves every profile field for <cli> (the session CLI when empty) with
+# one `git paw __prompt-profile --all` call. Each field the binary cannot
+# resolve keeps its current value: the compiled fallback for the session set,
+# the session value for a pane CLI. The option-line shape falls back to the
+# compiled literal either way.
+resolve_profile_fields() {
+  local option_line="${OPTION_LINE_PATTERN_FALLBACK}"
+  paw_load_profile_fields "${1:-}"
+  paw_profile_field_into STUCK_MARKERS_REGEX approval_markers
+  paw_profile_field_into LIVE_PROMPT_MARKERS_REGEX live_prompt_markers
+  paw_profile_field_into MENU_CURSOR_GLYPHS_REGEX menu_cursor_glyphs
+  paw_profile_field_into option_line option_line_pattern
+  paw_profile_field_into BROAD_GRANT_MARKER_REGEX broad_grant_marker
+  paw_profile_field_into INPUT_SIGILS_REGEX input_sigils
+  paw_profile_field_into STREAM_TIMEOUT_MARKERS_REGEX stream_error_markers
+  paw_profile_field_into CONTEXT_BLOAT_MARKER_REGEX context_bloat_pattern
+  paw_profile_field_into PASTE_BUFFER_MARKER_REGEX paste_buffer_pattern
+  derive_footer_regex
+  derive_option_regexes "${option_line}"
+  INPUT_BOX_LINE_REGEX="^[[:space:]]*│?[[:space:]]*(${INPUT_SIGILS_REGEX})"
+}
+
+# Resolves the session CLI profile on first use and saves it as the session
+# set; later calls are free.
+_PAW_SESSION_PROFILE_LOADED=""
+ensure_session_profile() {
+  if [[ -z "${_PAW_SESSION_PROFILE_LOADED}" ]]; then
+    resolve_profile_fields ""
+    profile_set save session
+    _PAW_SESSION_PROFILE_LOADED=1
+  fi
+}
 
 # Resolves every profile field for <cli>, starting from the session set so a
 # field the binary cannot resolve keeps the session value.
 resolve_cli_profile() {
-  local cli=$1
+  ensure_session_profile
   profile_set load session
-  STUCK_MARKERS_REGEX=$(discover_prompt_profile_field approval_markers \
-    "${STUCK_MARKERS_REGEX}" "${cli}")
-  LIVE_PROMPT_MARKERS_REGEX=$(discover_prompt_profile_field live_prompt_markers \
-    "${LIVE_PROMPT_MARKERS_REGEX}" "${cli}")
-  derive_option_regexes "$(discover_prompt_profile_field option_line_pattern '^[0-9][.)]' "${cli}")"
-  BROAD_GRANT_MARKER_REGEX=$(discover_prompt_profile_field broad_grant_marker \
-    "${BROAD_GRANT_MARKER_REGEX}" "${cli}")
-  INPUT_SIGILS_REGEX=$(discover_prompt_profile_field input_sigils "${INPUT_SIGILS_REGEX}" "${cli}")
-  INPUT_BOX_LINE_REGEX="^[[:space:]]*│?[[:space:]]*(${INPUT_SIGILS_REGEX})"
-  STREAM_TIMEOUT_MARKERS_REGEX=$(discover_prompt_profile_field stream_error_markers \
-    "${STREAM_TIMEOUT_MARKERS_REGEX}" "${cli}")
-  CONTEXT_BLOAT_MARKER_REGEX=$(discover_prompt_profile_field context_bloat_pattern \
-    "${CONTEXT_BLOAT_MARKER_REGEX}" "${cli}")
-  PASTE_BUFFER_MARKER_REGEX=$(discover_prompt_profile_field paste_buffer_pattern \
-    "${PASTE_BUFFER_MARKER_REGEX}" "${cli}")
+  resolve_profile_fields "$1"
 }
 
 # Loads the profile of the CLI the roster records for pane <pane>.
 use_pane_profile() {
-  local cli key loaded
-  cli=$(roster_cli_for_pane "${1}")
+  use_cli_profile "$(roster_cli_for_pane "${1}")"
+}
+
+# Loads the profile of the CLI the roster records for agent <agent_id>.
+use_agent_profile() {
+  use_cli_profile "$(roster_cli_for_agent "${1}")"
+}
+
+# Loads the profile of <cli>, or the session set when <cli> is empty.
+use_cli_profile() {
+  local cli=$1 key loaded
+  ensure_session_profile
   if [[ -z "${cli}" ]]; then
     profile_set load session
     return 0
@@ -435,9 +484,17 @@ SWEEP_PROGRESS_FILE="${MAIN_ROOT}/.git-paw/.sweep-progress"
 # Detection thresholds/windows, read from [drive] (version-1 [supervisor]) with documented
 # defaults (no-progress ~25 min, context-bloat 250k tokens, blocked-on-
 # orchestrator ~15 min). See src/config/supervisor.rs SupervisorConfig for the field docs.
-NO_PROGRESS_WINDOW_SECONDS=$(discover_drive_int no_progress_window_seconds no_progress_window_seconds 1500)
-CONTEXT_BLOAT_THRESHOLD_K=$(discover_drive_int context_bloat_threshold_k context_bloat_threshold_k 250)
-BLOCKED_ON_ORCHESTRATOR_WINDOW_SECONDS=$(discover_drive_int blocked_on_orchestrator_window_seconds blocked_on_supervisor_window_seconds 900)
+# Read on first use, once per process.
+NO_PROGRESS_WINDOW_SECONDS=""
+CONTEXT_BLOAT_THRESHOLD_K=""
+BLOCKED_ON_ORCHESTRATOR_WINDOW_SECONDS=""
+ensure_drive_tunables() {
+  if [[ -z "${NO_PROGRESS_WINDOW_SECONDS}" ]]; then
+    NO_PROGRESS_WINDOW_SECONDS=$(discover_drive_int no_progress_window_seconds no_progress_window_seconds 1500)
+    CONTEXT_BLOAT_THRESHOLD_K=$(discover_drive_int context_bloat_threshold_k context_bloat_threshold_k 250)
+    BLOCKED_ON_ORCHESTRATOR_WINDOW_SECONDS=$(discover_drive_int blocked_on_orchestrator_window_seconds blocked_on_supervisor_window_seconds 900)
+  fi
+}
 
 if [[ -z "${SESSION}" ]]; then
   # `status`, `verified`, `feedback-gate`, `status-publish`, and `inbox`
@@ -473,17 +530,22 @@ done < <(discover_coding_panes)
 PANE_COUNT=${#PANES[@]}
 
 usage() {
-  cat >&2 <<USAGE
-usage: $0 <subcommand> [args]
+  # The usage text starts no git paw call: the broker URL shows only when it
+  # was already resolved or is set in the environment.
+  local test_command
+  test_command=$(discover_test_command)
+  ensure_drive_tunables
+  printf 'usage: %s <subcommand> [args]\n' "$0" >&2
+  cat >&2 <<'USAGE'
 
   snapshot                            capture-pane tail of every coding-agent pane
-  capture <pane>                      single-pane full tail-50 capture
-  approve <pane>                      re-confirm live prompt on a fresh capture, then
+  capture <agent|pane>                single-pane full tail-50 capture
+  approve <agent|pane>                re-confirm live prompt on a fresh capture, then
                                       answer it once with option 1 + Enter; judges no
                                       command and never selects a durable grant;
                                       refuses a pane the roster does not list as a coding agent; skips a pane another approver
                                       has claimed
-  tell <agent> [<message…>]           type a message into a coding agent and verify it
+  tell <agent|pane> [<message…>]      type a message into a coding agent and verify it
                                       submitted (no message arguments: read it from stdin);
                                       prints delivered / wedged / refused: <reason> and
                                       exits 0 / 2 / 3, or 4 when git paw __send fails;
@@ -525,11 +587,16 @@ usage: $0 <subcommand> [args]
                                       publish an agent.learning from agent_id="orchestrator"
                                       (least-privilege qualitative-learning publish path)
 
+  <agent|pane>: an agent id (as status prints it) resolves to the pane its worktree
+  owns now; a numeric pane index works as before. Exit 4 when git paw __pane fails.
+
+USAGE
+  cat >&2 <<USAGE
 Discovered configuration:
   session:        ${SESSION:-<none>}
-  broker:         ${BROKER}
+  broker:         ${BROKER:-${GIT_PAW_BROKER_URL:-<resolved on first use>}}
   project root:   ${PROJECT_ROOT}
-  test_command:   ${TEST_COMMAND:-<unset>}
+  test_command:   ${test_command:-<unset>}
   stuck windows:  no-progress ${NO_PROGRESS_WINDOW_SECONDS}s, context-bloat ${CONTEXT_BLOAT_THRESHOLD_K}k, blocked-on-orchestrator ${BLOCKED_ON_ORCHESTRATOR_WINDOW_SECONDS}s
 USAGE
 }
@@ -559,6 +626,7 @@ require_session() {
 # stderr and returns non-zero, so no subcommand reports a rejected publish as
 # done.
 publish() {
+  ensure_broker
   paw_publish "${BROKER}" "$1"
 }
 
@@ -571,6 +639,7 @@ publish() {
 # rejected publish exits non-zero.
 publish_verdict() {
   local payload=$1 authority body status rc
+  ensure_broker
   if ! authority=$(git paw __authority); then
     echo "sweep.sh: cannot read the broker authority credential; run this from the" \
          "repository root of a running session" >&2
@@ -613,11 +682,96 @@ cmd_snapshot() {
   done
 }
 
+# Resolves a verb's target, an agent id or a numeric pane index, through
+# `git paw __pane`, which applies the owner rule `__send` uses: the live pane
+# whose working directory lies in the agent's worktree. Digits are a pane
+# index, resolved to the agent that owns it; any other argument is an agent id,
+# resolved to its pane. No agent id is digits only, since the broker's id rule
+# needs a separator. Sets TARGET_AGENT, TARGET_PANE and TARGET_CLI (the CLI
+# the session records for that agent; may be empty) and returns 0; on a
+# refusal sets TARGET_REFUSAL to the `refused:` line and returns 3; returns 4
+# when `__pane` fails or is missing, as on an older git-paw. An id is never
+# handed to tmux: only the resolved numeric index is.
+resolve_target() {
+  local target=$1 flag out rc=0 err
+  TARGET_ERROR=""
+  TARGET_AGENT=""
+  TARGET_PANE=""
+  TARGET_CLI=""
+  TARGET_REFUSAL=""
+  if [[ "${target}" =~ ^[0-9]+$ ]]; then
+    flag="--pane=${target}"
+  else
+    flag="--agent=${target}"
+  fi
+  # The result comes from stdout only; stderr is kept apart, for the error
+  # report, so nothing it prints can pass for a result.
+  err=$(mktemp "${TMPDIR:-/tmp}/paw-pane.XXXXXX") || return 4
+  out=$(git paw __pane "${flag}" 2>"${err}") || rc=$?
+  TARGET_ERROR=$(cat "${err}")
+  rm -f "${err}"
+  case "${rc}:${out}" in
+    3:refused:*)
+      TARGET_REFUSAL=${out}
+      return 3
+      ;;
+    0:*)
+      if [[ "${out}" != *$'\n'* ]]; then
+        read -r TARGET_AGENT TARGET_PANE TARGET_CLI <<<"${out}"
+        if [[ -n "${TARGET_AGENT}" && "${TARGET_PANE}" =~ ^[0-9]+$ ]]; then
+          return 0
+        fi
+      fi
+      ;;
+  esac
+  TARGET_AGENT=""
+  TARGET_PANE=""
+  TARGET_CLI=""
+  return 4
+}
+
+# Succeeds when <target> has the shape of a broker agent id (the rule
+# cmd_status mirrors), so only such a target is ever looked up as an id.
+is_agent_id_shape() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]*[/-][a-z0-9][a-z0-9-]*$ ]]
+}
+
+# Reports a failed `__pane` lookup on stderr; exit 4 means the binary could
+# not answer.
+target_lookup_failed() {
+  if [[ "${TARGET_ERROR}" == *"unrecognized subcommand"* ]]; then
+    echo "error: git paw __pane is missing; this git-paw predates agent-id targets" >&2
+  else
+    echo "error: git paw __pane failed: ${TARGET_ERROR:-no output}" >&2
+  fi
+  exit 4
+}
+
 cmd_capture() {
   require_session
-  local pane=${1:-}
-  if [[ -z "${pane}" ]]; then
-    echo "usage: $0 capture <pane>" >&2
+  local target=${1:-} pane
+  if [[ -z "${target}" ]]; then
+    echo "usage: $0 capture <agent|pane>" >&2
+    exit 2
+  fi
+  if [[ "${target}" =~ ^[0-9]+$ ]]; then
+    pane=${target}
+  elif is_agent_id_shape "${target}"; then
+    resolve_target "${target}"
+    case $? in
+      0) ;;
+      3)
+        printf '%s\n' "${TARGET_REFUSAL}" >&2
+        exit 3
+        ;;
+      *) target_lookup_failed ;;
+    esac
+    pane=${TARGET_PANE}
+    echo "=== ${TARGET_AGENT} (pane ${pane}) ===" >&2
+  else
+    # tmux resolves `.` and pattern targets to some pane, so only a numeric
+    # index ever reaches it.
+    echo "refused: capture takes an agent id or a numeric pane index, not ${target}" >&2
     exit 2
   fi
   tmux capture-pane -t "${SESSION}:0.${pane}" -p -S -50 2>&1 | tail -50
@@ -693,26 +847,50 @@ acquire_pane_claim() {
 
 cmd_approve() {
   require_session
-  local pane=${1:-}
+  local pane=${1:-} who="" owner="" owner_cli=""
   if [[ -z "${pane}" ]]; then
-    echo "usage: $0 approve <pane>" >&2
+    echo "usage: $0 approve <agent|pane>" >&2
     exit 2
+  fi
+  # An agent id resolves to the pane its worktree owns before any other
+  # check, so the sequence below always runs on a numeric index.
+  if ! [[ "${pane}" =~ ^[0-9]+$ ]] && is_agent_id_shape "${pane}"; then
+    resolve_target "${pane}"
+    case $? in
+      0) ;;
+      3)
+        echo "${pane} ${TARGET_REFUSAL}, no keys sent" >&2
+        exit 3
+        ;;
+      *) target_lookup_failed ;;
+    esac
+    pane=${TARGET_PANE}
+    owner=${TARGET_AGENT}
+    owner_cli=${TARGET_CLI}
   fi
   # A pane is a numeric index, checked before the roster lookup: tmux resolves
   # a non-numeric target such as `.` to the active pane, so no other spelling
   # may reach the claim or any tmux call.
   if ! [[ "${pane}" =~ ^[0-9]+$ ]]; then
-    echo "pane ${pane} refused: approve takes a numeric pane index, no keys sent" >&2
+    echo "pane ${pane} refused: approve takes a numeric pane index, no keys sent (or an agent id such as feat-x)" >&2
     exit 2
   fi
   # Keys go only to a pane the discovery roster lists as a coding agent. The
   # dashboard, and any pane no roster entry claims, is refused by role, never
   # by index: pane 0 is the dashboard in a broker-enabled session but the
   # first coding agent in a broker-less one. With no readable roster, fall
-  # back to refusing pane 0.
+  # back to refusing pane 0. For an agent id, the binary already proved the
+  # pane is the one that roster agent's worktree owns now, so the recorded
+  # pane_index -- stale after a restart or a remove/add -- is not consulted;
+  # without a readable roster pane 0 is still refused.
   local roster_panes
   roster_panes=$(roster_pane_indices)
-  if [[ -n "${roster_panes}" ]]; then
+  if [[ -n "${owner}" ]]; then
+    if [[ -z "${roster_panes}" && "${pane}" == "0" ]]; then
+      echo "pane 0 excluded from blind send-keys (not a coding agent; no roster to check)"
+      return 0
+    fi
+  elif [[ -n "${roster_panes}" ]]; then
     if ! grep -qxF -- "${pane}" <<<"${roster_panes}"; then
       echo "pane ${pane} excluded from blind send-keys (not a coding agent)"
       return 0
@@ -731,9 +909,28 @@ cmd_approve() {
     echo "pane ${pane} claimed by another approver, no keys sent (${claim})"
     return 0
   fi
+  # A pane index names its agent too, when the binary can say which one owns
+  # it. The lookup never admits a pane the roster check refused; it only
+  # labels the result lines and picks the profile below.
+  if [[ -z "${owner}" ]] && resolve_target "${pane}" && [[ "${TARGET_PANE}" == "${pane}" ]]; then
+    owner=${TARGET_AGENT}
+    owner_cli=${TARGET_CLI}
+  fi
+  if [[ -n "${owner}" ]]; then
+    who=", agent ${owner}"
+  fi
   # The re-confirm and the option-1 guard below read the prompt with the
-  # profile of the CLI this pane runs, not the session CLI.
-  use_pane_profile "${pane}"
+  # profile of the CLI this pane runs, not the session CLI: the CLI the
+  # binary names for the agent that owns the pane now, else the one the
+  # discovery roster records for that agent, else the one recorded for the
+  # pane index.
+  if [[ -n "${owner_cli}" ]]; then
+    use_cli_profile "${owner_cli}"
+  elif [[ -n "${owner}" ]]; then
+    use_agent_profile "${owner}"
+  else
+    use_pane_profile "${pane}"
+  fi
   # Re-confirm a live permission prompt on a FRESH capture taken immediately
   # before sending keys (structural markers at the tail). If the prompt cleared
   # between the human deciding and now, send NOTHING -- a stray digit would
@@ -741,7 +938,7 @@ cmd_approve() {
   local cap
   cap=$(tmux capture-pane -t "${SESSION}:0.${pane}" -p -S -50 2>/dev/null | tail -50)
   if ! is_live_capture "${cap}"; then
-    echo "cleared before send, no keys sent (pane ${pane})"
+    echo "cleared before send, no keys sent (pane ${pane}${who})"
     return 0
   fi
   # Answer ONCE, with option 1. This helper judges no command -- the decision
@@ -763,12 +960,12 @@ cmd_approve() {
   local opt1
   opt1=$(grep -E "${LIVE_PROMPT_OPTION_ONE_REGEX}" <<<"${cap}" | tail -1)
   if [[ -z "${opt1}" ]]; then
-    echo "no option 1 on screen, no keys sent (pane ${pane})"
+    echo "no option 1 on screen, no keys sent (pane ${pane}${who})"
     return 0
   fi
   if grep -Eqi "${BROAD_GRANT_MARKER_REGEX}" <<<"${opt1}" \
     || grep -Eqi "${BROAD_GRANT_COMPILED_REGEX}" <<<"${opt1}"; then
-    echo "option 1 reads as a durable grant, no keys sent (pane ${pane})"
+    echo "option 1 reads as a durable grant, no keys sent (pane ${pane}${who})"
     return 0
   fi
   # Dispatch the digit and Enter as two separate keystrokes -- never a blind
@@ -778,7 +975,7 @@ cmd_approve() {
   tmux send-keys -t "${SESSION}:0.${pane}" 1 >/dev/null 2>&1
   sleep 0.05
   tmux send-keys -t "${SESSION}:0.${pane}" Enter >/dev/null 2>&1
-  echo "approved pane ${pane} (option 1)"
+  echo "approved pane ${pane} (option 1${who})"
 }
 
 # Types a message into a coding agent and verifies it submitted, through
@@ -794,10 +991,23 @@ cmd_approve() {
 cmd_tell() {
   local agent=${1:-}
   if [[ -z "${agent}" ]]; then
-    echo "refused: usage: $0 tell <agent> [<message...>] (no message: read stdin)"
+    echo "refused: usage: $0 tell <agent|pane> [<message...>] (no message: read stdin)"
     exit 3
   fi
   shift
+  # A pane index resolves to the agent whose worktree owns it; `__send` itself
+  # addresses agents by id only.
+  if [[ "${agent}" =~ ^[0-9]+$ ]]; then
+    resolve_target "${agent}"
+    case $? in
+      0) agent=${TARGET_AGENT} ;;
+      3)
+        printf '%s\n' "${TARGET_REFUSAL}"
+        exit 3
+        ;;
+      *) target_lookup_failed ;;
+    esac
+  fi
   local out rc=0
   # `--agent=<id>` in one word, so an id starting with `-` cannot be read as
   # a flag.
@@ -826,6 +1036,7 @@ cmd_tell() {
 }
 
 cmd_status() {
+  ensure_broker
   local show_all=0
   if [[ "${1:-}" == "--all" ]]; then
     show_all=1
@@ -867,6 +1078,13 @@ for a in data.get("agents", []):
     print("{:40s} {:10s} {:>5}s".format(
         aid, a.get("status", "?"), a.get("last_seen_seconds", 0)
     ))
+# A roster agent that has not published yet (a booting worker) still gets a
+# row, so every launched agent is accounted for.
+seen = {a.get("agent_id") for a in data.get("agents", [])}
+roster = [line.strip() for line in os.environ.get("ROSTER", "").splitlines() if line.strip()]
+for aid in dict.fromkeys(roster):
+    if aid not in seen:
+        print("{:40s} {:10s} {:>6}".format(aid, "not-seen", "-"))
 if phantoms and not show_all:
     print("phantoms (use --all to show):", ", ".join(phantoms))
 PY
@@ -887,6 +1105,7 @@ PY
 # no_session true and exits 0, so a caller polling a repository with no live
 # session gets an answer rather than an error.
 cmd_events() {
+  ensure_broker
   local since=${1:-0}
   local wait=${2:-30}
   if ! [[ "${since}" =~ ^[0-9]+$ ]] || ! [[ "${wait}" =~ ^[0-9]+$ ]]; then
@@ -980,6 +1199,7 @@ PY
 }
 
 cmd_inbox() {
+  ensure_broker
   curl -s "${PAW_BROKER_CURL_BOUNDS[@]}" "${BROKER}/messages/orchestrator?since=0" | "${PY}" -c "$(cat <<'PY'
 import json, sys
 try:
@@ -1521,6 +1741,25 @@ PY
 )"
 }
 
+# Print the CLI the per-repo discovery roster records for agent <agent_id>
+# (its branch_id). Prints nothing when no roster entry carries that id or it
+# records no CLI.
+roster_cli_for_agent() {
+  [[ -z "${SESSION_FILE}" ]] && return
+  SESSION_FILE="${SESSION_FILE}" AGENT="${1}" "${PY}" -c "$(cat <<'PY'
+import json, os
+try:
+    d = json.load(open(os.environ["SESSION_FILE"]))
+except Exception:  # noqa: BLE001
+    raise SystemExit(0)
+for agent in d.get("agents", []):
+    if agent.get("branch_id") == os.environ["AGENT"]:
+        print(agent.get("cli") or "")
+        break
+PY
+)"
+}
+
 # Print the CLI the per-repo discovery roster records for the coding agent on
 # pane <pane> -- the launch record git-paw wrote, never anything an agent
 # publishes. Prints nothing when no roster entry claims the pane or it records
@@ -1628,6 +1867,9 @@ PY
 # pane capture from stdin; takes <agent> <last_seen_seconds>. Factored out so
 # fixture tests can drive it without tmux via the `stuck-eval` subcommand.
 stuck_eval() {
+  ensure_broker
+  ensure_drive_tunables
+  ensure_session_profile
   local agent=${1:-} last_seen=${2:-0} checkbox=${3:-} commit=${4:-} blocked_age=${5:-}
   if [[ -z "${agent}" ]]; then
     echo "usage: $0 stuck-eval <agent-id> <last_seen_seconds> [checkbox_count] [commit_count] [blocked_age_seconds]" >&2
@@ -1888,6 +2130,9 @@ PY
 }
 
 cmd_detect_stuck() {
+  ensure_broker
+  ensure_drive_tunables
+  ensure_session_profile
   require_session
   if [[ ${PANE_COUNT} -eq 0 ]]; then
     echo "no coding panes discovered in session '${SESSION}'" >&2
@@ -1920,6 +2165,9 @@ cmd_detect_stuck() {
 # the no-progress and blocked-on-orchestrator branches be driven from fixtures
 # without tmux or a live broker.
 cmd_stuck_eval() {
+  ensure_broker
+  ensure_drive_tunables
+  ensure_session_profile
   local agent=${1:-} last_seen=${2:-0} checkbox=${3:-} commit=${4:-} blocked_age=${5:-}
   local cap
   cap=$(cat)

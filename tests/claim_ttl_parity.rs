@@ -31,9 +31,10 @@ const PANE: usize = 3;
 /// Calls one `sweep.sh` function: `path <pane>` prints `claim_path`,
 /// `abandoned <file> <age-secs>` prints `abandoned` or `held`.
 ///
-/// Sourcing `sweep.sh` runs its discovery (broker URL, session, profiles),
-/// which can take seconds, so `abandoned` backdates the claim only once that
-/// is done: the age the helper judges is the age the test meant.
+/// Sourcing `sweep.sh` still runs its session discovery (Python and tmux;
+/// the profile and broker URL resolve on first use), which can take a
+/// moment under load, so `abandoned` backdates the claim only once that is
+/// done: the age the helper judges is the age the test meant.
 const DRIVER: &str = r#"
 . "${SWEEP_LIB}"
 case "$1" in

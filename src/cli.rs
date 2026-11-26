@@ -937,7 +937,9 @@ pub enum Command {
                       profiles capability, D3).\n\n\
                       Prints ONE line for --field: a marker-list field is printed as an \
                       extended-regex alternation (each marker regex-escaped, joined by `|`); \
-                      a pattern field is printed as its raw regex source. Resolves the profile \
+                      a pattern field is printed as its raw regex source. --all prints every \
+                      field in that form, one `<field>=<value>` line each, so the helper \
+                      reads a whole profile with one call. Resolves the profile \
                       for --cli (falling back to [orchestrator] cli, then default_cli, then the \
                       embedded Claude Code default) against the config loaded from the CURRENT \
                       WORKING DIRECTORY. Not intended for direct invocation."
@@ -952,8 +954,18 @@ pub enum Command {
         cli: Option<String>,
 
         /// Profile field to print (e.g. `approval_markers`, `option_line_pattern`).
-        #[arg(long, value_name = "FIELD", help = "Profile field to print")]
-        field: String,
+        #[arg(
+            long,
+            value_name = "FIELD",
+            help = "Profile field to print",
+            required_unless_present = "all",
+            conflicts_with = "all"
+        )]
+        field: Option<String>,
+
+        /// Print every field, one `<field>=<value>` line each.
+        #[arg(long, help = "Print every field, one <field>=<value> line each")]
+        all: bool,
     },
 
     /// Internal: type a message into a coding agent's input and verify it submitted
@@ -982,6 +994,32 @@ pub enum Command {
             help = "Agent id of the coding agent to type into"
         )]
         agent: String,
+    },
+
+    /// Internal: resolve an agent id to its pane, or a pane index to its agent
+    #[command(
+        hide = true,
+        name = "__pane",
+        about = "Internal: resolve an agent id to its pane, or a pane index to its agent",
+        long_about = "Internal subcommand used by the bundled sweep.sh helper to resolve the \
+                      target of `approve`, `capture` and `tell`. Resolves the session and \
+                      roster as `__send` does and applies the same owner rule: the live \
+                      surface whose working directory lies in the agent's worktree.\n\n\
+                      Prints `<agent_id> <pane_index> <cli>` (the CLI the session \
+                      records for the agent) and exits 0, or prints \
+                      `refused: <reason>` and exits 3 for an id that is not a roster coding \
+                      agent, an agent with no live surface, or a pane no roster agent owns. \
+                      Not intended for direct invocation.",
+        group = clap::ArgGroup::new("target").required(true).args(["agent", "pane"])
+    )]
+    Pane {
+        /// Agent id to resolve to its pane.
+        #[arg(long, value_name = "ID", help = "Agent id to resolve to its pane")]
+        agent: Option<String>,
+
+        /// Pane index to resolve to its agent.
+        #[arg(long, value_name = "N", help = "Pane index to resolve to its agent")]
+        pane: Option<usize>,
     },
 
     /// Run a delegate profile once, headless, at the repository root
@@ -2545,6 +2583,7 @@ mod tests {
             "__authority",
             "__prompt-profile",
             "__send",
+            "__pane",
             "selftest",
         ] {
             assert!(
@@ -2575,9 +2614,12 @@ mod tests {
                 "/tmp/x.broker.log",
             ],
             vec!["__prompt-profile", "--field", "approval_markers"],
+            vec!["__prompt-profile", "--all"],
             vec!["__broker-url"],
             vec!["__authority"],
             vec!["__send", "--agent", "feat-x"],
+            vec!["__pane", "--agent", "feat-x"],
+            vec!["__pane", "--pane", "2"],
         ] {
             assert!(
                 Cli::try_parse_from(std::iter::once("git-paw").chain(args.iter().copied())).is_ok(),

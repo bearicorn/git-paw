@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features
 
 - *(config,worktree)* Share repo-local download caches across worktrees with `[worktree.shared_deps] links`: each listed gitignored directory becomes a symlink to the same directory in the main checkout, made before `on_create` and removed before a worktree is torn down. Build and install output (`target`, `node_modules`, `.venv`, `venv`), tracked or non-ignored paths, paths already in the worktree, an entry ignored only by a directory pattern (`entry/`, which does not match the link), and an entry reached through a symlink in the main checkout are refused with a warning — see [Runtime isolation](https://bearicorn.github.io/git-paw/user-guide/runtime-isolation.html#sharing-a-repo-local-download-cache)
+- *(sweep)* `sweep.sh approve`, `capture` and `tell` take an agent id or a pane index; an id resolves to the pane the agent's worktree owns now, so it stays right after `git paw add` or `git paw remove` renumbers the panes — see [Addressing a worker](https://bearicorn.github.io/git-paw/user-guide/supervisor.html#addressing-a-worker--agent-id-or-pane-index)
+- *(sweep)* `sweep.sh status` lists every roster agent: one the broker has not heard from yet shows as `not-seen` until its first publish
 - *(cli)* Version every json document and replace tmux_running with terminal_alive **BREAKING**: `git paw status --json` no longer carries `tmux_running`; read `terminal_alive`, which carries the same value
 - *(cli)* Add --json to add, remove and list-clis
 - *(doctor,init,start)* Name one upgrade command and flag tracked generated files: doctor reports a repository set up by an older release with the remedy `git paw init` and lists generated files still tracked in the index with the `git rm -r --cached` command, which `init` and `start` print too — see [Upgrading git-paw](https://bearicorn.github.io/git-paw/user-guide/doctor.html#upgrading-git-paw)
@@ -27,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- *(sweep)* `sweep.sh` loads in about half a second instead of about five: it reads a CLI's prompt profile with one call, and the broker URL, drive tunables and test command only when a verb needs them
 - *(start)* `git paw start --from-specs` / `--from-all-specs` / `--specs` refuses to launch when a selected spec has uncommitted changes **Behaviour change**: it used to print a warning in bare mode and check nothing in coordinated mode; it now exits 2 in both modes before creating any worktree, naming each spec and `--force`, which launches anyway with one warning. A script that launched from uncommitted specs must commit them or pass `--force`. Each spec is checked where its format keeps it, so an `OpenSpec` change is checked under `openspec/changes/<id>/`. A `--dry-run` preview never refuses: it warns and shows the plan. Specs kept outside the repository (`[specs] dir = "../shared-specs"`) are not checked. The MCP `start_session` tool has no `--force` override: commit the specs first
 - *(supervisor)* An unattended run abandoned on a budget cap (`budget_on_exhausted = "abandon"`) reports `error: Budget: …` instead of `error: Session: …`; the exit status stays 1
 - *(config)* Loading the configuration returns its warnings instead of printing them; each command prints them once through its output, and an in-process caller (the MCP server, a test) receives them instead of stderr
@@ -35,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Bug Fixes
 
+- *(send)* `sweep.sh tell` reports `delivered` when the agent has started its turn, instead of `wedged` when the CLI reflows the echoed message or scrolls an earlier copy out of view
+- *(prompt)* The permission-prompt detector, the launch-readiness dialog answerer and `sweep.sh` read the menu cursor glyph from the CLI's profile, so a `›` or overridden cursor is read correctly
 - *(start)* A worktree left mid-rebase is reused wherever it is registered, including under the other `worktree_placement`, instead of failing to create a second worktree for the branch
 - *(supervisor)* The budget-exhausted and cost-cap escalations say a budget cap stopped or cannot govern the run, instead of calling the agent stalled and asking for a pane review
 - *(session,cli)* Recover a stale session on start and keep unconfirmed dirty worktrees **Behaviour change**: `git paw start` (every path, including `--unattended`) recovers a session whose tmux session is gone on its existing worktrees instead of purging it; `git paw purge --stale` skips a stale session with uncommitted changes, and `purge --stale --force` now purges it, uncommitted changes included; the `purge` preview lists worktrees with uncommitted changes

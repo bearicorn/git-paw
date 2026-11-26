@@ -228,7 +228,7 @@ fn skill_relays_escalated_prompts_read_from_events() {
     let s = section("### Follow the session through the event surface");
     assert!(s.contains("escalates every live permission prompt to the broker and approves none"));
     assert!(s.contains("relay each escalated prompt to the human"));
-    assert!(s.contains("sweep.sh approve <pane>` only on the human's explicit instruction"));
+    assert!(s.contains("sweep.sh approve <agent>` only on the human's explicit instruction"));
 }
 
 // skill-agent / Scenario: Skill teaches re-attaching the drive loop after a

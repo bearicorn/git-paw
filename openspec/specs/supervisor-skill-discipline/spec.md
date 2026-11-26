@@ -148,7 +148,7 @@ verification worktree never appears in the parent worktree's status.
 
 When the orchestrator's session context (the repo-root sidecar `.git-paw/AGENTS.local.md`) indicates a drive loop is running (an unattended session), the orchestrator SHALL, each supervision cycle:
 
-1. **Drain the drive loop's escalations first.** Read the loop's escalation and review items from the broker (the `supervisor` inbox, or the event surface) and act on each before the rest of the sweep. For a permission prompt, relay it to the human (in the orchestrator's own session, naming the agent and the command) and approve it with `sweep.sh approve <pane>` only when the human explicitly says so. For any other item, reason about it and publish feedback or an answer.
+1. **Drain the drive loop's escalations first.** Read the loop's escalation and review items from the broker (the `supervisor` inbox, or the event surface) and act on each before the rest of the sweep. For a permission prompt, relay it to the human (in the orchestrator's own session, naming the agent and the command) and approve it with `sweep.sh approve <agent|pane>` only when the human explicitly says so. For any other item, reason about it and publish feedback or an answer.
 2. **Then perform its normal sweep** — verification, merge orchestration, conflict handling, detect-stuck, and status publishing — as it otherwise would.
 
 Whether or not a drive loop is running, the orchestrator SHALL NOT approve a permission prompt on its own judgment of the command's safety, and SHALL NOT sweep panes to approve prompts in bulk. In an attended session (no drive loop) it finds stuck-on-prompt agents through its own `sweep.sh detect-stuck` sweep and relays their prompts to the human in the same way.
@@ -164,7 +164,7 @@ Whether or not a drive loop is running, the orchestrator SHALL NOT approve a per
 
 - **GIVEN** the orchestrator has relayed agent `feat-a`'s permission prompt to the human
 - **WHEN** the human tells the orchestrator to approve it
-- **THEN** the orchestrator SHALL run `sweep.sh approve <pane>` for `feat-a`'s pane
+- **THEN** the orchestrator SHALL run `sweep.sh approve <agent|pane>` for `feat-a`'s pane
 - **AND** without such an instruction it SHALL NOT run `sweep.sh approve`
 
 #### Scenario: With no loop, the orchestrator still does not approve on its own

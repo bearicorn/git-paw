@@ -95,3 +95,9 @@ test = "tests/e2e_supervisor_returns.rs::cmd_supervisor_returns_immediately_with
 symptom = "fails in the full parallel run (launch timing); passes alone"
 first_seen = "2026-11-24"
 tracking = "W5, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/sweep_sh_conflict_ack.rs::conflict_ack_publishes_a_tagged_feedback_to_both_agents"
+symptom = "fails in the full parallel run; passes alone (3/3)"
+first_seen = "2026-11-24"
+tracking = "W5, v0.21.0 dogfood"

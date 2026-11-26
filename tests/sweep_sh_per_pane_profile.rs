@@ -331,3 +331,69 @@ fn the_approve_guard_reads_the_pane_own_broad_grant_marker() {
     );
     assert!(out.contains("approved pane 1"), "{out}");
 }
+
+/// Spec scenario "sweep.sh approve honours an overridden glyph": with
+/// `menu_cursor_glyphs = ["»"]` for `mycli`, option one behind a `»` cursor
+/// is found on the `mycli` pane and pressed; the `claude` pane, whose
+/// profile names no `»`, finds no option one and sends nothing.
+#[test]
+fn sweep_approve_honours_an_overridden_cursor_glyph() {
+    let (repo, sweep) = two_cli_repo();
+    fs::write(
+        repo.path().join(".git-paw/config.toml"),
+        "[clis.mycli]\ncommand = \"mycli\"\n\n\
+         [clis.mycli.prompt_profile]\n\
+         menu_cursor_glyphs = [\"\u{bb}\"]\n",
+    )
+    .expect("config");
+    let capture = "Bash command\n  git status\nDo you want to proceed?\n\u{bb} 1. Yes\n  2. No\n  Esc to cancel";
+
+    let (out, keys) = approve(repo.path(), &sweep, capture, "2");
+    assert_eq!(
+        keys,
+        vec![
+            format!("send-keys -t {SESSION}:0.2 1"),
+            format!("send-keys -t {SESSION}:0.2 Enter"),
+        ],
+        "{out}"
+    );
+    let (out, keys) = approve(repo.path(), &sweep, capture, "1");
+    assert!(keys.is_empty(), "claude pane keys: {keys:?}");
+    assert!(out.contains("no option 1 on screen"), "{out}");
+}
+
+/// Spec scenario "No cursor glyph is defined in the script": the option-line
+/// and footer-line patterns carry no cursor glyph literal, and the only one
+/// is the profile fallback, which equals the embedded default.
+#[test]
+fn sweep_sh_defines_no_cursor_glyph_outside_the_profile_fallback() {
+    let script = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/agent-skills/orchestrator/scripts/sweep.sh"),
+    )
+    .expect("read sweep.sh");
+    let default = git_paw::config::claude_prompt_profile()
+        .menu_cursor_glyphs
+        .join("|");
+    let fallback = format!("MENU_CURSOR_GLYPHS_REGEX='{default}'");
+    assert_eq!(script.matches(&fallback).count(), 1, "{fallback}");
+    for line in script.lines().filter(|l| {
+        let l = l.trim_start();
+        l.starts_with("DECORATION_CLASS=")
+            || l.starts_with("LIVE_PROMPT_OPTION_REGEX=")
+            || l.starts_with("LIVE_PROMPT_OPTION_ONE_REGEX=")
+            || l.starts_with("LIVE_PROMPT_FOOTER_LINE_REGEX=")
+    }) {
+        for glyph in git_paw::config::claude_prompt_profile()
+            .menu_cursor_glyphs
+            .iter()
+            .chain(std::iter::once(&"\u{bb}".to_string()))
+        {
+            assert!(!line.contains(glyph.as_str()), "{glyph} in: {line}");
+        }
+        assert!(
+            line.starts_with("DECORATION_CLASS=") || line.contains("$(cursor_group)"),
+            "{line}"
+        );
+    }
+}

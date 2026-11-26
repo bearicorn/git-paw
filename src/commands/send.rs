@@ -20,7 +20,8 @@ use crate::supervisor::approval_gate::live_prompt_in_tail;
 use crate::supervisor::claim::PaneClaim;
 use crate::supervisor::drive::{
     Clock, INJECTED_TEXT_MAX_CHARS, PaneCapture, SubmitPort, SubmitResult,
-    input_box_shows_placeholder, input_box_text, pane_is_responsive, submit_and_verify,
+    input_box_shows_placeholder, input_box_text, pane_is_mid_response, pane_is_responsive,
+    submit_and_verify,
 };
 use crate::supervisor::screen::{composer_text_is_dim, menu_showing};
 use crate::terminal::TerminalBackend;
@@ -89,6 +90,24 @@ fn turn_evidence(capture: &str, message: &str, profile: &CompiledPromptProfile) 
             .filter(|line| profile.paste_buffer_regex().is_match(line))
             .count(),
     )
+}
+
+/// How many times the pane is read for turn evidence, one settle delay
+/// apart, before an emptied input is reported wedged.
+pub const DELIVERY_EVIDENCE_POLLS: usize = 3;
+
+/// Whether `after` shows the turn started: a new line of the message or of a
+/// paste placeholder than `before` counted, or a mid-response marker. The
+/// pane was idle before the send, so a mid-response marker is this turn
+/// running, however the CLI echoes it.
+fn turn_started(
+    after: &str,
+    message: &str,
+    before: (usize, usize),
+    profile: &CompiledPromptProfile,
+) -> bool {
+    let (text, placeholders) = turn_evidence(after, message, profile);
+    text > before.0 || placeholders > before.1 || pane_is_mid_response(after, profile)
 }
 
 /// One coding agent in the session roster, as the launch recorded it.
@@ -222,9 +241,14 @@ pub fn deliver<B: TerminalBackend>(
         // An empty or unrecognised input box is not proof on its own: the
         // message must show up as a new user turn.
         SubmitResult::Delivered => {
-            let after = backend.capture(target.session, pane_index);
-            let (text_after, placeholders_after) = turn_evidence(&after, &message, &profile);
-            if text_after > evidence_before.0 || placeholders_after > evidence_before.1 {
+            let started = (0..DELIVERY_EVIDENCE_POLLS).any(|poll| {
+                if poll > 0 {
+                    clock.sleep(settle_delay);
+                }
+                let after = backend.capture(target.session, pane_index);
+                turn_started(&after, &message, evidence_before, &profile)
+            });
+            if started {
                 SendResult::Delivered
             } else {
                 SendResult::Wedged(
@@ -244,7 +268,7 @@ pub fn deliver<B: TerminalBackend>(
 
 /// The position of the live surface `agent`'s worktree owns, matched by the
 /// core owner rule.
-fn surface_of<B: TerminalBackend>(
+pub(crate) fn surface_of<B: TerminalBackend>(
     backend: &B,
     session: &SessionName,
     agent: &RosterAgent,
@@ -260,6 +284,93 @@ fn surface_of<B: TerminalBackend>(
                 .is_some_and(|owner| crate::surface::resolve_agent(owner, roster).is_some())
         })
         .map(|s| s.position)
+}
+
+/// The roster agent whose worktree owns the live surface at `pane_index`, by
+/// the same owner rule as [`surface_of`]; `None` for a pane no roster agent
+/// owns, such as the dashboard.
+pub(crate) fn agent_at<'r, B: TerminalBackend>(
+    backend: &B,
+    session: &SessionName,
+    roster: &'r [RosterAgent],
+    pane_index: usize,
+) -> Option<&'r RosterAgent> {
+    let surface = backend
+        .list_surfaces(session)
+        .ok()?
+        .into_iter()
+        .find(|s| s.position == pane_index)?;
+    let owner = surface.owner?;
+    let agent_id = crate::surface::resolve_agent(
+        &owner,
+        roster
+            .iter()
+            .map(|a| (a.agent_id.as_str(), a.worktree.as_path())),
+    )?;
+    roster.iter().find(|a| a.agent_id == agent_id)
+}
+
+/// The session a helper verb acts on: the repository, its terminal session,
+/// the coding-agent roster and the `[clis.*]` table.
+pub(crate) struct SessionContext {
+    pub(crate) repo_root: PathBuf,
+    pub(crate) session: SessionName,
+    pub(crate) roster: Vec<RosterAgent>,
+    pub(crate) clis: HashMap<String, CustomCli>,
+}
+
+impl SessionContext {
+    pub(crate) fn target(&self) -> SendTarget<'_> {
+        SendTarget {
+            repo_root: &self.repo_root,
+            session: &self.session,
+            roster: &self.roster,
+            clis: &self.clis,
+        }
+    }
+}
+
+/// Resolves the repository's session and roster from `cwd`, or the reason
+/// to refuse: a linked worktree (`verb` names the helper verb to run from the
+/// main working tree instead) or no session.
+///
+/// # Errors
+/// Returns an error when `cwd` is not in a repository, or the config or
+/// session file cannot be read.
+pub(crate) fn load_session(
+    runner: &dyn CommandRunner,
+    cwd: &Path,
+    verb: &str,
+) -> Result<Result<SessionContext, String>, PawError> {
+    let layout = crate::cli_setup::shell::resolve_layout(runner, cwd)?;
+    if layout.is_linked_worktree() {
+        return Ok(Err(format!(
+            "run {verb} from the repository's main working tree, not from a linked worktree"
+        )));
+    }
+    let repo_root = crate::git::validate_repo(cwd)?;
+    let Some(session) = crate::session::find_session_for_repo(&repo_root)? else {
+        return Ok(Err("no git-paw session for this repository".to_string()));
+    };
+    // An agent's send: the config's warnings are not the agent's to read.
+    let config = crate::config::load_config(&repo_root, None)?.discard_warnings();
+    let roster: Vec<RosterAgent> = session
+        .worktrees
+        .iter()
+        .map(|w| RosterAgent {
+            agent_id: crate::domain::BranchName::new(&w.branch)
+                .agent_id()
+                .into_string(),
+            worktree: w.worktree_path.as_path().to_path_buf(),
+            cli: w.cli.clone(),
+        })
+        .collect();
+    Ok(Ok(SessionContext {
+        repo_root,
+        session: session.session_name,
+        roster,
+        clis: config.clis,
+    }))
 }
 
 /// Runs `git paw __send` from `cwd`: refuses from a linked worktree, resolves
@@ -307,39 +418,11 @@ pub(crate) fn run_marked<B: TerminalBackend>(
             crate::delegate::refusal_inside_delegate(run, "git paw __send"),
         ));
     }
-    let layout = crate::cli_setup::shell::resolve_layout(runner, cwd)?;
-    if layout.is_linked_worktree() {
-        return Ok(SendResult::Refused(
-            "run sweep.sh tell from the repository's main working tree, not from a linked worktree"
-                .to_string(),
-        ));
-    }
-    let repo_root = crate::git::validate_repo(cwd)?;
-    let Some(session) = crate::session::find_session_for_repo(&repo_root)? else {
-        return Ok(SendResult::Refused(
-            "no git-paw session for this repository".to_string(),
-        ));
+    let context = match load_session(runner, cwd, "sweep.sh tell")? {
+        Ok(context) => context,
+        Err(reason) => return Ok(SendResult::Refused(reason)),
     };
-    // An agent's send: the config's warnings are not the agent's to read.
-    let config = crate::config::load_config(&repo_root, None)?.discard_warnings();
-    let roster: Vec<RosterAgent> = session
-        .worktrees
-        .iter()
-        .map(|w| RosterAgent {
-            agent_id: crate::domain::BranchName::new(&w.branch)
-                .agent_id()
-                .into_string(),
-            worktree: w.worktree_path.as_path().to_path_buf(),
-            cli: w.cli.clone(),
-        })
-        .collect();
-    let target = SendTarget {
-        repo_root: &repo_root,
-        session: &session.session_name,
-        roster: &roster,
-        clis: &config.clis,
-    };
-    deliver(&target, backend, clock, agent_id, message)
+    deliver(&context.target(), backend, clock, agent_id, message)
 }
 
 /// `git paw __send --agent <id>`: sends `message` from `cwd` through tmux,
@@ -662,6 +745,73 @@ mod tests {
         let fx = fixture(&[Some(&empty_box()), Some(&empty_box())]);
         let result = send(&fx, "feat-x", "please continue");
         assert!(matches!(result, SendResult::Wedged(_)), "{result:?}");
+    }
+
+    /// An idle-before pane now mid-response, with `echo` above the box.
+    fn mid_response(echo: &str) -> String {
+        format!("{echo}\n\n{}\n  ✻ Working… (esc to interrupt)", empty_box())
+    }
+
+    const TASK: &str = "please continue with the next task group";
+
+    /// Spec scenario "A reflowed echo of a started turn is delivered": the
+    /// CLI wraps the echoed turn, so no line carries the message's first 20
+    /// characters, but the pane is now mid-response.
+    #[test]
+    fn a_reflowed_echo_of_a_started_turn_is_delivered() {
+        let busy = mid_response("> please continue\n  with the next task group");
+        let fx = fixture(&[Some(&empty_box()), Some(&empty_box()), Some(&busy)]);
+        assert_eq!(send(&fx, "feat-x", TASK), SendResult::Delivered);
+    }
+
+    /// Spec scenario "A late echo is delivered": the first read after the
+    /// `Enter` shows only an empty input; the turn appears on the next read.
+    #[test]
+    fn a_late_echo_is_delivered() {
+        let done = submitted(TASK);
+        let fx = fixture(&[
+            Some(&empty_box()), // pre-send gate
+            Some(&empty_box()), // guard before the Enter
+            Some(&empty_box()), // verify: the input emptied
+            Some(&empty_box()), // first evidence read: nothing yet
+            Some(&done),        // second evidence read
+        ]);
+        assert_eq!(send(&fx, "feat-x", TASK), SendResult::Delivered);
+    }
+
+    /// An earlier copy of the same text scrolls out of the capture as the
+    /// new turn starts, so the count of matching lines does not rise; the
+    /// mid-response marker still shows the turn started.
+    #[test]
+    fn a_scrolled_out_earlier_copy_with_a_started_turn_is_delivered() {
+        let before = submitted(TASK);
+        let busy = mid_response("● Reading the task list");
+        let fx = fixture(&[Some(&before), Some(&before), Some(&busy)]);
+        assert_eq!(send(&fx, "feat-x", TASK), SendResult::Delivered);
+    }
+
+    /// Spec scenario "An emptied input with no turn is still wedged": every
+    /// evidence read shows an empty input and nothing else.
+    #[test]
+    fn an_emptied_input_with_no_evidence_on_any_read_is_wedged() {
+        let fx = fixture(&[Some(&empty_box())]);
+        let result = send(&fx, "feat-x", TASK);
+        assert!(matches!(result, SendResult::Wedged(_)), "{result:?}");
+        assert_eq!(result.exit_code(), 2);
+        let enter_at = fx
+            .backend
+            .operations()
+            .iter()
+            .rposition(|op| matches!(op, Operation::SendKey { .. }))
+            .expect("an Enter was sent");
+        let reads_after = fx.backend.operations()[enter_at + 1..]
+            .iter()
+            .filter(|op| !op.is_keystroke())
+            .count();
+        assert!(
+            reads_after > DELIVERY_EVIDENCE_POLLS,
+            "the verify read plus every evidence read: {reads_after}"
+        );
     }
 
     /// Spec scenario "A dim prompt suggestion does not block the send": the
