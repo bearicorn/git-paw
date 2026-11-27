@@ -170,6 +170,7 @@ fn plan(mode: SessionMode, surfaces: Vec<SurfaceSpec>, broker: bool, styled: boo
         mode,
         dashboard: broker.then(dashboard),
         surfaces,
+        root: PathBuf::from("/repo"),
         env: if broker {
             vec![("GIT_PAW_BROKER_URL".to_string(), BROKER_URL.to_string())]
         } else {
@@ -760,4 +761,76 @@ fn a_failed_open_kills_only_a_session_it_created() {
             "failing {fail_on}: kill-session issued = {killed}"
         );
     }
+}
+
+/// A broker-first coordinated session without a dashboard opens with a
+/// placeholder pane 0 — a no-op at the repository root, no shell — and filling
+/// its grid replaces that pane with the first agent, so the agents run from
+/// pane 0 with no dashboard row.
+#[test]
+fn a_dashboard_less_broker_first_session_fills_its_grid_from_pane_0() {
+    let recorder = Recorder::default();
+    let backend = TmuxBackend::with_runner(&recorder);
+    let mut plan = plan(SessionMode::Coordinated, Vec::new(), true, true);
+    plan.dashboard = None;
+    backend.open_session(&plan).unwrap();
+    plan.surfaces = vec![agent("a", "claude"), agent("b", "codex")];
+    backend.fill_grid(&plan).unwrap();
+
+    let calls: Vec<String> = recorder
+        .calls
+        .into_inner()
+        .into_iter()
+        .map(|c| c.argv.join(" "))
+        .collect();
+    let new_session = calls
+        .iter()
+        .find(|c| c.starts_with("tmux new-session"))
+        .expect("new-session");
+    assert!(!new_session.contains(DASHBOARD_COMMAND), "{calls:#?}");
+    assert!(
+        new_session.ends_with(" -c /repo sleep 2147483647"),
+        "pane 0 is a no-op at the repository root: {new_session}"
+    );
+    assert!(
+        calls.iter().all(|c| !c.contains(DASHBOARD_COMMAND)),
+        "no dashboard runs: {calls:#?}"
+    );
+    let split = calls
+        .iter()
+        .position(|c| {
+            c == &format!(
+                "tmux split-window -t {SESSION}:0.0 -c {}",
+                worktree("a").display()
+            )
+        })
+        .expect("the first agent's shell starts in its worktree");
+    assert_eq!(
+        calls.get(split + 1).map(String::as_str),
+        Some(format!("tmux kill-pane -t {SESSION}:0.0").as_str()),
+        "the placeholder goes, so the first agent becomes pane 0: {calls:#?}"
+    );
+    let env = calls
+        .iter()
+        .position(|c| c.contains("set-environment") && c.contains(BROKER_URL))
+        .expect("broker env set");
+    assert!(env < split, "the first agent starts after the env is set");
+    assert!(
+        calls.iter().any(|c| c.starts_with(&format!(
+            "tmux send-keys -t {SESSION}:0.0 {}",
+            agent("a", "claude").launch_command
+        ))),
+        "{calls:#?}"
+    );
+    assert!(
+        calls.iter().any(|c| c.starts_with(&format!(
+            "tmux send-keys -t {SESSION}:0.1 {}",
+            agent("b", "codex").launch_command
+        ))),
+        "{calls:#?}"
+    );
+    assert!(
+        calls.iter().all(|c| !c.contains(&format!("{SESSION}:0.2"))),
+        "two agents use panes 0 and 1 only: {calls:#?}"
+    );
 }

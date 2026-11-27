@@ -3,11 +3,14 @@
 /// Dashboard configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DashboardConfig {
-    /// Whether to show the legacy broker messages panel in the dashboard.
+    /// Whether sessions that run the broker get a dashboard pane. Absent
+    /// means no dashboard; `git paw start --dashboard` overrides it for one
+    /// launch.
+    pub enabled: Option<bool>,
+    /// Accepted for old configs and ignored: whether to show the legacy broker messages panel in the dashboard.
     ///
     /// Superseded by the type-filterable "Broker log" panel
-    /// ([`DashboardConfig::broker_log`]); retained for source compatibility
-    /// with v0.5.0 configs.
+    /// ([`DashboardConfig::broker_log`]).
     pub show_message_log: bool,
     /// Configuration for the v0.6.0 "Broker log" panel — its ring-buffer cap
     /// and default visibility. An absent `[dashboard.broker_log]` section
@@ -35,6 +38,14 @@ pub struct BrokerLogConfig {
     /// scrolling; the agent table keeps a positive minimum and yields slack
     /// to the panel only on tall terminals. Default: `20`.
     pub height_lines: u16,
+}
+
+impl DashboardConfig {
+    /// Whether the dashboard is enabled; absent means not.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(false)
+    }
 }
 
 impl Default for BrokerLogConfig {

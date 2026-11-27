@@ -94,6 +94,9 @@ pub struct StatusOutput {
     pub worktrees: Vec<StatusWorktree>,
     /// Usage summed over the current workers.
     pub usage_total: UsageTotalOutput,
+    /// The orchestrator's recorded headless invocations, `null` when the
+    /// session records none. Not part of `usage_total`.
+    pub orchestrator_usage: Option<OrchestratorUsageOutput>,
     /// Usage grouped by profile, keyed by profile name.
     pub usage_by_profile: BTreeMap<String, ProfileUsageOutput>,
     /// The wave state, `null` unless the session's own broker answered.
@@ -124,6 +127,22 @@ pub struct StatusWorktree {
     pub cli_session_id: Option<String>,
     /// The worker's usage, `null` when unknown.
     pub usage: Option<UsageOutput>,
+    /// The agent's broker-reported state, `null` when the broker does not
+    /// answer or has no record of the agent.
+    pub agent: Option<AgentStateOutput>,
+}
+
+/// `agent` of [`StatusWorktree`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentStateOutput {
+    /// The status the agent last published (`working`, `done`, ...).
+    pub status: String,
+    /// The phase it last published, `null` when none.
+    pub phase: Option<String>,
+    /// Seconds since the broker last heard from it.
+    pub last_seen_seconds: u64,
+    /// Its pane index, `null` when no pane resolves to it.
+    pub pane_index: Option<usize>,
 }
 
 /// Token usage. Scripts parse it: keep the key names and order stable.
@@ -151,6 +170,21 @@ pub struct UsageTotalOutput {
     pub tokens: u64,
     /// Workers whose usage is unknown.
     pub unknown_workers: usize,
+}
+
+/// `orchestrator_usage` of [`StatusOutput`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OrchestratorUsageOutput {
+    /// How many invocations the session recorded.
+    pub invocations: usize,
+    /// Their summed known usage; `cost` is `null` unless every invocation
+    /// with known usage reported one, as in `usage_total`.
+    #[serde(flatten)]
+    pub usage: UsageOutput,
+    /// Input, output, cache-read and cache-write tokens together.
+    pub tokens: u64,
+    /// Invocations whose usage is unknown.
+    pub unknown_invocations: usize,
 }
 
 /// One `usage_by_profile` value of [`StatusOutput`].

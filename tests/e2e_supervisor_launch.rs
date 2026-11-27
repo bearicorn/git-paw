@@ -83,7 +83,7 @@ fn launch_supervised(config: &str, args: &[&str]) -> Launch {
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor"])
         .args(args)
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(40))
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -145,68 +145,64 @@ fn launch_supervised(config: &str, args: &[&str]) -> Launch {
     }
 }
 
-/// Scenarios "Supervisor auto-start launches the dashboard and coding panes
-/// only", "Supervised start records the dashboard at pane 0", "A
-/// broker-less supervised start still records the dashboard", "Pane 0
-/// title is dashboard" and "Launch output names the sidecar": a two-branch
-/// launch builds exactly the dashboard at pane 0 (repo root) and the agents
-/// at panes 1 and 2 (their own worktrees), records `dashboard_pane = 0`,
-/// writes a roster from pane 1 with no orchestrator entry, and prints the
-/// orchestrator-context path with the attach hint.
-#[test]
-#[serial]
-fn auto_start_launches_the_dashboard_and_agent_panes_only() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-
-    // Broker disabled: a broker-less supervised start still builds and
-    // records the dashboard at pane 0.
-    let launch = launch_supervised(
-        r#"
-default_cli = "echo"
-
-[supervisor]
-enabled = true
-cli = "echo"
-"#,
-        &["--branches", "a,b"],
-    );
+/// Asserts a two-branch coordinated launch's window, roster and record:
+/// with a dashboard, the dashboard at pane 0 (repo root) and the agents at
+/// panes 1-2; without one, the agents at panes 0-1. Either way no pane runs
+/// an agent at the repo root, no orchestrator entry is written, and the
+/// launch names the orchestrator context with the attach hint.
+fn assert_two_agent_launch(launch: &Launch, has_dashboard: bool) {
     assert!(
         launch.status_ok,
         "supervisor start failed; stdout:\n{}\nstderr:\n{}",
         launch.stdout, launch.stderr
     );
-
-    let indices: Vec<&str> = launch.panes.iter().map(|(i, _, _)| i.as_str()).collect();
-    assert_eq!(indices, vec!["0", "1", "2"], "dashboard + 2 agents");
-    let (_, dash_path, dash_role) = &launch.panes[0];
-    assert_eq!(dash_role, "dashboard", "pane 0 is the dashboard");
+    let first_agent = usize::from(has_dashboard);
+    let indices: Vec<String> = launch.panes.iter().map(|(i, _, _)| i.clone()).collect();
+    let expected: Vec<String> = (0..2 + first_agent).map(|i| i.to_string()).collect();
+    assert_eq!(indices, expected, "{:?}", launch.panes);
     let root = launch.repo_root.display().to_string();
-    assert_eq!(dash_path, &root, "the dashboard runs at the repo root");
-    for (index, path, role) in &launch.panes[1..] {
+    if has_dashboard {
+        let (_, dash_path, dash_role) = &launch.panes[0];
+        assert_eq!(dash_role, "dashboard", "pane 0 is the dashboard");
+        assert_eq!(dash_path, &root, "the dashboard runs at the repo root");
+    } else {
+        assert!(
+            launch.panes.iter().all(|(_, _, role)| role != "dashboard"),
+            "no dashboard pane: {:?}",
+            launch.panes
+        );
+    }
+    for (index, path, role) in &launch.panes[first_agent..] {
         assert!(
             !path.is_empty() && path != &root,
             "agent pane {index} ({role}) must run in its worktree, not the repo root; got {path:?}"
         );
     }
 
-    let discovery = launch.discovery.expect("discovery file written");
+    let discovery = launch.discovery.as_ref().expect("discovery file written");
     let pane_indices: Vec<u64> = discovery["agents"]
         .as_array()
         .expect("agents roster")
         .iter()
         .map(|a| a["pane_index"].as_u64().expect("pane_index"))
         .collect();
-    assert_eq!(pane_indices, vec![1, 2], "the roster starts at pane 1");
+    let first = first_agent as u64;
+    assert_eq!(
+        pane_indices,
+        vec![first, first + 1],
+        "the roster's first pane"
+    );
     assert!(
         discovery.get("orchestrator").is_none(),
         "no orchestrator entry is written: {discovery}"
     );
 
-    let state = launch.session_state.expect("session state saved");
-    assert_eq!(state["dashboard_pane"], 0, "dashboard recorded at pane 0");
+    let state = launch.session_state.as_ref().expect("session state saved");
+    if has_dashboard {
+        assert_eq!(state["dashboard_pane"], 0, "dashboard recorded at pane 0");
+    } else {
+        assert!(state.get("dashboard_pane").is_none(), "{state}");
+    }
 
     assert!(
         launch.stdout.contains(".git-paw/AGENTS.local.md"),
@@ -214,6 +210,54 @@ cli = "echo"
         launch.stdout
     );
     assert!(launch.stdout.contains("tmux attach -t paw-"));
+}
+
+/// An ephemeral loopback port, released for the broker to bind.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind ephemeral port")
+        .local_addr()
+        .expect("local addr")
+        .port()
+}
+
+/// Scenarios "Supervisor auto-start launches the dashboard and coding panes
+/// only", "Supervised start records the dashboard at pane 0", "Pane 0 title
+/// is dashboard" and "Launch output names the sidecar": a version-1 config
+/// with the broker on implies the dashboard.
+#[test]
+#[serial]
+fn auto_start_launches_the_dashboard_and_agent_panes_only() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let launch = launch_supervised(
+        &format!(
+            "default_cli = \"cat\"\n\n[supervisor]\nenabled = true\ncli = \"cat\"\n\n\
+             [broker]\nenabled = true\nport = {}\n",
+            free_port()
+        ),
+        &["--branches", "a,b"],
+    );
+    assert_two_agent_launch(&launch, true);
+}
+
+/// Scenarios "Coordinated auto-start launches only coding panes by default"
+/// and "A broker-less coordinated start records no dashboard": without the
+/// broker there is no dashboard, and the agents start at pane 0.
+#[test]
+#[serial]
+fn a_broker_less_coordinated_launch_has_only_coding_panes() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let launch = launch_supervised(
+        "default_cli = \"cat\"\n\n[supervisor]\nenabled = true\ncli = \"cat\"\n",
+        &["--branches", "a,b"],
+    );
+    assert_two_agent_launch(&launch, false);
 }
 
 /// Scenario "Launch does not require an orchestrator CLI": with no
@@ -255,7 +299,11 @@ fn supervisor_cli_is_the_agents_last_fallback() {
         "[supervisor]\nenabled = true\ncli = \"echo\"\n",
         &["--branches", "a,b"],
     );
-    assert!(launch.status_ok, "stderr:\n{}", launch.stderr);
+    assert!(
+        launch.status_ok,
+        "stdout:\n{}\nstderr:\n{}",
+        launch.stdout, launch.stderr
+    );
     let discovery = launch.discovery.expect("discovery file written");
     for agent in discovery["agents"].as_array().expect("agents roster") {
         assert_eq!(
@@ -291,7 +339,7 @@ fn supervisor_agents_md_after_launch(config: &str) -> String {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "a"])
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(40))
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();

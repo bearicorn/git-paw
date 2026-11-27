@@ -24,6 +24,9 @@ PawConfig {
     logging: None,
     dashboard: Some(
         DashboardConfig {
+            enabled: Some(
+                true,
+            ),
             show_message_log: false,
             broker_log: BrokerLogConfig {
                 max_messages: 200,

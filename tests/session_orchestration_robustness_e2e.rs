@@ -8,9 +8,10 @@
 //!
 //! Coverage:
 //! - 6.1/6.2 applied-layout widths (live tmux): a 3-agent row renders equal
-//!   thirds (NOT 50/25/25); the top row is the full-width dashboard; a 5-agent row is ~20%
-//!   per pane.
-//! - 6.3 pane-integrity on `add`: pane count == JSON-agent count (+dashboard)
+//!   thirds (NOT 50/25/25); the top row is the full-width dashboard (broker on);
+//!   a 5-agent row is ~20% per pane.
+//! - 6.3 pane-integrity on `add`: pane count == JSON-agent count (no dashboard
+//!   with the broker off)
 //!   and every agent's worktree→pane `pane_current_path` mapping
 //!   is intact.
 //! - 6.4 pane-integrity on `remove`: removing a middle agent kills only that
@@ -21,6 +22,7 @@
 //! launch-readiness gate falls back after its budget. `GIT_PAW_READINESS_TIMEOUT_MS`
 //! is set low so that fall-back is fast.
 
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command as StdCommand;
 use std::time::Duration;
@@ -58,6 +60,23 @@ fn write_supervisor_config(repo: &Path) {
         "default_cli = \"echo\"\n\n[supervisor]\nenabled = true\ncli = \"echo\"\n",
     )
     .expect("write config");
+}
+
+/// [`write_supervisor_config`] plus the broker on a free port. A version-1
+/// config that enables the broker keeps its dashboard pane.
+fn write_dashboard_config(repo: &Path) {
+    write_supervisor_config(repo);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("bind ephemeral port")
+        .local_addr()
+        .expect("local addr")
+        .port();
+    let path = repo.join(".git-paw/config.toml");
+    let config = format!(
+        "{}\n[broker]\nenabled = true\nport = {port}\n",
+        std::fs::read_to_string(&path).expect("read config")
+    );
+    std::fs::write(&path, config).expect("write config");
 }
 
 /// Start a supervisor session with the given comma-separated branches and
@@ -165,12 +184,8 @@ fn three_agent_row_renders_equal_thirds_not_50_25_25() {
     let widths = pane_widths(&tmux_env, &session);
     kill(&tmux_env, &session);
 
-    // Agent panes are indices 1,2,3 (dashboard=0).
-    let agents: Vec<usize> = widths
-        .iter()
-        .filter(|(i, _)| *i >= 1)
-        .map(|(_, w)| *w)
-        .collect();
+    // Broker off: no dashboard, so every pane (0, 1, 2) is an agent.
+    let agents: Vec<usize> = widths.iter().map(|(_, w)| *w).collect();
     assert_eq!(agents.len(), 3, "expected 3 agent panes; got {widths:?}");
     let max = *agents.iter().max().unwrap();
     let min = *agents.iter().min().unwrap();
@@ -188,7 +203,8 @@ fn three_agent_row_renders_equal_thirds_not_50_25_25() {
 
 /// Scenarios "Row rebalance leaves the dashboard row full width" and "Full
 /// agent row stays at five equal-width columns": the dashboard spans the
-/// whole window and five agents each take ~20%.
+/// whole window and five agents each take ~20%. The broker is on, so the
+/// session has its dashboard at pane 0.
 #[test]
 #[serial]
 fn dashboard_row_spans_full_width_and_five_agent_row_is_one_fifth_each() {
@@ -197,7 +213,7 @@ fn dashboard_row_spans_full_width_and_five_agent_row_is_one_fifth_each() {
         return;
     }
     let tr = setup_test_repo();
-    write_supervisor_config(tr.path());
+    write_dashboard_config(tr.path());
     let home = TempDir::new().unwrap();
     let tmux_env = tmux_test_env();
 
@@ -268,11 +284,11 @@ fn add_preserves_every_agent_pane_mapping() {
         "add failed; stderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // dashboard + 4 agents = 5 panes.
+    // Broker off: no dashboard, so 4 agents = 4 panes.
     assert_eq!(
         widths.len(),
-        5,
-        "expected 5 panes after add; got {widths:?}"
+        4,
+        "expected 4 panes after add; got {widths:?}"
     );
     // Every original AND new agent worktree maps to a live pane (no agent left
     // without a pane — the G2 dropped-pane regression).
@@ -336,11 +352,11 @@ fn remove_middle_agent_kills_only_that_pane() {
         "remove failed; stderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // dashboard + 2 surviving agents = 3 panes.
+    // Broker off: no dashboard, so 2 surviving agents = 2 panes.
     assert_eq!(
         widths.len(),
-        3,
-        "expected 3 panes after remove; got {widths:?}"
+        2,
+        "expected 2 panes after remove; got {widths:?}"
     );
     // 'a' and 'c' still each have a live pane; 'b' is gone (no orphan).
     let wt_a = canonical(&sandbox.join("repo-a"));

@@ -3,10 +3,16 @@
 //! `git paw add`, and `git paw start` with a launch selection never silently
 //! ignores that selection on it.
 //!
+//! Only a session with a dashboard pane can be emptied and stay live: without
+//! one, removing the last agent closes the last pane and ends the tmux
+//! session. The emptied-session tests therefore run the broker, which brings
+//! the dashboard with it in a version-1 config.
+//!
 //! Each session is backdated past the launch grace period before the check,
 //! because a just-launched session is reported alive regardless of its panes.
 
 use std::fs;
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command as StdCommand, Output};
 use std::time::Duration;
@@ -31,6 +37,24 @@ fn write_supervisor_config(repo: &Path) {
          [supervisor]\nenabled = true\ncli = \"cat\"\n",
     )
     .expect("write config");
+}
+
+/// [`write_supervisor_config`] plus the broker on a free port. A version-1
+/// config that enables the broker keeps its dashboard, so the session has a
+/// dashboard pane at 0 that outlives its agents.
+fn write_dashboard_config(repo: &Path) {
+    write_supervisor_config(repo);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("bind ephemeral port")
+        .local_addr()
+        .expect("local addr")
+        .port();
+    let path = repo.join(".git-paw/config.toml");
+    let config = format!(
+        "{}\n[broker]\nenabled = true\nport = {port}\n",
+        fs::read_to_string(&path).expect("read config")
+    );
+    fs::write(&path, config).expect("write config");
 }
 
 fn paw(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv, args: &[&str]) -> Output {
@@ -117,7 +141,9 @@ fn kill(tmux_env: &TmuxTestEnv, session: &str) {
     let _ = c.args(["kill-session", "-t", session]).status();
 }
 
-/// A live supervisor session whose only agent was removed, backdated.
+/// A live supervisor session whose only agent was removed, backdated. The
+/// repository needs [`write_dashboard_config`]: the dashboard pane is what
+/// keeps the emptied session alive.
 fn emptied_session(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv) -> String {
     let session = start(repo, home, tmux_env, "a");
     let out = paw(repo, home, tmux_env, &["remove", "a"]);
@@ -133,7 +159,7 @@ fn emptied_session(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv) -> String {
 #[serial]
 fn add_refills_a_live_session_emptied_by_remove() {
     let tr = setup_test_repo();
-    write_supervisor_config(tr.path());
+    write_dashboard_config(tr.path());
     let home = TempDir::new().expect("home");
     let tmux_env = tmux_test_env();
     let session = emptied_session(tr.path(), home.path(), &tmux_env);
@@ -213,12 +239,13 @@ fn add_on_a_stopped_session_is_refused_naming_start() {
 #[serial]
 fn closed_agent_panes_with_agents_recorded_still_recover() {
     let tr = setup_test_repo();
-    write_supervisor_config(tr.path());
+    write_dashboard_config(tr.path());
     let home = TempDir::new().expect("home");
     let tmux_env = tmux_test_env();
     let session = start(tr.path(), home.path(), &tmux_env, "a");
 
-    // Close the agent's pane behind git-paw's back: the receipt keeps agent `a`.
+    // Close the agent's pane behind git-paw's back: the receipt keeps agent `a`,
+    // and the dashboard at pane 0 keeps the window open.
     let mut c = StdCommand::new("tmux");
     tmux_env.apply(&mut c);
     let closed = c
@@ -257,7 +284,7 @@ fn closed_agent_panes_with_agents_recorded_still_recover() {
 #[serial]
 fn start_with_a_selection_on_a_live_empty_session_refuses_naming_add() {
     let tr = setup_test_repo();
-    write_supervisor_config(tr.path());
+    write_dashboard_config(tr.path());
     let home = TempDir::new().expect("home");
     let tmux_env = tmux_test_env();
     let session = emptied_session(tr.path(), home.path(), &tmux_env);
@@ -285,7 +312,7 @@ fn start_with_a_selection_on_a_live_empty_session_refuses_naming_add() {
 #[serial]
 fn a_stopped_empty_session_is_replaced_by_the_selection_and_otherwise_recovered() {
     let tr = setup_test_repo();
-    write_supervisor_config(tr.path());
+    write_dashboard_config(tr.path());
     let home = TempDir::new().expect("home");
     let tmux_env = tmux_test_env();
     let session = emptied_session(tr.path(), home.path(), &tmux_env);
@@ -374,5 +401,6 @@ fn a_selection_on_a_session_with_agents_keeps_the_old_behaviour() {
         "the ignored selection must be reported, naming git paw add; {}",
         text(&out)
     );
-    assert_eq!(panes, 2, "the running session keeps its one agent");
+    // Broker off: no dashboard pane, so the one agent is the only pane.
+    assert_eq!(panes, 1, "the running session keeps its one agent");
 }

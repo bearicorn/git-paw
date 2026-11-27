@@ -349,21 +349,17 @@ impl SessionLayout {
 
     /// The layout a launch of this shape produces, before a session exists.
     ///
-    /// A supervised launch always builds the dashboard at pane 0, broker or
-    /// not, so it records the dashboard unconditionally; a bare launch builds
-    /// a dashboard only when the broker is enabled. Recording the supervised
-    /// dashboard every time keeps a recorded `None` unambiguous: it means a
-    /// broker-less bare session, or a session saved by an earlier binary.
+    /// `has_dashboard` is the launch's own decision (the `--dashboard` flag
+    /// or `[dashboard] enabled`, and only with the broker), so a coordinated
+    /// launch records a dashboard only when it builds one. A recorded `None`
+    /// next to a recorded pane layout therefore means "no dashboard"; with
+    /// no pane layout it means a session saved by an earlier binary.
     #[must_use]
-    pub fn planned(mode: SessionMode, has_broker: bool) -> Self {
-        let dashboard_pane = match mode {
-            SessionMode::Coordinated => Some(DASHBOARD_INDEX),
-            SessionMode::Bare => has_broker.then_some(DASHBOARD_INDEX),
-        };
+    pub fn planned(mode: SessionMode, has_broker: bool, has_dashboard: bool) -> Self {
         Self {
             mode,
             has_broker,
-            dashboard_pane,
+            dashboard_pane: has_dashboard.then_some(DASHBOARD_INDEX),
             pane_layout: Some(PaneLayout::Grid),
         }
     }
@@ -403,10 +399,13 @@ impl SessionLayout {
     /// takes [`Self::recorded_dashboard_pane`], and one that needs a kill or
     /// re-split target takes [`Self::dashboard_index_or_default`].
     fn dashboard_index(&self) -> Option<usize> {
-        self.dashboard_pane.or(match self.mode {
+        if self.dashboard_pane.is_some() || self.pane_layout.is_some() {
+            return self.dashboard_pane;
+        }
+        match self.mode {
             SessionMode::Coordinated => Some(LEGACY_SUPERVISED_DASHBOARD_INDEX),
             SessionMode::Bare => self.has_broker.then_some(DASHBOARD_INDEX),
-        })
+        }
     }
 
     /// The dashboard index a session of this layout records in
@@ -426,12 +425,15 @@ impl SessionLayout {
 
     /// Index of the first coding-agent surface — the offset every agent index
     /// is counted from. A recorded dashboard at `n` puts the first agent at
-    /// `n + 1`; with none recorded the earlier rules apply (supervised → 2,
+    /// `n + 1`; a session that records its pane layout but no dashboard has
+    /// none, so its agents start at 0. A session that records neither was
+    /// saved by an earlier binary and keeps the earlier rules (supervised → 2,
     /// bare → 1 with a broker, 0 without).
     #[must_use]
     pub fn first_agent_index(&self) -> usize {
         match self.dashboard_pane {
             Some(dashboard) => dashboard + 1,
+            None if self.pane_layout.is_some() => 0,
             None => match self.mode {
                 SessionMode::Coordinated => LEGACY_SUPERVISED_FIRST_AGENT,
                 SessionMode::Bare => usize::from(self.has_broker),
@@ -530,15 +532,15 @@ mod tests {
     }
 
     fn supervised() -> SessionLayout {
-        SessionLayout::planned(SessionMode::Coordinated, true)
+        SessionLayout::planned(SessionMode::Coordinated, true, true)
     }
 
     fn bare_with_broker() -> SessionLayout {
-        SessionLayout::planned(SessionMode::Bare, true)
+        SessionLayout::planned(SessionMode::Bare, true, true)
     }
 
     fn bare_without_broker() -> SessionLayout {
-        SessionLayout::planned(SessionMode::Bare, false)
+        SessionLayout::planned(SessionMode::Bare, false, false)
     }
 
     /// A supervised session saved by a pre-relocation binary: supervisor at
@@ -792,11 +794,11 @@ mod tests {
         for (label, layout, dashboard, first, recorded) in [
             ("supervised", supervised(), Some(0), 1, Some(0_u32)),
             (
-                "supervised without broker",
-                SessionLayout::planned(SessionMode::Coordinated, false),
-                Some(0),
-                1,
-                Some(0_u32),
+                "coordinated with the broker but no dashboard",
+                SessionLayout::planned(SessionMode::Coordinated, true, false),
+                None,
+                0,
+                None,
             ),
             ("bare+broker", bare_with_broker(), Some(0), 1, Some(0_u32)),
             ("bare-no-broker", bare_without_broker(), None, 0, None),
@@ -862,23 +864,24 @@ mod tests {
         }
     }
 
-    /// Spec scenarios "Supervised start records the dashboard at pane 0" and
-    /// "A broker-less supervised start still records the dashboard": every
-    /// supervised launch records `Some(0)`, broker or not; only a broker-less
-    /// bare launch records `None`.
+    /// A launch records `Some(0)` exactly when it builds a dashboard, in
+    /// either mode; with no dashboard it records `None` and its agents start
+    /// at pane 0.
     #[test]
     fn a_launch_records_the_dashboard_it_builds() {
-        for (mode, has_broker, expected) in [
-            (SessionMode::Bare, true, Some(0_u32)),
-            (SessionMode::Bare, false, None),
-            (SessionMode::Coordinated, true, Some(0_u32)),
-            (SessionMode::Coordinated, false, Some(0_u32)),
+        for (mode, has_broker, has_dashboard, expected, first_agent) in [
+            (SessionMode::Bare, true, true, Some(0_u32), 1),
+            (SessionMode::Bare, true, false, None, 0),
+            (SessionMode::Bare, false, false, None, 0),
+            (SessionMode::Coordinated, true, true, Some(0_u32), 1),
+            (SessionMode::Coordinated, true, false, None, 0),
+            (SessionMode::Coordinated, false, false, None, 0),
         ] {
-            assert_eq!(
-                SessionLayout::planned(mode, has_broker).recorded_dashboard_pane(),
-                expected,
-                "{mode:?} launch with broker={has_broker}"
-            );
+            let planned = SessionLayout::planned(mode, has_broker, has_dashboard);
+            let case = format!("{mode:?} launch, broker={has_broker}, dashboard={has_dashboard}");
+            assert_eq!(planned.recorded_dashboard_pane(), expected, "{case}");
+            assert_eq!(planned.first_agent_index(), first_agent, "{case}");
+            assert_eq!(planned.has_top_row(), has_dashboard, "{case}");
         }
     }
 
@@ -902,6 +905,7 @@ mod tests {
             layout: Some(PaneLayout::Grid),
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
 
@@ -913,7 +917,7 @@ mod tests {
         };
         assert_eq!(
             SessionLayout::of(&supervised_session),
-            SessionLayout::planned(SessionMode::Coordinated, true)
+            SessionLayout::planned(SessionMode::Coordinated, true, true)
         );
 
         let legacy_session = Session {
@@ -935,12 +939,12 @@ mod tests {
         };
         assert_eq!(
             SessionLayout::of(&bare_broker),
-            SessionLayout::planned(SessionMode::Bare, true)
+            SessionLayout::planned(SessionMode::Bare, true, true)
         );
 
         assert_eq!(
             SessionLayout::of(&base),
-            SessionLayout::planned(SessionMode::Bare, false)
+            SessionLayout::planned(SessionMode::Bare, false, false)
         );
     }
 
@@ -967,6 +971,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
 
@@ -1016,7 +1021,7 @@ mod tests {
     fn every_planned_launch_records_the_grid() {
         for mode in [SessionMode::Bare, SessionMode::Coordinated] {
             for has_broker in [true, false] {
-                let planned = SessionLayout::planned(mode, has_broker);
+                let planned = SessionLayout::planned(mode, has_broker, has_broker);
                 assert_eq!(
                     planned.recorded_pane_layout(),
                     Some(PaneLayout::Grid),
@@ -1034,16 +1039,16 @@ mod tests {
     /// grid geometry takes.
     #[test]
     fn has_top_row_tracks_the_dashboard() {
-        for (mode, has_broker, expected) in [
-            (SessionMode::Bare, true, true),
-            (SessionMode::Bare, false, false),
-            (SessionMode::Coordinated, true, true),
-            (SessionMode::Coordinated, false, true),
+        for (mode, has_dashboard) in [
+            (SessionMode::Bare, true),
+            (SessionMode::Bare, false),
+            (SessionMode::Coordinated, true),
+            (SessionMode::Coordinated, false),
         ] {
             assert_eq!(
-                SessionLayout::planned(mode, has_broker).has_top_row(),
-                expected,
-                "{mode:?} with broker={has_broker}"
+                SessionLayout::planned(mode, true, has_dashboard).has_top_row(),
+                has_dashboard,
+                "{mode:?} with dashboard={has_dashboard}"
             );
         }
     }

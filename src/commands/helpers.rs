@@ -833,7 +833,7 @@ mod tests {
         let result = launch_session(
             &fake,
             &plan,
-            &SessionLayout::planned(SessionMode::Bare, false),
+            &SessionLayout::planned(SessionMode::Bare, false, false),
             None,
             &mut crate::commands::CaptureOutput::default(),
         );
@@ -888,7 +888,7 @@ mod tests {
         };
         let mut config = PawConfig::default();
         config.logging = Some(crate::config::LoggingConfig { enabled: true });
-        let layout = SessionLayout::planned(SessionMode::Bare, true);
+        let layout = SessionLayout::planned(SessionMode::Bare, true, true);
 
         let fake = FakeBackend::new();
         launch_session(

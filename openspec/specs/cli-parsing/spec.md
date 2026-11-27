@@ -1268,3 +1268,36 @@ Until v1.0.0 the `start` subcommand SHALL accept `--supervisor` as a hidden alia
 
 - **WHEN** `git paw start --help` is run and `git paw completions bash`, `zsh` and `fish` are generated
 - **THEN** none of the outputs SHALL contain `--supervisor` or `--no-supervisor`
+
+### Requirement: --dashboard flag
+
+The `start` subcommand SHALL accept a `--dashboard` flag (boolean, default `false`). When passed, the parsed `StartArgs.dashboard: bool` SHALL be `true` and the launch SHALL have a dashboard pane regardless of `[dashboard] enabled`, per `broker-runtime`'s "Start flow conditionally creates dashboard pane". The flag SHALL combine with `--coordinated`, `--bare`, `--unattended` and every spec or branch selection flag.
+
+#### Scenario: --dashboard sets the flag
+
+- **GIVEN** the user invokes `git paw start --coordinated --dashboard`
+- **WHEN** the CLI is parsed
+- **THEN** the parsed `StartArgs.dashboard` SHALL be `true`
+- **AND** `StartArgs.coordinated` SHALL be `true`
+
+#### Scenario: --dashboard absent leaves flag false
+
+- **GIVEN** the user invokes `git paw start` without `--dashboard`
+- **WHEN** the CLI is parsed
+- **THEN** `StartArgs.dashboard` SHALL be `false`
+
+#### Scenario: --dashboard combines with mode and selection flags
+
+- **GIVEN** the user invokes `git paw start --bare --dashboard --branches feat/a`, or `git paw start --unattended --dashboard --from-all-specs`
+- **WHEN** the CLI is parsed
+- **THEN** parsing SHALL succeed with `StartArgs.dashboard` set to `true` and the other flags kept
+
+### Requirement: --dashboard is described in start help
+
+The `--dashboard` flag SHALL appear in `git paw start --help` output with a description that names the usage-and-events view and states that the dashboard needs the broker.
+
+#### Scenario: --dashboard appears in help output
+
+- **WHEN** `git paw start --help` is run
+- **THEN** the output contains `--dashboard`
+- **AND** the output describes it as opening the usage-and-events dashboard and states that it needs the broker

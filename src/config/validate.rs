@@ -335,7 +335,10 @@ fn typed(raw: &str, doc: toml::Value, from: u32) -> Result<PawConfig, TypeError>
                 message: format!("invalid value{}: {}", at(raw, &e), e.message().trim()),
             });
     }
-    if doc.get("supervisor").is_none() && migrate::v1_auto_paths(&doc).is_empty() {
+    if doc.get("supervisor").is_none()
+        && migrate::v1_auto_paths(&doc).is_empty()
+        && !(from == 1 && migrate::v1_implies_dashboard(&doc))
+    {
         return toml::from_str::<wire::ConfigFile>(raw)
             .map(PawConfig::from)
             .map_err(|e| TypeError {
@@ -557,6 +560,7 @@ const ROOT: Node = Table(&[
     (
         "dashboard",
         Table(&[
+            ("enabled", Leaf),
             ("show_message_log", Leaf),
             (
                 "broker_log",

@@ -637,6 +637,7 @@ mod broker_url_from_session_tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         }
     }

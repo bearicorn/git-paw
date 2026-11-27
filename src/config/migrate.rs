@@ -458,7 +458,8 @@ pub fn layout_errors(doc: &toml::Value, version: u32) -> Vec<LayoutError> {
 /// `auto` to `accept-edits` (in version 1, `"auto"` meant what version 2
 /// calls `accept-edits`), moves every mapped
 /// `[supervisor]` location to its version-2 location, drops the deprecated
-/// auto-approval tables, and removes `[supervisor]`. Pure.
+/// auto-approval tables, and removes `[supervisor]`. It also sets
+/// `[dashboard] enabled = true` where [`v1_implies_dashboard`] holds. Pure.
 ///
 /// `enabled = true` / `false` becomes `default_mode = "coordinated"` /
 /// `"bare"`; a `[supervisor]` table without `enabled` becomes
@@ -470,6 +471,7 @@ pub fn layout_errors(doc: &toml::Value, version: u32) -> Vec<LayoutError> {
 /// [`crate::deprecation`], at load time.
 pub fn migrate_v1_to_v2(doc: &mut toml::Value) -> Vec<MigrationNote> {
     rewrite_v1_auto(doc);
+    imply_dashboard(doc);
     if doc.get("supervisor").is_none() {
         return Vec::new();
     }
@@ -499,6 +501,39 @@ pub fn migrate_v1_to_v2(doc: &mut toml::Value) -> Vec<MigrationNote> {
             .or_insert_with(|| toml::Value::Table(toml::Table::new()));
     }
     Vec::new()
+}
+
+/// Whether a version-1 document implies `[dashboard] enabled = true`: it
+/// sets `[broker] enabled = true` or has a `[dashboard]` table, and does not
+/// set `[dashboard] enabled` itself. Version 1 gave every broker session a
+/// dashboard, so the rule keeps that meaning.
+#[must_use]
+pub fn v1_implies_dashboard(doc: &toml::Value) -> bool {
+    let dashboard = doc.get("dashboard");
+    if dashboard.and_then(|d| d.get("enabled")).is_some() {
+        return false;
+    }
+    let broker_on = doc
+        .get("broker")
+        .and_then(|b| b.get("enabled"))
+        .and_then(toml::Value::as_bool)
+        == Some(true);
+    broker_on || dashboard.is_some_and(toml::Value::is_table)
+}
+
+fn imply_dashboard(doc: &mut toml::Value) {
+    if !v1_implies_dashboard(doc) {
+        return;
+    }
+    let Some(table) = doc.as_table_mut() else {
+        return;
+    };
+    if let toml::Value::Table(dashboard) = table
+        .entry("dashboard")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+    {
+        dashboard.insert("enabled".into(), toml::Value::Boolean(true));
+    }
 }
 
 /// Why a document's declared `version` cannot be loaded.

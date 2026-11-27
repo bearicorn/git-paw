@@ -10,6 +10,10 @@
       "480",
       "-y",
       "140",
+      "-e",
+      "DISABLE_AUTO_UPDATE=true",
+      "-e",
+      "DISABLE_UPDATE_PROMPT=true",
       "-c",
       "/repo/.git-paw/worktrees/feat-a"
     ],
@@ -33,6 +37,28 @@
       "-g",
       "default-size",
       "480x140"
+    ],
+    "stdio": "captured"
+  },
+  {
+    "argv": [
+      "tmux",
+      "set-environment",
+      "-t",
+      "paw-proj",
+      "DISABLE_AUTO_UPDATE",
+      "true"
+    ],
+    "stdio": "captured"
+  },
+  {
+    "argv": [
+      "tmux",
+      "set-environment",
+      "-t",
+      "paw-proj",
+      "DISABLE_UPDATE_PROMPT",
+      "true"
     ],
     "stdio": "captured"
   },

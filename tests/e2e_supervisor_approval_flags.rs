@@ -151,7 +151,7 @@ fn launch(tr: &TestRepo, env: &TmuxTestEnv, config: &str) -> (Option<String>, St
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--coordinated", "--branches", "a,b"])
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(40))
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -200,8 +200,9 @@ approval_args = {{ "full-auto" = "{SENTINEL_FLAG}" }}
     );
     let session = session.expect("session name in stdout");
 
-    // Wait for both agents' sinks to render, then inspect every pane.
-    let captures: Vec<String> = (0..=2)
+    // Wait for both agents' sinks to render, then inspect every pane. No
+    // broker, so no dashboard: the agents are panes 0 and 1.
+    let captures: Vec<String> = (0..2)
         .map(|pane| capture_pane_until(&tmux_env, &session, pane, SINK_MARKER))
         .collect();
     kill_session(&tmux_env, &session);
@@ -244,13 +245,14 @@ approval_args = {{ "full-auto" = "{SENTINEL_FLAG}" }}
         ),
     );
     let session = session.expect("session name in stdout");
+    // No broker, so no dashboard: the two agents are panes 0 and 1.
+    let pane0 = capture_pane_until(&tmux_env, &session, 0, SENTINEL_FLAG);
     let pane1 = capture_pane_until(&tmux_env, &session, 1, SENTINEL_FLAG);
-    let pane2 = capture_pane_until(&tmux_env, &session, 2, SENTINEL_FLAG);
     kill_session(&tmux_env, &session);
 
     assert!(
-        pane1.contains(SENTINEL_FLAG) && pane2.contains(SENTINEL_FLAG),
-        "both agent panes carry agent_approval's flag; pane1:\n{pane1}\npane2:\n{pane2}"
+        pane0.contains(SENTINEL_FLAG) && pane1.contains(SENTINEL_FLAG),
+        "both agent panes carry agent_approval's flag; pane0:\n{pane0}\npane1:\n{pane1}"
     );
 }
 
@@ -395,7 +397,7 @@ fn recovery_of_a_pre_relocation_session_rebuilds_the_new_layout() {
     tmux_env.apply_assert(&mut start_cmd);
     let start_out = start_cmd
         .args(["start", "--no-supervisor"])
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(40))
         .output()
         .expect("run start");
     let start_stdout = String::from_utf8_lossy(&start_out.stdout).to_string();

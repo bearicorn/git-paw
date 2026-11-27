@@ -81,6 +81,7 @@ fn receipt(session_name: &str, repo_path: &Path, status: SessionStatus) -> Sessi
         layout: None,
         broker_authority: None,
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     }
 }
@@ -281,11 +282,8 @@ fn agent_pane_count(tmux_env: &TmuxTestEnv, session: &str) -> usize {
             "#{pane_index}",
         ],
     );
-    // Pane 0 is the dashboard in this layout; the rest are agents.
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .count()
-        .saturating_sub(1)
+    // The broker is off, so there is no dashboard pane: every pane is an agent.
+    String::from_utf8_lossy(&out.stdout).lines().count()
 }
 
 /// Launches a supervisor session for `branches`, then kills the test socket's

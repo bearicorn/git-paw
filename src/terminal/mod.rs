@@ -117,11 +117,15 @@ pub struct SessionPlan {
     pub name: SessionName,
     /// Which layout family the session is built as.
     pub mode: SessionMode,
-    /// The dashboard surface, when the session has one. A supervised session
-    /// always has one.
+    /// The dashboard surface, when the session has one (the opt-in
+    /// `[dashboard]`).
     pub dashboard: Option<SurfaceSpec>,
     /// The coding-agent surfaces, in layout order.
     pub surfaces: Vec<SurfaceSpec>,
+    /// The repository root: where a surface with no worktree of its own
+    /// starts, such as the placeholder a coordinated session without a
+    /// dashboard opens with.
+    pub root: PathBuf,
     /// Session-scoped environment variables, set before any agent starts.
     pub env: Vec<(String, String)>,
     /// Whether a pointing device can select and resize surfaces.
@@ -449,6 +453,7 @@ pub mod test_support {
             mode: SessionMode::Bare,
             dashboard: None,
             surfaces: Vec::new(),
+            root: std::path::PathBuf::from("/repo"),
             env: Vec::new(),
             mouse: false,
             show_labels: false,

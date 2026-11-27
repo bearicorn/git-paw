@@ -23,7 +23,7 @@ git-paw publishes your status automatically. You do not need to publish
 1. **Working status** — the broker watches this worktree and publishes `agent.status`
    with `modified_files` whenever `git status --porcelain` output changes (roughly every
    2 seconds). Your dirty files, staged changes, and untracked paths flow to the
-   dashboard without any action from you.
+   broker without any action from you.
 2. **Committed artifacts** — a `post-commit` git hook publishes `agent.artifact` with
    the committed files every time you run `git commit`. You only need to publish
    manually if you are **blocked** (waiting on a peer), want to announce explicit
@@ -39,7 +39,7 @@ The automatic filesystem watcher publishes `agent.status` whenever a file in you
 worktree changes — but it cannot observe **read-only tool uses** (Read, Grep, Glob,
 search), **permission-prompt waits**, or **LLM-only deliberation between tool calls**.
 During those windows the watcher sees no dirty-file delta, so the broker's
-`last_seen` for your agent goes stale and the dashboard may classify you as stuck even
+`last_seen` for your agent goes stale and the orchestrator may classify you as stuck even
 though you are actively working.
 
 To keep `last_seen` fresh, publish a lightweight `agent.status` heartbeat
@@ -61,7 +61,7 @@ cause, and re-publish. Do not move on as though it had been delivered.
 The heartbeat reuses the existing `agent.status` shape, so no new wire-format
 variant is needed and the broker treats it identically to watcher-driven status
 updates. The helper publishes with `modified_files: []`; your actual dirty-file
-list still flows to the dashboard continuously from the filesystem watcher, and
+list still flows to the broker continuously from the filesystem watcher, and
 the broker merges the two views of that field without conflict — so the
 heartbeat's only job is to refresh `last_seen` during the read-only and
 deliberation windows the watcher cannot see.

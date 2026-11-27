@@ -352,6 +352,21 @@ pub struct Session {
     /// read it through [`Session::grid_settings`], which falls back to the
     /// defaults that built them.
     pub grid: Option<crate::surface::GridSettings>,
+
+    /// The headless orchestrator invocations the drive loop started, in
+    /// spawn order, so usage outside the drive-loop process can attribute
+    /// them. Empty on sessions saved before the field existed.
+    pub orchestrator_invocations: Vec<OrchestratorInvocation>,
+}
+
+/// One headless orchestrator invocation recorded in a [`Session`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrchestratorInvocation {
+    /// The orchestrator CLI's id.
+    pub cli: String,
+    /// The CLI session id assigned to it, or `None` when its CLI has no
+    /// session-id template — its usage is then unknown.
+    pub cli_session_id: Option<String>,
 }
 
 impl Session {
@@ -406,16 +421,26 @@ impl Session {
     ///
     /// The answer comes from this session's
     /// [`SessionLayout`](crate::surface::SessionLayout), which owns every
-    /// reserved-index fact: supervisor mode reserves pane 0 (supervisor) and
-    /// pane 1 (dashboard) so agents start at pane 2, while bare mode places
-    /// the dashboard at pane 0 when the broker is enabled (agents at pane 1)
-    /// or has no dashboard pane at all (agents at pane 0). Used by the GP-03c
+    /// reserved-index fact: a recorded dashboard at `n` puts the agents at
+    /// `n + 1`; a session that records its layout but no dashboard starts its
+    /// agents at pane 0; a session saved by an earlier binary, which records
+    /// neither, keeps the earlier rules (supervised → 2, bare → 1 with a
+    /// broker, 0 without). Used by the GP-03c
     /// agent-pane liveness probe ([`crate::tmux::session_liveness_for`]) to
     /// know which panes are coding-agent panes rather than
     /// supervisor/dashboard panes.
     #[must_use]
     pub fn agent_pane_offset(&self) -> usize {
         crate::surface::SessionLayout::of(self).first_agent_index()
+    }
+
+    /// Whether this session's window has a dashboard pane: it recorded
+    /// `dashboard_pane`, or it records no pane layout (saved by an earlier
+    /// binary) and recorded a broker. Decided from the record only, never
+    /// from the current flag or config.
+    #[must_use]
+    pub fn has_dashboard(&self) -> bool {
+        self.dashboard_pane.is_some() || (self.layout.is_none() && self.broker_port.is_some())
     }
 }
 
@@ -1391,6 +1416,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
         }
     }
 
@@ -2352,6 +2378,169 @@ mod tests {
         assert_eq!(session.agent_pane_offset(), 0);
     }
 
+    /// Every recorded session shape keeps the offset and dashboard answer it
+    /// had, and a session that records its layout but no dashboard starts its
+    /// agents at pane 0: pre-v0.4 (no mode, no layout), pre-v0.18 (no layout),
+    /// pre-relocation (dashboard at 1), v0.18 (dashboard at 0) and v0.21
+    /// without a dashboard.
+    #[test]
+    // One row per session shape; formatted rows make the table long.
+    #[allow(clippy::too_many_lines)]
+    fn agent_pane_offset_and_has_dashboard_by_session_shape() {
+        let grid = Some(PaneLayout::Grid);
+        // (shape, mode, broker, dashboard_pane, layout, offset, has_dashboard)
+        let cases = [
+            (
+                "pre-v0.4 bare, broker",
+                SessionMode::Bare,
+                true,
+                None,
+                None,
+                1,
+                true,
+            ),
+            (
+                "pre-v0.4 bare, no broker",
+                SessionMode::Bare,
+                false,
+                None,
+                None,
+                0,
+                false,
+            ),
+            (
+                "pre-v0.18 supervised, broker",
+                SessionMode::Coordinated,
+                true,
+                None,
+                None,
+                2,
+                true,
+            ),
+            (
+                "pre-v0.18 supervised, no broker",
+                SessionMode::Coordinated,
+                false,
+                None,
+                None,
+                2,
+                false,
+            ),
+            (
+                "pre-relocation supervised",
+                SessionMode::Coordinated,
+                true,
+                Some(1),
+                None,
+                2,
+                true,
+            ),
+            (
+                "v0.18 bare with dashboard",
+                SessionMode::Bare,
+                true,
+                Some(0),
+                grid,
+                1,
+                true,
+            ),
+            (
+                "v0.18 coordinated with dashboard",
+                SessionMode::Coordinated,
+                true,
+                Some(0),
+                grid,
+                1,
+                true,
+            ),
+            (
+                "v0.18 bare, no broker",
+                SessionMode::Bare,
+                false,
+                None,
+                grid,
+                0,
+                false,
+            ),
+            (
+                "broker without dashboard, bare",
+                SessionMode::Bare,
+                true,
+                None,
+                grid,
+                0,
+                false,
+            ),
+            (
+                "broker without dashboard, coordinated",
+                SessionMode::Coordinated,
+                true,
+                None,
+                grid,
+                0,
+                false,
+            ),
+            (
+                "coordinated, no broker",
+                SessionMode::Coordinated,
+                false,
+                None,
+                grid,
+                0,
+                false,
+            ),
+        ];
+        for (shape, mode, broker, dashboard_pane, layout, offset, has_dashboard) in cases {
+            let mut session = sample_session();
+            session.mode = mode;
+            session.broker_port = broker.then_some(9119);
+            session.dashboard_pane = dashboard_pane;
+            session.layout = layout;
+            assert_eq!(session.agent_pane_offset(), offset, "{shape}: offset");
+            assert_eq!(
+                session.has_dashboard(),
+                has_dashboard,
+                "{shape}: has_dashboard"
+            );
+        }
+    }
+
+    /// Scenario "Earlier session files load unchanged": a file without the
+    /// invocation list loads with none, and a session without invocations
+    /// writes no key, while recorded ones round-trip.
+    #[test]
+    fn orchestrator_invocations_are_additive() {
+        let dir = TempDir::new().unwrap();
+        let mut session = sample_session();
+        save_session_in(&session, dir.path()).unwrap();
+        let path = dir.path().join(format!("{}.json", session.session_name));
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(!json.contains("orchestrator_invocations"), "{json}");
+        let loaded = load_session_from(&session.session_name, dir.path())
+            .unwrap()
+            .unwrap();
+        assert!(loaded.orchestrator_invocations.is_empty());
+
+        session.orchestrator_invocations = vec![
+            OrchestratorInvocation {
+                cli: "claude".to_string(),
+                cli_session_id: Some("sid-1".to_string()),
+            },
+            OrchestratorInvocation {
+                cli: "codex".to_string(),
+                cli_session_id: None,
+            },
+        ];
+        save_session_in(&session, dir.path()).unwrap();
+        let loaded = load_session_from(&session.session_name, dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            loaded.orchestrator_invocations,
+            session.orchestrator_invocations
+        );
+    }
+
     // -- dashboard_pane field --
 
     #[test]
@@ -3184,6 +3373,7 @@ pub mod test_support {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
         }
     }
 
@@ -3214,7 +3404,7 @@ pub mod test_support {
             branch_id: "feat-test".to_string(),
             worktree_path: PathBuf::from("/repo-feat-test"),
             cli: "claude".to_string(),
-            pane_index: crate::surface::SessionLayout::planned(SessionMode::Bare, false)
+            pane_index: crate::surface::SessionLayout::planned(SessionMode::Bare, false, false)
                 .first_agent_index(),
         }
     }

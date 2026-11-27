@@ -54,6 +54,7 @@ fn make_session_with_broker(suffix: &str) -> Session {
         layout: Some(git_paw::session::PaneLayout::Grid),
         broker_authority: None,
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     }
 }
@@ -246,217 +247,128 @@ fn dashboard_configuration_serialization() {
     assert!(parsed.get_dashboard().unwrap().show_message_log);
 }
 
-// Dashboard rendering tests (observation-only after prompt-inbox removal).
-//
-// These tests render real frames with `ratatui::backend::TestBackend` so they
-// verify the rendered TUI buffer rather than constructing input fixtures and
-// asserting on their literal values.
+// Dashboard rendering tests: real frames through `ratatui::backend::TestBackend`,
+// driven only through the public Model / Update / View API.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 
-use git_paw::broker::{AgentStatusEntry, WaveStatus};
-use git_paw::dashboard::broker_log::BrokerLog;
-use git_paw::dashboard::{
-    format_agent_rows, format_status_line, format_status_line_with_wave, render_dashboard,
-};
+use git_paw::agent_cli::{UsageReport, UsageTotals};
+use git_paw::broker::WaveStatus;
+use git_paw::dashboard::usage_panel::{UsageSnapshot, UsageWorker};
+use git_paw::dashboard::{Model, Msg, update, view};
 
-/// Flattens a `Buffer` into a single `String` so substring assertions work
-/// across cell boundaries (ratatui stores one grapheme per cell).
 fn buffer_to_string(buffer: &Buffer) -> String {
     let mut out = String::new();
-    let area = buffer.area;
-    for y in 0..area.height {
-        for x in 0..area.width {
-            let cell = &buffer[(x, y)];
-            out.push_str(cell.symbol());
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            out.push_str(buffer[(x, y)].symbol());
         }
         out.push('\n');
     }
     out
 }
 
-/// Renders one frame to a 120x30 `TestBackend` and returns the rendered
-/// buffer as a string for substring assertions. `panel_visible` controls
-/// whether the Broker log panel occupies the fourth layout segment.
-fn render_to_string(
-    rows: &[git_paw::dashboard::AgentRow],
-    status_line: &str,
-    panel_visible: bool,
-) -> String {
-    let broker_log = BrokerLog::new(500, panel_visible);
-    let panel_height = git_paw::config::BrokerLogConfig::default().height_lines;
-    let backend = TestBackend::new(120, 30);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|f| render_dashboard(f, rows, status_line, &broker_log, panel_height))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer().clone();
-    buffer_to_string(&buffer)
+fn render(model: &Model) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    terminal.draw(|f| view::render(f, model)).unwrap();
+    buffer_to_string(terminal.backend().buffer())
 }
 
-/// The dashboard renders the title, agent table, and status line. After
-/// the v0.5.0 prompt-inbox removal it does NOT render a Questions panel
-/// or a Reply input field.
+fn model_with_usage() -> Model {
+    let mut model = Model::new(500, true, 12);
+    let now = Instant::now();
+    update(&mut model, Msg::Tick { now });
+    update(
+        &mut model,
+        Msg::Usage {
+            snapshot: UsageSnapshot {
+                workers: vec![UsageWorker {
+                    agent_id: "feat-auth".to_string(),
+                    family: "claude".to_string(),
+                    tier: "sonnet".to_string(),
+                    report: UsageReport::Known(UsageTotals {
+                        input: 12_345,
+                        output: 678,
+                        ..UsageTotals::default()
+                    }),
+                }],
+                invocations: Vec::new(),
+            },
+            read_at: now,
+        },
+    );
+    model
+}
+
+/// The frame shows the title, the usage panel and the broker log, and no
+/// agent-status roster or prompt inbox.
 #[test]
 fn test_dashboard_renders_observation_sections() {
-    let now = Instant::now();
-    let agents = vec![
-        AgentStatusEntry {
-            agent_id: "feat-auth".to_string(),
-            cli: "claude".to_string(),
-            status: "working".to_string(),
-            last_seen_seconds: 0,
-            last_seen: now,
-            phase: None,
-            modified_files: Vec::new(),
-            ..git_paw::broker::test_support::agent_status_entry()
-        },
-        AgentStatusEntry {
-            agent_id: "feat-db".to_string(),
-            cli: "cursor".to_string(),
-            status: "blocked".to_string(),
-            last_seen_seconds: 10,
-            last_seen: now,
-            phase: None,
-            modified_files: Vec::new(),
-            ..git_paw::broker::test_support::agent_status_entry()
-        },
-    ];
-    let rows = format_agent_rows(&agents, now);
-    let status_line = format_status_line(2, 1, 0, 1, 0);
-
-    let rendered = render_to_string(&rows, &status_line, false);
-
-    assert!(
-        rendered.contains("git-paw dashboard"),
-        "should render title; got:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("feat-auth"),
-        "should render first agent in table; got:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("feat-db"),
-        "should render second agent in table; got:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("2 agents:"),
-        "should render status line; got:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("1 working") && rendered.contains("1 blocked"),
-        "status line should show counts; got:\n{rendered}"
-    );
-    assert!(
-        !rendered.contains("Questions ("),
-        "dashboard MUST NOT render a Questions panel after the v0.5.0 inbox removal; got:\n{rendered}",
-    );
-    assert!(
-        !rendered.contains("Reply to"),
-        "dashboard MUST NOT render a Reply-to input prompt; got:\n{rendered}",
-    );
+    let text = render(&model_with_usage());
+    assert!(text.contains("git-paw dashboard"), "{text}");
+    assert!(text.contains("feat-auth"), "{text}");
+    assert!(text.contains("12.3k"), "{text}");
+    assert!(text.contains("Broker log"), "{text}");
+    for absent in ["Last Update", "Questions (", "Reply to"] {
+        assert!(!text.contains(absent), "{absent:?} in:\n{text}");
+    }
 }
 
-// ---------------------------------------------------------------------------
-// broker-dashboard: the dashboard shows a stalled-wave indicator
-// ---------------------------------------------------------------------------
-
-/// One `working` agent, the roster a stalled wave hides behind.
-fn one_working_agent(now: Instant) -> Vec<AgentStatusEntry> {
-    vec![AgentStatusEntry {
-        agent_id: "feat-auth".to_string(),
-        cli: "claude".to_string(),
-        status: "working".to_string(),
-        last_seen_seconds: 0,
-        last_seen: now,
-        phase: None,
-        modified_files: Vec::new(),
-        ..git_paw::broker::test_support::agent_status_entry()
-    }]
+fn wave(idle_seconds: u64, stalled: bool) -> WaveStatus {
+    WaveStatus {
+        idle_seconds,
+        stall_threshold_seconds: 1_800,
+        stalled,
+        ..git_paw::broker::test_support::wave_status()
+    }
 }
 
-/// Scenario "Stalled wave is shown": a broker reporting `stalled = true` with
-/// an hour of idleness puts a stalled indicator naming 1h in the status line
-/// — even though the only agent is cheerfully `working`.
+/// broker-dashboard "Dashboard shows a stalled-wave indicator".
 #[test]
 fn a_stalled_wave_is_shown_in_the_status_line() {
-    let now = Instant::now();
-    let agents = one_working_agent(now);
-    let rows = format_agent_rows(&agents, now);
-    let status_line = format_status_line_with_wave(
-        1,
-        1,
-        0,
-        0,
-        0,
-        Some(WaveStatus {
-            last_progress_unix_secs: 1_000,
-            idle_seconds: 3_600,
-            stall_threshold_seconds: 1_800,
-            stalled: true,
-            ..git_paw::broker::test_support::wave_status()
-        }),
+    let mut model = model_with_usage();
+    update(
+        &mut model,
+        Msg::Status {
+            wave: Some(wave(3_600, true)),
+            uptime_seconds: None,
+        },
     );
-
-    let rendered = render_to_string(&rows, &status_line, false);
-
-    assert!(
-        rendered.contains("wave stalled") && rendered.contains("1h"),
-        "the status line must name the stall and its 1h of idleness; got:\n{rendered}"
-    );
+    assert!(render(&model).contains("wave stalled 1h"));
 }
 
-/// Scenario "Indicator clears on progress": the next refresh reports
-/// `stalled = false` and the indicator is gone — the agent rows and counts
-/// are untouched.
+/// The indicator clears on the next refresh reporting progress, and an
+/// unreachable broker keeps it, marked stale.
 #[test]
 fn the_stalled_indicator_clears_on_the_next_progressing_refresh() {
-    let now = Instant::now();
-    let agents = one_working_agent(now);
-    let rows = format_agent_rows(&agents, now);
-
-    let stalled = format_status_line_with_wave(
-        1,
-        1,
-        0,
-        0,
-        0,
-        Some(WaveStatus {
-            last_progress_unix_secs: 1_000,
-            idle_seconds: 3_600,
-            stall_threshold_seconds: 1_800,
-            stalled: true,
-            ..git_paw::broker::test_support::wave_status()
-        }),
+    let mut model = model_with_usage();
+    let t0 = model.now.unwrap();
+    update(
+        &mut model,
+        Msg::Status {
+            wave: Some(wave(3_600, true)),
+            uptime_seconds: None,
+        },
     );
-    assert!(render_to_string(&rows, &stalled, false).contains("wave stalled"));
-
-    let progressing = format_status_line_with_wave(
-        1,
-        1,
-        0,
-        0,
-        0,
-        Some(WaveStatus {
-            last_progress_unix_secs: 2_000,
-            idle_seconds: 3,
-            stall_threshold_seconds: 1_800,
-            stalled: false,
-            ..git_paw::broker::test_support::wave_status()
-        }),
+    update(
+        &mut model,
+        Msg::Tick {
+            now: t0 + Duration::from_secs(5),
+        },
     );
-    let rendered = render_to_string(&rows, &progressing, false);
-
-    assert!(
-        !rendered.contains("wave stalled"),
-        "the indicator must clear on the first refresh reporting progress; got:\n{rendered}"
+    update(&mut model, Msg::BrokerUnreachable);
+    let down = render(&model);
+    assert!(down.contains("wave stalled 1h (stale"), "{down}");
+    update(
+        &mut model,
+        Msg::Status {
+            wave: Some(wave(3, false)),
+            uptime_seconds: None,
+        },
     );
-    assert!(
-        rendered.contains("1 agents:"),
-        "clearing the indicator must leave the summary intact; got:\n{rendered}"
-    );
+    assert!(!render(&model).contains("wave stalled"));
 }

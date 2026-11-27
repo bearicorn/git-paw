@@ -5,6 +5,7 @@ default_mode = "coordinated"
 type = "openspec"
 
 [dashboard]
+enabled = true
 show_message_log = false
 
 [dashboard.broker_log]

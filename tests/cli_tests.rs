@@ -316,6 +316,7 @@ fn make_session_with_worktree(
         layout: None,
         broker_authority: None,
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     };
     (session, wt.path)

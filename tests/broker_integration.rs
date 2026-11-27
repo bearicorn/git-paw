@@ -50,6 +50,7 @@ fn make_session_with_broker(suffix: &str) -> Session {
         layout: Some(git_paw::session::PaneLayout::Grid),
         broker_authority: None,
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     }
 }
@@ -86,6 +87,7 @@ fn make_session_without_broker(suffix: &str) -> Session {
         layout: Some(git_paw::session::PaneLayout::Grid),
         broker_authority: None,
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     }
 }

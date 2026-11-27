@@ -11,7 +11,7 @@ Add a `[broker]` section to your `.git-paw/config.toml`:
 enabled = true
 ```
 
-When you run `git paw start`, pane 0 becomes a dashboard instead of an agent pane and the agents start at pane 1. Coordinated mode keeps the same layout: the orchestrator runs outside the session (see [Coordinated mode § Session layout](supervisor.md#session-layout-the-orchestrator-runs-outside-the-session)). The broker runs in its own process in a detached `broker` window; the dashboard is a client of it and displays a live status table.
+When you run `git paw start` with the broker, the agents start at pane 0, unless the opt-in [dashboard](dashboard.md) is enabled (`[dashboard] enabled = true` or `git paw start --dashboard`): then pane 0 is the dashboard and the agents start at pane 1. Coordinated mode uses the same layout: the orchestrator runs outside the session (see [Coordinated mode § Session layout](supervisor.md#session-layout-the-orchestrator-runs-outside-the-session)). The broker runs in its own process in a detached `broker` window; a dashboard is a client of it and shows usage and the broker log. `git paw status` shows each agent's broker-reported state.
 
 ## How Agents Discover the Broker
 

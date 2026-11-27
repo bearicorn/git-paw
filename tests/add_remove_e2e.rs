@@ -122,6 +122,41 @@ fn strip_recorded_layout(home: &Path, session: &str) {
     .expect("write session receipt");
 }
 
+/// Split a placeholder pane in ahead of pane 0, so every existing pane moves
+/// up one index. Rebuilds the leading panes an earlier binary put ahead of the
+/// agents (its dashboard, and before that its supervisor pane): this binary
+/// builds no dashboard for a broker-less supervised session.
+fn insert_leading_pane(tmux_env: &TmuxTestEnv, session: &str, dir: &Path) {
+    let mut split = StdCommand::new("tmux");
+    tmux_env.apply(&mut split);
+    let status = split
+        .args([
+            "split-window",
+            "-b",
+            "-v",
+            "-t",
+            &format!("{session}:0.0"),
+            "-c",
+            &dir.to_string_lossy(),
+        ])
+        .status()
+        .expect("tmux split-window -b");
+    assert!(status.success(), "could not insert a leading pane");
+}
+
+/// Record `dashboard_pane` in the saved session, as an earlier binary did.
+fn set_recorded_dashboard_pane(home: &Path, session: &str, pane: u32) {
+    let path = session_receipt_path(home, session);
+    let raw = fs::read_to_string(&path).expect("read session receipt");
+    let mut value: serde_json::Value = serde_json::from_str(&raw).expect("parse receipt");
+    value["dashboard_pane"] = serde_json::json!(pane);
+    fs::write(
+        &path,
+        serde_json::to_string_pretty(&value).expect("serialize"),
+    )
+    .expect("write session receipt");
+}
+
 /// Pad the saved session's worktree list out to `total` entries by appending
 /// synthetic ones, so a cap that counts `session.worktrees` can be exercised
 /// without standing up that many live panes.
@@ -354,11 +389,11 @@ fn add_attaches_pane_and_registers_agent() {
     let tmux_env = tmux_test_env();
 
     let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
-    // 2 agents -> dashboard + 2 = 3 panes.
+    // 2 agents, broker off -> no dashboard, 2 panes.
     assert_eq!(
         list_pane_count(&tmux_env, &session),
-        3,
-        "expected 3 panes after a 2-agent start"
+        2,
+        "expected 2 panes after a 2-agent start"
     );
 
     let mut add = cmd();
@@ -383,7 +418,7 @@ fn add_attaches_pane_and_registers_agent() {
         out.status.success(),
         "add failed; stdout:\n{add_stdout}\nstderr:\n{add_stderr}"
     );
-    assert_eq!(panes, 4, "add should splice one pane (3 -> 4)");
+    assert_eq!(panes, 3, "add should splice one pane (2 -> 3)");
     assert_eq!(agent_count, 3, "discovery file should list 3 agents");
     // `agent-c`, not a bare `c`: a single-word branch's id takes the `agent-`
     // prefix, because the broker's `/publish` validator refuses a bare word
@@ -410,7 +445,7 @@ fn remove_clean_agent_detaches_and_updates_session() {
     let tmux_env = tmux_test_env();
 
     let session = start_session(tr.path(), home.path(), &tmux_env, "a,b,c");
-    assert_eq!(list_pane_count(&tmux_env, &session), 4);
+    assert_eq!(list_pane_count(&tmux_env, &session), 3);
 
     // Worktree for 'b' lives as a sibling of the repo.
     let wt_b = tr.path().parent().unwrap().join("repo-b");
@@ -438,7 +473,7 @@ fn remove_clean_agent_detaches_and_updates_session() {
         "remove failed; stderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(panes, 3, "remove should close one pane (4 -> 3)");
+    assert_eq!(panes, 2, "remove should close one pane (3 -> 2)");
     assert_eq!(agent_count, 2, "discovery file should list 2 agents");
     assert!(
         !raw.contains("\"branch_id\": \"b\""),
@@ -923,8 +958,8 @@ fn add_to_paused_session_holds_prompt_for_resume() {
         stdout.contains("paused"),
         "add to a paused session should report it will start on `git paw start`; stdout:\n{stdout}"
     );
-    // 1 agent -> dashboard + a = 2 panes; the held add makes 3.
-    assert_eq!(panes, 3, "paused add still creates the pane (2 -> 3)");
+    // 1 agent, broker off -> no dashboard, 1 pane; the held add makes 2.
+    assert_eq!(panes, 2, "paused add still creates the pane (1 -> 2)");
     assert_eq!(
         agent_count, 2,
         "the held agent is registered in the session"
@@ -1445,7 +1480,7 @@ fn add_from_spec_resolves_and_attaches() {
     let home = TempDir::new().unwrap();
     let tmux_env = tmux_test_env();
     let session = start_session(tr.path(), home.path(), &tmux_env, "a");
-    assert_eq!(list_pane_count(&tmux_env, &session), 2);
+    assert_eq!(list_pane_count(&tmux_env, &session), 1);
 
     let mut add = cmd();
     tmux_env.apply_assert(&mut add);
@@ -1468,7 +1503,7 @@ fn add_from_spec_resolves_and_attaches() {
         out.status.success(),
         "add --from-spec should succeed; stdout:\n{stdout}\nstderr:\n{stderr}"
     );
-    assert_eq!(panes, 3, "add --from-spec should splice one pane (2 -> 3)");
+    assert_eq!(panes, 2, "add --from-spec should splice one pane (1 -> 2)");
     assert_eq!(
         agent_count, 2,
         "the spec-derived agent should be registered in the session"
@@ -1716,7 +1751,13 @@ fn add_still_works_on_a_supervised_session_saved_without_a_layout() {
     let tmux_env = tmux_test_env();
 
     let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
+    // Recreate what an earlier binary saved: its dashboard at pane 0 (this
+    // binary builds none without the broker), agents from pane 1, a recorded
+    // `dashboard_pane` and no layout.
+    insert_leading_pane(&tmux_env, &session, tr.path());
     strip_recorded_layout(home.path(), &session);
+    set_recorded_dashboard_pane(home.path(), &session, 0);
+    assert_grid_order(&tmux_env, &session, 1, &["a", "b"]);
 
     let mut add = cmd();
     tmux_env.apply_assert(&mut add);
@@ -2160,34 +2201,14 @@ fn adding_a_sixth_agent_to_a_pre_relocation_session_keeps_its_offset() {
 
     let session = start_session(tr.path(), home.path(), &tmux_env, "a,b,c,d,e");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // Recreate the pre-relocation shape: a pane ahead of the dashboard (the
-        // old supervisor pane), so the dashboard is pane 1 and the agents run
-        // from pane 2, and a receipt that records it that way.
-        let mut split = StdCommand::new("tmux");
-        tmux_env.apply(&mut split);
-        let status = split
-            .args([
-                "split-window",
-                "-b",
-                "-v",
-                "-t",
-                &format!("{session}:0.0"),
-                "-c",
-                &tr.path().to_string_lossy(),
-            ])
-            .status()
-            .expect("tmux split-window -b");
-        assert!(status.success(), "could not insert the legacy pane 0");
+        // Recreate the pre-relocation shape: the old supervisor pane at 0 and
+        // the dashboard at pane 1 (this binary builds neither without the
+        // broker), so the agents run from pane 2, and a receipt that records
+        // it that way.
+        insert_leading_pane(&tmux_env, &session, tr.path());
+        insert_leading_pane(&tmux_env, &session, tr.path());
         strip_recorded_layout(home.path(), &session);
-        let path = session_receipt_path(home.path(), &session);
-        let raw = fs::read_to_string(&path).expect("read session receipt");
-        let mut value: serde_json::Value = serde_json::from_str(&raw).expect("parse receipt");
-        value["dashboard_pane"] = serde_json::json!(1);
-        fs::write(
-            &path,
-            serde_json::to_string_pretty(&value).expect("serialize"),
-        )
-        .expect("write session receipt");
+        set_recorded_dashboard_pane(home.path(), &session, 1);
 
         assert_grid_order(&tmux_env, &session, 2, &["a", "b", "c", "d", "e"]);
         let before = capture_panes_by_worktree(&tmux_env, &session);
@@ -2250,8 +2271,8 @@ fn write_swap_config(repo: &Path, bin_dir: &Path) -> String {
     format!("{}:{inherited}", bin_dir.display())
 }
 
-/// `add feat/x --cli my-agent` plus `extra` — once `feat/x` is detached the
-/// session has no agent whose CLI `add` could fall back to.
+/// `add feat/x --cli my-agent` plus `extra` — the CLI is named explicitly, so
+/// `add` never falls back to another agent's CLI.
 fn add_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec!["add", "feat/x", "--cli", "my-agent"];
     args.extend_from_slice(extra);
@@ -2304,9 +2325,14 @@ fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
         .success()
 }
 
-/// Start a session with `feat/x`, give the branch a commit of its own, detach
-/// it with `remove --keep-worktree`, then advance `main` with `main_file`.
-/// Returns the session name and the kept worktree's path.
+/// Start a session with `feat/x` and a bystander agent `keep`, give `feat/x` a
+/// commit of its own, detach it with `remove --keep-worktree`, then advance
+/// `main` with `main_file`. Returns the session name and the kept worktree's
+/// path.
+///
+/// The bystander keeps the session alive: with the broker off there is no
+/// dashboard pane, so removing a session's only agent closes its last pane
+/// and ends the tmux session, leaving nothing live for `add` to attach to.
 fn kept_worktree_behind_main(
     repo: &Path,
     home: &Path,
@@ -2315,7 +2341,7 @@ fn kept_worktree_behind_main(
     branch_file: (&str, &str),
     main_file: (&str, &str),
 ) -> (String, std::path::PathBuf) {
-    let session = start_session(repo, home, tmux_env, "feat/x");
+    let session = start_session(repo, home, tmux_env, "feat/x,keep");
     let wt = repo.parent().unwrap().join("repo-feat-x");
     assert!(
         wt.exists(),

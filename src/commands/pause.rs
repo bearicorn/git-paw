@@ -108,7 +108,7 @@ pub fn pause(
         let host = backend.service(&existing.session_name, BROKER_SERVICE);
         if backend.service_alive(&host)? {
             backend.stop_service(&host)?;
-        } else {
+        } else if existing.has_dashboard() {
             let pane_idx = SessionLayout::of(&existing).dashboard_index_or_default();
             tmux::kill_pane(existing.session_name.as_str(), pane_idx)?;
         }

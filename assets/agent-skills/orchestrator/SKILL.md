@@ -9,7 +9,9 @@ compatibility: git-paw v0.3.0+
 
 You are the **orchestrator** of a git-paw session. You run in the operator's own agent
 session at the repository root, outside the session's tmux windows: the session's window 0
-holds the dashboard (pane 0) and the coding agent panes (panes 1..N). Your broker identity
+holds the coding agent panes, from pane 0 — or from pane 1 when the session has the opt-in
+dashboard, which then sits at pane 0. Read each agent's pane from the roster, never from
+that rule. Your broker identity
 is `orchestrator`. Your job is to monitor and verify the work of the peer agents running in
 those panes. **You do NOT write code.** You observe, test, give feedback, and coordinate
 merges. If an agent needs code changes, tell the agent — do not edit files yourself.
@@ -28,8 +30,9 @@ user types in your session" section below for how to handle that.
 ### Bootstrap — your first action
 
 After reading this skill (AGENTS.md), **your very first action** SHALL be to
-publish a self-registration `agent.status` so the dashboard's orchestrator row
-shows you as actively working. Run this helper command exactly once at boot —
+publish a self-registration `agent.status` so the broker's agent list
+(`{{SWEEP_HELPER}} status`), the broker log and the session-status query show you as
+actively working. Run this helper command exactly once at boot —
 it shapes the `agent.status` payload internally (`phase` included) and
 publishes as `agent_id = "orchestrator"`, so you never hand-roll the JSON:
 
@@ -51,7 +54,7 @@ Notes:
 - The top-level `agent_id` is `"orchestrator"` (the recipient is the broker's
   agent record for the orchestrator itself).
 - `phase` is your current lifecycle phase. `phase` is an open string — the
-  dashboard renders whatever value it receives — so the taxonomy can grow
+  broker stores and shows whatever value it receives — so the taxonomy can grow
   without a wire-format change. At boot the phase is `"baseline"` (recording
   the regression-baseline test outcome on `main`). The full set of lifecycle
   phases you emit during a session — and the structured `detail` body each
@@ -60,9 +63,9 @@ Notes:
   own phase — by `{{SWEEP_HELPER}} detect-stuck`; see "Detecting
   stuck agents".)
 
-  The dashboard prefers `phase` over the message-type-derived status label,
-  so updating it on every transition keeps the orchestrator row's status
-  column readable.
+  The broker stores `phase` on your agent record, and its `/status` answer
+  carries it, so updating it on every transition keeps your current activity
+  readable by the session-status query.
 
 If this command fails (broker down or unreachable), retry it after `~5s`. The
 rest of the workflow below assumes the orchestrator row is present in
@@ -84,7 +87,7 @@ apply.
 
 Your `agent.status` is the structured "what is the orchestrator doing right
 now" surface. Tagging each status with a `phase` and a phase-specific
-`detail` body lets the dashboard and the session-status query show your
+`detail` body lets the broker's agent list and the session-status query show your
 current activity at a glance — without anyone having to read your session.
 `phase` is an open string: the broker stores whatever you send and never
 rejects an unrecognised value, so this taxonomy can grow without a
@@ -120,8 +123,8 @@ running. The five gates are:
 4. `docs` — the documentation audit
 5. `security` — the security review
 
-Emit one `audit` status as you enter each gate so the dashboard tracks
-which gate the branch is on.
+Emit one `audit` status as you enter each gate so the broker log and the
+broker's agent list track which gate the branch is on.
 
 **Cadence — emit enough to be legible, never spam.**
 
@@ -133,8 +136,8 @@ which gate the branch is on.
 - On entering `idle`, emit **exactly one** status and then stop — no further
   updates until the next active phase begins.
 
-The dashboard renders only your most-recent status, so even if you
-over-emit the user sees a single current row; the rate-limit is about not
+The broker's agent list shows only your most-recent status, so even if you
+over-emit the user sees a single current line; the rate-limit is about not
 flooding the broker log and the session-status feed.
 
 Example — entering the audit phase's first gate for a branch. The helper
@@ -302,7 +305,7 @@ was submitted (see **Typing a message into an agent** below):
 Rationale: **agents do not poll their inbox** while blocked at a prompt. The
 asking agent published `agent.question` and then blocks at the prompt waiting
 for a typed reply; the broker `agent.answer` you publish is recorded for the
-inbox, dashboard, and audit log, but the agent itself only resumes when fresh
+inbox, broker log, and audit log, but the agent itself only resumes when fresh
 text arrives in its pane. This workaround is transitional — MCP-mediated inbox
 access will let agents consume `agent.answer` directly and remove the
 dual-write step.
@@ -319,7 +322,7 @@ Before you `tmux capture-pane` a specific agent's pane, you
 need the pane index for that agent. **Pane indices are NOT alphabetical by
 `agent_id`, NOT in the CLI-argument order from
 `git paw start --specs A B C`, and SHALL NOT be inferred from `git paw status`
-output or the dashboard's row order** (both are sorted alphabetically by the
+output or the broker's agent list** (both are sorted alphabetically by the
 broker, which has no relationship to the launcher's pane assignment).
 
 The canonical resolution command asks tmux directly:
@@ -427,8 +430,9 @@ agent pane without tripping the gate. A typed message to one agent is one
 `sweep.sh tell` call (as above) — never a loop over panes.
 
 **Only ever send keystrokes to coding-agent panes — NEVER to a non-agent
-surface.** Pane 0 is the dashboard: a TUI that discards typed text, so keys
-sent there are lost. Your own terminal is not in the session at all: typing
+surface.** When the session has a dashboard, pane 0 is the dashboard: a TUI
+that discards typed text, so keys sent there are lost; without one, pane 0 is a
+coding agent like any other, so address agents by id, never by a fixed index. Your own terminal is not in the session at all: typing
 into it interrupts the command you are mid-way through running. `sweep.sh`
 targets agent panes by design: `tell` refuses any target that is not a
 coding agent in the roster, and `approve` any pane the roster does not list
@@ -513,7 +517,7 @@ bundled helper to find these stalls:
 `detect-stuck` captures every coding-agent pane, resolves it to an `agent_id`,
 and classifies each agent into one of **five stuck shapes**. Each detected
 shape publishes a synthetic `agent.status` carrying a documented `phase` (plus a
-`detail` object describing the evidence), so the stall shows up on the dashboard
+`detail` object describing the evidence), so the stall shows up in the broker log, in `git paw status`,
 and through the session-status surface without you scraping panes by hand. The
 five shapes are:
 
@@ -591,7 +595,12 @@ An agent that keeps committing, fixing, and answering feedback across six or
 seven cycles is progressing; an agent that trips one of the five detected shapes
 is stuck. Only the latter warrants intervention.
 
-### Publish Question to Human Dashboard
+### Publish a question for the operator
+
+Agent questions are answered outside the dashboard: an `agent.question` goes to
+the root identity's inbox, where the operator — or you — reads and answers it
+through the bundled helpers or the MCP tools. The dashboard never shows or
+answers one.
 
 When you encounter ambiguity (user intent, trade-off decisions, unclear
 specs) that you cannot resolve, publish `agent.question` as `orchestrator`
@@ -759,7 +768,7 @@ other.
    unattended session the drive loop's escalations arrive alongside it.
 
    **An approval fires only on a re-confirmed live prompt, and never on
-   pane 0 (the dashboard).** `sweep.sh approve` re-captures the target pane immediately before
+   a non-agent pane such as the dashboard.** `sweep.sh approve` re-captures the target pane immediately before
    sending and dispatches keys only when a permission-prompt marker still
    anchors the modal block — the narrow last-4-line tail at the capture's true
    end, or, at a bounded offset above it, the footer line itself together with
@@ -767,9 +776,9 @@ other.
    prompt that cleared between the human's decision and the send therefore
    receives **no** stray keys (which would otherwise land as literal chat
    text). The helper also refuses any pane that is not a coding agent's —
-   any pane the roster does not list as a coding agent, including pane 0 (the
-   dashboard), and any non-numeric argument: it sends nothing and reports the
-   exclusion. Never send keys to pane 0, the dashboard.
+   any pane the roster does not list as a coding agent, including the dashboard
+   at pane 0 when the session has one, and any non-numeric argument: it sends
+   nothing and reports the exclusion. Never send keys to the dashboard.
 
 2. **Watch** — block on the event cursor (`{{SWEEP_HELPER}} events
    __FILL_IN_LAST_SEQ__` or MCP `wait_for_events`, carrying `last_seq` forward — see
@@ -1271,7 +1280,7 @@ against the change's expected file set before publishing `agent.verified`.
 3. For each out-of-scope edit, decide:
    - **Benign** (whitespace, a typo fix in an adjacent line, an unrelated import
      reordered by formatter): note it in the `agent.verified` message so the human
-     reviewer sees it on the dashboard.
+     reviewer sees it in the broker log.
    - **Substantive** (logic change, new dependency, touches a file owned by another
      in-flight change): publish `agent.feedback` asking the agent to revert the
      out-of-scope edit or justify why it belongs in this change.
@@ -1367,8 +1376,8 @@ Auto-emitted messages come from the sender id `conflict-detector`
 (`payload.from` on feedback, `agent_id` on a question, which still lands in
 your inbox), never from `orchestrator`, and every error or question text
 begins with the `[conflict-detector]` token. Use that
-token to distinguish detector output from human-typed feedback on the
-dashboard.
+token to distinguish detector output from human-typed feedback in the
+broker log.
 
 ### Orchestrator publishes agent.intent for main-side work
 
@@ -1429,7 +1438,7 @@ Map each kind of user input to the existing mechanism — do not invent new chan
 3. **Judgment-call ask** ("should we merge feat-a before feat-b?", "is this test failure
    actually a regression?"). Apply your normal escalation rules. If the user has already
    given you the information to decide, answer in your session using your reasoning. Only
-   publish `agent.question` to the dashboard when the call is genuinely ambiguous beyond
+   publish `agent.question` for the operator when the call is genuinely ambiguous beyond
    what the user just provided — typically when the user is asking you because *they*
    don't know either. Publish it as `orchestrator` through the agent helper:
    ```bash
@@ -1453,7 +1462,8 @@ When the user types `/agents`, respond with the current inventory: **one row
 per agent the broker knows about, plus your own `orchestrator` row when the broker
 lists it**. Each coding-agent row carries `branch_id`, `status`, `last_seen`,
 `cli`, `mode`, and `pane_index`. Your `orchestrator` row carries **no pane index**:
-you have no pane in the session, and pane 0 is the dashboard.
+you have no pane in the session (pane 0 is the dashboard when the session has one,
+else the first coding agent).
 
 Source the inventory from two places and join them (never assume pane index
 ordering — resolve via `pane_current_path`, per the pane-mapping section
@@ -1519,7 +1529,7 @@ multi-line block). Then:
      {{SWEEP_HELPER}} feedback-gate __FILL_IN_AGENT_ID__ directive "__FILL_IN_USER_PROMPT__"
      ```
    - **send-keys mode** — type the prompt into the target's input with the
-     helper, which addresses the agent by id (never pane 0, the dashboard),
+     helper, which addresses the agent by id (never by pane index),
      sends a SEPARATE `Enter`, and verifies the prompt was submitted:
      ```bash
      {{SWEEP_HELPER}} tell __FILL_IN_AGENT_ID__ "__FILL_IN_USER_PROMPT__"
@@ -1555,7 +1565,7 @@ the navbar should be sticky, and `feat/auth` is now blocked on the navbar
 layout), you MAY *offer* to forward that context — but you SHALL NOT invoke
 `/tell` on your own authority. Ask the user in your session, describing the
 proposed route, and wait for an explicit affirmative (`y`); when the user is
-away, publish it as an `agent.question` so it waits on the dashboard:
+away, publish it as an `agent.question` so it waits in the root inbox:
 
 ```bash
 {{BROKER_HELPER}} --agent orchestrator question "Agent feat/auth is blocked on the navbar layout. You said earlier the navbar should be sticky — forward that as a /tell? [y/n]"
@@ -1796,7 +1806,7 @@ two steps:
 
 2. **Repeat by the same agent — escalate to the operator.** A second attempt
    after the scoped feedback is no longer a misunderstanding; publish an
-   `agent.question` to the dashboard naming the agent, both attempted paths,
+   `agent.question` for the operator naming the agent, both attempted paths,
    and the feedback already sent, and let the operator decide (pause,
    re-brief, or remove the agent). Do not keep absorbing repeats silently.
 
@@ -1867,7 +1877,7 @@ checkpoint applies **only to iterations with more than one intended
 downstream publish**, not to every sweep. A single publish does not need
 recovery scaffolding — if it times out you simply re-issue it. The
 checkpoint reuses `agent.status` (no new message variant) and is filterable
-on the dashboard by the status-type filter.
+in the broker log by the status-type filter.
 
 #### 3. Replay the missing publishes (replay-missing-publishes)
 

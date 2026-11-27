@@ -75,5 +75,6 @@ pub mod terminal_env;
 #[cfg(test)]
 mod test_support;
 pub mod tmux;
+pub mod usage;
 pub mod worker;
 pub mod worktree_provision;

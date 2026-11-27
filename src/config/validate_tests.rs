@@ -278,6 +278,7 @@ fn every_field() -> wire::ConfigFile {
         }),
         logging: Some(wire::LoggingConfig { enabled: true }),
         dashboard: Some(wire::DashboardConfig {
+            enabled: Some(true),
             show_message_log: true,
             broker_log: wire::BrokerLogConfig {
                 max_messages: 1,

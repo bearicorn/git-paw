@@ -1059,6 +1059,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
         session::save_session_in(&session, &sessions_dir).expect("save session");
@@ -1148,6 +1149,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
         session::save_session_in(&session, &sessions_dir).expect("save session");

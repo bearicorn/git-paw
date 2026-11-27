@@ -423,6 +423,7 @@ fn minimal_session() -> Session {
         layout: None,
         broker_authority: None,
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     }
 }

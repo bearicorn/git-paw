@@ -10,8 +10,8 @@ phone / browser ──(the agent CLI's own remote control)──▶ your driving
                                                              git-paw MCP server attached)
                                                                     │
                                                                     ▼
-                                                     git-paw session (tmux: dashboard
-                                                     at pane 0, coding agents from pane 1)
+                                                     git-paw session (tmux: coding agents,
+                                                     plus an optional dashboard at pane 0)
 ```
 
 - **The driving session runs on your local machine**, at the repository root and outside tmux. git-paw's MCP server is attached to it, and it has loaded the orchestrator skill (`.git-paw/skills/orchestrator/SKILL.md`) and the session context (`.git-paw/AGENTS.local.md`).

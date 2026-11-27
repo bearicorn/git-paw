@@ -14,7 +14,19 @@ PawConfig {
     profiles: {},
     specs: None,
     logging: None,
-    dashboard: None,
+    dashboard: Some(
+        DashboardConfig {
+            enabled: Some(
+                true,
+            ),
+            show_message_log: false,
+            broker_log: BrokerLogConfig {
+                max_messages: 500,
+                default_visible: true,
+                height_lines: 20,
+            },
+        },
+    ),
     broker: BrokerConfig {
         enabled: true,
         port: Some(

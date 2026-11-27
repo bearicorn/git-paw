@@ -103,42 +103,52 @@ impl<R: CommandRunner> TmuxBackend<R> {
 
     /// Builds the tmux session `plan` describes, without executing it.
     fn build_session(plan: &SessionPlan) -> Result<substrate::TmuxSession, PawError> {
-        match plan.mode {
-            SessionMode::Coordinated => {
-                let dashboard = plan.dashboard.as_ref().ok_or_else(|| {
-                    PawError::TmuxError("a supervised session needs a dashboard".to_string())
-                })?;
-                let agents: Vec<substrate::PaneSpec> =
-                    plan.surfaces.iter().map(Self::pane_spec).collect();
-                substrate::build_supervisor_session(
-                    plan.name.as_str(),
-                    Some(plan.name.to_string()),
-                    &Self::pane_spec(dashboard),
-                    &agents,
-                    plan.grid.layout(agents.len(), true),
-                    plan.mouse,
-                    plan.show_labels,
-                    &plan.env,
-                )
-            }
-            SessionMode::Bare => {
-                let mut builder = substrate::TmuxSessionBuilder::new(plan.name.as_str())
-                    .session_name(plan.name.to_string())
-                    .mouse_mode(plan.mouse)
-                    .border_affordances(plan.show_labels)
-                    .grid(plan.grid);
-                if let Some(dashboard) = &plan.dashboard {
-                    builder = builder.dashboard(Self::pane_spec(dashboard));
-                }
-                for (key, value) in &plan.env {
-                    builder = builder.set_environment(key, value);
-                }
-                for spec in &plan.surfaces {
-                    builder = builder.add_pane(Self::pane_spec(spec));
-                }
-                builder.build()
-            }
+        // A broker-first coordinated session without a dashboard opens before
+        // any agent exists: pane 0 is a placeholder the grid fill replaces with
+        // the first agent.
+        if plan.mode == SessionMode::Coordinated
+            && plan.dashboard.is_none()
+            && plan.surfaces.is_empty()
+        {
+            return Ok(substrate::build_agentless_session(
+                plan.name.as_str(),
+                &plan.root.to_string_lossy(),
+                plan.mouse,
+                plan.show_labels,
+                &plan.env,
+            ));
         }
+        // A coordinated session without a dashboard is the same pane-less
+        // grid a bare one builds, so it takes the bare builder.
+        if let (SessionMode::Coordinated, Some(dashboard)) = (plan.mode, plan.dashboard.as_ref()) {
+            let agents: Vec<substrate::PaneSpec> =
+                plan.surfaces.iter().map(Self::pane_spec).collect();
+            return substrate::build_supervisor_session(
+                plan.name.as_str(),
+                Some(plan.name.to_string()),
+                &Self::pane_spec(dashboard),
+                &agents,
+                plan.grid.layout(agents.len(), true),
+                plan.mouse,
+                plan.show_labels,
+                &plan.env,
+            );
+        }
+        let mut builder = substrate::TmuxSessionBuilder::new(plan.name.as_str())
+            .session_name(plan.name.to_string())
+            .mouse_mode(plan.mouse)
+            .border_affordances(plan.show_labels)
+            .grid(plan.grid);
+        if let Some(dashboard) = &plan.dashboard {
+            builder = builder.dashboard(Self::pane_spec(dashboard));
+        }
+        for (key, value) in &plan.env {
+            builder = builder.set_environment(key, value);
+        }
+        for spec in &plan.surfaces {
+            builder = builder.add_pane(Self::pane_spec(spec));
+        }
+        builder.build()
     }
 }
 
@@ -156,14 +166,24 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
             ));
         }
         let agents: Vec<substrate::PaneSpec> = plan.surfaces.iter().map(Self::pane_spec).collect();
-        substrate::build_agent_grid_commands(
-            plan.name.as_str(),
-            &agents,
-            plan.grid.layout(agents.len(), true),
-            plan.show_labels,
-        )
-        .execute_via(&self.runner)
-        .map_err(|e| plan.grid.explain_no_space(e))
+        let commands = if plan.dashboard.is_some() {
+            substrate::build_agent_grid_commands(
+                plan.name.as_str(),
+                &agents,
+                plan.grid.layout(agents.len(), true),
+                plan.show_labels,
+            )
+        } else {
+            substrate::build_agent_grid_from_pane0_commands(
+                plan.name.as_str(),
+                &agents,
+                plan.grid.layout(agents.len(), false),
+                plan.show_labels,
+            )
+        };
+        commands
+            .execute_via(&self.runner)
+            .map_err(|e| plan.grid.explain_no_space(e))
     }
 
     fn session_alive(&self, session: &SessionName) -> Result<bool, PawError> {

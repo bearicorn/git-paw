@@ -1,7 +1,7 @@
 # broker-dashboard Specification
 
 ## Purpose
-A ratatui TUI that observes the broker as a thin HTTP client — polling `GET /status` and `GET /log?since=<seq>` through `BrokerClient`, holding no broker state — rendering an agent-status table (with pinned supervisor row, status symbols, and relative-age formatting) plus a title and status line, driven by an event-based draw loop, and degrading to a visible "broker unreachable" state instead of exiting when the broker cannot be reached. It manages terminal lifecycle across clean exit, error, and panic, and terminates cleanly when its session is torn down or it is orphaned rather than busy-looping. It also adds a scrolling, filterable Broker log panel that displays recent broker messages newest-first from a bounded ring buffer, with per-type filter chips, a toggle hotkey, compact rows, a JSON details overlay, and buffer resilience across broker outages and host restarts.
+An opt-in ratatui TUI in pane 0, shown only when the session runs the broker host and the dashboard is enabled (`[dashboard] enabled = true` or `git paw start --dashboard`). It observes the broker as a thin HTTP client, holding no broker state, and shows two panels: a usage panel with each agent's attributed token usage, the orchestrator's headless runs, and progress against the budget caps (a cost cap is judged only when every source reports cost), and a scrolling, filterable broker log newest-first from a bounded ring buffer, with per-type filter chips, compact rows and a JSON details overlay. Tab moves focus between the panels. Its view is a pure function of its model; it degrades to a visible "broker unreachable" state (keeping the last stall warning, marked stale) instead of exiting, survives a failed usage read, restores the terminal on exit, error and panic, and ends cleanly when its session is torn down or it is orphaned. Agent state lives in `git paw status`, and agent questions are answered outside the dashboard.
 
 ## Requirements
 
@@ -12,24 +12,25 @@ The system SHALL provide a public function with the signature:
 ```rust
 pub fn run_dashboard(
     client: &BrokerClient,
+    usage: UsageReader,
     shutdown: &AtomicBool,
 ) -> Result<(), PawError>
 ```
 
-where `BrokerClient` is the shared HTTP client (`src/broker/client.rs`) bound to the session's broker URL. This function SHALL:
+`BrokerClient` is the shared HTTP client (`src/broker/client.rs`) bound to the session's broker URL. `UsageReader` is the read-only query that produces the session's usage snapshot, the same one `git paw status --json` uses. This function SHALL:
 
 1. Enter crossterm alternate screen and raw mode
 2. Install a panic hook that restores the terminal before printing the panic
-3. Run an event-driven draw loop whose data comes only from `client` (`GET /status`, `GET /log?since=`)
+3. Run an event-driven draw loop whose broker data comes only from `client` (`GET /status`, `GET /log?since=`) and whose usage data comes only from `usage`
 4. Exit when the user presses `q` OR when `shutdown` is set to `true` by an external signal handler
 5. Restore the terminal (raw mode off, leave alternate screen) on exit or error
 6. Return `Ok(())` on clean exit
 
-The function SHALL NOT take a `BrokerState` or a `BrokerHandle`; exiting the dashboard SHALL have no effect on the broker.
+The function SHALL NOT take a `BrokerState` or a `BrokerHandle`, and SHALL NOT write session, configuration or broker state. Exiting the dashboard SHALL have no effect on the broker.
 
 #### Scenario: Dashboard starts and stops cleanly
 
-- **GIVEN** a `BrokerClient` for a live broker and a `shutdown: &AtomicBool` initialised to `false`
+- **GIVEN** a `BrokerClient` for a live broker, a `UsageReader` for the session, and a `shutdown: &AtomicBool` initialised to `false`
 - **WHEN** `run_dashboard` is called and the user presses `q`
 - **THEN** the function returns `Ok(())`
 - **AND** the terminal is restored to its pre-dashboard state
@@ -66,13 +67,27 @@ The system SHALL manage terminal state transitions for the ratatui TUI. On entry
 
 ### Requirement: Periodic state polling
 
-The system SHALL refresh its model by polling the broker over HTTP — `GET /status` for the roster and the wave status, and `GET /log?since=<last_seq>` for the log panel — on each wake-up, requesting only log entries after the last sequence number it has already seen, and SHALL render a new frame whenever a draw is needed. The dashboard SHALL wait for input by polling its controlling terminal with a bounded idle timeout rather than busy-polling; the idle timeout SHALL be at least 800 milliseconds and at most 1000 milliseconds so that an idle dashboard consumes negligible CPU while still reflecting a state change within one second. Key input SHALL wake the wait immediately. The wait SHALL be bounded even when the terminal is gone: a hung-up controlling terminal SHALL be detected and SHALL cause the loop to exit rather than trap the wait indefinitely. HTTP requests SHALL have a bounded timeout so a slow broker cannot freeze the draw loop.
+On each wake-up the system SHALL refresh its model by polling the broker over HTTP: `GET /status` for broker reachability and the wave status, and `GET /log?since=<last_seq>` for the broker log. It SHALL request only log entries after the last sequence number it has already seen, and SHALL NOT request the full log again after its first read. It SHALL refresh the usage snapshot every 10 seconds on a thread separate from input handling, and the snapshot SHALL reach the draw loop as a message. It SHALL render a new frame whenever a draw is needed.
+
+The dashboard SHALL wait for input by polling its controlling terminal with a bounded idle timeout rather than busy-polling. The idle timeout SHALL be at least 800 milliseconds and at most 1000 milliseconds, so that an idle dashboard uses negligible CPU and still reflects a broker event within one second. Key input SHALL wake the wait immediately. The wait SHALL be bounded even when the terminal is gone: a hung-up controlling terminal SHALL be detected and SHALL cause the loop to exit rather than trap the wait indefinitely. HTTP requests SHALL have a bounded timeout so a slow broker cannot freeze the draw loop, and a slow usage read SHALL NOT delay input handling.
 
 #### Scenario: Dashboard refreshes within one second of a state change
 
 - **GIVEN** a running dashboard
-- **WHEN** an agent's status changes on the broker
-- **THEN** the dashboard displays the updated status within 1 second
+- **WHEN** an agent publishes a message to the broker, such as an `agent.status` state change
+- **THEN** the broker log displays it within 1 second
+
+#### Scenario: The log reads only new entries
+
+- **GIVEN** a running dashboard that holds broker-log entries up to sequence 12
+- **WHEN** it next polls the broker log
+- **THEN** its request SHALL carry `since=12`
+
+#### Scenario: Usage refreshes on its cadence
+
+- **GIVEN** a running dashboard and a worker whose usage report grows
+- **WHEN** 10 seconds pass
+- **THEN** the usage panel SHALL show the new figures and a figure age below 10 seconds
 
 #### Scenario: Input is responsive
 
@@ -91,9 +106,15 @@ The system SHALL refresh its model by polling the broker over HTTP — `GET /sta
 - **WHEN** the dashboard polls it
 - **THEN** each request SHALL time out within the bounded timeout and the loop SHALL continue to process input
 
+#### Scenario: A slow usage read does not block input
+
+- **GIVEN** a usage read that takes 5 seconds
+- **WHEN** the user presses `q` while it runs
+- **THEN** the dashboard SHALL quit without waiting for the read to finish
+
 ### Requirement: Quit keybind
 
-The system SHALL exit the draw loop when the user presses the `q` key. No other keyboard input SHALL be processed in v0.3.0. The system SHALL poll for keyboard events with a non-blocking timeout so that key presses are detected promptly without blocking the tick cycle.
+The system SHALL exit the draw loop when the user presses the `q` key. Every other key SHALL be handled only as the focus rules and the broker log panel define, and any key that neither defines SHALL be ignored. The system SHALL poll for keyboard events with a non-blocking timeout so that key presses are detected promptly without blocking the tick cycle.
 
 #### Scenario: Pressing q exits the dashboard
 
@@ -105,109 +126,8 @@ The system SHALL exit the draw loop when the user presses the `q` key. No other 
 #### Scenario: Other keys are ignored
 
 - **GIVEN** a running dashboard
-- **WHEN** the user presses any key other than `q`
-- **THEN** the dashboard continues running
-
-### Requirement: Agent status table rendering
-
-The system SHALL render a table displaying all known agents with the following columns:
-
-| Column | Content | Width |
-|---|---|---|
-| Agent | The `agent_id` (slugified branch name) | Flexible |
-| CLI | The CLI name (e.g. `"claude"`) | Fixed ~10 |
-| Status | A Unicode symbol + status label | Fixed ~15 |
-| Last Update | Relative time since last message | Fixed ~10 |
-
-The table SHALL NOT render a `Summary` column. The horizontal space formerly
-occupied by the `Summary` column SHALL be reclaimed by the remaining columns.
-
-The table SHALL have a header row with column labels. When no agents are known (e.g. at session start before any agent has posted), the table SHALL display a single row or message indicating "No agents connected yet".
-
-**Supervisor row placement.** When the agent snapshot contains an entry with `agent_id == "supervisor"`, the table SHALL render that entry as the first data row (row 0 below the header), regardless of the alphabetical ordering of the other entries. A visually distinguishable divider row SHALL be rendered immediately below the supervisor row to separate it from the coding-agent rows. The coding-agent rows SHALL follow the divider in their existing alphabetical-by-`agent_id` order.
-
-When no `agent_id == "supervisor"` entry is present in the snapshot, no divider SHALL be rendered, and the coding-agent rows SHALL render in their existing alphabetical order starting from row 0.
-
-#### Scenario: Table displays agent rows
-
-- **GIVEN** `agent_status_snapshot` returns two agents: `feat-errors` (status "done", 3 minutes ago) and `feat-detect` (status "working", 30 seconds ago)
-- **WHEN** the dashboard renders a frame
-- **THEN** the table contains two data rows with the correct agent IDs, statuses, and relative times
-
-#### Scenario: Table displays empty state
-
-- **GIVEN** `agent_status_snapshot` returns an empty list
-- **WHEN** the dashboard renders a frame
-- **THEN** the table area displays "No agents connected yet"
-
-#### Scenario: Table has a header row
-
-- **WHEN** the dashboard renders a frame with at least one agent
-- **THEN** the first row of the table contains column labels: Agent, CLI, Status, Last Update
-- **AND** the header row does NOT contain a `Summary` column label
-
-#### Scenario: Supervisor row is pinned to the top of the data rows
-
-- **GIVEN** `agent_status_snapshot` returns three agents: `feat-broker`, `supervisor`, `feat-dashboard` (in alphabetical order, that ordering is `feat-broker`, `feat-dashboard`, `supervisor`)
-- **WHEN** the dashboard renders a frame
-- **THEN** the first data row (below the header) is the `supervisor` row
-- **AND** a visually distinguishable divider row is rendered immediately below the supervisor row
-- **AND** the subsequent rows are `feat-broker` then `feat-dashboard` (alphabetical)
-
-#### Scenario: No divider when supervisor row is absent
-
-- **GIVEN** `agent_status_snapshot` returns two agents: `feat-broker` and `feat-dashboard`, neither of which is `supervisor`
-- **WHEN** the dashboard renders a frame
-- **THEN** the first data row is `feat-broker` and the second is `feat-dashboard`
-- **AND** no divider row is rendered
-
-### Requirement: Agent row formatting as pure functions
-
-The system SHALL provide pure functions for formatting agent data into display-ready rows. These functions SHALL perform no I/O, hold no locks, and be deterministic given the same inputs.
-
-- `pub fn format_agent_rows(agents: &[AgentStatusEntry], now: Instant) -> Vec<AgentRow>` — converts raw agent data into formatted row structs
-- `pub fn format_status_line(total: usize, working: usize, done: usize, blocked: usize, committed: usize) -> String` — produces a summary line like `"5 agents: 2 working, 1 done, 1 blocked, 1 committed"`
-
-`AgentRow` SHALL be a public struct with `String` fields: `agent_id`, `cli`, `status`, `age`. `AgentRow` SHALL NOT carry a `summary` field, because the agent-status table no longer renders a Summary column.
-
-**Phase preference.** When `format_agent_rows` builds the row for an entry whose underlying snapshot carries a most-recent `BrokerMessage::Status` with `payload.phase = Some(p)`, the row's `status` field SHALL render `p` (with the same status-symbol prefixing applied as for any other label). When `payload.phase` is `None` (or the most-recent message is not a `Status` variant), the row's `status` field SHALL fall back to the existing message-type-derived label.
-
-#### Scenario: format_agent_rows produces correct row count
-
-- **GIVEN** a list of 3 `AgentStatusEntry` values
-- **WHEN** `format_agent_rows(agents, now)` is called
-- **THEN** the result contains exactly 3 `AgentRow` values
-
-#### Scenario: format_agent_rows populates all fields
-
-- **GIVEN** an `AgentStatusEntry` with `agent_id = "feat-errors"`, status `"done"`, last seen 180 seconds ago
-- **WHEN** `format_agent_rows` is called
-- **THEN** the resulting `AgentRow` has `agent_id = "feat-errors"`, a non-empty `status` field containing `"done"`, and `age = "3m ago"`
-
-#### Scenario: AgentRow exposes no summary field
-
-- **GIVEN** an `AgentStatusEntry` for any agent
-- **WHEN** `format_agent_rows` is called
-- **THEN** the resulting `AgentRow` exposes only the `agent_id`, `cli`, `status`, and `age` fields
-- **AND** no `summary` field is present on the row
-
-#### Scenario: format_status_line produces a summary
-
-- **WHEN** `format_status_line(4, 2, 1, 1, 0)` is called
-- **THEN** the result is `"4 agents: 2 working, 1 done, 1 blocked, 0 committed"`
-
-#### Scenario: format_agent_rows prefers phase over status_label for supervisor
-
-- **GIVEN** an `AgentStatusEntry` for `agent_id = "supervisor"` whose most-recent message is a `BrokerMessage::Status` with `payload.status = "feedback"`, `payload.phase = Some("merging")`
-- **WHEN** `format_agent_rows` is called
-- **THEN** the resulting supervisor `AgentRow`'s `status` field contains `"merging"`
-- **AND** the `status` field does NOT contain `"feedback"`
-
-#### Scenario: format_agent_rows falls back to status_label when phase is None
-
-- **GIVEN** an `AgentStatusEntry` for `agent_id = "feat-broker"` whose most-recent message is a `BrokerMessage::Status` with `payload.status = "working"`, `payload.phase = None`
-- **WHEN** `format_agent_rows` is called
-- **THEN** the resulting `AgentRow`'s `status` field contains `"working"`
+- **WHEN** the user presses a key that neither the focus rules nor the broker log panel define (for example `z`)
+- **THEN** the dashboard continues running and its view state is unchanged
 
 ### Requirement: Human-readable age formatting
 
@@ -242,52 +162,9 @@ The system SHALL provide a pure function `pub fn format_age(elapsed: Duration) -
 - **WHEN** `format_age(Duration::from_secs(3600))` is called
 - **THEN** the result is `"1h 0m ago"`
 
-### Requirement: Status symbol mapping
-
-The system SHALL provide a pure function `pub fn status_symbol(status: &str) -> &'static str` that maps agent status labels to Unicode symbols:
-
-| Input | Output |
-|---|---|
-| `"working"` | `"🔵"` |
-| `"done"` | `"🟢"` |
-| `"verified"` | `"🟢"` |
-| `"blocked"` | `"🟡"` |
-| `"idle"` | `"⚪"` |
-| any other value | `"⚪"` |
-
-#### Scenario: Working status symbol
-
-- **WHEN** `status_symbol("working")` is called
-- **THEN** the result is `"🔵"`
-
-#### Scenario: Done status symbol
-
-- **WHEN** `status_symbol("done")` is called
-- **THEN** the result is `"🟢"`
-
-#### Scenario: Verified status symbol
-
-- **WHEN** `status_symbol("verified")` is called
-- **THEN** the result is `"🟢"`
-
-#### Scenario: Blocked status symbol
-
-- **WHEN** `status_symbol("blocked")` is called
-- **THEN** the result is `"🟡"`
-
-#### Scenario: Idle status symbol
-
-- **WHEN** `status_symbol("idle")` is called
-- **THEN** the result is `"⚪"`
-
-#### Scenario: Unknown status falls back to default
-
-- **WHEN** `status_symbol("something-unexpected")` is called
-- **THEN** the result is `"⚪"`
-
 ### Requirement: Dashboard title
 
-The system SHALL display a title line above the agent table containing the text `"git-paw dashboard"`. The title SHALL be visible at all times while the dashboard is running.
+The system SHALL display a title line above the usage panel containing the text `"git-paw dashboard"`. The title SHALL be visible at all times while the dashboard is running.
 
 #### Scenario: Title is displayed
 
@@ -296,7 +173,7 @@ The system SHALL display a title line above the agent table containing the text 
 
 ### Requirement: Dashboard pane layout
 
-The system SHALL arrange tmux panes with the dashboard in a full-width top row and the coding-agent panes in the agent grid below it (row-major, at most the session's effective `agents_per_row` per row — five by default — each row at equal widths, per `tmux-orchestration`'s "Every pane-less session uses the agent grid" and "Agent grid dimensions are configurable"). This layout SHALL be applied when the session is built, re-applied when an agent is added or removed, and maintained throughout the session.
+When a session has a dashboard (per `session-state`'s "A session has a dashboard when its records say so"), the system SHALL arrange tmux panes with the dashboard in a full-width top row and the coding-agent panes in the agent grid below it (row-major, at most the session's effective `agents_per_row` per row — five by default — each row at equal widths, per `tmux-orchestration`'s "Every pane-less session uses the agent grid" and "Agent grid dimensions are configurable"). This layout SHALL be applied when the session is built, re-applied when an agent is added or removed, and maintained throughout the session. When the session has no dashboard, no top row SHALL be reserved and the agent grid SHALL use the whole window.
 
 #### Scenario: Dashboard takes full width at top
 
@@ -311,88 +188,18 @@ The system SHALL arrange tmux panes with the dashboard in a full-width top row a
 - **WHEN** an agent is added or removed
 - **THEN** the dashboard SHALL remain the full-width top row and the agent rows SHALL re-flow to the grid for the new count
 
+#### Scenario: Without a dashboard the grid fills the window
+
+- **GIVEN** a session with the broker running and no dashboard, with 3 coding-agent panes
+- **WHEN** the session is built
+- **THEN** pane 0 SHALL be the first coding agent and the single agent row SHALL span the full window height
+
 #### Scenario: Configured columns shape the rows below the dashboard
 
 - **GIVEN** `[layout] agents_per_row = 3` and a dashboard session with 5 coding-agent panes
 - **WHEN** the session is built
 - **THEN** the dashboard SHALL be the full-width top row
 - **AND** the agent panes SHALL form a row of 3 and a row of 2 below it
-
-### Requirement: Committed status in counter and symbols
-
-The system SHALL extend agent status tracking to include the "committed" state in both the counter display and status symbol mapping.
-
-#### Scenario: Status counter includes committed count
-
-- **WHEN** `format_status_line(5, 2, 1, 1, 1)` is called (total, working, done, blocked, committed)
-- **THEN** the result is `"5 agents: 2 working, 1 done, 1 blocked, 1 committed"`
-
-#### Scenario: Status symbol for committed
-
-- **WHEN** `status_symbol("committed")` is called
-- **THEN** the result is `"🟣"`
-
-### Requirement: Broker messages panel (config-gated)
-
-When the configuration option `[dashboard] show_message_log = true` is enabled, the system SHALL display an additional panel showing a scrolling tail of recent broker messages.
-
-#### Scenario: Message log panel is hidden by default
-
-- **GIVEN** default configuration (show_message_log not set)
-- **WHEN** the dashboard renders
-- **THEN** no message log panel is displayed
-
-#### Scenario: Message log panel shows when enabled
-
-- **GIVEN** configuration with `show_message_log = true`
-- **WHEN** the dashboard renders
-- **THEN** a message log panel is displayed showing recent broker messages
-
-#### Scenario: Message log shows various message types
-
-- **GIVEN** broker messages of types status, artifact, blocked, question
-- **WHEN** the message log panel renders
-- **THEN** all message types are displayed with appropriate formatting
-
-### Requirement: No prompt-inbox panel
-
-The dashboard SHALL NOT render a prompt-inbox panel for `agent.question` messages. Specifically, the dashboard layout SHALL NOT include:
-
-- A "Questions (N pending)" titled block listing pending `agent.question` messages
-- An input field for replying to questions
-- A focused-question cursor or any keybindings (Tab, Enter, Backspace, printable characters) for navigating or composing replies in the dashboard
-
-`agent.question` messages SHALL continue to flow through the broker per the `message-delivery` capability (routed to the `"supervisor"` inbox), and the orchestrator — the operator's own agent session outside the tmux session, or a person — SHALL read and respond to them through the bundled helpers or the MCP tools. The dashboard's role is observation only — agent status and, optionally, a recent-messages log.
-
-The `q` keybind SHALL remain the sole keyboard input handled by the dashboard.
-
-#### Scenario: Dashboard layout has no Questions panel
-
-- **GIVEN** a running dashboard with at least one `agent.question` in the broker's supervisor inbox
-- **WHEN** the dashboard renders a frame
-- **THEN** the rendered output does NOT contain the substring `"Questions ("`
-- **AND** the rendered output does NOT contain a "Reply to" input prompt
-
-#### Scenario: Tab key is not handled
-
-- **GIVEN** a running dashboard
-- **WHEN** the user presses Tab
-- **THEN** the dashboard continues running without changing its display state
-- **AND** no focus indicator is shown
-
-#### Scenario: Printable character keys do not enter an input buffer
-
-- **GIVEN** a running dashboard
-- **WHEN** the user presses any printable character (e.g. `a`, `1`, space) other than `q`
-- **THEN** the dashboard continues running without buffering the character
-- **AND** no input field is updated or rendered
-
-#### Scenario: Vertical layout collapses to the non-inbox shape
-
-- **GIVEN** a running dashboard with `show_message_log = false`
-- **WHEN** the dashboard renders a frame
-- **THEN** the vertical layout contains, in order: a title chunk, the agent table chunk, and the status line chunk
-- **AND** no prompts-section or input-field chunk is allocated
 
 ### Requirement: Exit when orphaned
 
@@ -437,8 +244,7 @@ The dashboard SHALL terminate when its session is gone, and SHALL NOT busy-loop 
 
 When the broker is enabled, the dashboard SHALL render a Broker log
 panel. The panel SHALL display a scrolling list of broker messages,
-newest first, within the screen region freed by the v0.5.0 prompt-inbox
-removal.
+newest first, below the usage panel and the status line.
 
 The list SHALL scroll its viewport to keep the selected row visible:
 when the user moves the selection with `Up`/`k` or `Down`/`j` past the
@@ -447,17 +253,15 @@ row stays on screen. Every retained message that passes the active
 filter SHALL be reachable by scrolling — the panel SHALL NOT be capped
 to only the first screenful of rows.
 
-When visible, the panel SHALL be allotted a vertical share larger than
-the v0.6.0 fixed twelve rows, so more messages are visible without
-scrolling. The panel's height SHALL be a fixed number of rows whose
+When visible, the panel's height SHALL be a fixed number of rows whose
 default is strictly greater than `12`, and SHALL be configurable via
-`[dashboard.broker_log] height_lines`. The agent-status table SHALL
-retain a positive minimum height that it absorbs the terminal's slack
-into, so enlarging the panel does not starve the table: on a terminal
+`[dashboard.broker_log] height_lines`. The usage panel SHALL
+keep a positive minimum height and SHALL take up the terminal's spare rows,
+so enlarging the panel does not starve the usage panel: on a terminal
 too short to grant both their full heights, the panel SHALL yield space
-before the table collapses below its minimum. The hidden-panel layout
-(panel toggled off) SHALL be unchanged and remain byte-equivalent to the
-v0.5.0 three-segment shape.
+before the usage panel collapses below its minimum. With the panel hidden
+the layout SHALL be the three-segment shape: title, usage panel,
+status line.
 
 #### Scenario: Panel renders when broker enabled
 
@@ -494,11 +298,13 @@ v0.5.0 three-segment shape.
 
 #### Scenario: Agent table keeps a positive minimum height
 
+The title is kept from the roster this change removes; the usage panel takes the agent table's segment.
+
 - **GIVEN** a dashboard with the panel visible
 - **WHEN** the dashboard computes its vertical layout
-- **THEN** the agent-status-table segment SHALL be a minimum-height
+- **THEN** the usage-panel segment SHALL be a minimum-height
   segment with a positive lower bound, so the enlarged panel SHALL NOT
-  reduce the table below that minimum
+  reduce the usage panel below that minimum
 
 ### Requirement: Bounded ring buffer with configurable cap
 
@@ -576,13 +382,12 @@ hotkey scheme to give them chips.
 
 ### Requirement: Panel toggle hotkey
 
-The dashboard SHALL provide a global hotkey that toggles the
-Broker log panel's visibility. The hotkey SHALL work in every
-dashboard mode (supervisor / non-supervisor / read-only). When
-the panel is hidden, the dashboard's agent-table/segment layout SHALL
-match its v0.5.0 post-inbox-removal state, and the always-present
-status line SHALL carry a one-line hint that the toggle hotkey (`l`)
-shows the panel again, so the hidden state is recoverable.
+The dashboard SHALL provide a global hotkey (`l`) that toggles the
+Broker log panel's visibility. The hotkey SHALL work in every session
+mode (bare and coordinated). When the panel is hidden, the usage panel
+SHALL take every row between the title line and the status line, and the
+always-present status line SHALL carry a one-line hint that the toggle
+hotkey (`l`) shows the panel again, so the hidden state is recoverable.
 
 #### Scenario: Hotkey toggles visibility
 
@@ -593,17 +398,16 @@ shows the panel again, so the hidden state is recoverable.
 
 #### Scenario: Toggle works in supervisor mode
 
-- **GIVEN** a supervisor-mode dashboard
+- **GIVEN** a dashboard in a coordinated session
 - **WHEN** the user presses the toggle hotkey
-- **THEN** the panel SHALL hide and re-show consistently with
-  the non-supervisor case
+- **THEN** the panel SHALL hide and re-show as it does in a bare session
 
 #### Scenario: Hidden state shows a restore hint
 
 - **GIVEN** a dashboard with the panel hidden
 - **WHEN** the dashboard renders
-- **THEN** the agent-table/segment layout SHALL match the v0.5.0
-  post-inbox-removal layout, AND the status line SHALL include a hint
+- **THEN** the usage panel SHALL span every row between the title line
+  and the status line, AND the status line SHALL include a hint
   naming the `l` hotkey as the way to show the panel
 
 ### Requirement: Compact row format
@@ -667,7 +471,14 @@ The panel SHALL NOT clear its ring buffer when the broker restarts or becomes un
 
 ### Requirement: Dashboard chapter reflects the supervisor-as-pane state
 
-`docs/src/user-guide/dashboard.md` SHALL describe the dashboard in its current state: it lives at pane 0 in every session mode (bare and supervised), shows the agents status table and the broker log panel, and does NOT include an interactive prompt inbox panel. The chapter SHALL NOT contain forward-looking statements claiming that an earlier version will add features that have since shipped or been removed, and SHALL NOT place the dashboard at pane 1.
+`docs/src/user-guide/dashboard.md` SHALL describe the dashboard as it currently is:
+
+- it is an opt-in view, turned on with `[dashboard] enabled = true` or `git paw start --dashboard`, and it needs the broker;
+- when enabled, it is the full-width top row at pane 0 in every session mode;
+- it shows the usage panel and the broker log panel;
+- it includes no interactive prompt inbox panel and no agent roster.
+
+For agent state the chapter SHALL point to `git paw status`. The chapter SHALL NOT contain forward-looking statements that a release will add features that have since shipped or been removed, and SHALL NOT place the dashboard at pane 1.
 
 #### Scenario: Dashboard chapter does not promise a prompt inbox
 
@@ -679,6 +490,11 @@ The panel SHALL NOT clear its ring buffer when the broker restarts or becomes un
 - **WHEN** `docs/src/user-guide/dashboard.md` is inspected
 - **THEN** any reference to the dashboard's pane location states that it is at pane 0
 - **AND** no sentence states that the dashboard is at pane 1
+
+#### Scenario: Dashboard chapter states how to turn the view on
+
+- **WHEN** `docs/src/user-guide/dashboard.md` is inspected
+- **THEN** it names `[dashboard] enabled` and `git paw start --dashboard`, states that the dashboard is off by default and needs the broker, and points to `git paw status` for agent state
 
 ### Requirement: Broker log surfaces the status activity phrase
 
@@ -701,12 +517,7 @@ the line SHALL render exactly as it did before this field existed.
 
 ### Requirement: Broker log dedups consecutive identical status heartbeats
 
-The broker-log panel SHALL collapse a run of consecutive identical status heartbeats
-— same agent, same status, same `activity`, and same `message` — into a single row
-that shows the latest timestamp and a repeat count, so frequent bare heartbeats do
-not bury real state transitions. A status that differs from the immediately preceding
-one in agent, status, activity, or message SHALL begin a new row, as SHALL any
-message that is not a status.
+The broker-log panel SHALL collapse a run of identical status heartbeats from one agent into a single row that shows the latest timestamp and a repeat count. Heartbeats are identical when they have the same agent, status, `activity` and `message`. This keeps frequent bare heartbeats from burying real state transitions. Messages from other agents that arrive between two of an agent's heartbeats SHALL NOT break that agent's run. A status from the same agent that differs in status, activity or message SHALL begin a new row, as SHALL any non-status message from that agent. The collapsed row SHALL be displayed at the position of its latest heartbeat, so the panel stays ordered newest-first by last-seen time. Collapsing is a render-time view operation; the ring buffer SHALL retain every message.
 
 The key spans every field the row renders, so two heartbeats collapse only when the
 line a reader sees is identical. Because the panel renders a status's `message`, a
@@ -718,6 +529,12 @@ narrower key would fold rows that display differently and lose their text.
 - **WHEN** the broker-log panel renders them
 - **THEN** they SHALL appear as a single row
 - **AND** that row SHALL show a repeat count of `3` and the latest of the three timestamps
+
+#### Scenario: Interleaved agents still collapse per agent
+
+- **GIVEN** heartbeats arriving A `working`, B `working`, A `working`, B `working`, A `working`
+- **WHEN** the broker-log panel renders them
+- **THEN** there SHALL be one row for A with a repeat count of `3` and one row for B with a repeat count of `2`
 
 #### Scenario: A changed status breaks the run
 
@@ -734,7 +551,7 @@ narrower key would fold rows that display differently and lose their text.
 
 ### Requirement: Dashboard shows a stalled-wave indicator
 
-The dashboard SHALL show a stalled-wave indicator in its status line, including how long the wave has been idle, whenever the broker's wave staleness — the `wave` object `GET /status` reports — has `stalled = true`, and SHALL clear it on the first refresh that reports `stalled = false`.
+The dashboard SHALL show a stalled-wave indicator in its status line, including how long the wave has been idle, whenever the broker's wave staleness — the `wave` object `GET /status` reports — has `stalled = true`, and SHALL clear it on the first refresh that reports `stalled = false`. While the broker is unreachable the indicator SHALL stay, marked as stale, per "Dashboard degrades when the broker is unreachable".
 
 #### Scenario: Stalled wave is shown
 
@@ -748,22 +565,47 @@ The dashboard SHALL show a stalled-wave indicator in its status line, including 
 - **WHEN** the next refresh reports `stalled = false`
 - **THEN** the indicator SHALL no longer be rendered
 
+#### Scenario: An unreachable broker does not clear the indicator
+
+- **GIVEN** a dashboard showing the stalled indicator
+- **WHEN** its next poll fails to reach the broker
+- **THEN** the stalled indicator SHALL still be rendered, marked as stale
+
 ### Requirement: Dashboard degrades when the broker is unreachable
 
-The dashboard SHALL render a visible "broker unreachable" indicator in its status line whenever the most recent poll failed to reach the broker, SHALL keep displaying the last successful snapshot, SHALL keep polling on its idle cadence, and SHALL clear the indicator on the first successful poll. The indicator SHALL be independent of the stalled-wave indicator. It SHALL NOT exit and SHALL NOT busy-loop while the broker is unreachable.
+Whenever its last poll failed to reach the broker, the dashboard SHALL show a "broker unreachable" status-line indicator, keep its broker-log history, keep refreshing usage and keep polling on its idle cadence, and SHALL NOT exit or busy-loop. Beside it, the last "wave stalled" warning, if any, SHALL stay shown, marked stale with the time since it was last confirmed. The first successful poll SHALL clear the indicator and the stale mark and show or remove the warning per the fresh wave status.
 
 #### Scenario: Paused broker shows the indicator
 
 - **GIVEN** a running dashboard and `git paw pause` stopping the broker
 - **WHEN** the dashboard's next poll fails
 - **THEN** the status line SHALL show the broker-unreachable indicator
-- **AND** the agent table SHALL still show the last snapshot
+- **AND** the broker log SHALL still show its earlier rows and the usage panel SHALL still render
 
 #### Scenario: Recovered broker clears the indicator
 
 - **GIVEN** a dashboard showing the broker-unreachable indicator
 - **WHEN** `git paw start` restarts the broker and the next poll succeeds
-- **THEN** the indicator SHALL disappear and live data SHALL render
+- **THEN** the indicator SHALL disappear and new broker-log rows SHALL render
+
+#### Scenario: A stalled warning stays, marked stale, while the broker is unreachable
+
+- **GIVEN** a dashboard showing the "wave stalled" warning, last confirmed by a poll 2 minutes ago
+- **WHEN** every poll since then has failed to reach the broker
+- **THEN** the status line SHALL show the broker-unreachable indicator and the "wave stalled" warning together
+- **AND** the warning SHALL be marked as stale, naming 2m since it was last confirmed
+
+#### Scenario: The first successful poll refreshes a stale stalled warning
+
+- **GIVEN** a dashboard showing the broker-unreachable indicator and a stale "wave stalled" warning
+- **WHEN** the next poll succeeds and reports `stalled = true`
+- **THEN** the stale mark and the broker-unreachable indicator SHALL disappear and the warning SHALL show the fresh idle time
+
+#### Scenario: The first successful poll removes a stale stalled warning that no longer holds
+
+- **GIVEN** a dashboard showing the broker-unreachable indicator and a stale "wave stalled" warning
+- **WHEN** the next poll succeeds and reports `stalled = false`
+- **THEN** the broker-unreachable indicator and the "wave stalled" warning SHALL both disappear
 
 ### Requirement: Dashboard state stays visible without colour
 
@@ -783,19 +625,19 @@ The dashboard SHALL mark the selected broker-log row and the active filter chips
 
 ### Requirement: Dashboard renders a notice below its minimum size
 
-The dashboard SHALL compute its minimum usable size from its fixed layout constraints (the agent table's minimum column widths and height plus the title and status lines, and the broker-log panel's minimum when it is visible). When the terminal is smaller in either dimension it SHALL render a single notice stating the current size and the required minimum instead of the clipped layout, SHALL keep handling keys, and SHALL render the full layout again on the first frame after the terminal grows past the minimum.
+The dashboard SHALL compute its minimum usable size from its fixed layout constraints: the usage panel's minimum column widths and height, the title and status lines, and the broker-log panel's minimum when it is visible. When the terminal is smaller in either dimension, the dashboard SHALL render a single notice stating the current size and the required minimum instead of the clipped layout, and SHALL keep handling keys. It SHALL render the full layout again on the first frame after the terminal grows past the minimum.
 
 #### Scenario: Tiny terminal shows the notice
 
 - **GIVEN** a 30×8 terminal
 - **WHEN** the dashboard renders
-- **THEN** the frame SHALL contain the too-small notice with `30×8` and the required minimum, and no agent table
+- **THEN** the frame SHALL contain the too-small notice with `30×8` and the required minimum, and no usage panel
 
 #### Scenario: Growing the terminal restores the layout
 
 - **GIVEN** the dashboard showing the too-small notice
 - **WHEN** the terminal is resized above the minimum
-- **THEN** the next frame SHALL render the agent table and status line
+- **THEN** the next frame SHALL render the usage panel and status line
 
 #### Scenario: Quit still works when too small
 
@@ -812,3 +654,251 @@ The filter chip row SHALL fit the broker-log panel's width: it SHALL use full ch
 - **GIVEN** a broker-log panel 60 columns wide
 - **WHEN** the chip row renders
 - **THEN** every chip SHALL be visible in an abbreviated form and no chip SHALL be cut off
+
+### Requirement: Dashboard shows attributed usage against the budget caps
+
+The dashboard SHALL render, below its title line, a usage panel built from the attributed usage `git paw status --json` reports: each worker's usage from its CLI's usage report, and the session's recorded headless orchestrator invocations. The panel SHALL hold worker rows, tier subtotal, orchestrator and total rows, a progress line per configured budget cap, and a note that the figures exclude the operator's own session. It SHALL NOT show agent status, phase, last-update or pane information.
+
+#### Scenario: The roster is gone
+
+- **GIVEN** a session whose agents publish `agent.status` messages
+- **WHEN** the dashboard renders a frame
+- **THEN** the frame SHALL contain no `Status` or `Last Update` column and no status symbol
+
+#### Scenario: The operator's own session is excluded
+
+- **GIVEN** a running dashboard with at least one worker
+- **WHEN** the usage panel renders
+- **THEN** it SHALL carry a note that the figures exclude the operator's own session
+
+### Requirement: Usage panel worker rows
+
+The usage panel SHALL show one row per worker with its agent id, its CLI's provider family, its tier (the CLI id the worker was launched with), its fresh input, cache-read, cache-write and output tokens, and its cost. Cache-read and cache-write tokens SHALL have their own columns and SHALL NOT be folded into fresh input. Cost SHALL be shown only when the CLI reports one; otherwise the cell SHALL show `—`.
+
+#### Scenario: Cache reads are shown apart from fresh tokens
+
+- **GIVEN** worker `feat-a` with 2,000 fresh input, 990,000 cache-read, 6,000 cache-write and 2,000 output tokens
+- **WHEN** the usage panel renders
+- **THEN** the `feat-a` row SHALL show `2.0k` fresh input, `990k` cache read, `6.0k` cache write and `2.0k` output in separate columns
+- **AND** the total row SHALL show a cache-read share of 99%
+
+#### Scenario: Cost appears only when the CLI reports it
+
+- **GIVEN** worker `feat-a` whose report carries a cost of 1.20 and worker `feat-b` whose report carries tokens but no cost
+- **WHEN** the usage panel renders
+- **THEN** `feat-a` SHALL show cost `1.20`, `feat-b` SHALL show `—`, and the total cost SHALL be `1.20+`, marked partial because `feat-b` reports no cost
+
+### Requirement: Unknown worker usage is not counted as zero
+
+A worker whose usage is unknown SHALL show `unknown` and the reason in its usage-panel row instead of figures, and SHALL NOT be counted as zero in any subtotal or total.
+
+#### Scenario: Unknown usage is not counted as zero
+
+- **GIVEN** worker `feat-a` with known usage of 100 in / 20 out and worker `feat-g` running a `generic`-family CLI
+- **WHEN** the usage panel renders
+- **THEN** the `feat-g` row SHALL show `unknown` with a reason naming its CLI and no token figures
+- **AND** the total SHALL be 100 in / 20 out, labelled as known usage, and SHALL name one worker with unknown usage
+
+### Requirement: Usage panel subtotals and totals cover known usage only
+
+The usage panel SHALL show one subtotal row per tier, summing that tier's known figures, and one row for the orchestrator's headless invocations, giving their count and their summed known figures. It SHALL show a total row over all known figures, labelled as covering known usage only, with the number of workers and invocations whose usage is unknown, and the cache-read share of the known token total as a percentage.
+
+#### Scenario: Workers, tiers and totals
+
+- **GIVEN** workers `feat-a` (tier `sonnet`, 100 in / 20 out), `feat-b` (tier `sonnet`, 50 in / 10 out) and `feat-c` (tier `opus`, 200 in / 40 out), none with cache tokens, and no recorded orchestrator invocation
+- **WHEN** the usage panel renders
+- **THEN** it SHALL show three worker rows, a `sonnet` subtotal of 150 in / 30 out, an `opus` subtotal of 200 in / 40 out, and a total of 350 in / 70 out
+
+#### Scenario: Orchestrator invocations have their own row
+
+- **GIVEN** a session that records two headless orchestrator invocations with known usage of 30 in / 5 out and 10 in / 5 out
+- **WHEN** the usage panel renders
+- **THEN** the orchestrator row SHALL show 2 invocations and 40 in / 10 out
+- **AND** the total SHALL include those figures
+
+#### Scenario: Unknown invocations are counted in the total row
+
+- **GIVEN** worker `feat-a` with known usage and one recorded orchestrator invocation whose usage is unknown
+- **WHEN** the usage panel renders
+- **THEN** the total row SHALL be labelled as covering known usage only and SHALL name one invocation with unknown usage
+
+### Requirement: Usage panel shows progress against the budget caps
+
+For each configured budget cap, the usage panel SHALL show the known total beside the cap, the percentage used and a text progress bar, marked as exceeded at or above 100% with a text marker plus a text attribute. `budget_max_tokens` SHALL count all four token kinds, as the cap does. A cost cap SHALL be evaluated only when every source with known usage reports cost, as the drive loop does; otherwise it SHALL be shown as not evaluable, with the number of sources without cost.
+
+#### Scenario: Progress against the token cap
+
+- **GIVEN** `budget_max_tokens = 1000` and known usage of 100 input, 50 output, 400 cache-read and 50 cache-write tokens
+- **WHEN** the usage panel renders
+- **THEN** it SHALL show 600 of 1000 tokens at 60% without the exceeded mark, counting the cache tokens as the cap does
+- **AND** when the known total reaches 1100 it SHALL show 110% with the exceeded mark
+
+#### Scenario: The exceeded mark is visible without colour
+
+- **GIVEN** colours are disabled and the known total is at 100% of `budget_max_tokens`
+- **WHEN** the usage panel renders
+- **THEN** the cap line SHALL carry the exceeded text marker and a text attribute
+
+#### Scenario: A cost cap without a cost source is not evaluable
+
+- **GIVEN** `budget_max_cost = 25.0` and no worker or invocation reporting cost
+- **WHEN** the usage panel renders
+- **THEN** the cost cap SHALL be shown as not evaluable rather than as 0%
+
+#### Scenario: A cost cap with a source that reports no cost is not evaluable
+
+- **GIVEN** `budget_max_cost = 10.0`, worker `feat-a` reporting a cost of 12.00 and worker `feat-b` reporting tokens but no cost
+- **WHEN** the usage panel renders
+- **THEN** the cost cap SHALL be shown as not evaluable with one source without cost
+- **AND** it SHALL NOT carry the exceeded mark
+
+#### Scenario: No cap, no progress line
+
+- **GIVEN** neither budget cap configured
+- **WHEN** the usage panel renders
+- **THEN** it SHALL show no cap progress line
+
+### Requirement: Usage panel figures are compact and dated
+
+The usage panel SHALL show token counts in a compact form (for example `12.3k`, `1.2M`). It SHALL show how old the figures are, and SHALL show that usage is loading until the first read completes.
+
+#### Scenario: Large counts are compact
+
+- **GIVEN** worker `feat-a` with 1,234,567 fresh input tokens and 12,345 output tokens
+- **WHEN** the usage panel renders
+- **THEN** the `feat-a` row SHALL show `1.2M` fresh input and `12.3k` output
+
+#### Scenario: Figures show their age
+
+- **GIVEN** a usage snapshot read 4 seconds before the frame
+- **WHEN** the usage panel renders
+- **THEN** it SHALL show that the figures are 4 seconds old
+
+#### Scenario: Usage loads after the first read
+
+- **GIVEN** a dashboard whose first usage read has not completed
+- **WHEN** it renders a frame
+- **THEN** the usage panel SHALL state that usage is loading
+
+### Requirement: Dashboard view state is a pure function of its model
+
+The dashboard SHALL compute everything it draws with a pure view-model function of its model, and the draw step SHALL only lay out the view state the function returns. The function SHALL perform no I/O, SHALL read no clock, SHALL take no lock, and SHALL return equal view states for equal models. The current time SHALL reach it as a value in the model.
+
+#### Scenario: The view state covers everything drawn
+
+- **GIVEN** any dashboard model
+- **WHEN** the view state is computed
+- **THEN** it SHALL hold the usage rows, tier subtotals, orchestrator row, totals and cap progress; the visible broker-log rows after filtering and heartbeat collapse; the status line; and the focus and selection markers
+
+#### Scenario: The model holds every input to the view
+
+- **GIVEN** the dashboard's model
+- **WHEN** its contents are listed
+- **THEN** it SHALL consist of the latest usage snapshot and the time it was read, the configured caps, the retained broker-log entries, the active filter, focus and selection, the broker-reachability and stalled-wave indicators (with the time the stalled-wave status was last confirmed), and the current time
+
+#### Scenario: Equal models yield equal view states
+
+- **GIVEN** two models built from the same usage snapshot, caps, log entries, filter, focus and time
+- **WHEN** the view state is computed for each
+- **THEN** the two view states SHALL be equal
+
+#### Scenario: The view state is computed without a terminal
+
+- **GIVEN** a model holding a usage snapshot with two workers and three broker-log entries, built in a test with no terminal attached
+- **WHEN** the view state is computed
+- **THEN** it SHALL contain the two worker rows, their totals and the three log rows
+
+#### Scenario: A stale stalled-wave warning is computed from the model
+
+- **GIVEN** a model whose broker is unreachable, whose stalled-wave status was last confirmed as stalled at time T, and whose current time is T + 90 seconds
+- **WHEN** the view state is computed
+- **THEN** its status line SHALL hold the broker-unreachable indicator and the "wave stalled" warning marked as stale, 1m30s since it was last confirmed
+
+### Requirement: Tab moves focus between the usage panel and the broker log
+
+The dashboard SHALL keep keyboard focus on either the usage panel or the broker log, starting on the broker log. `Tab` SHALL move focus to the other panel when both are visible. When the broker log is hidden, focus SHALL be on the usage panel. With the broker log focused, every broker-log key SHALL behave as it did before this requirement; with the usage panel focused, the keys SHALL move the worker selection (per "Usage panel keys move the worker selection").
+
+#### Scenario: Default focus keeps the broker-log keys
+
+- **GIVEN** a freshly opened dashboard
+- **WHEN** the user presses `Down`
+- **THEN** the broker-log selection SHALL move and the usage selection SHALL NOT change
+
+#### Scenario: Tab moves focus to the usage panel
+
+- **GIVEN** a dashboard with the broker log focused
+- **WHEN** the user presses `Tab` and then `Down`
+- **THEN** the usage selection SHALL move down and the broker-log selection SHALL NOT change
+
+#### Scenario: Hiding the log focuses the usage panel
+
+- **GIVEN** a dashboard with the broker log focused
+- **WHEN** the user presses `l`
+- **THEN** the broker log SHALL be hidden and `Down` SHALL move the usage selection
+
+### Requirement: Usage panel keys move the worker selection
+
+With the usage panel focused, `Up`/`k` and `Down`/`j` SHALL move the selected worker row by one, `PageUp`/`PageDown` SHALL move it by one screen, and `Home`/`End` SHALL move it to the first and last worker. The worker rows SHALL scroll to keep the selection visible while the orchestrator and total rows stay visible below them. The selected row SHALL be marked with a text attribute, so it is visible without colour.
+
+#### Scenario: Workers beyond the screen are reachable
+
+- **GIVEN** 40 workers and a usage panel that shows 10 worker rows, with the usage panel focused
+- **WHEN** the user presses `End`
+- **THEN** the last worker SHALL be visible and selected
+- **AND** the orchestrator and total rows SHALL still be visible
+
+#### Scenario: Page and Home keys move the selection
+
+- **GIVEN** 40 workers and a usage panel that shows 10 worker rows, with the usage panel focused and the first worker selected
+- **WHEN** the user presses `PageDown`
+- **THEN** the 11th worker SHALL be visible and selected
+- **AND** pressing `Home` SHALL select the first worker again
+
+#### Scenario: Selection is visible without colour
+
+- **GIVEN** colours are disabled and the usage panel focused
+- **WHEN** the user presses `Down`
+- **THEN** the selected worker row SHALL be marked with a text attribute
+
+### Requirement: Dashboard has no prompt-inbox panel
+
+The dashboard SHALL NOT render a prompt-inbox panel for `agent.question` messages. Its layout SHALL NOT include a "Questions (N pending)" block listing pending `agent.question` messages, an input field for replying to questions, or a focused-question cursor or any keybinding (Enter, Backspace, printable characters) for selecting a question or composing a reply. The dashboard's role is observation only: the usage panel and the broker log.
+
+#### Scenario: Dashboard layout has no Questions panel
+
+- **GIVEN** a running dashboard with at least one `agent.question` in the broker's root inbox
+- **WHEN** the dashboard renders a frame
+- **THEN** the rendered output does NOT contain the substring `"Questions ("`
+- **AND** the rendered output does NOT contain a "Reply to" input prompt
+
+#### Scenario: Printable character keys do not enter an input buffer
+
+- **GIVEN** a running dashboard
+- **WHEN** the user presses any printable character (e.g. `a`, `1`, space) other than `q`
+- **THEN** the dashboard continues running without buffering the character
+- **AND** no input field is updated or rendered
+
+#### Scenario: Tab moves focus, never into a reply field
+
+- **GIVEN** a running dashboard with at least one `agent.question` in the broker's root inbox
+- **WHEN** the user presses `Tab`
+- **THEN** focus SHALL move only between the usage panel and the broker log (per "Tab moves focus between the usage panel and the broker log")
+- **AND** no question SHALL be selected and no input field SHALL be rendered
+
+#### Scenario: Vertical layout collapses to the non-inbox shape
+
+- **GIVEN** a running dashboard with the broker log hidden
+- **WHEN** the dashboard renders a frame
+- **THEN** the vertical layout contains, in order: a title chunk, the usage panel chunk, and the status line chunk
+- **AND** no prompts-section or input-field chunk is allocated
+
+### Requirement: Agent questions are answered outside the dashboard
+
+`agent.question` messages SHALL continue to flow through the broker per the `message-delivery` capability, routed to the root identity's inbox. The orchestrator — the operator's own agent session outside the tmux session, or a person — SHALL read and answer them through the bundled helpers or the MCP tools.
+
+#### Scenario: A question reaches the root inbox, not the dashboard
+
+- **GIVEN** a running dashboard and a worker that publishes an `agent.question`
+- **WHEN** the broker routes the message
+- **THEN** the question SHALL be in the root identity's inbox, readable and answerable through the bundled helpers or the MCP tools
+- **AND** the dashboard SHALL offer no way to read or answer it

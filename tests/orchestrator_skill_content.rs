@@ -84,16 +84,18 @@ fn skill_carries_no_pane_bound_self_reference() {
         assert!(!lower.contains("your pane"), "{label}: `your pane` present");
         assert!(!lower.contains("own pane"), "{label}: `own pane` present");
     }
-    // Every mention of pane 0 identifies it as the dashboard, within the
-    // same line or the next.
+    // Every mention of pane 0 says whether the dashboard is there, within the
+    // line before, the same line or the next: pane 0 is the dashboard only
+    // when the session has one, and the first coding agent otherwise.
     let skill = template();
     let lines: Vec<&str> = skill.lines().collect();
     for (i, line) in lines.iter().enumerate() {
         if line.to_lowercase().contains("pane 0") {
-            let window = format!("{line} {}", lines.get(i + 1).unwrap_or(&""));
+            let before = i.checked_sub(1).and_then(|j| lines.get(j)).unwrap_or(&"");
+            let window = format!("{before} {line} {}", lines.get(i + 1).unwrap_or(&""));
             assert!(
                 window.contains("dashboard"),
-                "line {} mentions pane 0 without identifying it as the dashboard: {line}",
+                "line {} mentions pane 0 without saying whether it is the dashboard: {line}",
                 i + 1
             );
         }
@@ -308,6 +310,7 @@ fn skill_states_the_never_non_agent_surface_rule() {
     let s = section("### Driving agent panes");
     assert!(s.contains("never to a non-agent surface"));
     assert!(s.contains("pane 0 is the dashboard"));
+    assert!(s.contains("without one, pane 0 is a"));
     assert!(s.contains("your own terminal"));
     assert!(s.contains("interrupts"));
 }

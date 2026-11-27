@@ -106,6 +106,7 @@ const COVERED: &[Covered] = &[
     builder("SupervisorOptions", "src/commands/supervisor.rs"),
     defaulted("UsageTotals", "src/agent_cli/usage.rs"),
     defaulted("BudgetCaps", "src/supervisor/drive/budget.rs"),
+    defaulted("Caps", "src/usage.rs"),
 ];
 
 /// The threshold: a struct built at more than this many outside sites is
