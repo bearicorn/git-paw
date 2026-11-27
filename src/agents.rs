@@ -612,6 +612,10 @@ fn build_pre_push_hook() -> String {
 /// turns enforcement off while leaving the post-commit detection in place.
 /// Gated on the marker's presence so non-agent checkouts (the main repo)
 /// committing through the shared hooks dir are never blocked.
+///
+/// Before the branch guard, a freeze guard refuses every commit while the
+/// worktree's gitdir holds `paw-frozen` (written by `sweep.sh freeze` while
+/// the orchestrator verifies the branch), whatever `strict_branch_guard` is.
 fn build_pre_commit_branch_guard_hook() -> String {
     include_str!("../assets/hooks/pre-commit.sh").to_string()
 }
@@ -1248,6 +1252,16 @@ mod tests {
              # git does not reliably export GIT_DIR to pre-commit, so resolve the\n\
              # per-worktree gitdir via rev-parse with a GIT_DIR fallback.\n\
              PAW_GD=\"${GIT_DIR:-$(git rev-parse --git-dir 2>/dev/null)}\"\n\
+             # Freeze guard: the orchestrator is verifying this branch, so its tip must\n\
+             # not move. Applies whatever strict_branch_guard is set to.\n\
+             if [ -n \"$PAW_GD\" ] && [ -f \"$PAW_GD/paw-frozen\" ]; then\n\
+             PAW_FROZEN_SHA=$(head -n 1 \"$PAW_GD/paw-frozen\" 2>/dev/null)\n\
+             echo \"error: git-paw freeze guard refused this commit\" >&2\n\
+             echo \"  This branch is under verification at '$PAW_FROZEN_SHA'; do not commit, amend, rebase or reset.\" >&2\n\
+             echo \"  Wait for agent.verified or agent.feedback from the orchestrator: either verdict lifts the freeze.\" >&2\n\
+             echo \"  (Marker: $PAW_GD/paw-frozen, removed by the orchestrator's verified or feedback-gate verdict.)\" >&2\n\
+             exit 1\n\
+             fi\n\
              if [ -n \"$PAW_GD\" ] && [ -f \"$PAW_GD/paw-agent-id\" ]; then\n\
              . \"$PAW_GD/paw-agent-id\"\n\
              if [ -n \"$PAW_EXPECTED_BRANCH\" ] && [ \"$PAW_STRICT_BRANCH_GUARD\" != \"false\" ]; then\n\

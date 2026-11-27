@@ -217,3 +217,94 @@ fn supervisor_states_it_verifies_and_archives_post_commit() {
         "supervisor skill must cross-reference the coordination.md stand-by protocol"
     );
 }
+
+// ---------------------------------------------------------------------------
+// verification-lifecycle — change complete and the freeze
+// ---------------------------------------------------------------------------
+
+fn terminal_action() -> String {
+    section_after(
+        &coordination_skill(),
+        "### Terminal action: commit then publish, never archive",
+    )
+}
+
+// Requirement: Coordination skill — stand-by after final commit /
+// Scenario: The skill names done as the change-complete signal.
+#[test]
+fn coordination_names_done_as_the_change_complete_signal() {
+    let section = terminal_action();
+    assert!(
+        section.contains(r#"agent.artifact { status: "done" }"#),
+        "the skill must name the done artifact as the change-complete signal"
+    );
+    assert!(
+        section.contains("for code changes and code-less work alike"),
+        "done must be published for code changes too"
+    );
+    assert!(
+        section.contains("artifact"),
+        "the skill must point at the helper's artifact subcommand"
+    );
+    assert!(
+        section.contains("not** the change-complete signal")
+            || section.contains("not the change-complete signal"),
+        "the automatic committed artifact must not be described as the done signal"
+    );
+    assert!(
+        !section.contains("canonical \"done\" signal"),
+        "the committed event is no longer called the done signal"
+    );
+    assert!(
+        section.contains("do not start work the orchestrator did not route to you"),
+        "stand-by must forbid unrouted work"
+    );
+}
+
+// Requirement: Coordination skill — a frozen branch takes no commits /
+// Scenario: Skill explains the freeze.
+#[test]
+fn coordination_explains_the_freeze() {
+    let section = terminal_action();
+    assert!(section.contains("orchestrator.freeze"));
+    assert!(
+        section.contains("shall not commit, amend, rebase or reset"),
+        "the freeze must forbid commits, amends, rebases and resets"
+    );
+    for verdict in ["agent.verified", "agent.feedback"] {
+        assert!(
+            section.contains(verdict),
+            "the freeze guidance must name {verdict} as lifting it"
+        );
+    }
+}
+
+// Requirement: The orchestrator skill freezes a branch before its gates and
+// gates on change complete / Scenario: Skill orders freeze before gates.
+#[test]
+fn orchestrator_skill_freezes_before_gates_and_gates_on_complete() {
+    let skill = supervisor_skill()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(skill.contains("`sweep.sh freeze <agent>` **before the first gate starts**"));
+    assert!(
+        skill.contains(r#"**`trigger: "complete"`**"#)
+            && skill.contains("**MUST** start a branch's five-gate sweep when this nudge arrives"),
+        "a complete nudge runs the full gates"
+    );
+    assert!(
+        skill.contains("**optional early check**"),
+        "a commit nudge is an optional early check"
+    );
+    assert!(
+        skill.contains("`sweep.sh verified <agent> <message>`")
+            && skill.contains("`sweep.sh feedback-gate <agent> <gate> <message>`")
+            && skill.contains("The freeze is lifted **only** by your verdict"),
+        "the freeze is lifted by verified or feedback-gate"
+    );
+    assert!(
+        skill.contains("`[merge-check]`"),
+        "the skill explains [merge-check] questions"
+    );
+}

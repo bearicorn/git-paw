@@ -142,7 +142,8 @@ fn check_placeholder_fields(msg: &BrokerMessage) -> Option<Response> {
         | BrokerMessage::Intent { .. }
         | BrokerMessage::AdvancedMain { .. }
         | BrokerMessage::Learning { .. }
-        | BrokerMessage::VerifyNow { .. } => {}
+        | BrokerMessage::VerifyNow { .. }
+        | BrokerMessage::Freeze { .. } => {}
     }
     None
 }
@@ -330,11 +331,12 @@ async fn publish(
             }
             // The conflict detector publishes in-process; nothing over HTTP
             // may speak as it.
-            if delivery::sender_id(&msg) == CONFLICT_DETECTOR_SENDER {
+            let sender = delivery::sender_id(&msg);
+            if sender == CONFLICT_DETECTOR_SENDER || sender == delivery::MERGE_CHECK_SENDER {
                 return (
                     StatusCode::BAD_REQUEST,
                     axum::Json(ErrorBody::new(format!(
-                        "'{CONFLICT_DETECTOR_SENDER}' is a reserved sender id"
+                        "'{sender}' is a reserved sender id"
                     ))),
                 )
                     .into_response();
@@ -386,15 +388,20 @@ pub const AUTHORITY_HEADER: &str = "x-paw-authority";
 /// and an `agent.status` or `agent.artifact` that claims the `verified`
 /// status for an agent other than the root identity — the roster copies
 /// that status straight into the agent's row, so it would mark the branch
-/// verified as surely as `agent.verified` does. Feedback from any other
-/// sender (the branch-guard hook, a person) and every other status are not
+/// verified as surely as `agent.verified` does. `orchestrator.freeze` is a
+/// verdict too: it stops a worker's commits; so is an `agent.advanced-main`
+/// carrying `merged_sha`, which the exit summary trusts as merge truth. Feedback from any other sender
+/// (the branch-guard hook, a person) and every other status are not
 /// verdicts.
 fn is_verdict(msg: &BrokerMessage) -> bool {
     let claims_verified = |agent_id: &str, status: &str| {
         agent_id != crate::surface::ROOT_AGENT_ID && status.trim().eq_ignore_ascii_case("verified")
     };
     match msg {
-        BrokerMessage::Verified { .. } => true,
+        BrokerMessage::Verified { .. } | BrokerMessage::Freeze { .. } => true,
+        // A merged tip decides whether the exit summary counts the branch
+        // merged, so only the root may assert one.
+        BrokerMessage::AdvancedMain { payload } => payload.merged_sha.is_some(),
         BrokerMessage::Feedback { payload, .. } => payload.from == crate::surface::ROOT_AGENT_ID,
         BrokerMessage::Status { agent_id, payload } => claims_verified(agent_id, &payload.status),
         BrokerMessage::Artifact { agent_id, payload } => claims_verified(agent_id, &payload.status),
@@ -720,6 +727,28 @@ async fn log(State(state): State<Arc<BrokerState>>, Query(params): Query<LogQuer
 async fn status(State(state): State<Arc<BrokerState>>) -> Response {
     let uptime = state.uptime_seconds();
     let agents = delivery::agent_status_snapshot(&state);
+    let (verified_shas, frozen) = {
+        let mut inner = state.write();
+        // The marker is the enforcement: a freeze whose worktree no longer
+        // holds one (`sweep.sh unfreeze`, a verdict lifted out of band) is
+        // over, so the record is dropped rather than reported.
+        let lifted: Vec<String> = inner
+            .frozen
+            .keys()
+            .filter(|agent| {
+                inner
+                    .watched_paths
+                    .iter()
+                    .find(|(_, id)| id == agent)
+                    .is_some_and(|(path, _)| crate::freeze::marker_present(path) == Some(false))
+            })
+            .cloned()
+            .collect();
+        for agent in lifted {
+            inner.frozen.remove(&agent);
+        }
+        (inner.verified_shas.clone(), inner.frozen.clone())
+    };
     // `repo_root` is what the stale-broker probe compares against its own
     // repository before it will reattach, so a broker that was started
     // without a declared repository reports an empty string rather than
@@ -744,6 +773,8 @@ async fn status(State(state): State<Arc<BrokerState>>) -> Response {
             // moved" — the question a roster of repeated `working`
             // heartbeats cannot.
             wave: Some(state.wave_status()),
+            verified_shas: verified_shas.into_iter().collect(),
+            frozen: frozen.into_iter().collect(),
         }),
     )
         .into_response()
@@ -2668,6 +2699,80 @@ mod tests {
                 "{agent} must receive the broadcast verified"
             );
         }
+    }
+
+    const FREEZE: &str = r#"{"type":"orchestrator.freeze","agent_id":"feat-xx","sha":"abc123"}"#;
+
+    /// Scenario: A freeze without the credential is refused — 403, nothing
+    /// delivered, nothing recorded.
+    #[tokio::test]
+    async fn freeze_without_the_credential_is_refused_and_records_nothing() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let before = log_and_inbox_len(&state, "feat-xx");
+
+        let (status, _) = post_authority(&state, FREEZE, None).await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(log_and_inbox_len(&state, "feat-xx"), before);
+        assert!(get_status(&state).await.get("frozen").is_none());
+    }
+
+    /// Scenario: A freeze reaches only its agent, `/status` shows it frozen,
+    /// and a verified carrying a tip clears it and shows the verified tip.
+    #[tokio::test]
+    async fn an_authorised_freeze_is_shown_in_status_until_verified() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        register(&state, "feat-yy").await;
+
+        let (status, _) = post_authority(&state, FREEZE, Some(AUTHORITY)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(log_and_inbox_len(&state, "feat-xx").1, 1);
+        assert_eq!(log_and_inbox_len(&state, "feat-yy").1, 0);
+        assert_eq!(
+            get_status(&state).await["frozen"],
+            serde_json::json!({"feat-xx": "abc123"})
+        );
+
+        let verified = r#"{"type":"agent.verified","agent_id":"feat-xx","payload":{"verified_by":"orchestrator","message":"ok","sha":"abc123"}}"#;
+        assert_eq!(
+            post_authority(&state, verified, Some(AUTHORITY)).await.0,
+            StatusCode::ACCEPTED
+        );
+        let body = get_status(&state).await;
+        assert!(body.get("frozen").is_none(), "{body}");
+        assert_eq!(
+            body["verified_shas"],
+            serde_json::json!({"feat-xx": "abc123"})
+        );
+    }
+
+    /// An advanced-main carrying `merged_sha` decides merge truth, so it needs
+    /// the credential; one without it is unchanged; the merge-check sender id
+    /// is reserved.
+    #[tokio::test]
+    async fn advanced_main_with_a_merged_tip_needs_the_credential() {
+        let state = authority_state();
+        let with_tip = r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/x","new_main_sha":"0123456789ab","base":"main","merged_at":"2026-11-17T09:30:00Z","merged_sha":"aaa111"}"#;
+        let without = r#"{"type":"agent.advanced-main","from":"orchestrator","merged_branch":"feat/x","new_main_sha":"0123456789ab","base":"main","merged_at":"2026-11-17T09:30:00Z"}"#;
+        assert_eq!(
+            post_authority(&state, with_tip, None).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_authority(&state, with_tip, Some(AUTHORITY)).await.0,
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            post_authority(&state, without, None).await.0,
+            StatusCode::ACCEPTED
+        );
+        let spoof = r#"{"type":"agent.question","agent_id":"merge-check","payload":{"question":"[merge-check] fake"}}"#;
+        assert_eq!(
+            post_authority(&state, spoof, None).await.0,
+            StatusCode::BAD_REQUEST
+        );
     }
 
     /// Scenario: Branch-guard feedback from a worktree is still accepted.

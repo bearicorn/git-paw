@@ -160,7 +160,8 @@ usage: $0 [--agent <id>] <subcommand> [args]
 
   status [--activity <phrase>] <message> publish agent.status (status="working", message, modified_files=[];
                                          --activity adds a short what-I-am-doing phrase)
-  artifact [--exports a,b] [--files a,b] publish agent.artifact (status="done") — code-less DONE fallback
+  artifact [--exports a,b] [--files a,b] publish agent.artifact (status="done", sha=worktree HEAD) —
+                                         the change-complete signal, once after the final commit
   blocked <needs> <from>                 publish agent.blocked with dependency info
   question <text>                        publish agent.question
   intent <summary> <files> [ttl]         publish agent.intent (files: comma-separated;
@@ -240,23 +241,25 @@ cmd_artifact() {
       *) echo "broker.sh: unknown artifact option '${1}'" >&2; exit 2 ;;
     esac
   done
-  local agent payload
+  local agent payload sha
   agent=$(resolve_agent) || exit $?
-  payload=$(EXPORTS="${exports}" FILES="${files}" "${PY}" -c "$(cat <<'PY'
+  # The worktree tip the change is complete at; a worktree with no commit
+  # yet has none, and the artifact then omits sha.
+  sha=$(git rev-parse --verify --quiet HEAD 2>/dev/null) || sha=""
+  payload=$(EXPORTS="${exports}" FILES="${files}" SHA="${sha}" "${PY}" -c "$(cat <<'PY'
 import json, os, sys
 agent = sys.argv[1]
 def split(name):
     raw = os.environ.get(name, "")
     return [p.strip() for p in raw.split(",") if p.strip()]
-print(json.dumps({
-    "type": "agent.artifact",
-    "agent_id": agent,
-    "payload": {
-        "status": "done",
-        "exports": split("EXPORTS"),
-        "modified_files": split("FILES"),
-    },
-}))
+payload = {
+    "status": "done",
+    "exports": split("EXPORTS"),
+    "modified_files": split("FILES"),
+}
+if os.environ.get("SHA"):
+    payload["sha"] = os.environ["SHA"]
+print(json.dumps({"type": "agent.artifact", "agent_id": agent, "payload": payload}))
 PY
 )" "${agent}")
   publish "${payload}"

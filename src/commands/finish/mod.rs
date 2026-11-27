@@ -828,6 +828,7 @@ fn announce(
             summary: Some(format!(
                 "git paw finish integrated '{branch}' into '{target}'"
             )),
+            merged_sha: None,
         },
     };
     match BrokerClient::new(url).publish(&msg) {

@@ -635,6 +635,8 @@ mod tests {
                 })
                 .collect(),
             wave: None,
+            verified_shas: std::collections::BTreeMap::new(),
+            frozen: std::collections::BTreeMap::new(),
         }
     }
 

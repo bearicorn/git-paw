@@ -66,6 +66,9 @@ pub const BIT_LEARNING: u16 = 1 << 9;
 /// visible in the default `All` mode and a dedicated chip awaits a keybinding
 /// decision in a dashboard-scoped change.
 pub const BIT_ANSWER: u16 = 1 << 10;
+/// Filter bit for `orchestrator.freeze` messages. Like [`BIT_ANSWER`] it has
+/// no chip: the digit hotkeys are exhausted, so freezes show in `All` mode.
+pub const BIT_FREEZE: u16 = 1 << 11;
 
 /// The "show everything" sentinel. Distinct from the bitwise-OR of every
 /// known bit so that selecting every chip individually is still treated as
@@ -109,6 +112,7 @@ pub fn message_bit(msg: &BrokerMessage) -> u16 {
         BrokerMessage::AdvancedMain { .. } => BIT_ADVANCED_MAIN,
         BrokerMessage::Learning { .. } => BIT_LEARNING,
         BrokerMessage::Answer { .. } => BIT_ANSWER,
+        BrokerMessage::Freeze { .. } => BIT_FREEZE,
     }
 }
 
@@ -388,6 +392,7 @@ pub fn type_short(msg: &BrokerMessage) -> &'static str {
         BrokerMessage::AdvancedMain { .. } => "advanced-main",
         BrokerMessage::Learning { .. } => "learning",
         BrokerMessage::Answer { .. } => "answer",
+        BrokerMessage::Freeze { .. } => "freeze",
     }
 }
 
@@ -445,7 +450,20 @@ pub fn derive_summary(msg: &BrokerMessage) -> String {
                 None => payload.summary.clone(),
             }
         }
-        BrokerMessage::VerifyNow { branch_id } => format!("verify {branch_id}"),
+        BrokerMessage::VerifyNow {
+            branch_id,
+            trigger,
+            sha,
+        } => {
+            let trigger = trigger.as_deref().map(|t| format!(" ({t})"));
+            let sha = sha.as_deref().map(|s| format!(" @ {s}"));
+            format!(
+                "verify {branch_id}{}{}",
+                trigger.unwrap_or_default(),
+                sha.unwrap_or_default()
+            )
+        }
+        BrokerMessage::Freeze { sha, .. } => format!("frozen @ {sha}"),
         BrokerMessage::AdvancedMain { payload, .. } => match &payload.summary {
             Some(s) if !s.trim().is_empty() => s.clone(),
             _ => format!(
@@ -1419,6 +1437,7 @@ mod tests {
             payload: VerifiedPayload {
                 verified_by: "supervisor".to_string(),
                 message: Some("all tests pass".to_string()),
+                sha: None,
             },
         };
         assert_eq!(derive_summary(&with), "by supervisor: all tests pass");
@@ -1427,6 +1446,7 @@ mod tests {
             payload: VerifiedPayload {
                 verified_by: "supervisor".to_string(),
                 message: None,
+                sha: None,
             },
         };
         assert_eq!(derive_summary(&without), "by supervisor");
@@ -1504,6 +1524,8 @@ mod tests {
     fn summary_verify_now() {
         let msg = BrokerMessage::VerifyNow {
             branch_id: "feat-bar".to_string(),
+            sha: None,
+            trigger: None,
         };
         assert_eq!(derive_summary(&msg), "verify feat-bar");
     }

@@ -71,6 +71,11 @@ pub enum MessageError {
     /// The advanced-main `base` field is empty or whitespace-only.
     #[error("base field must not be empty")]
     EmptyBase,
+
+    /// The freeze `sha` field is empty or whitespace-only.
+    #[error("freeze sha field must not be empty")]
+    EmptyFreezeSha,
+
     /// The learning `category` field is empty or whitespace-only.
     #[error("learning category field must not be empty")]
     EmptyCategory,
@@ -176,6 +181,10 @@ pub struct VerifiedPayload {
     pub verified_by: String,
     /// Optional human-readable summary of the verification result.
     pub message: Option<String>,
+    /// The branch tip the verification ran against. The broker records the
+    /// latest one per agent for the merge check. Omitted from the wire when
+    /// absent.
+    pub sha: Option<String>,
 }
 
 /// Payload for `agent.question` messages.
@@ -370,6 +379,10 @@ pub struct AdvancedMainPayload {
     pub merged_at: DateTime<Utc>,
     /// Optional one-line human-readable summary of what merged.
     pub summary: Option<String>,
+    /// The merged branch's tip, checked by the broker against the last
+    /// verified tip for that branch's agent. Omitted from the wire when
+    /// absent.
+    pub merged_sha: Option<String>,
 }
 
 impl AdvancedMainPayload {
@@ -470,9 +483,10 @@ pub struct LearningPayload {
 /// whose values are `"agent.status"`, `"agent.artifact"`, `"agent.blocked"`,
 /// `"agent.verified"`, `"agent.feedback"`, `"agent.answer"`,
 /// `"agent.question"`, `"agent.intent"`, `"agent.advanced-main"`,
-/// `"agent.learning"`, and `"orchestrator.verify-now"`.
-/// The last is broker-emitted rather than agent-published; see
-/// [`BrokerMessage::VerifyNow`].
+/// `"agent.learning"`, `"orchestrator.verify-now"`, and
+/// `"orchestrator.freeze"`. `verify-now` is broker-emitted rather than
+/// agent-published; see [`BrokerMessage::VerifyNow`]. `freeze` is a verdict
+/// the orchestrator publishes; see [`BrokerMessage::Freeze`].
 ///
 /// `Eq` is intentionally not derived: the `agent.learning` payload carries a
 /// [`serde_json::Value`] body, which is `PartialEq` but not `Eq`.
@@ -582,8 +596,34 @@ pub enum BrokerMessage {
         /// The committing branch whose commit should be verified now. Copied
         /// verbatim from the triggering artifact's `agent_id`.
         branch_id: String,
+        /// What drew the nudge: [`VERIFY_TRIGGER_COMMIT`] for a `committed`
+        /// artifact, [`VERIFY_TRIGGER_COMPLETE`] for a `done` artifact.
+        /// Absent from a nudge an older broker emitted.
+        trigger: Option<String>,
+        /// The triggering artifact's `sha`, when it carried one.
+        sha: Option<String>,
+    },
+    /// Freeze verdict -- the orchestrator marks `agent_id`'s branch as under
+    /// verification at `sha`. Needs the authority credential at `/publish`,
+    /// routes to that agent's inbox only, and is recorded until an
+    /// `agent.verified` or orchestrator `agent.feedback` for the agent
+    /// clears it. The worktree's pre-commit guard enforces the freeze
+    /// through the `paw-frozen` marker `sweep.sh freeze` writes.
+    Freeze {
+        /// The agent whose branch is frozen.
+        agent_id: String,
+        /// The branch tip under verification.
+        sha: String,
     },
 }
+
+/// [`BrokerMessage::VerifyNow`] `trigger` for a nudge drawn by a `committed`
+/// artifact (one commit landed).
+pub const VERIFY_TRIGGER_COMMIT: &str = "commit";
+
+/// [`BrokerMessage::VerifyNow`] `trigger` for a nudge drawn by a `done`
+/// artifact (the worker's change is complete).
+pub const VERIFY_TRIGGER_COMPLETE: &str = "complete";
 
 impl BrokerMessage {
     /// Deserializes and validates a broker message from a JSON string.
@@ -606,7 +646,8 @@ impl BrokerMessage {
             | Self::Feedback { agent_id, .. }
             | Self::Answer { agent_id, .. }
             | Self::Question { agent_id, .. }
-            | Self::Intent { agent_id, .. } => agent_id,
+            | Self::Intent { agent_id, .. }
+            | Self::Freeze { agent_id, .. } => agent_id,
             // `AdvancedMain` has no top-level `agent_id`; the sender identity
             // is the payload's `from` field (typically `"supervisor"`).
             Self::AdvancedMain { payload } => &payload.from,
@@ -614,7 +655,7 @@ impl BrokerMessage {
             Self::Learning { payload } => &payload.agent_id,
             // `VerifyNow` has no publishing agent; the closest identity is the
             // committing branch it nudges verification for.
-            Self::VerifyNow { branch_id } => branch_id,
+            Self::VerifyNow { branch_id, .. } => branch_id,
         }
     }
 
@@ -630,6 +671,7 @@ impl BrokerMessage {
     /// - `Intent` returns `"intent"`
     /// - `AdvancedMain` returns `"advanced-main"`
     /// - `VerifyNow` returns `"verify-now"`
+    /// - `Freeze` returns `"freeze"`
     pub fn status_label(&self) -> &str {
         match self {
             Self::Status { payload, .. } => &payload.status,
@@ -643,6 +685,7 @@ impl BrokerMessage {
             Self::AdvancedMain { .. } => "advanced-main",
             Self::Learning { .. } => "learning",
             Self::VerifyNow { .. } => "verify-now",
+            Self::Freeze { .. } => "freeze",
         }
     }
 
@@ -755,6 +798,12 @@ impl BrokerMessage {
             // `branch_id` is the message's `agent_id()`, so the empty-id guard
             // at the top of this method already rejects a blank branch.
             Self::VerifyNow { .. } => {}
+            // `agent_id` is covered by the empty-id guard at the top.
+            Self::Freeze { sha, .. } => {
+                if sha.trim().is_empty() {
+                    return Err(MessageError::EmptyFreezeSha);
+                }
+            }
         }
         Ok(())
     }
@@ -866,8 +915,22 @@ impl fmt::Display for BrokerMessage {
                     payload.agent_id, payload.category, scope, payload.title
                 )
             }
-            Self::VerifyNow { branch_id } => {
-                write!(f, "[{branch_id}] verify-now")
+            Self::VerifyNow {
+                branch_id,
+                trigger,
+                sha,
+            } => {
+                write!(f, "[{branch_id}] verify-now")?;
+                if let Some(trigger) = trigger {
+                    write!(f, " ({trigger})")?;
+                }
+                if let Some(sha) = sha {
+                    write!(f, " at {sha}")?;
+                }
+                Ok(())
+            }
+            Self::Freeze { agent_id, sha } => {
+                write!(f, "[{agent_id}] frozen for verification at {sha}")
             }
         }
     }
@@ -1148,6 +1211,7 @@ mod tests {
                             .unwrap()
                             .with_timezone(&Utc),
                         summary: None,
+                        merged_sha: None,
                     },
                 },
                 "orchestrator",
@@ -1170,9 +1234,20 @@ mod tests {
                 // `VerifyNow` has no publishing agent; its branch is the id.
                 BrokerMessage::VerifyNow {
                     branch_id: "feat-bar".to_string(),
+                    sha: None,
+                    trigger: None,
                 },
                 "feat-bar",
                 "verify-now",
+            ),
+            (
+                // `Freeze` names the frozen agent in its envelope.
+                BrokerMessage::Freeze {
+                    agent_id: "feat-x".to_string(),
+                    sha: "abc123".to_string(),
+                },
+                "feat-x",
+                "freeze",
             ),
         ]
     }
@@ -1695,6 +1770,7 @@ mod tests {
             payload: VerifiedPayload {
                 verified_by: verified_by.to_string(),
                 message: message.map(str::to_string),
+                sha: None,
             },
         }
     }
@@ -1745,6 +1821,13 @@ mod tests {
         let json = r#"{"type":"agent.verified","agent_id":"feat-errors","payload":{"verified_by":"","message":null}}"#;
         let err = BrokerMessage::from_json(json).unwrap_err();
         assert!(matches!(err, MessageError::EmptyVerifiedBy));
+    }
+
+    #[test]
+    fn from_json_freeze_with_blank_sha_rejected() {
+        let json = r#"{"type":"orchestrator.freeze","agent_id":"feat-x","sha":"  "}"#;
+        let err = BrokerMessage::from_json(json).unwrap_err();
+        assert!(matches!(err, MessageError::EmptyFreezeSha));
     }
 
     #[test]
@@ -2339,6 +2422,7 @@ mod tests {
                     payload: VerifiedPayload {
                         verified_by: "orchestrator".to_string(),
                         message: None,
+                        sha: None,
                     },
                 },
                 "agent.verified",
@@ -2395,6 +2479,7 @@ mod tests {
                             .unwrap()
                             .with_timezone(&Utc),
                         summary: None,
+                        merged_sha: None,
                     },
                 },
                 "agent.advanced-main",
@@ -2416,19 +2501,28 @@ mod tests {
             (
                 BrokerMessage::VerifyNow {
                     branch_id: "feat/foo".to_string(),
+                    sha: None,
+                    trigger: None,
                 },
                 "orchestrator.verify-now",
             ),
+            (
+                BrokerMessage::Freeze {
+                    agent_id: "feat-x".to_string(),
+                    sha: "abc123".to_string(),
+                },
+                "orchestrator.freeze",
+            ),
         ];
 
-        // Sanity: assert we constructed eleven distinct variants, matching the
+        // Sanity: assert we constructed twelve distinct variants, matching the
         // spec'd count (ten `agent.*` — now including `agent.answer` alongside
         // `agent.advanced-main` and `agent.learning` — plus the broker-emitted
-        // `supervisor.verify-now` nudge).
+        // `orchestrator.verify-now` nudge and the `orchestrator.freeze` verdict).
         assert_eq!(
             variants.len(),
-            11,
-            "expected exactly eleven BrokerMessage variants"
+            12,
+            "expected exactly twelve BrokerMessage variants"
         );
 
         for (msg, expected_tag) in &variants {
@@ -2461,7 +2555,7 @@ mod tests {
             BrokerMessage::from_json(json).expect("the new type decodes"),
         );
         let msg = BrokerMessage::from_json(json).expect("verify-now must parse");
-        let BrokerMessage::VerifyNow { branch_id } = &msg else {
+        let BrokerMessage::VerifyNow { branch_id, .. } = &msg else {
             panic!("expected VerifyNow, got {msg:?}");
         };
         assert_eq!(branch_id, "feat/foo");
@@ -2847,6 +2941,7 @@ mod tests {
             base: "main".to_string(),
             merged_at: ts("2026-06-04T13:30:00Z"),
             summary: None,
+            merged_sha: None,
         };
         assert_eq!(
             payload.deterministic_id(),

@@ -278,16 +278,34 @@ impl GitPawMcpServer {
         let agent = required("agent", &p.agent).map_err(to_err)?;
         let message = required("message", &p.message).map_err(to_err)?;
         let (url, authority) = verdict_endpoint(&self.ctx).map_err(to_err)?;
+        // The verified tip: the frozen one while a freeze is in place (the
+        // gates checked exactly that), else the worktree's HEAD. A HEAD that
+        // moved after the freeze was never checked, so that is refused.
+        let frozen = crate::freeze::frozen_sha(&self.ctx.root, &agent);
+        let head = crate::freeze::agent_head(&self.ctx.root, &agent);
+        if let (Some(frozen), Some(head)) = (&frozen, &head)
+            && frozen != head
+        {
+            return Err(to_err(PawError::McpError(format!(
+                "{agent} is frozen at {frozen} but its HEAD is {head}: the branch moved after \
+                 the freeze — re-run the gates before publishing a verdict"
+            ))));
+        }
+        let sha = frozen.clone().or(head);
         let msg = BrokerMessage::Verified {
-            agent_id: agent,
+            agent_id: agent.clone(),
             payload: VerifiedPayload {
                 verified_by: ROOT_AGENT_ID.to_string(),
                 message: Some(message),
+                sha,
             },
         };
         BrokerClient::new(url)
             .publish_with_authority(&msg, Some(authority.expose()))
             .map_err(to_err)?;
+        // A verdict lifts the freeze, only once the broker has accepted it,
+        // and only the freeze it was given for.
+        crate::freeze::lift_freeze(&self.ctx.root, &agent, frozen.as_deref());
         Ok(Json(PublishResponse { published: true }))
     }
 
@@ -326,8 +344,9 @@ impl GitPawMcpServer {
             None => errors,
         };
         let (url, authority) = verdict_endpoint(&self.ctx).map_err(to_err)?;
+        let frozen = crate::freeze::frozen_sha(&self.ctx.root, &agent);
         let msg = BrokerMessage::Feedback {
-            agent_id: agent,
+            agent_id: agent.clone(),
             payload: FeedbackPayload {
                 from: ROOT_AGENT_ID.to_string(),
                 errors,
@@ -336,6 +355,7 @@ impl GitPawMcpServer {
         BrokerClient::new(url)
             .publish_with_authority(&msg, Some(authority.expose()))
             .map_err(to_err)?;
+        crate::freeze::lift_freeze(&self.ctx.root, &agent, frozen.as_deref());
         Ok(Json(PublishResponse { published: true }))
     }
 }
@@ -905,6 +925,126 @@ mod tests {
                     vec!["rename the flag".to_string()]
                 ),
             ]
+        );
+        drop(handle);
+    }
+
+    /// The MCP verdict tools lift a freeze as `sweep.sh verified` /
+    /// `feedback-gate` do, and `publish_verified` records the frozen tip.
+    #[test]
+    fn mcp_verdicts_lift_the_freeze_and_verified_records_the_frozen_tip() {
+        for verdict in ["verified", "feedback"] {
+            let (handle, url) = spawn_authority_broker(CREDENTIAL);
+            let tmp = tempfile::TempDir::new().unwrap();
+            let repo = tmp.path().join("repo");
+            std::fs::create_dir(&repo).unwrap();
+            git_run(&repo, &["init", "-q", "-b", "main"]);
+            git_run(&repo, &["config", "user.email", "t@e.st"]);
+            git_run(&repo, &["config", "user.name", "T"]);
+            git_run(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            let wt = tmp.path().join("wt");
+            git_run(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "feat/x",
+                    wt.to_str().unwrap(),
+                ],
+            );
+            let marker = crate::freeze::linked_gitdir(&wt)
+                .unwrap()
+                .join(crate::freeze::FROZEN_MARKER);
+            let head = String::from_utf8(
+                Command::new("git")
+                    .current_dir(&wt)
+                    .args(["rev-parse", "HEAD"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .to_string();
+            std::fs::write(&marker, format!("{head}\n")).unwrap();
+            let mut server = root_server(&url, Some(CREDENTIAL));
+            server.ctx.root = repo.canonicalize().unwrap();
+
+            if verdict == "verified" {
+                server
+                    .publish_verified(Parameters(PublishVerifiedParams {
+                        agent: "feat-x".to_string(),
+                        message: "gates green".to_string(),
+                    }))
+                    .expect("accepted");
+                let log = fetch_log_over_http(&url).expect("fetch broker log");
+                assert!(
+                    log.iter()
+                        .any(|m| matches!(m, BrokerMessage::Verified { payload, .. }
+                        if payload.sha.as_deref() == Some(head.as_str()))),
+                    "the verified tip is the frozen one; log: {log:?}"
+                );
+            } else {
+                server
+                    .publish_feedback(Parameters(PublishFeedbackParams {
+                        agent: "feat-x".to_string(),
+                        gate: Some("testing".to_string()),
+                        errors: vec!["one failure".to_string()],
+                    }))
+                    .expect("accepted");
+            }
+            assert!(!marker.exists(), "{verdict} must lift the freeze");
+            drop(handle);
+        }
+    }
+
+    /// `publish_verified` refuses a frozen branch whose HEAD moved after the
+    /// freeze, as `sweep.sh verified` does, and leaves the freeze in place.
+    #[test]
+    fn publish_verified_refuses_a_branch_that_moved_after_the_freeze() {
+        let (handle, url) = spawn_authority_broker(CREDENTIAL);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git_run(&repo, &["init", "-q", "-b", "main"]);
+        git_run(&repo, &["config", "user.email", "t@e.st"]);
+        git_run(&repo, &["config", "user.name", "T"]);
+        git_run(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let wt = tmp.path().join("wt");
+        git_run(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat/x",
+                wt.to_str().unwrap(),
+            ],
+        );
+        let marker = crate::freeze::linked_gitdir(&wt)
+            .unwrap()
+            .join(crate::freeze::FROZEN_MARKER);
+        // Frozen at a tip the worktree is no longer on.
+        std::fs::write(&marker, "0123456789abcdef0123456789abcdef01234567\n").unwrap();
+        let mut server = root_server(&url, Some(CREDENTIAL));
+        server.ctx.root = repo.canonicalize().unwrap();
+
+        let err = server
+            .publish_verified(Parameters(PublishVerifiedParams {
+                agent: "feat-x".to_string(),
+                message: "gates green".to_string(),
+            }))
+            .err()
+            .expect("a moved branch is refused");
+        assert!(err.message.contains("moved after"), "{}", err.message);
+        assert!(marker.exists(), "a refused verdict keeps the freeze");
+        let log = fetch_log_over_http(&url).expect("fetch broker log");
+        assert!(
+            !log.iter()
+                .any(|m| matches!(m, BrokerMessage::Verified { .. }))
         );
         drop(handle);
     }

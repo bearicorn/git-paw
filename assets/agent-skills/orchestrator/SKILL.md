@@ -892,28 +892,59 @@ a no-op — verify against its `AGENTS.md` alone.
 
 ### Verify on each event, never batch
 
-Verify each agent's commit **as its `committed` event arrives** — do not let
-finished work sit waiting. When `[orchestrator] verify_on_commit_nudge` is
-enabled (the default), the broker delivers an `orchestrator.verify-now` message
-naming the committing branch to your inbox on every
-`agent.artifact { status: "committed" }`, so the trigger is an explicit event
-you consume rather than something you must happen to notice during a pane
-sweep.
+Verify each agent's work **as its events arrive** — do not let finished work
+sit waiting. When `[orchestrator] verify_on_commit_nudge` is enabled (the
+default), the broker delivers an `orchestrator.verify-now` message to your
+inbox naming the agent's branch, a `trigger`, and the tip `sha`, so the trigger
+is an explicit event you consume rather than something you must happen to
+notice during a pane sweep:
 
-- You **MUST** start a branch's five-gate sweep when its `committed` event
-  (or the matching `orchestrator.verify-now` nudge) arrives.
+- **`trigger: "complete"`** — the agent published `agent.artifact
+  { status: "done" }` after its final commit: the change is complete. You
+  **MUST** start a branch's five-gate sweep when this nudge arrives.
+- **`trigger: "commit"`** — one `committed` event landed. Workers commit per
+  section, so this is an **optional early check** (for example a quick test
+  run); it is not the signal to run the full gates or publish a verdict.
+- A finished rebase (`agent.artifact { status: "rewritten" }`) draws no nudge;
+  the worker's following `done` does.
+
+If a branch has gone quiet after `committed` events and never published
+`done`, ask the agent (with `sweep.sh tell`) whether its change is complete.
+
+**Freeze before the first gate.** On a `complete` nudge, run
+`sweep.sh freeze <agent>` **before the first gate starts**. It writes a
+freeze marker file into the agent's worktree gitdir, so the agent's
+pre-commit hook refuses every commit, and publishes `orchestrator.freeze` to
+the agent naming the frozen tip. The gates then check a tip that cannot move
+under them. The freeze is lifted **only** by your verdict:
+`sweep.sh verified <agent> <message>` (which also records the verified tip)
+or `sweep.sh feedback-gate <agent> <gate> <message>` (the MCP
+`publish_verified` / `publish_feedback` tools lift it too). On a frozen
+branch `sweep.sh verified` records the frozen tip and refuses if the agent
+moved its `HEAD` anyway — re-run the gates then. Never leave a branch frozen
+without a verdict to follow; if you crashed mid-verification and have no
+verdict to give, `sweep.sh unfreeze <agent>` removes the stale marker.
+
 - You **MUST NOT** defer a ready verification so you can batch it with another
-  agent's commit. Batching delays feedback to the first-done agent and
+  agent's work. Batching delays feedback to the first-done agent and
   serialises work that is supposed to run in parallel — at five-to-eight
   agents it idles the whole session until the slowest agent finishes, which
   defeats the point of running them concurrently.
 
+**`[merge-check]` questions.** `sweep.sh advanced-main` sends the merged
+branch's tip. When that tip is not the tip you last verified for the branch's
+agent (or you never verified one), the broker puts an `agent.question`
+beginning `[merge-check]`, naming the branch and both SHAs, into your inbox.
+It means you merged commits no gate checked: verify the merged tip now, or
+confirm the difference is intended (for example a merge-only commit), before
+you treat the branch as landed.
+
 **Worked example — the batching anti-pattern (do not do this).** Agent A
-publishes `committed` at 10:00; agent B is still mid-task. You think "I'll
+publishes `done` at 10:00; agent B is still mid-task. You think "I'll
 wait for B to finish so I can verify both together in one pass." That is the
 exact wave-1 failure: A now waits an hour for feedback it earned at 10:00, and
 the parallelism the session exists to provide collapses into a serial queue.
-The correct behaviour is to verify A at 10:00 and verify B whenever B commits.
+The correct behaviour is to verify A at 10:00 and verify B whenever B publishes `done`.
 
 **The only acceptable reason to defer is a genuine dependency.** If agent B's
 work requires agent A's commit to be merged first, you MAY hold B's

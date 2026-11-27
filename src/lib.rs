@@ -46,6 +46,7 @@ pub mod dirs;
 pub mod doctor;
 pub mod domain;
 pub mod error;
+pub mod freeze;
 pub mod git;
 pub mod init;
 pub mod interactive;

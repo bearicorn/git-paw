@@ -330,9 +330,9 @@ On exit the drive loop SHALL print a human-readable summary that states the over
 
 The usage section SHALL report attributed token usage (and cost where the CLI reports it) by role — workers grouped by CLI id, and the loop's headless orchestrator invocations — SHALL state how many workers' usage is unknown, and SHALL state that it excludes the operator's own session. When a budget cap is configured it SHALL show each cap beside the known total.
 
-Whether a branch is **merged** SHALL be derived from git refs, never from loop state or broker status: a coding agent's branch counts as merged only when its tip is an ancestor of the default branch (`git merge-base --is-ancestor <branch> <default>` exits `0`, the default branch resolved through the single default-branch resolver). A `verified` or `done` status SHALL NOT by itself count as merged. A comparison git cannot make (a missing branch, an unresolvable ref, a failed spawn) SHALL count as unmerged.
+Whether a branch is **merged** SHALL be derived from git refs, never from loop state or broker status alone: a coding agent's branch counts as merged when its tip is an ancestor of the default branch (`git merge-base --is-ancestor <branch> <default>` exits `0`, the default branch resolved through the single default-branch resolver), OR when a merged tip the loop recorded for that branch from an `agent.advanced-main` `merged_sha` is an ancestor of the default branch. In the second case the branch's commits that are not in the default branch SHALL be reported as commits after the merge, not as unmerged work. A `verified` or `done` status SHALL NOT by itself count as merged. A comparison git cannot make (a missing branch, an unresolvable ref, a failed spawn) SHALL count as unmerged.
 
-The summary SHALL print a wave-level line `N/M branches merged` using the ref-derived count, SHALL list every unmerged branch with its count of commits not in the default branch and its tip SHA, and SHALL annotate each agent's line with its merged / unmerged state alongside its resolved phase. A wave with one or more unmerged branches at exit SHALL NOT be reported `completed`: its outcome SHALL be `escalated-for-review`, with one escalation entry per unmerged branch (verdict `unmerged`, naming the branch, its unmerged-commit count, and its tip). These entries SHALL be added to the summary directly and SHALL NOT be typed into any surface.
+The summary SHALL print a wave-level line `N/M branches merged` using the ref-derived count, SHALL list every unmerged branch with its count of commits not in the default branch and its tip SHA, SHALL list every merged branch with commits after its merge with that count and its tip SHA, and SHALL annotate each agent's line with its merged / unmerged state alongside its resolved phase. A wave with one or more unmerged branches at exit SHALL NOT be reported `completed`: its outcome SHALL be `escalated-for-review`, with one escalation entry per unmerged branch (verdict `unmerged`, naming the branch, its unmerged-commit count, and its tip). These entries SHALL be added to the summary directly and SHALL NOT be typed into any surface.
 
 #### Scenario: Summary reports outcome and escalations
 
@@ -351,12 +351,20 @@ The summary SHALL print a wave-level line `N/M branches merged` using the ref-de
 
 #### Scenario: Finished workers with unmerged branches are not reported as merged
 
-- **GIVEN** a drive loop whose two coding agents both published `done`, while neither branch tip is an ancestor of the default branch
+- **GIVEN** a drive loop whose two coding agents both published `done`, while neither branch tip is an ancestor of the default branch and no merged tip was recorded for either
 - **WHEN** the loop exits and prints the summary
 - **THEN** the wave-level line SHALL read `0/2 branches merged`
 - **AND** each agent's line SHALL show its resolved phase together with `unmerged` and its count of commits not in the default branch
 - **AND** the outcome SHALL be `escalated-for-review`, not `completed`
 - **AND** the escalation list SHALL contain one `unmerged` entry per branch naming its tip SHA
+
+#### Scenario: A commit after the merge does not unmerge the branch
+
+- **GIVEN** a drive loop that recorded `merged_sha = aaa111` for `feat/x` from an `agent.advanced-main`, `aaa111` is an ancestor of the default branch, and the worker then committed once more on `feat/x`
+- **WHEN** the loop exits and prints the summary
+- **THEN** `feat/x` SHALL count as merged in the `N/M branches merged` line
+- **AND** its line SHALL report one commit after the merge with its tip SHA
+- **AND** no `unmerged` escalation entry SHALL be added for `feat/x`
 
 #### Scenario: An undeterminable merge comparison counts as unmerged
 
@@ -377,8 +385,6 @@ The summary SHALL print a wave-level line `N/M branches merged` using the ref-de
 - **WHEN** the summary is printed
 - **THEN** its usage section SHALL show a `sonnet` worker total, an orchestrator-invocation total, and one worker with unknown usage
 - **AND** it SHALL state that the operator's own session is excluded
-
-Test: `src/supervisor/drive.rs::the_usage_section_separates_roles_and_names_unknowns`
 
 ### Requirement: The drive loop self-captures qualitative learnings
 

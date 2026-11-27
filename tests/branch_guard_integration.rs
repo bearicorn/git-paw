@@ -6,7 +6,8 @@
 //! the pre-commit guard blocks a commit whose HEAD branch differs from the
 //! worktree's expected branch when strict, allows it when strict is off, and
 //! the post-commit dispatcher publishes `agent.feedback` + `agent.learning`
-//! on a mismatch. Also asserts the coordination skill teaches the discipline.
+//! on a mismatch. Also asserts the coordination skill teaches the discipline,
+//! and that a `paw-frozen` marker refuses every commit until it is removed.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -227,5 +228,65 @@ fn coordination_skill_teaches_stay_inside_your_worktree() {
     assert!(
         body.contains("pre-commit"),
         "the section must reference the pre-commit branch guard as enforcement"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Frozen-branch guard (verification-lifecycle)
+// ---------------------------------------------------------------------------
+
+/// Writes `paw-frozen` holding `sha` into the repo's gitdir, as `sweep.sh
+/// freeze` does for a worker's linked gitdir.
+fn freeze(repo: &Path, sha: &str) {
+    fs::write(repo.join(".git").join("paw-frozen"), format!("{sha}\n")).expect("write marker");
+}
+
+#[test]
+fn a_frozen_worker_cannot_commit_whatever_strict_is() {
+    for strict in [true, false] {
+        let repo = tempfile::TempDir::new().unwrap();
+        init_repo(repo.path(), "main");
+        git_paw::agents::install_git_hooks(repo.path(), UNREACHABLE, "main", "main", strict)
+            .expect("install hooks");
+        freeze(repo.path(), "abc123");
+
+        let out = attempt_commit(repo.path(), "a.txt");
+
+        assert!(
+            !out.status.success(),
+            "strict={strict}: a frozen branch must refuse the commit"
+        );
+        assert_eq!(out.status.code(), Some(1), "strict={strict}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("abc123"),
+            "strict={strict}: refusal must name the frozen SHA; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("under verification"),
+            "strict={strict}: refusal must say the branch is under verification; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("agent.verified") && stderr.contains("agent.feedback"),
+            "strict={strict}: refusal must name the verdicts that lift it; got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn without_the_frozen_marker_commits_proceed() {
+    let repo = tempfile::TempDir::new().unwrap();
+    init_repo(repo.path(), "main");
+    git_paw::agents::install_git_hooks(repo.path(), UNREACHABLE, "main", "main", true)
+        .expect("install hooks");
+    freeze(repo.path(), "abc123");
+    fs::remove_file(repo.path().join(".git").join("paw-frozen")).expect("lift freeze");
+
+    let out = attempt_commit(repo.path(), "a.txt");
+
+    assert!(
+        out.status.success(),
+        "an unfrozen branch must commit; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }

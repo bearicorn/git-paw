@@ -107,3 +107,9 @@ test = "src/broker/watcher.rs::watch_worktree_burst_republishes_working_once"
 symptom = "the watcher's burst republish misses the test's wait under parallel load; passes alone"
 first_seen = "2026-11-24"
 tracking = "W5, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/e2e_supervisor_launch.rs::launch_does_not_require_an_orchestrator_cli"
+symptom = "the coordinated launch exits non-zero with only deprecation warnings on stderr (about 1 run in 6, also alone); same symptom as the cli_supervisor_no_config entry"
+first_seen = "2026-11-24"
+tracking = "W5-08, v0.21.0 dogfood"

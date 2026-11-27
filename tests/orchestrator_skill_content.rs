@@ -171,6 +171,7 @@ fn skill_teaches_the_helper_subcommands() {
         "events",
         "feedback-gate",
         "verified",
+        "freeze",
         "conflict-ack",
         "status-publish",
         "answer",

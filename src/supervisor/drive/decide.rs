@@ -763,6 +763,9 @@ fn resolved_agent_states(
                 _ => literal.map_or_else(|| "unknown".to_string(), |r| r.status.clone()),
             };
             let merge_note = match merge_results.get(id) {
+                Some(Ok(state)) if state.merged && state.ahead > 0 => {
+                    format!("merged (+{} after merge, tip {})", state.ahead, state.tip)
+                }
                 Some(Ok(state)) if state.merged => "merged".to_string(),
                 Some(Ok(state)) => format!(
                     "unmerged ({} ahead of {default_branch}, tip {})",
@@ -1371,6 +1374,7 @@ mod tests {
                 base: base.to_string(),
                 merged_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 summary: None,
+                merged_sha: None,
             },
         }
     }
