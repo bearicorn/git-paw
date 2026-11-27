@@ -615,9 +615,12 @@ impl LearningsAggregator {
             // `agent.advanced-main` is a supervisor-published merge notification,
             // and `agent.answer` is a non-error supervisor reply — all are
             // coordination signals, not agent learnings, and are ignored.
+            // `orchestrator.freeze` marks a branch under verification; it is
+            // a verdict-side signal, not a learning.
             BrokerMessage::VerifyNow { .. }
             | BrokerMessage::AdvancedMain { .. }
-            | BrokerMessage::Answer { .. } => {}
+            | BrokerMessage::Answer { .. }
+            | BrokerMessage::Freeze { .. } => {}
         }
     }
 
@@ -1476,6 +1479,7 @@ mod tests {
             payload: VerifiedPayload {
                 verified_by: "orchestrator".to_string(),
                 message: None,
+                sha: None,
             },
         }
     }

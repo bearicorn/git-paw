@@ -1297,3 +1297,60 @@ fn broker_sh_still_identifies_its_agent_by_the_current_worktree() {
 
     drop(handle);
 }
+
+/// `broker-agent-helper` "broker.sh artifact carries the worktree tip":
+/// Scenario "The change-complete artifact names the tip" — a `done`
+/// artifact with `sha` = HEAD; in a worktree with no commit it omits `sha`
+/// and still publishes.
+#[test]
+#[serial]
+fn artifact_carries_the_worktree_tip_and_omits_it_without_a_commit() {
+    for with_commit in [true, false] {
+        let repo = TempDir::new().expect("repo");
+        if with_commit {
+            init_git_repo(repo.path());
+        } else {
+            StdCommand::new("git")
+                .current_dir(repo.path())
+                .args(["init", "-q", "-b", "main"])
+                .output()
+                .expect("git init");
+        }
+        let (broker_sh, _) = install_helpers(repo.path());
+        let (handle, port) = spawn_broker();
+        write_broker_config(repo.path(), port);
+
+        let out = run(&broker_sh, repo.path(), &["--agent", "feat-x", "artifact"]);
+        assert!(
+            out.status.success(),
+            "with_commit={with_commit}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let log = fetch_log(port);
+        let parsed: serde_json::Value = serde_json::from_str(&log).expect("parse /log body");
+        let artifact = parsed["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .find(|e| e["message"]["type"] == "agent.artifact")
+            .unwrap_or_else(|| panic!("no agent.artifact reached the broker; log:\n{log}"))
+            ["message"]["payload"]
+            .clone();
+        assert_eq!(artifact["status"], "done");
+        if with_commit {
+            let head = StdCommand::new("git")
+                .current_dir(repo.path())
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .expect("git rev-parse");
+            assert_eq!(
+                artifact["sha"],
+                String::from_utf8_lossy(&head.stdout).trim()
+            );
+        } else {
+            assert!(artifact.get("sha").is_none(), "{artifact}");
+        }
+        drop(handle);
+    }
+}

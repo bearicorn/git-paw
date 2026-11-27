@@ -507,16 +507,23 @@ peers depend on:
 
 ### Terminal action: commit then publish, never archive
 
-Your terminal action as a coding agent is one of two things:
+Your terminal action as a coding agent is your final commit, followed by one
+change-complete signal:
 
-1. **A commit.** The post-commit hook auto-publishes
+1. **Each commit.** The post-commit hook auto-publishes
    `agent.artifact { status: "committed" }` on your behalf, attaching the
-   committed file list. For code changes this is the canonical "done" signal —
-   you do not need to publish anything extra.
-2. **A manual `agent.artifact { status: "done" }`** (rare). Use this only for
-   code-less tasks (planning notes, exploration tasks, doc-only work handled
-   outside this worktree) or to announce named `exports` that peers depend
-   on.
+   committed file list. That event marks one commit landing; it is **not** the
+   change-complete signal, so it does not tell the orchestrator you are done.
+2. **Once, after your final commit: `agent.artifact { status: "done" }`.**
+   Publish it through the helper — for code changes and code-less work alike:
+
+   ```bash
+   {{BROKER_HELPER}} --agent {{BRANCH_ID}} artifact
+   ```
+
+   The helper attaches your worktree's tip (`sha`), and the orchestrator runs
+   its full verification on this signal. Add `--exports` to announce named
+   public items peers depend on.
 
 That is it. Specifically, you SHALL NOT verify or archive the change yourself.
 **Both verification and archival are off-limits for the coding agent — they
@@ -536,9 +543,9 @@ Why this rule is explicit:
   on a branch that is not yet merged and produce a confused git history.
 
 **Stand by after your final commit.** Once your final commit lands, your job is
-to *wait* — not to push the change further through its lifecycle. Let the
-post-commit hook publish `agent.artifact { status: "committed" }` (or, for
-code-less work, publish a manual `agent.artifact { status: "done" }`), then
+to *wait* — not to push the change further through its lifecycle. Publish
+exactly one `agent.artifact { status: "done" }` through the helper's `artifact`
+subcommand (the hook's automatic `committed` events do not count), then
 **stand by**. While standing by you SHALL NOT verify or archive the change —
 those steps are orchestrator-only, as the rule above states. This stand-by
 protocol is the positive counterpart to that orchestrator-only rule —
@@ -547,13 +554,23 @@ of three orchestrator messages:
 
 - **`agent.verified`** — your work passed verification; pick up the next task.
 - **`agent.feedback`** — your work has issues; fix the listed `errors` in your
-  worktree and re-publish `agent.artifact`. An `errors` entry beginning
+  worktree, commit, and publish the change-complete `done` signal again. An `errors` entry beginning
   `[conflict-ack]` is the exception — it is informational and needs no fix
   (see *Messages you may receive* below).
 - **a further `agent.intent`** — new scope routed to you; pick it up.
 
 Publish the terminal signal, then wait for one of those. Do not self-verify, do
-not self-archive, do not assume done-means-merged.
+not self-archive, do not assume done-means-merged. While standing by, do not
+start work the orchestrator did not route to you — no follow-up polish, no
+extra scope, no "while I'm here" commits.
+
+**A frozen branch takes no commits.** Before its first verification gate the
+orchestrator freezes your branch: you receive an `orchestrator.freeze` message
+naming the tip under verification, and your pre-commit hook refuses any commit
+with a message that the branch is under verification. Either one means your
+branch is frozen. While frozen you SHALL NOT commit, amend, rebase or reset —
+the orchestrator is checking exactly the tip you would move. Wait for
+`agent.verified` or `agent.feedback`; either verdict lifts the freeze.
 
 <!-- opsx-role-gating:begin -->
 ### Commands you must not run

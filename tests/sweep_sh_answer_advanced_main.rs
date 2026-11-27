@@ -175,16 +175,6 @@ fn wait_for_bodies(fx: &Fixture, min: usize, timeout: Duration) {
     }
 }
 
-fn git_stdout(root: &std::path::Path, args: &[&str]) -> String {
-    let out = StdCommand::new("git")
-        .current_dir(root)
-        .args(args)
-        .output()
-        .expect("git");
-    assert!(out.status.success(), "git {args:?} failed");
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 #[test]
 #[serial]
 fn answer_publishes_an_agent_answer_to_the_recipient() {
@@ -233,47 +223,21 @@ fn answer_without_re_omits_the_field() {
     );
 }
 
+/// An unresolvable merged branch exits non-zero without publishing.
 #[test]
 #[serial]
-fn advanced_main_resolves_base_and_sha_itself() {
+fn advanced_main_with_an_unresolvable_branch_publishes_nothing() {
     let fx = setup();
-    // A default branch that is not literally `main` proves `base` is
-    // resolved from the checkout rather than hard-coded.
-    git_stdout(&fx.root, &["branch", "-m", "trunk"]);
-    let expected_sha = git_stdout(&fx.root, &["rev-parse", "--short=12", "HEAD"]);
-
-    let out = run_sweep(&fx, &["advanced-main", "feat/auth", "auth landed"]);
-    wait_for_bodies(&fx, 1, Duration::from_secs(5));
+    let out = run_sweep(&fx, &["advanced-main", "feat/missing", "nothing"]);
+    thread::sleep(Duration::from_millis(300));
     fx.stop.store(true, Ordering::SeqCst);
 
+    assert!(!out.status.success());
     assert!(
-        out.status.success(),
-        "advanced-main should exit 0; stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&out.stderr).contains("feat/missing"),
+        "names the branch it could not resolve"
     );
-    let bodies = fx.bodies.lock().unwrap();
-    assert_eq!(bodies.len(), 1, "expected one publish: {bodies:?}");
-    let v: serde_json::Value = serde_json::from_str(&bodies[0]).expect("json");
-    assert_eq!(v["type"], "agent.advanced-main");
-    assert_eq!(v["from"], "orchestrator");
-    assert_eq!(v["merged_branch"], "feat/auth");
-    assert_eq!(v["base"], "trunk");
-    assert_eq!(v["new_main_sha"], expected_sha.as_str());
-    assert_eq!(expected_sha.len(), 12);
-    assert_eq!(v["summary"], "auth landed");
-
-    let msg =
-        BrokerMessage::from_json(&bodies[0]).expect("decodes and validates as a BrokerMessage");
-    match msg {
-        BrokerMessage::AdvancedMain { payload } => {
-            assert_eq!(payload.base, "trunk");
-            assert!(
-                (chrono::Utc::now() - payload.merged_at).num_minutes().abs() < 5,
-                "merged_at is the current UTC time"
-            );
-        }
-        other => panic!("expected AdvancedMain, got {other:?}"),
-    }
+    assert!(fx.bodies.lock().unwrap().is_empty());
 }
 
 #[test]

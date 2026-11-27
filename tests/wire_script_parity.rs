@@ -231,7 +231,7 @@ fn every_helper_publishing_verb_decodes_through_the_wire_type() {
         ),
         (
             "sweep.sh",
-            &["verified", "feat-x", "all gates pass"],
+            &["verified", "--sha", "abc123", "feat-x", "all gates pass"],
             "agent.verified",
         ),
         ("sweep.sh", &["status-publish", "sweeping"], "agent.status"),

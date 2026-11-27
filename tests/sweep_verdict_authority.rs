@@ -193,7 +193,7 @@ fn sweep_verified_sends_the_authority_header() {
     let out = sweep(
         &repo,
         home.path(),
-        &["verified", "feat-xx", "all gates green"],
+        &["verified", "--sha", "abc123", "feat-xx", "all gates green"],
     );
     assert!(out.status.success(), "{}", combined(&out));
     assert!(!combined(&out).contains(CREDENTIAL), "credential leaked");
@@ -282,7 +282,11 @@ fn sweep_verified_with_a_wrong_credential_is_refused() {
     save_session(home.path(), &repo, port, Some("not-the-credential"));
     register(&url, "feat-xx");
 
-    let out = sweep(&repo, home.path(), &["verified", "feat-xx", "nope"]);
+    let out = sweep(
+        &repo,
+        home.path(),
+        &["verified", "--sha", "abc123", "feat-xx", "nope"],
+    );
     assert_eq!(out.status.code(), Some(1), "{}", combined(&out));
     assert!(combined(&out).contains("authority required"));
     assert!(
@@ -306,7 +310,11 @@ fn sweep_verified_without_a_credential_publishes_nothing() {
     let repo = fixture_repo(tmp.path(), port);
     register(&url, "feat-xx");
 
-    let out = sweep(&repo, home.path(), &["verified", "feat-xx", "nope"]);
+    let out = sweep(
+        &repo,
+        home.path(),
+        &["verified", "--sha", "abc123", "feat-xx", "nope"],
+    );
     assert_eq!(out.status.code(), Some(1), "{}", combined(&out));
     assert!(combined(&out).contains("git paw start"));
     assert!(
@@ -469,4 +477,302 @@ fn broker_sh_refuses_inside_a_delegate_run_and_publishes_outside_one() {
         broker_log(&url).contains("feat-x"),
         "outside a delegate run the status is published as before"
     );
+}
+
+// -- verification-lifecycle: broker-agent-helper "sweep.sh verified and
+//    advanced-main send the tips they mean" and "sweep.sh freeze marks a
+//    branch under verification" --
+
+/// Adds a linked worktree on branch `feat/xx` (agent id `feat-xx`) with one
+/// commit of its own; returns its path, linked gitdir and HEAD.
+fn agent_worktree(repo: &Path, parent: &Path) -> (PathBuf, PathBuf, String) {
+    let wt = parent.join("feat-xx");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?} failed");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/xx",
+            wt.to_str().unwrap(),
+        ],
+    );
+    fs::write(wt.join("work.txt"), "work\n").expect("write work");
+    git(&wt, &["add", "work.txt"]);
+    git(&wt, &["commit", "-q", "-m", "work"]);
+    let gitdir = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"]));
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    (wt, gitdir, head)
+}
+
+/// Scenario: verified carries the worktree tip.
+#[test]
+fn sweep_verified_carries_the_worktree_tip() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let (_handle, url, port) = spawn_broker();
+    let tmp = TempDir::new().expect("repo");
+    let wts = TempDir::new().expect("worktrees");
+    let home = TempDir::new().expect("home");
+    let repo = fixture_repo(tmp.path(), port);
+    save_session(home.path(), &repo, port, Some(CREDENTIAL));
+    let (_wt, _gd, head) = agent_worktree(&repo, wts.path());
+    register(&url, "feat-xx");
+
+    let out = sweep(
+        &repo,
+        home.path(),
+        &["verified", "feat-xx", "all gates pass"],
+    );
+
+    assert!(out.status.success(), "{}", combined(&out));
+    let verified: Vec<_> = inbox(&url, "feat-xx")
+        .into_iter()
+        .filter(|m| m["type"] == "agent.verified")
+        .collect();
+    assert_eq!(verified.len(), 1);
+    assert_eq!(verified[0]["payload"]["sha"], head.as_str());
+}
+
+/// A verified for an agent with no worktree and no `--sha` exits non-zero
+/// without publishing.
+#[test]
+fn sweep_verified_without_a_resolvable_tip_publishes_nothing() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let (_handle, url, port) = spawn_broker();
+    let tmp = TempDir::new().expect("repo");
+    let home = TempDir::new().expect("home");
+    let repo = fixture_repo(tmp.path(), port);
+    save_session(home.path(), &repo, port, Some(CREDENTIAL));
+    register(&url, "feat-xx");
+
+    let out = sweep(&repo, home.path(), &["verified", "feat-xx", "ok"]);
+
+    assert_eq!(out.status.code(), Some(2), "{}", combined(&out));
+    assert!(
+        !inbox(&url, "feat-xx")
+            .iter()
+            .any(|m| m["type"] == "agent.verified")
+    );
+}
+
+/// Scenario: Freeze then verify — the marker holds the tip between the two
+/// commands and is gone afterwards; feedback-gate lifts it the same way.
+#[test]
+fn sweep_freeze_then_a_verdict_lifts_the_marker() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    for verdict in [
+        &["verified", "feat-xx", "ok"][..],
+        &["feedback-gate", "feat-xx", "testing", "one failure"][..],
+    ] {
+        let (_handle, url, port) = spawn_broker();
+        let tmp = TempDir::new().expect("repo");
+        let wts = TempDir::new().expect("worktrees");
+        let home = TempDir::new().expect("home");
+        let repo = fixture_repo(tmp.path(), port);
+        save_session(home.path(), &repo, port, Some(CREDENTIAL));
+        let (_wt, gitdir, head) = agent_worktree(&repo, wts.path());
+        register(&url, "feat-xx");
+        let marker = gitdir.join("paw-frozen");
+
+        let out = sweep(&repo, home.path(), &["freeze", "feat-xx"]);
+        assert!(out.status.success(), "{}", combined(&out));
+        assert_eq!(
+            fs::read_to_string(&marker).expect("marker written").trim(),
+            head
+        );
+        assert!(
+            inbox(&url, "feat-xx")
+                .iter()
+                .any(|m| m["type"] == "orchestrator.freeze" && m["sha"] == head.as_str())
+        );
+
+        let out = sweep(&repo, home.path(), verdict);
+        assert!(out.status.success(), "{verdict:?}: {}", combined(&out));
+        assert!(!marker.exists(), "{verdict:?} must lift the freeze");
+    }
+}
+
+/// Scenario: A failed freeze publish leaves no marker.
+#[test]
+fn sweep_freeze_refused_by_the_broker_leaves_no_marker() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let (_handle, _url, port) = spawn_broker();
+    let tmp = TempDir::new().expect("repo");
+    let wts = TempDir::new().expect("worktrees");
+    let home = TempDir::new().expect("home");
+    let repo = fixture_repo(tmp.path(), port);
+    save_session(home.path(), &repo, port, Some("not-the-credential"));
+    let (_wt, gitdir, _head) = agent_worktree(&repo, wts.path());
+
+    let out = sweep(&repo, home.path(), &["freeze", "feat-xx"]);
+
+    assert!(!out.status.success(), "{}", combined(&out));
+    assert!(!gitdir.join("paw-frozen").exists());
+}
+
+/// `sweep.sh advanced-main` resolves `base`, `new_main_sha` and `merged_at`
+/// itself and — Scenario: advanced-main carries the merged tip — sends `merged_sha`,
+/// with the authority credential the broker now demands for it.
+#[test]
+fn sweep_advanced_main_carries_the_merged_tip_with_the_credential() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let (_handle, url, port) = spawn_broker();
+    let tmp = TempDir::new().expect("repo");
+    let home = TempDir::new().expect("home");
+    let repo = fixture_repo(tmp.path(), port);
+    save_session(home.path(), &repo, port, Some(CREDENTIAL));
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // A default branch that is not literally `main` proves `base` is
+    // resolved from the checkout rather than hard-coded.
+    git(&["branch", "-m", "trunk"]);
+    git(&["branch", "feat/auth"]);
+    let merged_tip = git(&["rev-parse", "feat/auth"]);
+    let new_main = git(&["rev-parse", "--short=12", "HEAD"]);
+    register(&url, "feat-yy");
+
+    let out = sweep(
+        &repo,
+        home.path(),
+        &["advanced-main", "feat/auth", "auth landed"],
+    );
+
+    assert!(out.status.success(), "{}", combined(&out));
+    let msgs: Vec<_> = inbox(&url, "feat-yy")
+        .into_iter()
+        .filter(|m| m["type"] == "agent.advanced-main")
+        .collect();
+    assert_eq!(msgs.len(), 1);
+    let v = &msgs[0];
+    assert_eq!(v["from"], "orchestrator");
+    assert_eq!(v["merged_branch"], "feat/auth");
+    assert_eq!(v["base"], "trunk");
+    assert_eq!(v["new_main_sha"], new_main.as_str());
+    assert_eq!(v["summary"], "auth landed");
+    assert_eq!(v["merged_sha"], merged_tip.as_str());
+}
+
+/// Review round 1: a frozen branch whose HEAD moved after the freeze is not
+/// verified; one still at the frozen tip records that tip.
+#[test]
+fn sweep_verified_on_a_frozen_branch_uses_the_frozen_tip() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let (_handle, url, port) = spawn_broker();
+    let tmp = TempDir::new().expect("repo");
+    let wts = TempDir::new().expect("worktrees");
+    let home = TempDir::new().expect("home");
+    let repo = fixture_repo(tmp.path(), port);
+    save_session(home.path(), &repo, port, Some(CREDENTIAL));
+    let (wt, gitdir, head) = agent_worktree(&repo, wts.path());
+    register(&url, "feat-xx");
+    assert!(
+        sweep(&repo, home.path(), &["freeze", "feat-xx"])
+            .status
+            .success()
+    );
+
+    // The worker bypasses the hook and moves its tip.
+    let moved = Command::new("git")
+        .args([
+            "commit",
+            "-q",
+            "--no-verify",
+            "--allow-empty",
+            "-m",
+            "sneaky",
+        ])
+        .current_dir(&wt)
+        .status()
+        .expect("git");
+    assert!(moved.success());
+    let out = sweep(&repo, home.path(), &["verified", "feat-xx", "ok"]);
+    assert_eq!(out.status.code(), Some(1), "{}", combined(&out));
+    assert!(combined(&out).contains(&head), "names the frozen tip");
+    assert!(
+        gitdir.join("paw-frozen").exists(),
+        "a refused verify keeps the freeze"
+    );
+    assert!(
+        !inbox(&url, "feat-xx")
+            .iter()
+            .any(|m| m["type"] == "agent.verified")
+    );
+
+    // Back at the frozen tip, the frozen tip is what is verified.
+    let reset = Command::new("git")
+        .args(["reset", "-q", "--hard", &head])
+        .current_dir(&wt)
+        .status()
+        .expect("git");
+    assert!(reset.success());
+    let out = sweep(&repo, home.path(), &["verified", "feat-xx", "ok"]);
+    assert!(out.status.success(), "{}", combined(&out));
+    assert!(
+        inbox(&url, "feat-xx")
+            .iter()
+            .any(|m| m["type"] == "agent.verified" && m["payload"]["sha"] == head.as_str())
+    );
+    assert!(!gitdir.join("paw-frozen").exists());
+}
+
+/// `sweep.sh unfreeze` removes a stale marker; `freeze` refuses the main
+/// checkout.
+#[test]
+fn sweep_unfreeze_removes_a_stale_marker_and_freeze_refuses_the_main_checkout() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let (_handle, _url, port) = spawn_broker();
+    let tmp = TempDir::new().expect("repo");
+    let wts = TempDir::new().expect("worktrees");
+    let home = TempDir::new().expect("home");
+    let repo = fixture_repo(tmp.path(), port);
+    save_session(home.path(), &repo, port, Some(CREDENTIAL));
+    let (_wt, gitdir, _head) = agent_worktree(&repo, wts.path());
+    fs::write(gitdir.join("paw-frozen"), "abc123\n").unwrap();
+
+    let out = sweep(&repo, home.path(), &["unfreeze", "feat-xx"]);
+    assert!(out.status.success(), "{}", combined(&out));
+    assert!(!gitdir.join("paw-frozen").exists());
+
+    // The main checkout is on `main`, which derives agent id `agent-main`.
+    let out = sweep(&repo, home.path(), &["freeze", "agent-main"]);
+    assert_eq!(out.status.code(), Some(2), "{}", combined(&out));
+    assert!(!repo.join(".git/paw-frozen").exists());
 }

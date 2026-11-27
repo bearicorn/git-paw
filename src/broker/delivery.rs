@@ -37,7 +37,10 @@ pub(crate) fn sender_id(msg: &BrokerMessage) -> &str {
         // The learning's sender lives in the payload (no envelope id).
         BrokerMessage::Learning { payload } => &payload.agent_id,
         // Broker-emitted; the branch it nudges is the closest identity.
-        BrokerMessage::VerifyNow { branch_id } => branch_id,
+        BrokerMessage::VerifyNow { branch_id, .. } => branch_id,
+        // A verdict: the envelope names the frozen agent, the sender is the
+        // root identity whose credential `/publish` demands.
+        BrokerMessage::Freeze { .. } => ROOT_AGENT_ID,
     }
 }
 /// Whether a message updates the agent roster (`/status` `agents[]`).
@@ -48,7 +51,7 @@ pub(crate) fn sender_id(msg: &BrokerMessage) -> &str {
 /// the sender's identity in *payload* fields (`from` / `verified_by`); harvesting
 /// those into the roster mints phantom rows (W15-16: a `from:"human"` feedback
 /// created a `"human"` agent that never heartbeats). `VerifyNow` is
-/// broker-internal. All excluded variants are still routed and stored by
+/// broker-internal, and `Freeze` names its target, not its sender. All excluded variants are still routed and stored by
 /// [`route_message`]; they just never touch the roster.
 fn upserts_roster(msg: &BrokerMessage) -> bool {
     matches!(
@@ -172,7 +175,10 @@ pub fn message_is_progress(inner: &BrokerStateInner, msg: &BrokerMessage) -> boo
         | BrokerMessage::Intent { .. }
         | BrokerMessage::Answer { .. }
         | BrokerMessage::Learning { .. }
-        | BrokerMessage::VerifyNow { .. } => false,
+        | BrokerMessage::VerifyNow { .. }
+        // A freeze stops the branch while it is verified; the verdict that
+        // follows is the progress.
+        | BrokerMessage::Freeze { .. } => false,
     }
 }
 
@@ -293,7 +299,7 @@ fn update_agent_record(inner: &mut BrokerStateInner, msg: &BrokerMessage) {
 /// - Appends the message to the in-memory log
 pub fn publish_message(state: &Arc<BrokerState>, msg: &BrokerMessage) {
     let seq = state.next_seq();
-    let progressed = {
+    let (progressed, verified_tip) = {
         let mut inner = state.write();
 
         // Classify before the record is overwritten: "differs from the
@@ -301,6 +307,7 @@ pub fn publish_message(state: &Arc<BrokerState>, msg: &BrokerMessage) {
         let progressed = message_is_progress(&inner, msg);
 
         update_agent_record(&mut inner, msg);
+        let verified_tip = record_verification_state(&mut inner, msg);
 
         // Append to the in-memory message log
         inner
@@ -310,8 +317,13 @@ pub fn publish_message(state: &Arc<BrokerState>, msg: &BrokerMessage) {
         // Route based on message type
         route_message(&mut inner, msg, seq);
 
-        progressed
+        (progressed, verified_tip)
     };
+    // Persist a verified tip beside its worktree, outside the lock, so a
+    // restarted broker can restore it (see `start_broker_with`).
+    if let Some((worktree, sha)) = verified_tip {
+        crate::freeze::record_verified_tip(&worktree, &sha);
+    }
 
     if progressed {
         state.mark_progress();
@@ -330,23 +342,55 @@ pub fn publish_message(state: &Arc<BrokerState>, msg: &BrokerMessage) {
         a.observe(msg);
     }
 
-    // Per-commit verification nudge: when an agent publishes a `committed`
-    // artifact and the feature is enabled, emit a `supervisor.verify-now`
-    // nudge so the supervisor verifies this commit on an explicit event
-    // rather than waiting to notice it during a sweep — and never batches it
-    // with another agent's commit. The nudge carries the committing branch
-    // verbatim. Emitted as a separate message (recursive publish) so it gets
-    // its own sequence number, lands in the log, and routes to the supervisor
-    // inbox; `update_agent_record` skips it so it does not perturb the
-    // committing agent's record.
+    // Verification nudge: when the feature is enabled, a `committed`
+    // artifact draws a `verify-now` with trigger `commit`, and a `done`
+    // artifact (the worker's change-complete signal) one with trigger
+    // `complete`; a `rewritten` artifact draws none. The orchestrator
+    // verifies on an explicit event rather than noticing it during a sweep,
+    // and never batches one agent's event with another's. Emitted as a
+    // separate message (recursive publish) so it gets its own sequence
+    // number, lands in the log, and routes to the orchestrator inbox;
+    // `update_agent_record` skips it so it does not perturb the agent's
+    // record.
     if state.verify_on_commit_nudge
         && let BrokerMessage::Artifact { agent_id, payload } = msg
-        && payload.status == "committed"
+        && let Some(trigger) = verify_trigger(&payload.status)
     {
         let nudge = BrokerMessage::VerifyNow {
             branch_id: agent_id.clone(),
+            trigger: Some(trigger.to_string()),
+            sha: payload.sha.clone(),
         };
         publish_message(state, &nudge);
+    }
+
+    // Merge check: an advanced-main whose merged tip is not the last
+    // verified tip of that branch's agent raises one question for the
+    // orchestrator. Published after the lock is released, like the nudge.
+    if let BrokerMessage::AdvancedMain { payload } = msg
+        && let Some(merged_sha) = payload.merged_sha.as_deref()
+    {
+        let agent_id = super::messages::slugify_branch(&payload.merged_branch);
+        let verified = state.read().verified_shas.get(&agent_id).cloned();
+        // Sent as the broker's own merge-check identity, not the worker's:
+        // the question is for the orchestrator, never a worker's to answer.
+        if !verified
+            .as_deref()
+            .is_some_and(|v| same_commit(v, merged_sha))
+        {
+            let question = BrokerMessage::Question {
+                agent_id: MERGE_CHECK_SENDER.to_string(),
+                payload: super::messages::QuestionPayload {
+                    question: format!(
+                        "[merge-check] '{}' merged at {merged_sha}, but its last verified tip is {}. \
+                         Verify the merged tip, or confirm the difference is intended.",
+                        payload.merged_branch,
+                        verified.as_deref().unwrap_or("not recorded")
+                    ),
+                },
+            };
+            publish_message(state, &question);
+        }
     }
 
     // opsx role-gating guard: when a `committed` artifact arrives and a
@@ -362,6 +406,64 @@ pub fn publish_message(state: &Arc<BrokerState>, msg: &BrokerMessage) {
     {
         crate::opsx::role_guard::run_guard(state, agent_id, payload, ctx);
     }
+}
+
+/// Sender id of the broker's `[merge-check]` questions. Not a coding agent's
+/// id, so the drive loop never hands one off as a worker's own question.
+/// Reserved: `/publish` refuses it.
+pub const MERGE_CHECK_SENDER: &str = "merge-check";
+
+/// The verify-nudge trigger an artifact `status` draws, if any: `commit` for
+/// `committed`, `complete` for `done`. A `rewritten` artifact, and every
+/// other status, draws none.
+fn verify_trigger(status: &str) -> Option<&'static str> {
+    match status {
+        "committed" => Some(super::messages::VERIFY_TRIGGER_COMMIT),
+        "done" => Some(super::messages::VERIFY_TRIGGER_COMPLETE),
+        _ => None,
+    }
+}
+
+/// Whether two commit ids name the same commit, allowing either to be an
+/// abbreviation of the other (sweep.sh and the hooks may differ in length).
+fn same_commit(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a))
+}
+
+/// Records the verified tip and the frozen state a verdict carries.
+///
+/// `agent.verified` records its `sha` (when present) as the agent's last
+/// verified tip; `orchestrator.freeze` records the agent as frozen; an
+/// `agent.verified` or orchestrator `agent.feedback` clears the freeze.
+/// Returns the watched worktree and tip to persist for a recorded verified
+/// tip, for the caller to write once the lock is released.
+fn record_verification_state(
+    inner: &mut BrokerStateInner,
+    msg: &BrokerMessage,
+) -> Option<(std::path::PathBuf, String)> {
+    let mut persist = None;
+    match msg {
+        BrokerMessage::Verified { agent_id, payload } => {
+            if let Some(sha) = payload.sha.as_deref().filter(|s| !s.trim().is_empty()) {
+                let sha = sha.trim().to_string();
+                persist = inner
+                    .watched_paths
+                    .iter()
+                    .find_map(|(path, id)| (id == agent_id).then(|| (path.clone(), sha.clone())));
+                inner.verified_shas.insert(agent_id.clone(), sha);
+            }
+            inner.frozen.remove(agent_id);
+        }
+        BrokerMessage::Feedback { agent_id, payload } if payload.from == ROOT_AGENT_ID => {
+            inner.frozen.remove(agent_id);
+        }
+        BrokerMessage::Freeze { agent_id, sha } => {
+            inner.frozen.insert(agent_id.clone(), sha.clone());
+        }
+        _ => {}
+    }
+    persist
 }
 
 fn route_message(inner: &mut BrokerStateInner, msg: &BrokerMessage, seq: u64) {
@@ -405,7 +507,7 @@ fn route_message(inner: &mut BrokerStateInner, msg: &BrokerMessage, seq: u64) {
                 }
             }
         }
-        BrokerMessage::Feedback { agent_id, .. } => {
+        BrokerMessage::Feedback { agent_id, .. } | BrokerMessage::Freeze { agent_id, .. } => {
             // Deliver to the target agent's inbox if it exists
             if let Some(inbox) = inner.queues.get_mut(agent_id) {
                 inbox.push((seq, msg.clone()));
@@ -747,6 +849,7 @@ mod tests {
             payload: VerifiedPayload {
                 verified_by: verified_by.to_string(),
                 message: message.map(str::to_string),
+                sha: None,
             },
         }
     }
@@ -821,6 +924,7 @@ mod tests {
                 base: "main".to_string(),
                 merged_at: chrono::Utc::now(),
                 summary: None,
+                merged_sha: None,
             },
         }
     }
@@ -916,6 +1020,16 @@ mod tests {
                 "the broker's own verify-now nudge",
                 BrokerMessage::VerifyNow {
                     branch_id: "feat-a".to_string(),
+                    sha: None,
+                    trigger: None,
+                },
+                false,
+            ),
+            (
+                "an orchestrator freeze",
+                BrokerMessage::Freeze {
+                    agent_id: "feat-a".to_string(),
+                    sha: "abc123".to_string(),
                 },
                 false,
             ),
@@ -2525,7 +2639,7 @@ mod tests {
         let (msgs, _) = poll_messages(state, "orchestrator", 0);
         msgs.into_iter()
             .filter_map(|m| match m {
-                BrokerMessage::VerifyNow { branch_id } => Some(branch_id),
+                BrokerMessage::VerifyNow { branch_id, .. } => Some(branch_id),
                 _ => None,
             })
             .collect()
@@ -2586,17 +2700,242 @@ mod tests {
         );
     }
 
-    // A non-committed terminal status (e.g. `done`) must NOT trigger the nudge —
-    // the trigger is specifically the committed artifact event.
-    #[test]
-    fn done_artifact_does_not_trigger_nudge() {
-        let state = nudge_state();
-        publish_message(&state, &make_artifact("feat-foo", "done", &[]));
+    // === verification-lifecycle: nudge triggers, freeze, merge check ===
 
-        assert!(
-            supervisor_verify_now_branches(&state).is_empty(),
-            "only `committed` artifacts trigger the verify-now nudge, not `done`"
+    fn artifact_at(agent_id: &str, status: &str, sha: Option<&str>) -> BrokerMessage {
+        BrokerMessage::Artifact {
+            agent_id: agent_id.to_string(),
+            payload: crate::broker::messages::ArtifactPayload {
+                status: status.to_string(),
+                exports: Vec::new(),
+                modified_files: Vec::new(),
+                sha: sha.map(str::to_string),
+            },
+        }
+    }
+
+    /// Every verify nudge in the orchestrator inbox as `(branch, trigger, sha)`.
+    fn nudges(state: &Arc<BrokerState>) -> Vec<(String, Option<String>, Option<String>)> {
+        let (msgs, _) = poll_messages(state, "orchestrator", 0);
+        msgs.into_iter()
+            .filter_map(|m| match m {
+                BrokerMessage::VerifyNow {
+                    branch_id,
+                    trigger,
+                    sha,
+                } => Some((branch_id, trigger, sha)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Scenario: A committed artifact nudges with trigger commit.
+    // Scenario: A done artifact nudges with trigger complete.
+    #[test]
+    fn committed_and_done_artifacts_nudge_with_their_trigger_and_tip() {
+        for (status, trigger, sha) in [
+            ("committed", "commit", "abc123"),
+            ("done", "complete", "def456"),
+        ] {
+            let state = nudge_state();
+            publish_message(&state, &artifact_at("feat-x", status, Some(sha)));
+            assert_eq!(
+                nudges(&state),
+                vec![(
+                    "feat-x".to_string(),
+                    Some(trigger.to_string()),
+                    Some(sha.to_string())
+                )],
+                "{status}"
+            );
+        }
+    }
+
+    // A `done` without a sha (code-less work in a commit-less worktree) still
+    // nudges; the nudge simply carries no tip.
+    #[test]
+    fn a_done_artifact_without_a_sha_nudges_without_a_tip() {
+        let state = nudge_state();
+        publish_message(&state, &artifact_at("feat-x", "done", None));
+        assert_eq!(
+            nudges(&state),
+            vec![("feat-x".to_string(), Some("complete".to_string()), None)]
         );
+    }
+
+    // Scenario: A rewrite draws no nudge; disabling the nudge suppresses both
+    // triggers.
+    #[test]
+    fn rewritten_and_disabled_draw_no_nudge() {
+        for (enabled, status) in [(true, "rewritten"), (false, "committed"), (false, "done")] {
+            let state = Arc::new(BrokerState::new(None).with_verify_on_commit_nudge(enabled));
+            publish_message(&state, &artifact_at("feat-x", status, Some("abc123")));
+            assert!(
+                nudges(&state).is_empty(),
+                "enabled={enabled} status={status}"
+            );
+        }
+    }
+
+    fn freeze(agent_id: &str, sha: &str) -> BrokerMessage {
+        BrokerMessage::Freeze {
+            agent_id: agent_id.to_string(),
+            sha: sha.to_string(),
+        }
+    }
+
+    fn verified_at(agent_id: &str, sha: Option<&str>) -> BrokerMessage {
+        BrokerMessage::Verified {
+            agent_id: agent_id.to_string(),
+            payload: VerifiedPayload {
+                verified_by: "orchestrator".to_string(),
+                message: None,
+                sha: sha.map(str::to_string),
+            },
+        }
+    }
+
+    // Scenario: A freeze reaches only its agent.
+    #[test]
+    fn a_freeze_reaches_only_its_agent_and_is_recorded() {
+        let state = fresh_state();
+        publish_message(&state, &make_status("feat-x", "working"));
+        publish_message(&state, &make_status("feat-y", "working"));
+
+        publish_message(&state, &freeze("feat-x", "abc123"));
+
+        let has_freeze = |agent: &str| {
+            poll_messages(&state, agent, 0)
+                .0
+                .iter()
+                .any(|m| matches!(m, BrokerMessage::Freeze { .. }))
+        };
+        assert!(has_freeze("feat-x"));
+        assert!(!has_freeze("feat-y"));
+        assert!(!has_freeze("orchestrator"));
+        assert_eq!(
+            state.read().frozen.get("feat-x").map(String::as_str),
+            Some("abc123")
+        );
+        assert_eq!(state.read().agents["feat-x"].status, "working");
+    }
+
+    // Scenario: A verdict clears the freeze — verified and orchestrator
+    // feedback do; feedback from another sender does not.
+    #[test]
+    fn a_verdict_clears_the_freeze() {
+        for (verdict, clears) in [
+            (verified_at("feat-x", None), true),
+            (make_feedback("feat-x", "orchestrator", &["fix it"]), true),
+            (
+                make_feedback("feat-x", "branch-guard", &["wrong branch"]),
+                false,
+            ),
+        ] {
+            let state = fresh_state();
+            publish_message(&state, &freeze("feat-x", "abc123"));
+            publish_message(&state, &verdict);
+            assert_eq!(
+                !state.read().frozen.contains_key("feat-x"),
+                clears,
+                "{verdict:?}"
+            );
+        }
+    }
+
+    // Scenario: The verified tip is recorded; a verified without sha records
+    // no tip.
+    #[test]
+    fn verified_records_its_tip_only_when_it_carries_one() {
+        let state = fresh_state();
+        publish_message(&state, &verified_at("feat-y", None));
+        publish_message(&state, &verified_at("feat-x", Some("aaa111")));
+        let inner = state.read();
+        assert_eq!(
+            inner.verified_shas.get("feat-x").map(String::as_str),
+            Some("aaa111")
+        );
+        assert!(!inner.verified_shas.contains_key("feat-y"));
+    }
+
+    fn advanced_main_at(merged_branch: &str, merged_sha: Option<&str>) -> BrokerMessage {
+        let BrokerMessage::AdvancedMain { mut payload } =
+            make_advanced_main("orchestrator", merged_branch)
+        else {
+            unreachable!()
+        };
+        payload.merged_sha = merged_sha.map(str::to_string);
+        BrokerMessage::AdvancedMain { payload }
+    }
+
+    fn merge_checks(state: &Arc<BrokerState>) -> Vec<String> {
+        poll_messages(state, "orchestrator", 0)
+            .0
+            .into_iter()
+            .filter_map(|m| match m {
+                BrokerMessage::Question { payload, .. }
+                    if payload.question.starts_with("[merge-check]") =>
+                {
+                    Some(payload.question)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Scenario: Merging a newer tip than the verified one is flagged.
+    #[test]
+    fn merging_a_newer_tip_than_the_verified_one_is_flagged() {
+        let state = fresh_state();
+        publish_message(&state, &verified_at("feat-x", Some("aaa111")));
+        publish_message(&state, &advanced_main_at("feat/x", Some("bbb222")));
+
+        let checks = merge_checks(&state);
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert!(
+            poll_messages(&state, "orchestrator", 0)
+                .0
+                .iter()
+                .any(|m| matches!(
+                    m,
+                    BrokerMessage::Question { agent_id, .. } if agent_id == MERGE_CHECK_SENDER
+                )),
+            "the merge check is the broker's question, not the worker's"
+        );
+        for needle in ["feat/x", "aaa111", "bbb222"] {
+            assert!(checks[0].contains(needle), "{needle} in {}", checks[0]);
+        }
+    }
+
+    // A merge with no verified tip recorded is flagged too.
+    #[test]
+    fn merging_without_a_recorded_verified_tip_is_flagged() {
+        let state = fresh_state();
+        publish_message(&state, &advanced_main_at("feat/x", Some("bbb222")));
+        let checks = merge_checks(&state);
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert!(checks[0].contains("feat/x") && checks[0].contains("bbb222"));
+    }
+
+    // Scenario: Merging the verified tip raises nothing (an abbreviated tip
+    // names the same commit); Scenario: An advanced-main without merged_sha is
+    // unchanged.
+    #[test]
+    fn merging_the_verified_tip_or_no_tip_raises_nothing() {
+        for merged in [Some("aaa111"), Some("aaa111f00d"), None] {
+            let state = fresh_state();
+            publish_message(&state, &make_status("feat-y", "working"));
+            publish_message(&state, &verified_at("feat-x", Some("aaa111")));
+            publish_message(&state, &advanced_main_at("feat/x", merged));
+            assert!(merge_checks(&state).is_empty(), "{merged:?}");
+            assert!(
+                poll_messages(&state, "feat-y", 0)
+                    .0
+                    .iter()
+                    .any(|m| matches!(m, BrokerMessage::AdvancedMain { .. })),
+                "advanced-main still broadcasts ({merged:?})"
+            );
+        }
     }
 
     // The nudge must not perturb the committing agent's record: its sticky

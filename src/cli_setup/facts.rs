@@ -156,7 +156,9 @@ pub const SWEEP_GRANTED: &[&str] = &[
 /// - `tell` types free text into another agent's input, so a granted `tell`
 ///   would be a prompt-injection relay from one agent into a peer;
 /// - `verified` and `feedback-gate` publish orchestrator verdicts, so a worker
-///   could forge its own verification;
+///   could forge its own verification, and `freeze` publishes the freeze
+///   verdict and writes a marker that stops another agent's commits, and
+///   `unfreeze` removes that marker without a verdict;
 /// - `conflict-ack` publishes an `agent.feedback` into two *other* agents'
 ///   inboxes, telling peers a conflict was reviewed and ruled acceptable;
 /// - `answer` publishes authoritative guidance to an agent as the supervisor,
@@ -170,6 +172,8 @@ pub const SWEEP_NEVER_GRANTED: &[&str] = &[
     "tell",
     "verified",
     "feedback-gate",
+    "freeze",
+    "unfreeze",
     "conflict-ack",
     "answer",
     "advanced-main",

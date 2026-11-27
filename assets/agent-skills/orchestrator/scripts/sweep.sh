@@ -27,7 +27,12 @@
 #   worktrees-status                    — uncommitted-file count per agent worktree
 #   inbox                               — agent.question/feedback/blocked from the orchestrator inbox
 #   feedback-gate <agent> <gate> <msg…> — publish agent.feedback with bracketed gate prefix
-#   verified <agent> <msg…>             — publish agent.verified
+#   verified [--sha <sha>] <agent> <msg…>
+#                                       — publish agent.verified with the verified tip
+#                                         (the agent worktree's HEAD unless --sha)
+#   freeze <agent>                      — mark the agent's branch under verification:
+#                                         write paw-frozen and publish orchestrator.freeze
+#   unfreeze <agent>                    — remove a stale paw-frozen marker (no verdict)
 #   status-publish [--phase <p>] [--detail '<obj>'] <msg…>
 #                                       — publish agent.status as orchestrator
 #                                         (--phase / --detail are optional; the
@@ -566,7 +571,17 @@ usage() {
   worktrees-status                    uncommitted-file count per agent worktree
   inbox                               orchestrator inbox payloads (question/feedback/blocked)
   feedback-gate <agent> <gate> <msg…> publish agent.feedback with bracketed gate prefix
-  verified <agent> <msg…>             publish agent.verified
+  verified [--sha <sha>] <agent> <msg…>
+                                      publish agent.verified carrying the verified
+                                      tip (the agent worktree's HEAD unless --sha);
+                                      lifts a freeze first
+  freeze <agent>                      freeze the agent's branch before the first
+                                      gate: writes paw-frozen (the worker's commits
+                                      are refused) and publishes orchestrator.freeze.
+                                      verified or feedback-gate lifts it
+  unfreeze <agent>                    remove a stale freeze marker left without a
+                                      verdict (e.g. after an orchestrator crash);
+                                      publishes nothing
   conflict-ack <agent-a> <agent-b> <file> [note…]
                                       record that an in-flight conflict has been
                                       adjudicated; stops further escalation
@@ -1223,6 +1238,117 @@ PY
 )"
 }
 
+# Print the worktree path of the agent whose broker id is $1, resolved from
+# `git worktree list --porcelain` by slugifying each branch the way git-paw
+# derives agent ids. Prints nothing and returns 1 when no worktree matches.
+agent_worktree() {
+  git -C "${PROJECT_ROOT}" worktree list --porcelain 2>/dev/null \
+    | "${PY}" -c "$(cat <<'PY'
+import re, sys
+want = sys.argv[1]
+def agent_id(branch):
+    s = re.sub(r"[^a-z0-9]", "-", branch.lower())
+    s = re.sub(r"-+", "-", s).strip("-")
+    if not s:
+        return "agent-unnamed"
+    return s if "-" in s else f"agent-{s}"
+path = None
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if line.startswith("worktree "):
+        path = line[len("worktree "):]
+    elif line.startswith("branch ") and path:
+        if agent_id(line[len("branch "):].removeprefix("refs/heads/")) == want:
+            print(path)
+            sys.exit(0)
+sys.exit(1)
+PY
+)" "$1"
+}
+
+# Print the absolute linked gitdir of the agent $1's worktree, where the
+# pre-commit hook looks for paw-frozen. Returns 1 when it cannot be resolved.
+agent_gitdir() {
+  local wt
+  wt=$(agent_worktree "$1") || return 1
+  git -C "${wt}" rev-parse --absolute-git-dir 2>/dev/null
+}
+
+# Remove agent $1's paw-frozen marker, if any. A verdict lifts the freeze,
+# so verified and feedback-gate run this once the broker accepted it. With
+# $2, the marker is removed only while it still holds that SHA — the freeze
+# the verdict was given for; a newer freeze written meanwhile stays.
+lift_freeze() {
+  local gd
+  gd=$(agent_gitdir "$1") || return 0
+  if [[ -n "${2:-}" && -s "${gd}/paw-frozen" ]] \
+    && [[ "$(head -n 1 "${gd}/paw-frozen")" != "$2" ]]; then
+    return 0
+  fi
+  rm -f "${gd}/paw-frozen"
+}
+
+# The SHA agent $1 is frozen at, or nothing.
+frozen_sha() {
+  local gd
+  gd=$(agent_gitdir "$1") || return 0
+  [[ -s "${gd}/paw-frozen" ]] && head -n 1 "${gd}/paw-frozen"
+  return 0
+}
+
+# Freeze the agent's branch before the first verification gate: write
+# paw-frozen (holding the worktree HEAD) into its linked gitdir, so its
+# pre-commit hook refuses commits, and publish orchestrator.freeze. A publish
+# the broker rejects removes the marker again and exits non-zero.
+cmd_freeze() {
+  local target=${1:-}
+  if [[ -z "${target}" ]]; then
+    echo "usage: $0 freeze <agent-id>" >&2
+    exit 2
+  fi
+  local wt gd common sha
+  if ! wt=$(agent_worktree "${target}") \
+    || ! gd=$(git -C "${wt}" rev-parse --absolute-git-dir 2>/dev/null) \
+    || ! common=$(cd "${wt}" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd -P) \
+    || ! sha=$(git -C "${wt}" rev-parse --verify HEAD 2>/dev/null); then
+    echo "sweep.sh: freeze: cannot resolve the worktree, gitdir and HEAD of '${target}'" >&2
+    exit 2
+  fi
+  # The main checkout's gitdir is the shared one: a marker there would block
+  # every commit in it, including the orchestrator's own.
+  if [[ "$(cd "${gd}" && pwd -P)" == "${common}" ]]; then
+    echo "sweep.sh: freeze: '${target}' resolves to the main checkout; only an agent worktree can be frozen" >&2
+    exit 2
+  fi
+  printf '%s\n' "${sha}" > "${gd}/paw-frozen" || exit 1
+  local payload
+  payload=$("${PY}" - "${target}" "${sha}" <<'PY'
+import json, sys
+print(json.dumps({"type": "orchestrator.freeze", "agent_id": sys.argv[1], "sha": sys.argv[2]}))
+PY
+)
+  if ! publish_verdict "${payload}" >/dev/null; then
+    rm -f "${gd}/paw-frozen"
+    exit 1
+  fi
+  echo "frozen: ${target} at ${sha}"
+}
+
+cmd_unfreeze() {
+  local target=${1:-}
+  if [[ -z "${target}" ]]; then
+    echo "usage: $0 unfreeze <agent-id>" >&2
+    exit 2
+  fi
+  local gd
+  if ! gd=$(agent_gitdir "${target}"); then
+    echo "sweep.sh: unfreeze: cannot resolve the worktree gitdir of '${target}'" >&2
+    exit 2
+  fi
+  rm -f "${gd}/paw-frozen"
+  echo "unfrozen: ${target}"
+}
+
 cmd_feedback_gate() {
   local target=${1:-}
   local gate=${2:-}
@@ -1244,30 +1370,63 @@ print(json.dumps({
 }))
 PY
 )
+  local frozen
+  frozen=$(frozen_sha "${target}")
   publish_verdict "${payload}" >/dev/null || exit 1
+  lift_freeze "${target}" "${frozen}"
   echo "feedback (${gate}) -> ${target}"
 }
 
 cmd_verified() {
+  local sha=""
+  if [[ "${1:-}" == "--sha" ]]; then
+    sha=${2:-}
+    shift 2 || true
+  elif [[ "${1:-}" == --sha=* ]]; then
+    sha=${1#--sha=}
+    shift
+  fi
   local target=${1:-}
   shift || true
   local msg=$*
   if [[ -z "${target}" || -z "${msg}" ]]; then
-    echo "usage: $0 verified <agent-id> <message>" >&2
+    echo "usage: $0 verified [--sha <sha>] <agent-id> <message>" >&2
     exit 2
   fi
+  if [[ -z "${sha}" ]]; then
+    local wt head gd frozen=""
+    if ! wt=$(agent_worktree "${target}") \
+      || ! head=$(git -C "${wt}" rev-parse --verify HEAD 2>/dev/null); then
+      echo "sweep.sh: verified: cannot resolve the worktree HEAD of '${target}'; pass --sha <sha>" >&2
+      exit 2
+    fi
+    if gd=$(agent_gitdir "${target}") && [[ -s "${gd}/paw-frozen" ]]; then
+      frozen=$(head -n 1 "${gd}/paw-frozen")
+    fi
+    # Frozen: the gates checked the frozen tip, so that is what is verified.
+    # A HEAD that moved anyway (reset, --no-verify) was never checked.
+    if [[ -n "${frozen}" && "${head}" != "${frozen}" ]]; then
+      echo "sweep.sh: verified: '${target}' is frozen at ${frozen} but its HEAD is ${head};" \
+           "the branch moved after the freeze — re-run the gates, or pass --sha" >&2
+      exit 1
+    fi
+    sha=${frozen:-${head}}
+  fi
+  local frozen_at
+  frozen_at=$(frozen_sha "${target}")
   local payload
-  payload=$("${PY}" - "${target}" "${msg}" <<'PY'
+  payload=$("${PY}" - "${target}" "${msg}" "${sha}" <<'PY'
 import json, sys
-target, msg = sys.argv[1], sys.argv[2]
+target, msg, sha = sys.argv[1], sys.argv[2], sys.argv[3]
 print(json.dumps({
     "type": "agent.verified",
     "agent_id": target,
-    "payload": {"verified_by": "orchestrator", "message": msg},
+    "payload": {"verified_by": "orchestrator", "message": msg, "sha": sha},
 }))
 PY
 )
   publish_verdict "${payload}" >/dev/null || exit 1
+  lift_freeze "${target}" "${frozen_at:-}"
   echo "verified: ${target}"
 }
 
@@ -1365,11 +1524,17 @@ cmd_advanced_main() {
     echo "sweep.sh: advanced-main: cannot resolve the checked-out branch and HEAD at ${PROJECT_ROOT}" >&2
     exit 2
   fi
+  local merged_sha
+  if ! merged_sha=$(git -C "${PROJECT_ROOT}" rev-parse --verify --quiet "${merged}^{commit}" 2>/dev/null) \
+    || [[ -z "${merged_sha}" ]]; then
+    echo "sweep.sh: advanced-main: cannot resolve the tip of '${merged}' at ${PROJECT_ROOT}" >&2
+    exit 2
+  fi
   merged_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local payload
-  payload=$("${PY}" - "${merged}" "${summary}" "${base}" "${sha}" "${merged_at}" <<'PY'
+  payload=$("${PY}" - "${merged}" "${summary}" "${base}" "${sha}" "${merged_at}" "${merged_sha}" <<'PY'
 import json, sys
-merged, summary, base, sha, merged_at = sys.argv[1:6]
+merged, summary, base, sha, merged_at, merged_sha = sys.argv[1:7]
 print(json.dumps({
     "type": "agent.advanced-main",
     "from": "orchestrator",
@@ -1378,10 +1543,13 @@ print(json.dumps({
     "base": base,
     "merged_at": merged_at,
     "summary": summary,
+    "merged_sha": merged_sha,
 }))
 PY
 )
-  publish "${payload}" >/dev/null || exit 1
+  # merged_sha is merge truth for the exit summary, so the broker accepts it
+  # only with the authority credential.
+  publish_verdict "${payload}" >/dev/null || exit 1
   echo "advanced-main: ${base} -> ${sha} (${merged})"
 }
 
@@ -2318,6 +2486,8 @@ main() {
     inbox) cmd_inbox "$@" ;;
     feedback-gate) cmd_feedback_gate "$@" ;;
     verified) cmd_verified "$@" ;;
+    freeze) cmd_freeze "$@" ;;
+    unfreeze) cmd_unfreeze "$@" ;;
     conflict-ack) cmd_conflict_ack "$@" ;;
     answer) cmd_answer "$@" ;;
     advanced-main) cmd_advanced_main "$@" ;;

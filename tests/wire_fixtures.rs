@@ -109,6 +109,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
                 payload: VerifiedPayload {
                     verified_by: "orchestrator".into(),
                     message: Some("tests pass".into()),
+                    sha: None,
                 },
             },
         ),
@@ -185,6 +186,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
                     base: "main".into(),
                     merged_at: merged_at(),
                     summary: Some("merged feat/x".into()),
+                    merged_sha: None,
                 },
             },
         ),
@@ -198,6 +200,7 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
                     base: "main".into(),
                     merged_at: merged_at(),
                     summary: None,
+                    merged_sha: None,
                 },
             },
         ),
@@ -219,6 +222,48 @@ fn broker_messages() -> Vec<(&'static str, BrokerMessage)> {
             "orchestrator.verify-now.json",
             BrokerMessage::VerifyNow {
                 branch_id: "feat-x".into(),
+                sha: None,
+                trigger: None,
+            },
+        ),
+        (
+            "orchestrator.verify-now.with-trigger.json",
+            BrokerMessage::VerifyNow {
+                branch_id: "feat-x".into(),
+                trigger: Some("complete".into()),
+                sha: Some("def456".into()),
+            },
+        ),
+        (
+            "agent.verified.with-sha.json",
+            BrokerMessage::Verified {
+                agent_id: "feat-x".into(),
+                payload: VerifiedPayload {
+                    verified_by: "orchestrator".into(),
+                    message: Some("tests pass".into()),
+                    sha: Some("aaa111".into()),
+                },
+            },
+        ),
+        (
+            "agent.advanced-main.with-merged-sha.json",
+            BrokerMessage::AdvancedMain {
+                payload: AdvancedMainPayload {
+                    from: "orchestrator".into(),
+                    merged_branch: "feat/x".into(),
+                    new_main_sha: "0123456789ab".into(),
+                    base: "main".into(),
+                    merged_at: merged_at(),
+                    summary: Some("merged feat/x".into()),
+                    merged_sha: Some("bbb222".into()),
+                },
+            },
+        ),
+        (
+            "orchestrator.freeze.json",
+            BrokerMessage::Freeze {
+                agent_id: "feat-x".into(),
+                sha: "abc123".into(),
             },
         ),
     ]
@@ -242,7 +287,7 @@ fn every_broker_message_variant_matches_its_fixture_both_ways() {
 }
 
 #[test]
-fn the_emitted_type_values_are_exactly_the_eleven() {
+fn the_emitted_type_values_are_exactly_the_twelve() {
     let emitted: std::collections::BTreeSet<String> = broker_messages()
         .iter()
         .map(|(_, msg)| {
@@ -264,6 +309,7 @@ fn the_emitted_type_values_are_exactly_the_eleven() {
         "agent.advanced-main",
         "agent.learning",
         "orchestrator.verify-now",
+        "orchestrator.freeze",
     ]
     .into_iter()
     .map(String::from)
@@ -283,6 +329,16 @@ fn each_variant_keeps_its_top_level_layout() {
             .collect();
         keys.sort_unstable();
         let expected: &[&str] = match value["type"].as_str().unwrap() {
+            "agent.advanced-main" if value.get("merged_sha").is_some() => &[
+                "base",
+                "from",
+                "merged_at",
+                "merged_branch",
+                "merged_sha",
+                "new_main_sha",
+                "summary",
+                "type",
+            ],
             "agent.advanced-main" if value.get("summary").is_some() => &[
                 "base",
                 "from",
@@ -301,7 +357,11 @@ fn each_variant_keeps_its_top_level_layout() {
                 "type",
             ],
             "agent.learning" => &["payload", "type"],
+            "orchestrator.verify-now" if value.get("trigger").is_some() => {
+                &["branch_id", "sha", "trigger", "type"]
+            }
             "orchestrator.verify-now" => &["branch_id", "type"],
+            "orchestrator.freeze" => &["agent_id", "sha", "type"],
             _ => &["agent_id", "payload", "type"],
         };
         assert_eq!(keys, expected, "{name}");

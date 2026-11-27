@@ -635,6 +635,8 @@ const WITHHELD_REASONS: &[(&str, &str, &str)] = &[
     ("sweep.sh", "approve", REASON_SELF_APPROVAL),
     ("sweep.sh", "verified", REASON_SELF_APPROVAL),
     ("sweep.sh", "feedback-gate", REASON_SELF_APPROVAL),
+    ("sweep.sh", "freeze", REASON_SELF_APPROVAL),
+    ("sweep.sh", "unfreeze", REASON_SELF_APPROVAL),
     ("sweep.sh", "conflict-ack", REASON_SELF_APPROVAL),
     ("docs-fetch.sh", "get", REASON_READ_ANYWHERE),
 ];

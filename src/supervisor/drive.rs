@@ -1190,11 +1190,13 @@ impl TornDownReason {
 /// (`drive-loop-exit-summary-truth`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeState {
-    /// Whether the branch tip is an ancestor of the default branch.
+    /// Whether the branch tip, or the merged tip recorded for it from an
+    /// `agent.advanced-main`, is an ancestor of the default branch.
     pub merged: bool,
-    /// Commits on the branch not on the default branch (0 when `merged`).
+    /// Commits on the branch not on the default branch: unmerged work, or —
+    /// for a branch merged through its recorded tip — commits after the merge.
     pub ahead: usize,
-    /// The branch's short tip SHA.
+    /// The branch's short tip SHA (empty when merged with nothing after).
     pub tip: String,
 }
 
@@ -1202,13 +1204,17 @@ pub struct MergeState {
 /// never loop state (D1). Injected on [`DriveDeps`] so [`drive_loop`] stays
 /// testable without a real repository.
 pub trait MergeCheck {
-    /// Resolves `branch`'s merge state against the default branch.
+    /// Resolves `branch`'s merge state against the default branch. When
+    /// `merged_tip` — the `merged_sha` the loop recorded for `branch` from an
+    /// `agent.advanced-main` — is an ancestor of the default branch, the
+    /// branch counts as merged and its remaining commits are commits after
+    /// the merge.
     ///
     /// # Errors
     /// Returns an error when the comparison cannot be made (a deleted
     /// branch, a bad ref). Callers must treat an `Err` as **unmerged** — the
     /// fail-safe direction (D2) — never as an unknown to be skipped.
-    fn merge_state(&self, branch: &str) -> Result<MergeState, PawError>;
+    fn merge_state(&self, branch: &str, merged_tip: Option<&str>) -> Result<MergeState, PawError>;
 
     /// Reads `branch`'s current full tip SHA — the narrow query the
     /// heartbeat uses to observe a branch tip moving between two ticks
@@ -1526,6 +1532,10 @@ pub fn drive_loop_logged(
     // generic `working` heartbeat republished after a `verified`/`done`
     // artifact event can never regress the exit summary's resolved state.
     let mut resolved_phase: HashMap<String, WorkerPhase> = HashMap::new();
+    // Merged tip per branch, from each observed `agent.advanced-main`
+    // `merged_sha`: the exit summary counts a branch merged when this tip is
+    // on the default branch, even after the worker committed again.
+    let mut merged_tips: HashMap<String, String> = HashMap::new();
 
     let start = deps.clock.now();
     // The heartbeat is measured from the most recent progress the loop
@@ -1684,6 +1694,7 @@ pub fn drive_loop_logged(
         // A branch refresh runs only in reaction to a merge observed this
         // sweep, never on a timer (design D4).
         let messages = deps.messages.poll_new();
+        record_merged_tips(&mut merged_tips, &messages);
         let (next, message_effects) = decide::decide_message(
             &correction,
             &messages,
@@ -1830,7 +1841,13 @@ pub fn drive_loop_logged(
     // it here and `summarize` takes it as an input.
     let merge_results: HashMap<String, Result<MergeState, PawError>> = agents
         .iter()
-        .map(|a| (a.agent_id.clone(), deps.merge_check.merge_state(&a.branch)))
+        .map(|a| {
+            let merged_tip = merged_tips.get(&a.branch).map(String::as_str);
+            (
+                a.agent_id.clone(),
+                deps.merge_check.merge_state(&a.branch, merged_tip),
+            )
+        })
         .collect();
 
     let usage = match (budget.as_mut(), config.usage.as_ref()) {
@@ -1874,6 +1891,21 @@ pub fn drive_loop_logged(
     DriveRun {
         summary,
         effect_log: shell.log,
+    }
+}
+
+/// Records the `merged_sha` of every `agent.advanced-main` in `messages`
+/// against its merged branch; a later merge of the same branch replaces it.
+fn record_merged_tips(merged_tips: &mut HashMap<String, String>, messages: &[BrokerMessage]) {
+    for msg in messages {
+        if let BrokerMessage::AdvancedMain { payload } = msg
+            && let Some(sha) = payload
+                .merged_sha
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+        {
+            merged_tips.insert(payload.merged_branch.clone(), sha.trim().to_string());
+        }
     }
 }
 
@@ -3585,7 +3617,7 @@ struct GitMergeCheck {
 }
 
 impl MergeCheck for GitMergeCheck {
-    fn merge_state(&self, branch: &str) -> Result<MergeState, PawError> {
+    fn merge_state(&self, branch: &str, merged_tip: Option<&str>) -> Result<MergeState, PawError> {
         let merged =
             crate::git::branch_is_merged_into(&self.repo_root, branch, &self.default_branch)?;
         if merged {
@@ -3598,11 +3630,14 @@ impl MergeCheck for GitMergeCheck {
         let ahead =
             crate::git::unmerged_commit_count(&self.repo_root, branch, &self.default_branch)?;
         let tip = crate::git::branch_tip_short(&self.repo_root, branch)?;
-        Ok(MergeState {
-            merged: false,
-            ahead,
-            tip,
-        })
+        // A recorded merged tip on the default branch means the branch was
+        // merged; what it gained since are commits after the merge. A tip git
+        // cannot compare falls back to the branch-tip answer above.
+        let merged = merged_tip.is_some_and(|sha| {
+            crate::git::commit_is_merged_into(&self.repo_root, sha, &self.default_branch)
+                .unwrap_or(false)
+        });
+        Ok(MergeState { merged, ahead, tip })
     }
 
     fn branch_tip(&self, branch: &str) -> Result<String, PawError> {
@@ -4411,6 +4446,8 @@ mod tests {
     struct FakeMergeCheck {
         unmerged: HashMap<String, (usize, String)>,
         errors: HashMap<String, String>,
+        /// Merged tips that are ancestors of the default branch.
+        merged_tips: std::collections::HashSet<String>,
         /// Scripted tip reads per branch, one per `branch_tip` call; the last
         /// repeats once exhausted. A branch with no script has no readable tip
         /// (the read errors), which the heartbeat treats as no observation.
@@ -4430,19 +4467,30 @@ mod tests {
                 .insert(branch.to_string(), (ahead, tip.to_string()));
             self
         }
+        fn with_merged_tip(mut self, sha: &str) -> Self {
+            self.merged_tips.insert(sha.to_string());
+            self
+        }
         fn with_error(mut self, branch: &str, message: &str) -> Self {
             self.errors.insert(branch.to_string(), message.to_string());
             self
         }
     }
     impl MergeCheck for FakeMergeCheck {
-        fn merge_state(&self, branch: &str) -> Result<MergeState, PawError> {
+        fn merge_state(
+            &self,
+            branch: &str,
+            merged_tip: Option<&str>,
+        ) -> Result<MergeState, PawError> {
             if let Some(msg) = self.errors.get(branch) {
                 return Err(PawError::WorktreeError(msg.clone()));
             }
             if let Some((ahead, tip)) = self.unmerged.get(branch) {
+                // A recorded merged tip that the fake was told is on the
+                // default branch makes the branch merged with commits after.
+                let merged = merged_tip.is_some_and(|t| self.merged_tips.contains(t));
                 return Ok(MergeState {
-                    merged: false,
+                    merged,
                     ahead: *ahead,
                     tip: tip.clone(),
                 });
@@ -9152,6 +9200,126 @@ mod tests {
         assert!(summary.escalations.is_empty(), "{:?}", summary.escalations);
     }
 
+    /// Scenario: A commit after the merge does not unmerge the branch — the
+    /// loop recorded `merged_sha = aaa111` from an `agent.advanced-main`, the
+    /// worker committed once more, and the summary still counts the branch
+    /// merged, reports `+1 after merge` with its tip, and adds no `unmerged`
+    /// escalation.
+    #[test]
+    fn a_commit_after_the_merge_keeps_the_branch_merged() {
+        let agents = vec![AgentPane {
+            agent_id: "feat-x".to_string(),
+            worktree_path: PathBuf::from("/repo-feat-x"),
+            branch: "feat/x".to_string(),
+            cli: String::new(),
+        }];
+        let merge_check = FakeMergeCheck::default()
+            .with_unmerged("feat/x", 1, "ccc3333")
+            .with_merged_tip("aaa111");
+        let enumerator = FakeEnumerator {
+            panes: vec![pane(0, "/repo"), pane(2, "/repo-feat-x")],
+        };
+        let capturer = FakeCapturer::new(&[(0, IDLE_PANE), (2, IDLE_PANE)]);
+        let dispatcher = RecordingDispatcher::default();
+        let status = ScriptedStatus::new(vec![vec![row("feat-x", "done")]]);
+        let clock = FakeClock::new();
+        let mut alerts = RecordingAlerts::default();
+        let mut learnings = RecordingLearnings::default();
+        let mut manual_decisions = NoopManualDecisions;
+        let mut refresher = RecordingRefresher::default();
+        let messages = ScriptedMessages::new(vec![vec![BrokerMessage::AdvancedMain {
+            payload: crate::broker::messages::AdvancedMainPayload {
+                from: "orchestrator".to_string(),
+                merged_branch: "feat/x".to_string(),
+                new_main_sha: "def4567890ab".to_string(),
+                base: "main".to_string(),
+                merged_at: chrono::Utc::now(),
+                summary: None,
+                merged_sha: Some("aaa111".to_string()),
+            },
+        }]]);
+        let mut deps = DriveDeps {
+            enumerator: &enumerator,
+            capturer: &capturer,
+            dispatcher: &dispatcher,
+            status: &status,
+            messages: &messages,
+            clock: &clock,
+            merge_check: &merge_check,
+            alerts: &mut alerts,
+            learnings: &mut learnings,
+            manual_decisions: &mut manual_decisions,
+            refresher: &mut refresher,
+            wedged: Vec::new(),
+            handoff: None,
+        };
+        let summary = drive_loop_in_tmp(
+            "paw-test",
+            &agents,
+            &mut deps,
+            &DriveConfig {
+                poll_interval: Duration::from_secs(1),
+                heartbeat: Duration::from_hours(1),
+                default_branch: "main".to_string(),
+                ..DriveConfig::default()
+            },
+        );
+
+        assert_eq!(summary.outcome, DriveOutcome::Completed);
+        assert_eq!(
+            summary.merged_summary.as_deref(),
+            Some("1/1 branches merged")
+        );
+        assert!(summary.escalations.is_empty(), "{:?}", summary.escalations);
+        let (_, line) = &summary.agent_states[0];
+        assert!(
+            line.contains("merged (+1 after merge, tip ccc3333)"),
+            "{line}"
+        );
+    }
+
+    /// The production merge check counts a branch merged through a recorded
+    /// tip on the default branch, with its later commits after the merge;
+    /// without the recorded tip the same branch is unmerged.
+    #[test]
+    fn git_merge_check_honours_a_recorded_merged_tip() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo = tmp.path();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@e.st"]);
+        git(&["config", "user.name", "T"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["checkout", "-q", "-b", "feat/x"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "work"]);
+        let merged_tip = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        git(&["merge", "-q", "--ff-only", "feat/x"]);
+        git(&["checkout", "-q", "feat/x"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "after merge"]);
+        let check = GitMergeCheck {
+            repo_root: repo.to_path_buf(),
+            default_branch: "main".to_string(),
+        };
+
+        let with_tip = check.merge_state("feat/x", Some(&merged_tip)).unwrap();
+        assert!(with_tip.merged);
+        assert_eq!(with_tip.ahead, 1);
+        assert!(!with_tip.tip.is_empty());
+
+        let without = check.merge_state("feat/x", None).unwrap();
+        assert!(!without.merged);
+        assert_eq!(without.ahead, 1);
+    }
+
     /// D2 (fail-safe): a comparison git cannot make (a deleted branch, a bad
     /// ref) counts as unmerged, with the reason surfaced on the escalation.
     #[test]
@@ -10483,6 +10651,7 @@ mod tests {
                 base: base.to_string(),
                 merged_at: chrono::Utc::now(),
                 summary: None,
+                merged_sha: None,
             },
         }
     }

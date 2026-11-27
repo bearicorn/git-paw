@@ -191,6 +191,14 @@ pub struct BrokerStateInner {
     /// Maps each path to the agent that owns it, so `DELETE /watch` can
     /// withdraw that agent from the conflict detector.
     pub watched_paths: HashMap<PathBuf, String>,
+    /// The `sha` of the latest `agent.verified` that carried one, per agent.
+    /// An `agent.advanced-main` whose `merged_sha` differs from it raises a
+    /// `[merge-check]` question.
+    pub verified_shas: HashMap<String, String>,
+    /// Agents frozen for verification, mapped to the frozen tip. Set by
+    /// `orchestrator.freeze`; cleared by `agent.verified` or orchestrator
+    /// `agent.feedback` for that agent.
+    pub frozen: HashMap<String, String>,
 }
 
 /// A running watcher's per-target cancel token and task, kept so
@@ -333,6 +341,8 @@ impl BrokerState {
                     crate::config::WatcherConfig::DEFAULT_REPUBLISH_TTL_SECONDS,
                 ),
                 watched_paths: HashMap::new(),
+                verified_shas: HashMap::new(),
+                frozen: HashMap::new(),
             }),
             next_seq: AtomicU64::new(0),
             log_path,
@@ -1308,6 +1318,16 @@ pub fn start_broker_with(
             inner
                 .watched_paths
                 .insert(target.worktree_path.clone(), target.agent_id.clone());
+            // Restore the freeze and the last verified tip from the
+            // worktree's marker files, so a restarted broker neither hides a
+            // freeze the hook still enforces nor raises a false merge check.
+            let (frozen, verified) = crate::freeze::recorded_tips(&target.worktree_path);
+            if let Some(sha) = frozen {
+                inner.frozen.insert(target.agent_id.clone(), sha);
+            }
+            if let Some(sha) = verified {
+                inner.verified_shas.insert(target.agent_id.clone(), sha);
+            }
         }
     }
 

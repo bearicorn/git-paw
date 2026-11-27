@@ -16,6 +16,8 @@
 //! [`ErrorBody`]) are defined here once: the server encodes them and every
 //! in-tree client decodes them.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -75,11 +77,25 @@ pub(crate) enum WireMessage {
     #[serde(rename = "agent.learning")]
     Learning { payload: LearningPayload },
     #[serde(rename = "orchestrator.verify-now")]
-    VerifyNow { branch_id: String },
+    VerifyNow {
+        branch_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trigger: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha: Option<String>,
+    },
     /// The deprecated spelling of `orchestrator.verify-now`: decoded (with a
     /// deprecation warning), never encoded.
     #[serde(rename = "supervisor.verify-now")]
-    LegacyVerifyNow { branch_id: String },
+    LegacyVerifyNow {
+        branch_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trigger: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha: Option<String>,
+    },
+    #[serde(rename = "orchestrator.freeze")]
+    Freeze { agent_id: String, sha: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +135,8 @@ pub(crate) struct BlockedPayload {
 pub(crate) struct VerifiedPayload {
     verified_by: String,
     message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -176,6 +194,8 @@ pub(crate) struct AdvancedMainPayload {
     merged_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merged_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -273,6 +293,12 @@ pub struct StatusResponse {
     /// Wave progress; absent from a broker predating the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wave: Option<WaveStatus>,
+    /// The last verified tip per agent, from `agent.verified` `sha`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verified_shas: BTreeMap<String, String>,
+    /// Agents frozen for verification, mapped to the frozen tip.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub frozen: BTreeMap<String, String>,
 }
 
 /// One agent row of a `GET /status` response.
@@ -439,8 +465,16 @@ fn deserialize_message<'de, D: Deserializer<'de>>(de: D) -> Result<BrokerMessage
     WireMessage::deserialize(de).map(BrokerMessage::from)
 }
 
+/// Decodes a poll's `messages` array, skipping any entry that does not decode
+/// (a message type this build does not know, from a newer broker) while
+/// keeping the rest, as [`LogResponse::decode_lenient`] does for the log.
 fn deserialize_messages<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<BrokerMessage>, D::Error> {
-    Vec::<WireMessage>::deserialize(de).map(|v| v.into_iter().map(BrokerMessage::from).collect())
+    Vec::<serde_json::Value>::deserialize(de).map(|v| {
+        v.into_iter()
+            .filter_map(|value| serde_json::from_value::<WireMessage>(value).ok())
+            .map(BrokerMessage::from)
+            .collect()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -488,8 +522,18 @@ impl From<&BrokerMessage> for WireMessage {
             BrokerMessage::Learning { payload } => Self::Learning {
                 payload: payload.into(),
             },
-            BrokerMessage::VerifyNow { branch_id } => Self::VerifyNow {
+            BrokerMessage::VerifyNow {
+                branch_id,
+                trigger,
+                sha,
+            } => Self::VerifyNow {
                 branch_id: branch_id.clone(),
+                trigger: trigger.clone(),
+                sha: sha.clone(),
+            },
+            BrokerMessage::Freeze { agent_id, sha } => Self::Freeze {
+                agent_id: agent_id.clone(),
+                sha: sha.clone(),
             },
         }
     }
@@ -534,6 +578,7 @@ impl From<&m::VerifiedPayload> for VerifiedPayload {
         Self {
             verified_by: p.verified_by.clone(),
             message: p.message.clone(),
+            sha: p.sha.clone(),
         }
     }
 }
@@ -615,6 +660,7 @@ impl From<&m::AdvancedMainPayload> for AdvancedMainPayload {
             base: p.base.clone(),
             merged_at: p.merged_at,
             summary: p.summary.clone(),
+            merged_sha: p.merged_sha.clone(),
         }
     }
 }
@@ -719,11 +765,23 @@ fn normalize_root_fields(msg: WireMessage) -> WireMessage {
             payload.agent_id = normalize_root_identity(payload.agent_id);
             WireMessage::Learning { payload }
         }
-        WireMessage::LegacyVerifyNow { branch_id } => {
+        WireMessage::LegacyVerifyNow {
+            branch_id,
+            trigger,
+            sha,
+        } => {
             crate::deprecation::warn(&crate::deprecation::VERIFY_NOW_TYPE, None);
-            WireMessage::VerifyNow { branch_id }
+            WireMessage::VerifyNow {
+                branch_id,
+                trigger,
+                sha,
+            }
         }
         other @ WireMessage::VerifyNow { .. } => other,
+        WireMessage::Freeze { agent_id, sha } => WireMessage::Freeze {
+            agent_id: normalize_root_identity(agent_id),
+            sha,
+        },
     }
 }
 
@@ -768,9 +826,21 @@ impl From<WireMessage> for BrokerMessage {
             WireMessage::Learning { payload } => Self::Learning {
                 payload: payload.into(),
             },
-            WireMessage::VerifyNow { branch_id } | WireMessage::LegacyVerifyNow { branch_id } => {
-                Self::VerifyNow { branch_id }
+            WireMessage::VerifyNow {
+                branch_id,
+                trigger,
+                sha,
             }
+            | WireMessage::LegacyVerifyNow {
+                branch_id,
+                trigger,
+                sha,
+            } => Self::VerifyNow {
+                branch_id,
+                trigger,
+                sha,
+            },
+            WireMessage::Freeze { agent_id, sha } => Self::Freeze { agent_id, sha },
         }
     }
 }
@@ -814,6 +884,7 @@ impl From<VerifiedPayload> for m::VerifiedPayload {
         Self {
             verified_by: p.verified_by,
             message: p.message,
+            sha: p.sha,
         }
     }
 }
@@ -893,6 +964,7 @@ impl From<AdvancedMainPayload> for m::AdvancedMainPayload {
             base: p.base,
             merged_at: p.merged_at,
             summary: p.summary,
+            merged_sha: p.merged_sha,
         }
     }
 }
@@ -908,6 +980,28 @@ impl From<LearningPayload> for m::LearningPayload {
             body: p.body,
             timestamp: p.timestamp,
         }
+    }
+}
+
+#[cfg(test)]
+mod poll_response_tests {
+    use super::*;
+
+    /// A poll carrying a message type this build does not know keeps the
+    /// messages it does know.
+    #[test]
+    fn a_poll_skips_an_unknown_message_type() {
+        let body = r#"{"schema_version":1,"last_seq":2,"messages":[
+            {"type":"agent.future-thing","agent_id":"feat-x"},
+            {"type":"orchestrator.freeze","agent_id":"feat-x","sha":"abc123"}]}"#;
+        let poll: PollResponse = serde_json::from_str(body).expect("decodes");
+        assert_eq!(
+            poll.messages,
+            vec![BrokerMessage::Freeze {
+                agent_id: "feat-x".to_string(),
+                sha: "abc123".to_string()
+            }]
+        );
     }
 }
 

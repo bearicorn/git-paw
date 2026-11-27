@@ -890,6 +890,54 @@ pub fn branch_is_merged_into(
     branch_is_merged_into_with(&RealCommandRunner, repo_root, branch, default_branch)
 }
 
+/// Whether commit `sha` is an ancestor of `default_branch` — `git merge-base
+/// --is-ancestor <sha> refs/heads/<default_branch>`. Used to tell that a
+/// branch was merged at a recorded tip even after it gained commits since.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if `git merge-base` cannot be spawned
+/// or cannot make the comparison (an unknown commit, a missing branch).
+pub fn commit_is_merged_into(
+    repo_root: &Path,
+    sha: &str,
+    default_branch: &str,
+) -> Result<bool, PawError> {
+    commit_is_merged_into_with(&RealCommandRunner, repo_root, sha, default_branch)
+}
+
+/// [`commit_is_merged_into`] over an injected [`CommandRunner`].
+pub(crate) fn commit_is_merged_into_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    sha: &str,
+    default_branch: &str,
+) -> Result<bool, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let commit = format!("{sha}^{{commit}}");
+    let default_ref = heads_ref(default_branch);
+    let output = runner
+        .run(
+            "git",
+            &[
+                "-C",
+                &cwd,
+                "merge-base",
+                "--is-ancestor",
+                &commit,
+                &default_ref,
+            ],
+        )
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git merge-base: {e}")))?;
+    match output.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(PawError::WorktreeError(format!(
+            "git merge-base --is-ancestor could not compare {sha} against {default_ref}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))),
+    }
+}
+
 /// The number of commits on `branch` that are not on `default_branch` —
 /// `git rev-list --count <default_branch>..<branch>` — used to annotate an
 /// unmerged branch in the exit summary.
@@ -5468,5 +5516,62 @@ mod finish_helper_tests {
             super::tracked_files_under_with(&exiting(128, ""), Path::new("/r"), Path::new("v"))
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod commit_is_merged_into_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.email", "t@e.st"]);
+        git(dir, &["config", "user.name", "T"]);
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        tmp
+    }
+
+    /// A fast-forwarded tip and a tip merged by a merge commit are both on
+    /// the default branch; a commit made after the merge is not, and an
+    /// unknown commit is an error, never "merged".
+    #[test]
+    fn merged_tips_after_ff_and_merge_commit_and_a_later_commit() {
+        for ff in [true, false] {
+            let tmp = repo();
+            let dir = tmp.path();
+            git(dir, &["checkout", "-q", "-b", "feat/x"]);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "work"]);
+            let tip = git(dir, &["rev-parse", "HEAD"]);
+            git(dir, &["checkout", "-q", "main"]);
+            if ff {
+                git(dir, &["merge", "-q", "--ff-only", "feat/x"]);
+            } else {
+                git(dir, &["commit", "-q", "--allow-empty", "-m", "main moves"]);
+                git(dir, &["merge", "-q", "--no-ff", "-m", "merge", "feat/x"]);
+            }
+            git(dir, &["checkout", "-q", "feat/x"]);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "after merge"]);
+            let after = git(dir, &["rev-parse", "HEAD"]);
+
+            assert!(commit_is_merged_into(dir, &tip, "main").unwrap(), "ff={ff}");
+            assert!(
+                !commit_is_merged_into(dir, &after, "main").unwrap(),
+                "ff={ff}"
+            );
+            assert!(commit_is_merged_into(dir, "0123456789abcdef", "main").is_err());
+        }
     }
 }

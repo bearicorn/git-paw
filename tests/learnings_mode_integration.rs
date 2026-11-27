@@ -69,6 +69,7 @@ fn make_verified(target: &str) -> BrokerMessage {
         payload: VerifiedPayload {
             verified_by: "supervisor".to_string(),
             message: None,
+            sha: None,
         },
     }
 }

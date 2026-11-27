@@ -29,7 +29,7 @@ fn broker_log_is_documented_as_diagnostic_and_points_to_get_log() {
 }
 
 #[test]
-fn the_reference_names_the_protocol_schema_version_and_eleven_types() {
+fn the_reference_names_the_protocol_schema_version_and_twelve_types() {
     let doc = chapter();
     let status = section(&doc, "Checking Overall Status");
     for endpoint in ["`GET /status`", "`GET /log`", "`GET /messages/<agent_id>`"] {
@@ -54,8 +54,9 @@ fn the_reference_names_the_protocol_schema_version_and_eleven_types() {
         "agent.advanced-main",
         "agent.learning",
         "orchestrator.verify-now",
+        "orchestrator.freeze",
     ] {
         assert!(types.contains(&format!("`{ty}`")), "{ty}");
     }
-    assert!(types.contains("eleven"), "{types}");
+    assert!(types.contains("twelve"), "{types}");
 }

@@ -50,7 +50,7 @@ A **verdict** message is refused on its own terms, after those checks:
 
 | Status | Body | Cause |
 |---|---|---|
-| `403` | `{"error":"authority required"}` | The message is an `agent.verified`, or an `agent.feedback` whose `from` is the root identity `orchestrator` (or its deprecated spelling `supervisor`), and the request's `X-Paw-Authority` header is missing or does not match the session's authority credential. Nothing is delivered or logged. |
+| `403` | `{"error":"authority required"}` | The message is an `agent.verified` or an `orchestrator.freeze`, or an `agent.feedback` whose `from` is the root identity `orchestrator` (or its deprecated spelling `supervisor`), and the request's `X-Paw-Authority` header is missing or does not match the session's authority credential. Nothing is delivered or logged. |
 
 Feedback from any other sender — the post-commit `branch-guard` hook, the
 in-process `conflict-detector`, a person — is not a verdict and needs no
@@ -409,16 +409,17 @@ use this envelope: `agent.status`,
 `agent.advanced-main` carries its fields flat alongside `type` (see
 [Advanced Main](#advanced-main)); `agent.learning`, published by the
 [learnings aggregator](learnings.md#programmatic-consumption-agentlearning-v060),
-carries its `agent_id` inside `payload`; and `orchestrator.verify-now` is
-emitted by the broker itself — carrying only the committing `branch_id` — to
-the orchestrator inbox whenever an `agent.artifact { status: "committed" }`
-arrives and `[orchestrator] verify_on_commit_nudge` is on (the default).
+carries its `agent_id` inside `payload`; `orchestrator.verify-now` is
+emitted by the broker itself to the orchestrator inbox (see
+[Verify nudge](#verify-nudge)); and `orchestrator.freeze` carries `agent_id`
+and `sha` flat alongside `type` (see [Freeze](#freeze)).
 
-Those are the eleven `type` values: `agent.status`, `agent.artifact`,
+Those are the twelve `type` values: `agent.status`, `agent.artifact`,
 `agent.blocked`, `agent.verified`, `agent.feedback`, `agent.answer`,
-`agent.question`, `agent.intent`, `agent.advanced-main`, `agent.learning`
-and `orchestrator.verify-now` (the broker still accepts the pre-0.21.0
-spelling `supervisor.verify-now` on input until v1.0.0). A message carries no version field; the protocol
+`agent.question`, `agent.intent`, `agent.advanced-main`, `agent.learning`,
+`orchestrator.verify-now` and `orchestrator.freeze`. The broker still accepts
+`supervisor.verify-now`, the pre-0.21.0 spelling of `orchestrator.verify-now`,
+on input until v1.0.0. A message carries no version field; the protocol
 version is reported by the broker's HTTP responses (see
 [Protocol schema version](#protocol-schema-version)). `src/broker/wire.rs` is
 the source of truth for the JSON form of every message and payload.
@@ -462,7 +463,9 @@ curl -s -X POST "$GIT_PAW_BROKER_URL/publish" \
 when absent, so an artifact without it decodes and routes as before. The
 `status` value `rewritten` marks a finished rebase: `sha` is the new tip and
 `modified_files` the union of the rewritten commits' files. Unlike
-`committed`, it draws no `orchestrator.verify-now` nudge.
+`committed`, it draws no `orchestrator.verify-now` nudge. The `status` value
+`done` is the worker's change-complete signal, published once after its final
+commit through `broker.sh artifact` (which fills `sha` with the worktree tip).
 
 ### Blocked
 
@@ -555,16 +558,86 @@ authority credential, so it is published through the root-side helper:
 The wire body it sends:
 
 ```json
-{"type":"agent.verified","agent_id":"feat-auth","payload":{"verified_by":"orchestrator","message":"all five gates pass"}}
+{"type":"agent.verified","agent_id":"feat-auth","payload":{"verified_by":"orchestrator","message":"all five gates pass","sha":"3f2a9c1e0b7d"}}
 ```
+
+`sha` is optional: the branch tip the verification ran against. `sweep.sh
+verified` fills it with the agent worktree's `HEAD` (or `--sha <sha>`). The
+broker records the latest one per agent and lists it under `verified_shas` in
+`GET /status`; a verified without `sha` records nothing. An `agent.verified`
+also lifts a [freeze](#freeze).
+
+### Freeze
+
+The orchestrator marks a branch as under verification before its first gate,
+so the worker cannot move the tip it is checking. `orchestrator.freeze` is a
+verdict, refused without the authority credential, routed to the named agent's
+inbox only, and listed under `frozen` in `GET /status` until an
+`agent.verified` or an orchestrator `agent.feedback` for that agent arrives.
+
+```bash
+.git-paw/skills/orchestrator/scripts/sweep.sh freeze feat-auth
+```
+
+The wire body it sends:
+
+```json
+{"type":"orchestrator.freeze","agent_id":"feat-auth","sha":"3f2a9c1e0b7d"}
+```
+
+`sweep.sh freeze` also writes `paw-frozen`, holding the SHA, into the
+worker's linked gitdir; it refuses the main checkout. While the marker exists
+the worktree's pre-commit hook refuses every commit, naming the frozen SHA and
+the verdicts that lift it, whatever `[workers] strict_branch_guard` is set to.
+`sweep.sh verified`, `sweep.sh feedback-gate` and the MCP `publish_verified` /
+`publish_feedback` tools remove the marker once the broker accepts the
+verdict; `sweep.sh verified` on a frozen branch verifies the frozen tip and
+refuses when the branch's `HEAD` has moved since. A marker left without a
+verdict (an orchestrator crash) is removed by `sweep.sh unfreeze <agent>`, after
+which `GET /status` no longer lists the agent as frozen; `git paw start` clears
+any it finds, whether it launches, recovers or restarts the session. A verdict
+removes the marker only while it still holds the tip the verdict was given
+for, so a newer freeze is not lifted by an older verdict, and the MCP
+`publish_verified` tool, like `sweep.sh verified`, refuses a frozen branch
+whose `HEAD` moved after the freeze. The broker restores the freeze, and the
+last verified tip, from the worktree's marker files when it restarts.
+
+### Verify nudge
+
+The broker emits `orchestrator.verify-now` to the orchestrator inbox when
+`[orchestrator] verify_on_commit_nudge` is on (the default). It carries the
+agent's `branch_id`, a `trigger`, and the triggering artifact's `sha` when it
+had one:
+
+| Artifact `status` | `trigger` |
+|---|---|
+| `committed` | `commit` — one commit landed; an optional early check |
+| `done` | `complete` — the change is complete; run the full gates |
+| `rewritten` | no nudge |
+
+```json
+{"type":"orchestrator.verify-now","branch_id":"feat-auth","trigger":"complete","sha":"3f2a9c1e0b7d"}
+```
+
+`trigger` and `sha` are omitted when absent, so a nudge from an older broker
+still decodes.
 
 ### Advanced Main
 
 The orchestrator publishes this after every successful merge to the default
 branch so dependent agents learn the base moved. The payload fields are flat
 (alongside `type`, not nested under `payload`): `from`, `merged_branch`,
-`new_main_sha`, `base` (the resolved default-branch name), `merged_at`, and an
-optional `summary`.
+`new_main_sha`, `base` (the resolved default-branch name), `merged_at`, an
+optional `summary`, and an optional `merged_sha` — the merged branch's tip,
+which `sweep.sh advanced-main` fills in. When `merged_sha` is present and
+differs from the last verified `sha` recorded for that branch's agent (or none
+is recorded), the broker puts one `agent.question` tagged `[merge-check]`,
+from the reserved sender `merge-check` and naming the branch and both SHAs,
+into the orchestrator inbox. Because `merged_sha` decides what the
+`--unattended` exit summary counts as merged, an `agent.advanced-main`
+carrying it is a verdict, refused without the authority credential. A squash
+or rebase merge rewrites the branch's commits, so its `merged_sha` is never on
+the default branch and the branch is judged by its tip alone.
 
 ```bash
 curl -s -X POST "$GIT_PAW_BROKER_URL/publish" \

@@ -456,6 +456,9 @@ pub fn start(
                 branch,
                 strict_guard,
             )?;
+            // A fresh start has no verification in flight: a freeze marker
+            // left by a crashed orchestrator would block the worker forever.
+            crate::freeze::clear_for_fresh_launch(&wt.path);
         }
 
         plan.surfaces.push(SurfaceSpec {
@@ -1041,6 +1044,9 @@ fn launch_spec_session(
                 branch,
                 strict_guard,
             )?;
+            // A fresh start has no verification in flight: a freeze marker
+            // left by a crashed orchestrator would block the worker forever.
+            crate::freeze::clear_for_fresh_launch(&wt.path);
         }
 
         plan.surfaces.push(SurfaceSpec {
@@ -1479,6 +1485,11 @@ pub(crate) fn restart_from_pause_detached(
 ) -> Result<(), PawError> {
     tmux::ensure_tmux_installed()?;
     let backend = TmuxBackend::new();
+    // The orchestrator that froze a branch did not survive the pause; a
+    // marker left behind would block its worker and be restored as frozen.
+    crate::freeze::clear_stale_freezes(
+        existing.worktrees.iter().map(|w| w.worktree_path.as_path()),
+    );
 
     let dashboard_index = SessionLayout::of(existing).dashboard_index_or_default();
 

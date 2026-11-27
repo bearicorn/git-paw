@@ -244,6 +244,11 @@ pub(crate) fn recover_session_detached(
     out: &mut dyn Output,
 ) -> Result<Recovered, PawError> {
     tmux::ensure_tmux_installed()?;
+    // No verification survives the session it ran in; a freeze marker left by
+    // the stopped orchestrator would block its worker for good.
+    crate::freeze::clear_stale_freezes(
+        existing.worktrees.iter().map(|w| w.worktree_path.as_path()),
+    );
     // Shared by `start`, the orchestrator and `recover`; the command emits the
     // config's warnings, not this helper.
     let config = config::load_config(repo_root, None)?.discard_warnings();
