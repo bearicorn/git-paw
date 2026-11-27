@@ -250,8 +250,8 @@ fn a_raised_config_cap_launches_28_agents() {
     with_session(&tmux_env, &session, || {
         assert_eq!(
             panes(&tmux_env, &session).len(),
-            29,
-            "dashboard + 28 agents"
+            28,
+            "28 agents, no dashboard without the broker"
         );
     });
 }
@@ -279,8 +279,8 @@ fn the_flag_overrides_the_config_cap() {
     with_session(&tmux_env, &session, || {
         assert_eq!(
             panes(&tmux_env, &session).len(),
-            13,
-            "dashboard + 12 agents"
+            12,
+            "12 agents, no dashboard without the broker"
         );
         let raw = fs::read_to_string(receipt_path(home.path(), &session)).unwrap();
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();

@@ -442,13 +442,15 @@ mirror!(LoggingConfig <=> super::LoggingConfig { enabled } default);
 /// `[dashboard]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DashboardConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     #[serde(default)]
     pub show_message_log: bool,
     #[serde(default)]
     pub broker_log: BrokerLogConfig,
 }
 
-mirror!(DashboardConfig <=> super::DashboardConfig { show_message_log, broker_log } default);
+mirror!(DashboardConfig <=> super::DashboardConfig { enabled, show_message_log, broker_log } default);
 
 /// `[dashboard.broker_log]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

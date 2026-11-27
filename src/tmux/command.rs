@@ -208,6 +208,40 @@ fn new_session_no_color_args(env_vars: &[(String, String)]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Variables that suppress interactive shell startup prompts, which could
+/// otherwise swallow the first keystroke of a pane's launch command (W2-2:
+/// oh-my-zsh's `Would you like to update? [Y/n]` ate the leading `c` of the
+/// CLI name). Inert for shells that don't read them.
+const SHELL_PROMPT_SUPPRESSION: [&str; 2] = ["DISABLE_AUTO_UPDATE", "DISABLE_UPDATE_PROMPT"];
+
+/// `new-session` arguments that set [`SHELL_PROMPT_SUPPRESSION`] before pane
+/// 0's process starts.
+const NEW_SESSION_PROMPT_SUPPRESSION_ARGS: [&str; 4] = [
+    "-e",
+    "DISABLE_AUTO_UPDATE=true",
+    "-e",
+    "DISABLE_UPDATE_PROMPT=true",
+];
+
+/// What the placeholder pane 0 of [`build_agentless_session`] runs: a no-op
+/// that outlives any launch, executed directly rather than through a shell.
+const PLACEHOLDER_COMMAND: [&str; 2] = ["sleep", "2147483647"];
+
+/// Queue the session-environment entries that carry
+/// [`SHELL_PROMPT_SUPPRESSION`] to every pane started after the session (the
+/// `new-session -e` flags only reach pane 0's first process).
+fn push_shell_prompt_suppression(commands: &mut Vec<TmuxCommand>, session_name: &str) {
+    for key in SHELL_PROMPT_SUPPRESSION {
+        commands.push(TmuxCommand::new(&[
+            "set-environment",
+            "-t",
+            session_name,
+            key,
+            "true",
+        ]));
+    }
+}
+
 /// Queue the pane-title invocations that label a pane. The title is the pane's
 /// role or branch id (`supervisor`, `dashboard`, or e.g. `feat/foo`).
 ///
@@ -587,6 +621,7 @@ impl TmuxSessionBuilder {
             "-y",
             "140",
         ];
+        new_session.extend(NEW_SESSION_PROMPT_SUPPRESSION_ARGS);
         new_session.extend(no_color_args.iter().map(String::as_str));
         new_session.extend(["-c", first_worktree.as_str()]);
         commands.push(TmuxCommand::new(&new_session));
@@ -604,6 +639,7 @@ impl TmuxSessionBuilder {
             "default-size",
             "480x140",
         ]));
+        push_shell_prompt_suppression(&mut commands, &session_name);
 
         // 2. Mouse mode
         if self.mouse_mode {
@@ -777,17 +813,9 @@ pub fn build_supervisor_session(
         "480",
         "-y",
         "140",
-        // Suppress interactive shell startup prompts that would otherwise
-        // fire as pane 0's shell reads its rc and could swallow the first
-        // keystroke of the CLI-launch command (W2-2: oh-my-zsh's
-        // `Would you like to update? [Y/n]` ate the leading `c` of the CLI
-        // name). `-e` sets the variables BEFORE the shell starts, so the
-        // framework never prompts. Inert for shells that don't read them.
-        "-e",
-        "DISABLE_AUTO_UPDATE=true",
-        "-e",
-        "DISABLE_UPDATE_PROMPT=true",
     ];
+    // `-e` sets the prompt suppression BEFORE pane 0's shell reads its rc.
+    new_session.extend(NEW_SESSION_PROMPT_SUPPRESSION_ARGS);
     new_session.extend(no_color_args.iter().map(String::as_str));
     new_session.extend(["-c", dashboard.worktree.as_str()]);
     push(&mut commands, &new_session);
@@ -803,29 +831,7 @@ pub fn build_supervisor_session(
         &["set-option", "-g", "default-size", "480x140"],
     );
 
-    // Carry the shell-startup-prompt suppression (W2-2) into the session
-    // environment too, so the agent panes created by later `split-window`
-    // calls inherit it (the `-e` flags above only cover pane 0's shell).
-    push(
-        &mut commands,
-        &[
-            "set-environment",
-            "-t",
-            &session_name,
-            "DISABLE_AUTO_UPDATE",
-            "true",
-        ],
-    );
-    push(
-        &mut commands,
-        &[
-            "set-environment",
-            "-t",
-            &session_name,
-            "DISABLE_UPDATE_PROMPT",
-            "true",
-        ],
-    );
+    push_shell_prompt_suppression(&mut commands, &session_name);
 
     // 2. Mouse + pane border config.
     if mouse_mode {
@@ -1040,6 +1046,128 @@ pub fn build_agent_grid_commands(
         border_affordances,
         true,
     );
+    TmuxSession {
+        name: session_name.to_string(),
+        commands,
+    }
+}
+
+/// Build the tmux commands that open a supervised session with no dashboard
+/// and no agents yet — the broker-first launch of a session without the
+/// opt-in dashboard. Pane 0 is a placeholder at `root` running
+/// [`PLACEHOLDER_COMMAND`] — no shell, so no rc file runs in a pane about to
+/// go away — until [`build_agent_grid_from_pane0_commands`] replaces it with
+/// the first agent.
+#[must_use]
+pub fn build_agentless_session(
+    session_name: &str,
+    root: &str,
+    mouse_mode: bool,
+    border_affordances: bool,
+    env_vars: &[(String, String)],
+) -> TmuxSession {
+    let mut commands: Vec<TmuxCommand> = Vec::new();
+    let no_color_args = new_session_no_color_args(env_vars);
+    let mut new_session = vec![
+        "new-session",
+        "-d",
+        "-s",
+        session_name,
+        "-x",
+        "480",
+        "-y",
+        "140",
+    ];
+    new_session.extend(NEW_SESSION_PROMPT_SUPPRESSION_ARGS);
+    new_session.extend(no_color_args.iter().map(String::as_str));
+    new_session.extend(["-c", root]);
+    new_session.extend(PLACEHOLDER_COMMAND);
+    commands.push(TmuxCommand::new(&new_session));
+    commands.push(TmuxCommand::new(&unset_actor_marker(session_name)));
+    commands.push(TmuxCommand::new(&[
+        "set-option",
+        "-g",
+        "default-size",
+        "480x140",
+    ]));
+    push_shell_prompt_suppression(&mut commands, session_name);
+    if mouse_mode {
+        commands.push(TmuxCommand::new(&[
+            "set-option",
+            "-t",
+            session_name,
+            "mouse",
+            "on",
+        ]));
+    }
+    if border_affordances {
+        push_border_affordances(&mut commands, session_name, env_vars);
+    }
+    for (key, value) in env_vars {
+        commands.push(TmuxCommand::new(&[
+            "set-environment",
+            "-t",
+            session_name,
+            key,
+            value,
+        ]));
+    }
+    TmuxSession {
+        name: session_name.to_string(),
+        commands,
+    }
+}
+
+/// Build the tmux commands that populate the agent grid of a session
+/// [`build_agentless_session`] opened: the first agent's shell is split off
+/// the placeholder in its worktree — from the session environment, without
+/// the actor marker — and the placeholder is killed, so the agent becomes
+/// pane 0; the remaining agents are split off it exactly as the bare builder
+/// lays out a dashboard-less grid.
+///
+/// Not `respawn-pane`: without a command it reruns the pane's original one,
+/// the placeholder, and there is no argv that names tmux's own default shell.
+#[must_use]
+pub fn build_agent_grid_from_pane0_commands(
+    session_name: &str,
+    agents: &[PaneSpec],
+    layout: crate::surface::SupervisorLayout,
+    border_affordances: bool,
+) -> TmuxSession {
+    let mut commands: Vec<TmuxCommand> = Vec::new();
+    if let Some(first) = agents.first() {
+        let pane_target = format!("{session_name}:0.0");
+        commands.push(TmuxCommand::new(&[
+            "split-window",
+            "-t",
+            &pane_target,
+            "-c",
+            &first.worktree,
+        ]));
+        commands.push(TmuxCommand::new(&["kill-pane", "-t", &pane_target]));
+        push_pane_title(
+            &mut commands,
+            border_affordances,
+            &pane_target,
+            &first.branch,
+        );
+        commands.push(TmuxCommand::new(&["send-keys", "-t", &pane_target, "C-u"]));
+        commands.push(TmuxCommand::new(&[
+            "send-keys",
+            "-t",
+            &pane_target,
+            &first.cli_command,
+            "Enter",
+        ]));
+        push_agent_grid(
+            &mut commands,
+            session_name,
+            agents,
+            layout,
+            border_affordances,
+            true,
+        );
+    }
     TmuxSession {
         name: session_name.to_string(),
         commands,

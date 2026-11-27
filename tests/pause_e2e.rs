@@ -843,9 +843,8 @@ fn restart_from_pause_keeps_a_held_entry_point_with_its_held_prompt() {
     let session_name = format!("paw-{project}");
 
     // Broker OFF so pane indices are stable across the pause; supervisor ON
-    // so `add --from-spec` is available. A supervised launch builds the
-    // dashboard at pane 0 either way, so agent `a` is pane 1 and the added
-    // agent is pane 2.
+    // so `add --from-spec` is available. Without the broker there is no
+    // dashboard, so agent `a` is pane 0 and the added agent is pane 1.
     let paw_dir = repo.join(".git-paw");
     fs::create_dir_all(&paw_dir).expect("create .git-paw");
     fs::write(
@@ -922,16 +921,16 @@ fn restart_from_pause_keeps_a_held_entry_point_with_its_held_prompt() {
         "and an OpenSpec agent's entry point with it; receipt:\n{held}"
     );
 
-    // Replace the added agent's pane (index 2) with a foreign `cat` pane at
+    // Replace the added agent's pane (index 1) with a foreign `cat` pane at
     // the same index, outside every worktree.
-    let target = format!("{session_name}:0.2");
+    let target = format!("{session_name}:0.1");
     let killed = tmux(&["kill-pane", "-t", &target]);
     assert!(killed.status.success(), "could not kill the added pane");
     let split = tmux(&[
         "split-window",
         "-h",
         "-t",
-        &format!("{session_name}:0.1"),
+        &format!("{session_name}:0.0"),
         "-c",
         &foreign_dir.path().to_string_lossy(),
         "cat",

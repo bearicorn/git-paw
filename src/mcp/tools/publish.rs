@@ -150,7 +150,7 @@ impl GitPawMcpServer {
     #[tool(
         description = "Publish an agent.status event (status=\"working\") to the broker, with the \
                        given human-readable message. Use this as your very first action on boot \
-                       (message: \"booting\") to become visible in the dashboard immediately. The \
+                       (message: \"booting\") to become visible to the orchestrator and in `git paw status` immediately. The \
                        publishing agent_id is resolved automatically from this session's worktree \
                        branch — you cannot publish as a different agent."
     )]

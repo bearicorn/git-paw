@@ -207,47 +207,6 @@ fn assert_no_supervisor_self_publish(path: &str, body: &str) {
     );
 }
 
-// supervisor-as-pane: with an empty agents snapshot the dashboard must
-// not render a supervisor row or a pinned-supervisor divider — the
-// supervisor only appears once it has self-registered. v0-5-0-audit-
-// cleanup task 5.5.
-#[test]
-fn dashboard_renders_no_supervisor_row_for_empty_snapshot() {
-    let rows = git_paw::dashboard::format_agent_rows(&[], std::time::Instant::now());
-    assert!(
-        rows.is_empty(),
-        "format_agent_rows on an empty snapshot must produce zero rows, got {} rows",
-        rows.len(),
-    );
-
-    let arranged = git_paw::dashboard::arrange_with_supervisor_pinned(rows.clone());
-    assert!(
-        arranged.is_empty(),
-        "arrange_with_supervisor_pinned on an empty row slice must produce zero entries (no divider), got {} entries",
-        arranged.len(),
-    );
-
-    // Also assert no entry mentions the literal substring "supervisor"
-    // anywhere — defence-in-depth in case a future row factory
-    // synthesises a supervisor row from an empty snapshot.
-    let rendered_supervisor = rows
-        .iter()
-        .any(|r| r.agent_id.contains("supervisor") || r.status.contains("supervisor"));
-    assert!(
-        !rendered_supervisor,
-        "empty snapshot must not produce any row mentioning 'supervisor'",
-    );
-
-    // And confirm no Divider row is present in the arranged output.
-    let has_divider = arranged
-        .iter()
-        .any(|r| matches!(r, git_paw::dashboard::AgentTableRow::Divider));
-    assert!(
-        !has_divider,
-        "empty snapshot must not produce a divider row",
-    );
-}
-
 // ---------------------------------------------------------------------------
 // dashboard-mvu: the frozen SIGHUP / poll surface
 //
@@ -324,7 +283,8 @@ fn dashboard_draw_loop_routes_events_through_update_not_inline_mutation() {
     let body = dashboard_body("run_dashboard_with_panes");
     for fragment in [
         "Msg::Key(key.code)",
-        "Msg::Snapshot",
+        "Msg::Status",
+        "drain_usage(",
         "Msg::BrokerIngest",
         "view::render(f, &model)",
     ] {

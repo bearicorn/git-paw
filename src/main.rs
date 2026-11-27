@@ -64,6 +64,7 @@ fn main() {
         no_rebase: false,
         max_agents: None,
         unattended: false,
+        dashboard: false,
     });
 
     if let Err(err) = run(command) {
@@ -92,6 +93,7 @@ fn run(command: Command) -> Result<(), PawError> {
             no_rebase,
             max_agents,
             unattended,
+            dashboard,
         } => {
             // Resolve the start mode BEFORE dispatching so --coordinated (or
             // default_mode) is honoured when combined with --from-all-specs.
@@ -130,6 +132,7 @@ fn run(command: Command) -> Result<(), PawError> {
                             no_rebase,
                             max_agents,
                             unattended,
+                            dashboard,
                             prompter,
                             interactive: is_interactive_stdin(),
                         },
@@ -164,6 +167,7 @@ fn run(command: Command) -> Result<(), PawError> {
                         force,
                         no_rebase,
                         max_agents,
+                        dashboard,
                         prompter,
                         interactive: is_interactive_stdin(),
                     },
@@ -180,6 +184,7 @@ fn run(command: Command) -> Result<(), PawError> {
                         no_supervisor: bare,
                         no_rebase,
                         max_agents,
+                        dashboard,
                         prompter,
                     },
                     out,
@@ -1024,9 +1029,23 @@ fn cmd_dashboard() -> Result<(), PawError> {
     // `[dashboard.broker_log]`. A config that will not load uses the
     // documented defaults (cap 500, visible) rather than leaving the pane
     // blank.
-    let broker_log_cfg = config::load_config(&repo_root, None)
+    let config = config::load_config(&repo_root, None)
         .ok()
-        .and_then(|loaded| loaded.discard_warnings().dashboard.map(|d| d.broker_log))
+        .map(config::Loaded::discard_warnings);
+    let broker_log_cfg = config
+        .as_ref()
+        .and_then(|c| c.dashboard.as_ref().map(|d| d.broker_log.clone()))
+        .unwrap_or_default();
+    // The usage panel shows progress against the caps the drive loop
+    // enforces; the dashboard only displays them.
+    let caps = config
+        .as_ref()
+        .and_then(|c| c.supervisor.as_ref())
+        .map(|s| git_paw::usage::Caps {
+            max_tokens: s.budget_max_tokens,
+            max_cost: s.budget_max_cost.map(config::BudgetCost::get),
+            ..Default::default()
+        })
         .unwrap_or_default();
 
     let mut resolve = || match session::find_session_for_repo(&repo_root).ok().flatten() {
@@ -1039,10 +1058,12 @@ fn cmd_dashboard() -> Result<(), PawError> {
     let shutdown = std::sync::atomic::AtomicBool::new(false);
     git_paw::dashboard::run_dashboard_with_panes(
         &mut resolve,
+        Box::new(git_paw::dashboard::usage_panel::SessionUsageSource::new(
+            repo_root.clone(),
+        )),
+        caps,
         &shutdown,
-        broker_log_cfg.max_messages,
-        broker_log_cfg.default_visible,
-        broker_log_cfg.height_lines,
+        &broker_log_cfg,
     )
 }
 

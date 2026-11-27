@@ -354,14 +354,32 @@ pub fn render_section(snapshot: &UsageSnapshot, caps: BudgetCaps, warnings: &[St
     }
     let total = snapshot.total();
     let _ = writeln!(out, "  - total: {}", figures(&total));
-    if let Some(cap) = caps.max_tokens {
-        let _ = writeln!(out, "  - budget_max_tokens: {} of {cap}", total.tokens());
-    }
-    if let Some(cap) = caps.max_cost {
-        let known = total
-            .cost
-            .map_or_else(|| "no cost reported".to_string(), |c| c.to_string());
-        let _ = writeln!(out, "  - budget_max_cost: {known} of {cap}");
+    // The loop compares a cost cap only when every source reports cost, so
+    // the progress is computed on that complete cost.
+    let known = crate::usage::GroupTotals {
+        known: total,
+        reported_cost: total.cost,
+        known_sessions: 1,
+        unpriced: usize::from(total.cost.is_none()),
+        ..crate::usage::GroupTotals::default()
+    };
+    let caps = crate::usage::Caps {
+        max_tokens: caps.max_tokens,
+        max_cost: caps.max_cost,
+        ..Default::default()
+    };
+    for progress in crate::usage::cap_progress(&known, caps) {
+        let _ = match progress {
+            crate::usage::CapProgress::Tokens { used, cap, .. } => {
+                writeln!(out, "  - budget_max_tokens: {used} of {cap}")
+            }
+            crate::usage::CapProgress::Cost { used, cap, .. } => {
+                writeln!(out, "  - budget_max_cost: {used} of {cap}")
+            }
+            crate::usage::CapProgress::CostNotEvaluable { cap, .. } => {
+                writeln!(out, "  - budget_max_cost: no cost reported of {cap}")
+            }
+        };
     }
     out
 }

@@ -12,7 +12,7 @@ As your very first action, publish your working status with a "booting" message:
 
 Call the `publish_status` tool with `{"message": "booting"}`.
 
-This makes you visible in the dashboard immediately.
+This makes you visible to the orchestrator and in `git paw status` immediately.
 
 ### 2. DONE: Task completion reporting
 
@@ -38,7 +38,7 @@ Replace `<describe what you need>` and `<agent-id or resource>` with specific de
 
 Call the `publish_question` tool with `{"question": "<your specific question>"}`.
 
-**DO NOT CONTINUE UNTIL YOU RECEIVE AN ANSWER!** The orchestrator or human will respond via the dashboard prompts section. The MCP publish surface has no poll/inbox tool, so check for new messages via `{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll` before proceeding.
+**DO NOT CONTINUE UNTIL YOU RECEIVE AN ANSWER!** The orchestrator or human reads it from the broker and answers there. The MCP publish surface has no poll/inbox tool, so check for new messages via `{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll` before proceeding.
 
 ### PASTE HANDLING
 

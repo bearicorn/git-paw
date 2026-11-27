@@ -196,12 +196,42 @@ it to answer before it registers the agents with it, saves the session, or
 sends any boot prompt. If the host exits or never answers — most often
 because another process holds the broker port — the launch fails with an
 error naming the port and saves no session, so nothing half-launched is
-recorded. The dashboard in pane 0 is a client of the host: it shows
-**⚠ broker unreachable** while the host is down and reconnects on its own.
+recorded. A [dashboard](dashboard.md), when the session has one, is a client
+of the host: it shows **⚠ broker unreachable** while the host is down and
+reconnects on its own.
 
-`git paw pause` closes the `broker` window (the dashboard stays);
+`git paw pause` closes the `broker` window (a dashboard pane stays);
 `git paw stop` ends the whole session, host included. Both flush the
 session's broker log on the way out.
+
+## Pane layout with and without a dashboard
+
+The dashboard is opt-in: a session gets one only when it runs the broker and
+either `[dashboard] enabled = true` is set or `git paw start --dashboard` is
+passed. The layout follows from that, in every mode (bare, spec-driven and
+coordinated):
+
+- **With a dashboard**, pane 0 is the dashboard, a full-width top row taking
+  half the window height, and the coding agents fill the agent grid below it
+  from pane 1.
+- **Without a dashboard** (the default), there is no top row: the coding
+  agents start at pane 0 and the agent grid uses the whole window. That is
+  also the layout of a broker session without a dashboard, because the broker
+  host runs in the detached `broker` window, never in a grid pane.
+
+`git paw status` names each agent's pane, so you never have to work out the
+offset yourself.
+
+**A session keeps the dashboard it was started with.** The session file
+records the dashboard pane (`dashboard_pane`) only when the launch created
+one. Recovery of a stopped or stale session and restart from `git paw pause`
+rebuild exactly what the session recorded, not what the current
+`[dashboard] enabled` or `--dashboard` would select: a session started without
+a dashboard never gains one, and a session started with one gets it back
+(restart from pause re-creates it only when no dashboard pane is still
+running). To change it, start a new session. A session saved by a git-paw
+release from before this record existed is treated as having a dashboard when
+it recorded a broker, as it did then.
 
 ## Cold recovery resumes worker context
 

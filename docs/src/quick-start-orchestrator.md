@@ -4,7 +4,7 @@ This walkthrough shows how to launch git-paw in **coordinated mode** and drive i
 
 ## What Orchestrator Mode Does
 
-Coordinated mode with a spec flag (`git paw start --coordinated --from-all-specs`) launches every pending spec as its own coding agent in a tmux pane, with the dashboard above them. (`git paw start --coordinated` with no spec flag opens the interactive branch picker instead.)
+Coordinated mode with a spec flag (`git paw start --coordinated --from-all-specs`) launches every pending spec as its own coding agent in a tmux pane. (`git paw start --coordinated` with no spec flag opens the interactive branch picker instead.)
 
 **The orchestrator runs outside the tmux session.** No orchestrator runs inside the session. The orchestrator is your own agent session (any agent CLI you like), run at the repository root and outside tmux. It loads the exported orchestrator skill and the per-session context, then drives the run through the bundled helpers (`.git-paw/skills/orchestrator/scripts/sweep.sh`, `broker.sh`) or git-paw's MCP server. It runs the configured `test_command` between merges, walks branches in topological order based on declared dependencies, and publishes a final summary status when the run is complete.
 
@@ -77,7 +77,7 @@ approval = "auto"
 git paw start --coordinated --from-all-specs
 ```
 
-git-paw creates a worktree for each spec and opens a tmux session. The dashboard is in pane 0 (a full-width top row). There is one coding agent per spec in the panes below it, from pane 1 onwards. The launch then prints the attach command and the two orchestrator paths:
+git-paw creates a worktree for each spec and opens a tmux session with one coding agent per spec. Without a dashboard (the default) the agents start at pane 0; with the opt-in dashboard (`--dashboard` or `[dashboard] enabled = true`) the dashboard is in pane 0 (a full-width top row) and the agents fill the panes below it, from pane 1 onwards. The launch then prints the attach command and the two orchestrator paths:
 
 ```text
 Coordinated session 'paw-myproject' launched with 1 coding agent(s).
@@ -192,7 +192,7 @@ The full reference lives in [Configuration → Coordinated mode](configuration/R
 
 > `[supervisor.auto_approve]` and `[supervisor.common_dev_allowlist]` are **deprecated and have no effect**. A version-1 file that still declares them loads (they are dropped by the in-memory migration) and warns once per file. Pre-approve routine commands in your agent CLI's own allow rules instead. See [Deprecated auto-approval tables](configuration/README.md#deprecated-auto-approval-tables).
 
-See [Configuration → Broker](configuration/README.md#broker) for `[broker]` settings and [Configuration → Dashboard](configuration/README.md#dashboard) if you want the live broker-message panel turned on.
+See [Configuration → Broker](configuration/README.md#broker) for `[broker]` settings and [Configuration → Dashboard](configuration/README.md#dashboard) if you want the usage-and-events dashboard on for every launch.
 
 ## Broker Wire Format
 
@@ -214,7 +214,7 @@ The rest of the message set is `agent.blocked`, `agent.intent`, `agent.question`
 
 When a run misbehaves, these places have everything you need:
 
-1. **Dashboard pane (pane 0).** With `[broker] enabled = true` the dashboard runs in pane 0 of the session and updates every second. Use it to spot which agent is `blocked`, which is `working`, and how long it has been since each agent's last status update. See the [Dashboard chapter](user-guide/dashboard.md) for status-symbol meanings and controls.
+1. **`git paw status`.** Each worktree line shows the agent's phase or status, how long ago it last reported, and its pane, so you can spot which agent is `blocked` and which is `working`. With the opt-in dashboard (pane 0, `git paw start --dashboard`), you also see token and cost usage per worker and the live broker log; see the [Dashboard chapter](user-guide/dashboard.md).
 2. **Your orchestrator session.** The orchestrator runs in your own agent session outside tmux and reports there as it walks agents through the merge plan. Its broker messages also appear in the dashboard's broker log.
 3. **The orchestrator's final status.** When its merge loop completes, the orchestrator publishes a final `agent.status` (agent `orchestrator`). It lists which branches merged cleanly, which were skipped and why, and any regressions it hit. It shows up in the dashboard's broker log panel.
 4. **`<session_name>.broker.log`.** This plain-text audit trail has one line per message the broker handled (`[<seq>] <unix-seconds> [<agent_id>] <message summary>`).
@@ -234,6 +234,6 @@ If your project has existing governance docs (ADRs, DoD, security checklist, tes
 - [User Guide → Remote control](user-guide/remote-control.md): driving the session from a phone.
 - [User Guide → MCP Server](user-guide/mcp.md): the read and write tools the orchestrator can use.
 - [User Guide → Agent Coordination](user-guide/coordination.md): broker message types and how agents talk to each other.
-- [User Guide → Dashboard](user-guide/dashboard.md): the dashboard pane's status table (pane 0 in every mode with a broker), controls, and configuration.
+- [User Guide → Dashboard](user-guide/dashboard.md): the opt-in usage-and-events dashboard (pane 0 when enabled), controls, and configuration.
 - [User Guide → Governance](user-guide/governance.md): pointing the orchestrator at your project's existing governance docs.
 - [Configuration → Coordinated mode](configuration/README.md#coordinated-mode): every `default_mode`, `[orchestrator]`, `[workers]` and `[drive]` field with defaults.

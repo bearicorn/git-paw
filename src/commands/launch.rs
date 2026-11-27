@@ -17,6 +17,34 @@ use super::Output;
 use super::purge::created_branch_base;
 use super::resume_summary::ResumeFacts;
 
+/// Whether this launch has a dashboard: `--dashboard`, else `[dashboard]
+/// enabled`, and only when the session runs the broker, since the dashboard
+/// is a broker client.
+///
+/// # Errors
+///
+/// `--dashboard` on a launch that runs no broker: the flag asked for a pane
+/// the launch cannot give, so it is refused before anything is created. A
+/// dashboard enabled only by config is dropped silently instead.
+pub(crate) fn launch_has_dashboard(
+    flag: bool,
+    config: &config::PawConfig,
+    broker_enabled: bool,
+) -> Result<bool, PawError> {
+    if flag && !broker_enabled {
+        return Err(PawError::ConfigError(
+            "--dashboard needs the broker: set [broker] enabled = true, or start in \
+             coordinated mode with the broker enabled"
+                .to_string(),
+        ));
+    }
+    let configured = config
+        .dashboard
+        .as_ref()
+        .is_some_and(config::DashboardConfig::is_enabled);
+    Ok(broker_enabled && (flag || configured))
+}
+
 /// What a launch left for its caller to do with the terminal.
 ///
 /// A launch command never attaches, reattaches, refuses on a terminal check
@@ -1850,6 +1878,7 @@ mod permission_seeding_removed_tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
         set_conversation_marker(&mut session, &["feat/a", "feat/c"], Some(true));

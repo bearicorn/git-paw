@@ -43,7 +43,7 @@ git-paw will:
 - **Runtime isolation** — per-worktree env files, port blocks and `on_create` / `on_remove` hooks. See [Runtime isolation](user-guide/runtime-isolation.md).
 - **Spec-driven launch** — one worktree per pending spec from OpenSpec, Spec Kit, Superpowers or Markdown. See [Spec-driven launch](user-guide/spec-driven-launch.md).
 - **AGENTS.md injection** — each worktree gets its assignment and coordination rules in a gitignored sidecar. See [AGENTS.md](user-guide/agents-md.md).
-- **Broker and dashboard** — agents publish status, intents and artifacts; the dashboard shows them in pane 0. See [Coordination](user-guide/coordination.md) and [Dashboard](user-guide/dashboard.md).
+- **Broker and dashboard** — agents publish status, intents and artifacts, which `git paw status` reports; the opt-in dashboard in pane 0 shows usage per worker and tier and the live broker log. See [Coordination](user-guide/coordination.md) and [Dashboard](user-guide/dashboard.md).
 - **Conflict detection** — overlapping intents, edits and ownership violations are flagged before they become merge conflicts. See [Conflict detection](user-guide/conflict-detection.md).
 - **Coordinated mode** — `git paw start --coordinated`: your own agent orchestrates the session from outside it through the exported skill, `sweep.sh` (including verified sends with `sweep.sh tell`) or the MCP server. See [Coordinated mode](user-guide/supervisor.md).
 - **Unattended runs** — `start --unattended` drives a wave to completion and escalates every permission prompt; it approves none. See [Unattended mode](user-guide/supervisor.md#unattended-mode---unattended).

@@ -561,40 +561,82 @@ A coding agent registered through `POST /watch` — hot-added via `git paw add`,
 
 ### Requirement: Start flow conditionally creates dashboard pane
 
-When `[broker] enabled = true` in config, the `start` flow SHALL insert a dashboard pane that runs `git paw __dashboard` at pane 0 in every mode:
+The `start` flow SHALL insert a dashboard pane that runs `git paw __dashboard` at pane 0 only when the dashboard is enabled for the launch AND the session runs the broker host. This applies to bare `git paw start`, spec-driven `start` and coordinated `start` (`--coordinated`, or `default_mode = "coordinated"`).
 
-- **Bare `git paw start` and `git paw start --from-specs` (no supervisor):** dashboard at pane 0; coding agent panes start at pane 1. Same as v0.4.
-- **`git paw start --supervisor` (or `--from-specs --supervisor`, or `[supervisor] enabled = true`):** dashboard at pane 0 as the full-width top row; coding agent panes start at pane 1 in the supervised grid. No orchestrator pane is created.
+The dashboard is enabled for a launch when `git paw start --dashboard` is passed, or otherwise when the merged configuration sets `[dashboard] enabled = true`. It is disabled by default.
 
-When `[broker] enabled = false` (or absent), the start flow SHALL behave identically to v0.2.0 with no dashboard pane (and supervised mode is not meaningful since the dashboard, broker status, and the drive loop's escalations all require the broker).
+- **With a dashboard:** the dashboard is at pane 0 as the full-width top row, and the coding-agent panes start at pane 1 in the agent grid.
+- **Without a dashboard:** the coding-agent panes start at pane 0 and the agent grid uses the whole window. This is also the case when the broker runs.
 
-The dashboard pane is in both cases a non-interactive TUI process; it does NOT receive a `tmux send-keys` boot block injection, and it sends no keystrokes to any other pane.
+The panes above are the panes of the session's window 0. When the session runs the broker host it also has a detached `broker` service window holding the host; it holds no agent and is not counted among the session's panes.
 
-The panes above are the panes of the session's window 0. When the broker is enabled the session also has a detached `broker` service window holding the broker host; it holds no agent and is not counted among the session's panes.
+When `--dashboard` is passed and the session would run no broker, the start flow SHALL fail before creating any worktree, pane or session state, with an error stating that the dashboard needs the broker and naming `[broker] enabled` and coordinated mode. When the dashboard is enabled only by configuration and the session runs no broker, the start flow SHALL create no dashboard pane and SHALL NOT fail. When the session runs no broker, the start flow SHALL otherwise behave as it does without the broker.
+
+The dashboard pane is a non-interactive TUI process; it does NOT receive a `tmux send-keys` boot block injection, and it sends no keystrokes to any other pane. Recovery and restart from pause SHALL rebuild the dashboard pane the session recorded (per `session-state`), not the one the current flag or configuration would select.
+
+#### Scenario: A coordinated session has no dashboard by default
+
+- **GIVEN** a version-2 config with `[broker] enabled = true`, `default_mode = "coordinated"` and no `[dashboard] enabled`
+- **WHEN** `git paw start --coordinated` launches a session with 3 branches
+- **THEN** window 0 of the tmux session has 3 panes, panes 0-2 running the coding CLIs
+- **AND** no pane runs `git paw __dashboard`
+
+#### Scenario: A bare broker session has no dashboard by default
+
+- **GIVEN** a version-2 config with `[broker] enabled = true` and no `[dashboard] enabled`
+- **WHEN** `git paw start` launches a session with 3 branches
+- **THEN** window 0 of the tmux session has 3 panes, all running coding CLIs
 
 #### Scenario: Broker enabled in bare-start mode adds dashboard as pane 0
 
-- **GIVEN** `[broker]\nenabled = true` in config and no supervisor mode
+The title keeps its pre-opt-in wording; it now holds for a version-1 config, which implies the dashboard (`core-configuration`, "Version-1 configs keep the dashboard they implied").
+
+- **GIVEN** a config with no `version`, `[broker] enabled = true`, no `[dashboard]` table and a bare (not coordinated) launch
 - **WHEN** `git paw start` launches a session with 3 branches
 - **THEN** window 0 of the tmux session has 4 panes: pane 0 running `git paw __dashboard`, panes 1-3 running coding CLIs
 
 #### Scenario: Broker enabled in supervised mode also places dashboard at pane 0
 
-- **GIVEN** `[broker]\nenabled = true` and `[supervisor]\nenabled = true` in config
-- **WHEN** `git paw start --supervisor` launches a session with 3 branches
+- **GIVEN** a config with no `version`, `[broker] enabled = true`, `[supervisor] enabled = true` and no `[dashboard]` table
+- **WHEN** `git paw start --coordinated` launches a session with 3 branches
 - **THEN** window 0 of the tmux session has 4 panes
 - **AND** pane 0 SHALL be the dashboard (`git paw __dashboard`)
 - **AND** panes 1-3 SHALL be the coding CLIs
 
+#### Scenario: The config key enables the dashboard
+
+- **GIVEN** `[broker] enabled = true` and `[dashboard] enabled = true`
+- **WHEN** `git paw start` launches a session with 3 branches
+- **THEN** window 0 of the tmux session has 4 panes: pane 0 running `git paw __dashboard`, panes 1-3 running coding CLIs
+
+#### Scenario: The flag enables the dashboard
+
+- **GIVEN** `[broker] enabled = true` and no `[dashboard] enabled`
+- **WHEN** `git paw start --coordinated --dashboard` launches a session with 3 branches
+- **THEN** pane 0 SHALL be the dashboard (`git paw __dashboard`) and panes 1-3 SHALL be the coding CLIs
+
+#### Scenario: The flag without a broker fails before launching
+
+- **GIVEN** a bare launch whose session runs no broker
+- **WHEN** `git paw start --dashboard --branches feat/a` runs
+- **THEN** the command SHALL exit non-zero with an error naming `[broker] enabled` and coordinated mode
+- **AND** no worktree, tmux session or session state SHALL be created
+
+#### Scenario: The config key without a broker adds no pane
+
+- **GIVEN** `[dashboard] enabled = true` and a bare launch whose session runs no broker
+- **WHEN** `git paw start` launches a session with 3 branches
+- **THEN** window 0 of the tmux session has 3 panes, all running coding CLIs, and the launch SHALL succeed
+
 #### Scenario: Broker disabled produces no dashboard pane
 
-- **GIVEN** no `[broker]` section in config (or `enabled = false`)
+- **GIVEN** no `[broker]` section in config (or `enabled = false`) and a bare launch
 - **WHEN** `git paw start` launches a session with 3 branches
-- **THEN** window 0 of the tmux session has 3 panes, all running coding CLIs (same as v0.2.0)
+- **THEN** window 0 of the tmux session has 3 panes, all running coding CLIs
 
 #### Scenario: Dashboard pane title
 
-- **GIVEN** broker enabled (in either bare-start or supervised mode)
+- **GIVEN** a launch that creates a dashboard pane (in either mode)
 - **WHEN** the session is created
 - **THEN** the dashboard pane has the title `"dashboard"`
 
@@ -812,7 +854,7 @@ Running `git paw pause` against a session that is already in `Paused` state (no 
 When `git paw start` is invoked against a session whose effective status is `Paused` (recorded `Paused` AND tmux alive), the start flow SHALL:
 
 1. Recreate the broker host in its detached service surface (`broker` window), handing it the session name and the re-stamped log path, and wait, bounded by 10 seconds, for `GET /status` to answer.
-2. Recreate the dashboard pane at the saved `dashboard_pane` index (or `0` if absent) ONLY when no pane is currently running `git paw __dashboard`; an existing dashboard pane SHALL be left alone and SHALL reconnect on its own.
+2. When the session has a dashboard (per `session-state`), recreate the dashboard pane at the saved `dashboard_pane` index (or `0` if absent) ONLY when no pane is currently running `git paw __dashboard`. An existing dashboard pane SHALL be left alone and SHALL reconnect on its own. A session without a dashboard SHALL NOT gain one, whatever the current flag or configuration says.
 3. Update the session state's `status` field from `Paused` to `Active`.
 4. Attach to the tmux session via `tmux attach -t <session-name>`.
 
@@ -832,6 +874,12 @@ The restart-from-pause flow SHALL NOT create worktrees, SHALL NOT spawn coding-a
 - **WHEN** `git paw start` is executed
 - **THEN** no second dashboard pane SHALL be created
 - **AND** the existing dashboard SHALL render live data within 5 seconds of the broker answering
+
+#### Scenario: A paused session without a dashboard does not gain one
+
+- **GIVEN** a paused session that records no dashboard and a config that now sets `[dashboard] enabled = true`
+- **WHEN** `git paw start` is executed
+- **THEN** no pane SHALL run `git paw __dashboard` and the coding-agent panes SHALL keep their indices
 
 #### Scenario: Start against paused session does not respawn CLIs
 
@@ -1261,11 +1309,18 @@ The system SHALL provide a hidden `git paw __broker` subcommand that hosts the b
 
 ### Requirement: Dashboard subcommand runs a thin broker client
 
-The hidden `git paw __dashboard` subcommand SHALL hold no `BrokerState`, SHALL start no broker, watcher, conflict detector or learnings aggregator, and SHALL NOT require `$TMUX`. It SHALL resolve the broker URL from the saved session's `broker_port` and `broker_bind` whatever the session's recorded status — unlike the MCP server, which resolves a URL only for an `Active` session, because restart from pause recreates the dashboard while the session is still recorded `Paused` — and, while no session is saved yet (a fresh launch saves its receipt after the panes exist), SHALL retry the resolution on its poll cadence in the degraded state. A saved session that records no broker (a supervised launch with the broker disabled) SHALL render a "broker disabled" state rather than the unreachable indicator. It SHALL render from `GET /status` and `GET /log?since=<seq>`, and continue running in a degraded state when the broker is unreachable. Killing the dashboard SHALL NOT affect the broker.
+The hidden `git paw __dashboard` subcommand SHALL be a read-only client. It:
+
+- SHALL hold no `BrokerState`;
+- SHALL start no broker, watcher, conflict detector or learnings aggregator;
+- SHALL write no session, configuration or broker state;
+- SHALL NOT require `$TMUX`.
+
+It SHALL resolve the session and its broker URL from the saved session — the broker URL from the saved session's `broker_port` and `broker_bind` whatever the session's recorded status, unlike the MCP server, which resolves a URL only for an `Active` session, because restart from pause recreates the dashboard while the session is still recorded `Paused` — and, while no session is saved yet (a fresh launch saves its receipt after the panes exist), SHALL retry the resolution on its poll cadence in the degraded state. A saved session that records no broker (a coordinated launch with the broker disabled) SHALL render a "broker disabled" state rather than the unreachable indicator. It SHALL render its usage panel from the read-only usage query that `git paw status --json` uses, and its broker log and indicators from `GET /status` and `GET /log?since=<seq>`. It SHALL keep running in a degraded state when the broker is unreachable. Killing the dashboard SHALL NOT affect the broker.
 
 #### Scenario: Dashboard holds no broker
 
-- **GIVEN** a running session
+- **GIVEN** a running session with a dashboard
 - **WHEN** the dashboard pane is killed
 - **THEN** `GET /status` SHALL continue to answer
 - **AND** watcher, conflict-detector and learnings behavior SHALL be unchanged
@@ -1274,7 +1329,7 @@ The hidden `git paw __dashboard` subcommand SHALL hold no `BrokerState`, SHALL s
 
 - **GIVEN** a shell with `$TMUX` unset and a saved session with a live broker
 - **WHEN** `git paw __dashboard` is started
-- **THEN** it SHALL render the agent table from `/status`
+- **THEN** it SHALL render the usage panel and the broker log
 
 #### Scenario: Dashboard with no live broker renders degraded
 
@@ -1287,7 +1342,7 @@ The hidden `git paw __dashboard` subcommand SHALL hold no `BrokerState`, SHALL s
 
 - **GIVEN** a session recorded `Paused` whose broker host is answering
 - **WHEN** `git paw __dashboard` is started before the session is recorded `Active`
-- **THEN** it SHALL render the agent table from `/status` without being restarted
+- **THEN** it SHALL render the broker log from the broker without being restarted
 
 #### Scenario: Dashboard started before the receipt connects once it is saved
 
@@ -1297,7 +1352,13 @@ The hidden `git paw __dashboard` subcommand SHALL hold no `BrokerState`, SHALL s
 
 ### Requirement: Broker host lifecycle across start, recovery, pause, stop
 
-When the broker is enabled, the `start` flow (bare, spec-driven and supervised) SHALL launch the broker host in a detached service surface of the session provided by the terminal backend — on tmux, a window named `broker` that is not part of window 0's pane grid — as soon as the session exists: the backend opens the session with `GIT_PAW_BROKER_URL` in its environment and the dashboard pane at pane 0 and the coding-agent panes in one step, and a service surface can only be added to a session that exists. The launcher SHALL hand the host the session name and the per-session log path, and SHALL wait, bounded by 10 seconds, for `GET /status` to answer with the `git_paw` marker and this repository's `repo_root` before it registers any agent, saves the receipt, or injects any boot prompt. The dashboard pane resolves the broker URL on its own poll cadence and renders degraded until the host answers. Once the host answers, and before any boot prompt is injected, the launcher SHALL register every coding agent with the host through `POST /watch`, carrying the agent's spec id when it was launched from a spec — the path `git paw add` uses. The launcher SHALL save the session receipt only after the panes exist and the host has answered, so a launch that fails — including a host that never answers — leaves the persisted session state unchanged (*A failed start preserves persisted session state*); a fresh launch whose host fails SHALL close the session it opened, since no receipt names it, and a recovery whose host fails SHALL close the rebuilt session and restore the receipt it had saved, so the next `git paw start` recovers again. Before starting a host the launcher SHALL wait, bounded, for a broker of this repository that still answers (a host stopped a moment ago) to release the port, and SHALL fail naming the port if it does not. Recovery of a stopped session SHALL recreate the broker host the same way; the host seeds its agents from the saved receipt. `stop` SHALL kill the session, which terminates the host's surface and triggers the graceful flush. `pause` SHALL stop the host by closing its service surface and SHALL leave the dashboard pane running. When a session started before this change (no `broker` surface) is paused, `pause` SHALL fall back to killing the dashboard pane at the recorded `dashboard_pane`. Window 0's pane indices SHALL be unaffected by the host in every flow.
+When the broker is enabled, the `start` flow (bare, spec-driven and coordinated) SHALL launch the broker host in a detached service surface of the session provided by the terminal backend — on tmux, a window named `broker` that is not part of window 0's pane grid — as soon as the session exists: the backend opens the session with `GIT_PAW_BROKER_URL` in its environment, the dashboard pane at pane 0 when the launch has a dashboard (per "Start flow conditionally creates dashboard pane"), and the coding-agent panes in one step, and a service surface can only be added to a session that exists. The launcher SHALL hand the host the session name and the per-session log path, and SHALL wait, bounded by 10 seconds, for `GET /status` to answer with the `git_paw` marker and this repository's `repo_root` before it registers any agent, saves the receipt, or injects any boot prompt. The dashboard pane, when the launch has one, resolves the broker URL on its own poll cadence and renders degraded until the host answers. Once the host answers, and before any boot prompt is injected, the launcher SHALL register every coding agent with the host through `POST /watch`, carrying the agent's spec id when it was launched from a spec — the path `git paw add` uses. The launcher SHALL save the session receipt only after the panes exist and the host has answered, so a launch that fails — including a host that never answers — leaves the persisted session state unchanged (*A failed start preserves persisted session state*); a fresh launch whose host fails SHALL close the session it opened, since no receipt names it, and a recovery whose host fails SHALL close the rebuilt session and restore the receipt it had saved, so the next `git paw start` recovers again. Before starting a host the launcher SHALL wait, bounded, for a broker of this repository that still answers (a host stopped a moment ago) to release the port, and SHALL fail naming the port if it does not.
+
+- **Recovery** of a stopped session SHALL recreate the broker host the same way, and SHALL recreate the dashboard pane only when the session has a dashboard; the host seeds its agents from the saved receipt.
+- **`stop`** SHALL kill the session, which terminates the host's surface and triggers the graceful flush.
+- **`pause`** SHALL stop the host by closing its service surface, and SHALL leave the dashboard pane, if the session has one, running. When a session started before the host split (no `broker` surface) is paused, `pause` SHALL fall back to killing the dashboard pane at the recorded `dashboard_pane`.
+
+Window 0's pane indices SHALL be unaffected by the host in every flow.
 
 #### Scenario: Start launches the host before the first boot prompt
 
@@ -1322,9 +1383,16 @@ When the broker is enabled, the `start` flow (bare, spec-driven and supervised) 
 
 #### Scenario: Pane indices are unaffected by the host
 
-- **GIVEN** a supervised launch with 3 agents
+- **GIVEN** a coordinated launch with 3 agents and the dashboard enabled
 - **WHEN** the session is built
 - **THEN** window 0 SHALL contain exactly 4 panes (dashboard + 3 agents) with the dashboard at index 0
+
+#### Scenario: A session without a dashboard still runs the host
+
+- **GIVEN** a coordinated launch with 3 agents and the dashboard not enabled
+- **WHEN** the session is built
+- **THEN** a `broker` window running `git paw __broker` SHALL exist
+- **AND** window 0 SHALL contain exactly 3 panes, the coding agents at indices 0-2
 
 #### Scenario: Host that never answers fails the launch clearly
 

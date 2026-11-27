@@ -413,6 +413,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         }
     }

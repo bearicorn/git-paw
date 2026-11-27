@@ -98,6 +98,7 @@ impl Fixture {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..git_paw::session::test_support::session()
         };
         let sdir = sessions_dir_for_home(home.path());
@@ -273,6 +274,7 @@ fn profiled_fixture(tag: &str, ledger: &[serde_json::Value]) -> Fixture {
         layout: None,
         broker_authority: None,
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     };
     git_paw::session::save_session_in(&session, &sessions_dir_for_home(fx.home.path()))
@@ -362,4 +364,79 @@ fn no_profiles_yields_an_empty_object() {
         worktree(&json, "feat/x")["profile"].is_null(),
         "each worktree carries profile null: {json}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// dashboard-usage-view: `orchestrator_usage` (session-state).
+// ---------------------------------------------------------------------------
+
+/// Writes the usage fixture as the transcript of session `sid` at the
+/// repository root, where headless orchestrator invocations run.
+fn write_root_transcript(fx: &Fixture, sid: &str) {
+    let slug: String = canon(fx.repo.path())
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = fx.claude_config.path().join("projects").join(slug);
+    fs::create_dir_all(&dir).expect("project dir");
+    fs::write(dir.join(format!("{sid}.jsonl")), SESSION_FIXTURE).expect("transcript");
+}
+
+/// Re-saves the fixture's session with `invocations` recorded.
+fn record_invocations(fx: &Fixture, invocations: &[Option<&str>]) {
+    let sdir = sessions_dir_for_home(fx.home.path());
+    let mut session = git_paw::session::find_session_for_repo_in(&canon(fx.repo.path()), &sdir)
+        .expect("read receipt")
+        .expect("receipt present");
+    session.orchestrator_invocations = invocations
+        .iter()
+        .map(|sid| git_paw::session::OrchestratorInvocation {
+            cli: "claude".to_string(),
+            cli_session_id: sid.map(String::from),
+        })
+        .collect();
+    git_paw::session::save_session_in(&session, &sdir).expect("save receipt");
+}
+
+/// Scenario "Recorded invocations are summed", with an invocation that has
+/// no session id counted as unknown ("An invocation without a session id
+/// counts as unknown"). `usage_total` stays workers only.
+#[test]
+fn recorded_invocations_are_summed_apart_from_the_workers() {
+    let fx = Fixture::new("orchestrated");
+    fx.write_transcript();
+    write_root_transcript(&fx, SID2);
+    write_root_transcript(&fx, SID3);
+    let workers_only = fx.status_json()["usage_total"].clone();
+    record_invocations(&fx, &[Some(SID2), Some(SID3), None]);
+
+    let json = fx.status_json();
+    let o = &json["orchestrator_usage"];
+    assert_eq!(o["invocations"], 3, "{o}");
+    assert_eq!(o["input_tokens"], 10, "{o}");
+    assert_eq!(o["output_tokens"], 300, "{o}");
+    assert_eq!(o["unknown_invocations"], 1, "{o}");
+    assert_eq!(
+        json["usage_total"], workers_only,
+        "usage_total is workers only"
+    );
+}
+
+/// Scenario "No invocations yields null".
+#[test]
+fn no_invocations_yield_a_null_orchestrator_usage() {
+    let fx = Fixture::new("unorchestrated");
+    let json = fx.status_json();
+    assert!(json["orchestrator_usage"].is_null(), "{json}");
+}
+
+/// Scenario "Human-readable status is unchanged by invocation usage".
+#[test]
+fn human_status_is_unchanged_by_recorded_invocations() {
+    let fx = Fixture::new("orchestrated-human");
+    let before = fx.status(false);
+    write_root_transcript(&fx, SID2);
+    record_invocations(&fx, &[Some(SID2), None]);
+    assert_eq!(fx.status(false), before);
 }

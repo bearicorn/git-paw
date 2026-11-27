@@ -97,6 +97,7 @@ fn child_in_process_launch() {
             no_rebase: false,
             max_agents: None,
             unattended: false,
+            dashboard: false,
             prompter: &TerminalPrompter,
             interactive: false,
             ..git_paw::commands::supervisor::test_support::supervisor_options(&TerminalPrompter)

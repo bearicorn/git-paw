@@ -1897,6 +1897,196 @@ fn dashboard_round_trip_through_save_and_load() {
     assert!(loaded.dashboard.unwrap().show_message_log);
 }
 
+/// `core-configuration` "The dashboard is enabled by a `[dashboard]` key"
+/// and "Version-1 configs keep the dashboard they implied": what each
+/// document resolves the dashboard to, as `(scenario, file, enabled)`.
+#[test]
+fn dashboard_enabled_resolves_from_the_key_and_the_version1_rule() {
+    let rows: &[(&str, &str, bool)] = &[
+        (
+            "absent key means no dashboard",
+            "version = 2\n[broker]\nenabled = true\n",
+            false,
+        ),
+        (
+            "the key enables the dashboard",
+            "version = 2\n[dashboard]\nenabled = true\n",
+            true,
+        ),
+        (
+            "a version-1 broker config keeps its dashboard",
+            "[broker]\nenabled = true\n",
+            true,
+        ),
+        (
+            "a version-1 dashboard table implies the dashboard",
+            "[dashboard.broker_log]\nheight_lines = 30\n",
+            true,
+        ),
+        (
+            "a version-1 file with the broker off implies nothing",
+            "[broker]\nenabled = false\n",
+            false,
+        ),
+        (
+            "an explicit value in a version-1 file wins",
+            "[broker]\nenabled = true\n[dashboard]\nenabled = false\n",
+            false,
+        ),
+        (
+            "a version-2 file is read as written",
+            "version = 2\n[broker]\nenabled = true\n[dashboard.broker_log]\nheight_lines = 30\n",
+            false,
+        ),
+    ];
+    let tmp = TempDir::new().unwrap();
+    for &(scenario, text, enabled) in rows {
+        let path = tmp.path().join("config.toml");
+        write_file(&path, text);
+        let config = load_config_file(&path).unwrap().unwrap().config;
+        let got = config
+            .dashboard
+            .as_ref()
+            .is_some_and(DashboardConfig::is_enabled);
+        assert_eq!(got, enabled, "{scenario}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            text,
+            "{scenario}: loading never rewrites the file"
+        );
+    }
+}
+
+/// Scenario "A version-1 dashboard table implies the dashboard": the implied
+/// key joins the table's own settings.
+#[test]
+fn an_implied_dashboard_keeps_the_tables_settings() {
+    let config: PawConfig = "[dashboard.broker_log]\nheight_lines = 30\n"
+        .parse()
+        .unwrap();
+    let dashboard = config.dashboard.unwrap();
+    assert_eq!(dashboard.enabled, Some(true));
+    assert_eq!(dashboard.broker_log.height_lines, 30);
+}
+
+/// Scenario "A version-1 file without broker or dashboard settings implies
+/// nothing".
+#[test]
+fn a_version1_file_without_broker_or_dashboard_has_no_dashboard_table() {
+    let config: PawConfig = "[clis.my-agent]\ncommand = \"/bin/echo\"\n"
+        .parse()
+        .unwrap();
+    assert_eq!(config.dashboard, None);
+}
+
+/// Scenario "The key round-trips".
+#[test]
+fn dashboard_enabled_round_trips_with_the_broker_log_height() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("config.toml");
+    write_file(
+        &path,
+        "version = 2\n[dashboard]\nenabled = true\n[dashboard.broker_log]\nheight_lines = 30\n",
+    );
+    let config = load_config_file(&path).unwrap().unwrap().config;
+    save_config_to(&path, &config).unwrap();
+    let dashboard = load_config_file(&path)
+        .unwrap()
+        .unwrap()
+        .config
+        .dashboard
+        .unwrap();
+    assert_eq!(dashboard.enabled, Some(true));
+    assert_eq!(dashboard.broker_log.height_lines, 30);
+}
+
+/// An absent key is not written back, so a saved version-2 file stays as
+/// short as the one that was loaded.
+#[test]
+fn an_absent_dashboard_enabled_is_not_serialized() {
+    let config = PawConfig {
+        dashboard: Some(DashboardConfig::default()),
+        ..Default::default()
+    };
+    let doc: toml::Value = toml::from_str(&config.to_toml().unwrap()).unwrap();
+    let dashboard = doc.get("dashboard").expect("dashboard table written");
+    assert!(dashboard.get("enabled").is_none(), "{dashboard}");
+}
+
+/// Scenario "The legacy message-log key is accepted": it loads, and the
+/// dashboard resolves the same as without it.
+#[test]
+fn the_legacy_message_log_key_loads_and_changes_nothing() {
+    let with: PawConfig = "version = 2\n[dashboard]\nenabled = true\nshow_message_log = true\n"
+        .parse()
+        .unwrap();
+    let without: PawConfig = "version = 2\n[dashboard]\nenabled = true\n"
+        .parse()
+        .unwrap();
+    let (with, without) = (with.dashboard.unwrap(), without.dashboard.unwrap());
+    assert_eq!(with.is_enabled(), without.is_enabled());
+    assert_eq!(with.broker_log, without.broker_log);
+}
+
+/// Adding a CLI rewrites a version-1 file in the version-2 layout; the
+/// dashboard the file implied is written out with it.
+#[test]
+fn rewriting_a_version1_broker_config_writes_the_dashboard_key() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("config.toml");
+    write_file(&path, "[broker]\nenabled = true\n");
+    add_custom_cli_to(&path, "my-agent", "/bin/echo", None).unwrap();
+    let written = fs::read_to_string(&path).unwrap();
+    let doc: toml::Value = toml::from_str(&written).unwrap();
+    assert_eq!(
+        doc.get("version").and_then(toml::Value::as_integer),
+        Some(2),
+        "{written}"
+    );
+    assert_eq!(
+        doc.get("dashboard")
+            .and_then(|d| d.get("enabled"))
+            .and_then(toml::Value::as_bool),
+        Some(true),
+        "{written}"
+    );
+}
+
+/// Scenario "A repository dashboard table replaces the global one".
+#[test]
+fn a_repository_dashboard_table_replaces_the_global_one() {
+    let tmp = TempDir::new().unwrap();
+    let global_path = tmp.path().join("global").join("config.toml");
+    let repo_root = tmp.path().join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    write_file(&global_path, "version = 2\n[dashboard]\nenabled = true\n");
+    write_file(
+        &repo_config_path(&repo_root),
+        "version = 2\n[dashboard.broker_log]\nheight_lines = 30\n",
+    );
+    let dashboard = load_config_from(&global_path, &repo_root)
+        .unwrap()
+        .config
+        .dashboard
+        .unwrap();
+    assert_eq!(
+        dashboard.enabled, None,
+        "the repository table replaces the global one"
+    );
+    assert_eq!(dashboard.broker_log.height_lines, 30);
+}
+
+/// Scenario "The init template shows the key commented out".
+#[test]
+fn the_init_template_shows_the_dashboard_key_commented_out() {
+    let template = generate_default_config();
+    let after = template
+        .split_once("# [dashboard]\n")
+        .map(|(_, rest)| rest)
+        .expect("a commented [dashboard] table");
+    assert!(after.starts_with("# enabled = true\n"), "{after}");
+}
+
 // --- BrokerLogConfig (dashboard-broker-log task 1.3) ---
 
 #[test]
@@ -1976,6 +2166,7 @@ fn broker_log_round_trips_through_save_and_load() {
 
     let original = PawConfig {
         dashboard: Some(DashboardConfig {
+            enabled: Some(true),
             show_message_log: false,
             broker_log: BrokerLogConfig {
                 max_messages: 250,

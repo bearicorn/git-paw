@@ -85,7 +85,7 @@ keystrokes reach a pane only when a human explicitly runs
 option 1 that would grant a durable "don't ask again" permission.
 
 **No LLM process runs at the repository root inside a session.** A coordinated
-session holds only the dashboard and the coding agents, each confined to its own
+session holds only the coding agents (plus an optional dashboard), each confined to its own
 worktree; the orchestrator runs in your own agent session, under the permission
 mode you chose for it, and git-paw launches it with no flags. Every git-paw
 keystroke sender — `sweep.sh approve`, `sweep.sh tell`, and the drive loop's
@@ -463,8 +463,8 @@ a rebinding page from reading the coordination log.**
 Every command that brings the broker up prints a warning on stderr naming the
 bind address: `git paw start` (including `--from-specs`), the coordinated
 launch, a recovery of a stopped session, and a resume from pause. The broker
-process prints it too, but into the dashboard pane, which switches to the
-alternate screen moments later. Do not expose the broker this way on a network
+process prints it too, but into its detached `broker` window, where you
+see it only if you switch to that window. Do not expose the broker this way on a network
 you do not control.
 
 ### This is not authentication

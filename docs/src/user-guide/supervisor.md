@@ -1,7 +1,7 @@
 # Coordinated mode
 
-**Coordinated mode** is a git-paw session with the broker, the dashboard and
-broker boot prompts for every coding agent (the **workers**), driven by an
+**Coordinated mode** is a git-paw session with the broker (and, opt-in, the
+[dashboard](dashboard.md)) and broker boot prompts for every coding agent (the **workers**), driven by an
 **orchestrator**: your own agent session, outside tmux, at the repository
 root. A **bare** session has only worktrees and agent panes. Releases before
 0.21.0 called coordinated mode "supervisor mode".
@@ -77,9 +77,11 @@ their own resolution chain (see [Spec-driven launch](spec-driven-launch.md)).
 
 ## Session layout: the orchestrator runs outside the session
 
-A coordinated session holds the **dashboard at pane 0**, as a full-width top
-row, and **one coding agent per pane from pane 1**, row-major below it (at
-most `[layout] agents_per_row` per row, five by default). No pane runs an orchestrator CLI. The orchestrator is your
+A coordinated session holds **one coding agent per pane**, row-major (at
+most `[layout] agents_per_row` per row, five by default), from pane 0. With
+the opt-in [dashboard](dashboard.md) (`git paw start --dashboard` or
+`[dashboard] enabled = true`), the **dashboard is at pane 0** as a full-width
+top row and the agents start at pane 1 below it. No pane runs an orchestrator CLI. The orchestrator is your
 own agent session, run outside tmux at the repository root. The launch
 re-renders the exported orchestrator skill
 (`.git-paw/skills/orchestrator/SKILL.md`, with the gate commands and the
@@ -90,7 +92,7 @@ broker URL, the helper paths, any `[governance]` documents and, under
 orchestrator reads them and drives the run through the bundled helpers
 (`.git-paw/skills/orchestrator/scripts/sweep.sh`, `broker.sh`) or the MCP server. See
 [Driving the session from your own agent](#driving-the-session-from-your-own-agent). Its
-roster row (`orchestrator`) appears on the dashboard once it publishes its own
+`orchestrator` row appears in the broker's `/status` once it publishes its own
 `agent.status`; the launcher never publishes on its behalf.
 
 `[orchestrator] cli` (else `default_cli`) names the orchestrator's CLI in that
@@ -948,7 +950,7 @@ boot:
   whether from an unanswered dialog, a crash, or any other reason — the pane
   does not close; it reverts to its underlying interactive shell. `tmux
   has-session` alone cannot tell a live wave from one where every agent's CLI
-  has quietly died, because the session (kept up by the dashboard pane) still
+  has quietly died, because the session (kept up by its panes' shells) still
   exists. `git paw status` and `git paw doctor` now additionally
   require at least one agent pane whose foreground process is not a bare
   shell before reporting a session healthy, so a fully-dead wave is reported
@@ -958,8 +960,8 @@ boot:
 ## Pane Layout and Labelling
 
 When you attach to a coordinated session, git-paw styles the tmux panes so the
-boundary between the top row (the full-width dashboard) and the agent grid
-below is easy to see. By default each session gets:
+boundary between panes (and, with a dashboard, between its full-width top
+row and the agent grid below) is easy to see. By default each session gets:
 
 - **Double-line pane borders** (`═║`) instead of tmux's default light `─│`
   lines, so the rows visibly separate even with four or more agents.
@@ -968,14 +970,15 @@ below is easy to see. By default each session gets:
 
   ```text
   ╔═ 0: dashboard ══════════════════════════════════╗
-  ║ (live agent table)                              ║
+  ║ (usage panel and broker log)                    ║
   ╚═════════════════════════════════════════════════╝
   ╔═ 1: feat/cold-start ════╗╔═ 2: feat/conflict-det ═╗
   ║ (coding agent)          ║║ (coding agent)         ║
   ╚═════════════════════════╝╚════════════════════════╝
   ```
 
-  Pane `0` is always `dashboard` and the agent panes are labelled with their
+  With a dashboard, pane `0` is `dashboard` (without one, the agents start at
+  pane `0`), and the agent panes are labelled with their
   branch id (`feat/<branch>`). The index shown is the
   same one you pass to `tmux send-keys -t <session>:0.<N>` (window 0; the
   session's second window, `broker`, hosts the broker), so you can
@@ -1001,8 +1004,7 @@ failing.
 You rarely need to read the orchestrator's own session to know what it is up
 to. The orchestrator tags each status heartbeat it publishes with a **phase** — a
 short label for its current lifecycle activity — and a structured `detail`
-body. The dashboard's orchestrator row shows the current phase in its status
-column, and the MCP `get_session_status` tool returns the same `phase` and
+body. The broker log shows each phase it publishes, and the MCP `get_session_status` tool returns the same `phase` and
 `detail` so external tooling can read it programmatically. (Both surfaces
 degrade gracefully: an orchestrator that hasn't published a phase renders with
 its plain status, exactly as in v0.5.0.)
@@ -1040,13 +1042,12 @@ The phases, with what each one means:
 | `idle` | waiting for the next event — nothing in flight |
 
 The phase taxonomy is an open set: the orchestrator may publish a value not in
-this table, and the dashboard renders it as-is. The orchestrator emits a status
+this table, and every surface renders it as-is. The orchestrator emits a status
 on every phase transition and at most once per ~30 seconds while it stays in
-the same phase, so the row stays current without flooding the
-[broker log](dashboard.md). Phases are surfaced for the **orchestrator row
-only** — coding-agent rows render as they always have. (The one exception is
-the orchestrator-published `stuck-on-prompt` alert, which appears on a stalled
-coding agent's own row.)
+the same phase, so its status stays current without flooding the
+[broker log](dashboard.md). `git paw status` shows each agent's latest phase
+in place of its status label when one is set, so the orchestrator-published
+`stuck-on-prompt` alert appears on the stalled coding agent's own line.
 
 ## Resolve Pane to Agent via `pane_current_path`
 
@@ -1110,7 +1111,7 @@ session runs without the human approving the orchestrator's every command:
   per-pane sends with no variable expansion. A typed message to one agent is
   one `sweep.sh tell` call (see
   [Sending a message to a worker](#sending-a-message-to-a-worker--sweepsh-tell)).
-- **Never send-keys to the dashboard (pane 0).** It is a TUI, not an agent;
+- **Never send-keys to the dashboard (pane 0 when the session has one).** It is a TUI, not an agent;
   keys sent there land in the dashboard, not in any agent. `sweep.sh`
   targets coding-agent panes by design.
 - **Cross-worktree git uses `git -C <path>`, never `cd <path> && git`.**
@@ -1318,11 +1319,11 @@ text, polluting context and leaving dangling unsubmitted commands.
 
 **Coding-agent panes only.** The helper sends keys only to a pane the session's
 discovery roster (`.git-paw/sessions/<session>.json`) lists as a coding
-agent's `pane_index`. `sweep.sh approve 0` against a broker-enabled session —
-pane 0 is the dashboard — sends nothing and reports that the pane is excluded
+agent's `pane_index`. `sweep.sh approve 0` against a session with a
+dashboard — pane 0 is the dashboard — sends nothing and reports that the pane is excluded
 because it is not a coding agent, whatever the capture shows; so does a pane
-no roster entry claims. In a broker-less session the first coding agent sits
-at pane 0, and the roster makes it approvable. With no readable roster the
+no roster entry claims. In a session without a dashboard the first coding
+agent sits at pane 0, and the roster makes it approvable. With no readable roster the
 helper falls back to refusing pane 0. The drive loop applies the same
 role-based rule: it never types into the dashboard or an unattributed pane.
 The refusal cannot be changed by a prompt profile.
@@ -1789,7 +1790,7 @@ the current inventory: one row per agent plus the orchestrator's own
 `orchestrator` row once it has published a status, each coding-agent row carrying
 `branch_id`, `status`, `last_seen`, `cli`, the detected `mode`, and
 `pane_index`. The `orchestrator` row has no pane index — the orchestrator has no
-pane, and pane 0 is the dashboard:
+pane (and, when the session has one, pane 0 is the dashboard):
 
 ```
 branch_id     status    last_seen  cli     mode          pane

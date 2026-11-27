@@ -1364,7 +1364,7 @@ impl Default for DriveConfig {
             default_branch: String::new(),
             // The loop runs only under `commands::supervisor::supervisor`, so the supervised
             // layout (dashboard 0, agents 1+) is the default.
-            layout: SessionLayout::planned(crate::session::SessionMode::Coordinated, true),
+            layout: SessionLayout::planned(crate::session::SessionMode::Coordinated, true, true),
             roster: None,
             handoff_unavailable: None,
             usage: None,
@@ -3702,6 +3702,29 @@ pub struct DriveRunOptions {
     pub wake_message: Option<String>,
 }
 
+/// Appends `invocation` to `session`'s recorded orchestrator invocations
+/// under the session lock. Called after the spawn returned, so the lock is
+/// never held across it.
+///
+/// # Errors
+///
+/// Whatever the store returns: the lock is held elsewhere past its timeout,
+/// or the session file cannot be read or written.
+pub(crate) fn record_invocation(
+    store: &crate::session::store::SessionStore,
+    session: &SessionName,
+    invocation: &super::escalation::HeadlessSession,
+) -> Result<(), crate::error::PawError> {
+    store.update(session, |s| {
+        s.orchestrator_invocations
+            .push(crate::session::OrchestratorInvocation {
+                cli: invocation.cli.clone(),
+                cli_session_id: invocation.session_id.clone(),
+            });
+        Ok(())
+    })
+}
+
 /// The production hand-off port the drive loop runs with: reports the
 /// resolution at launch (the form, or why none resolved, plus any approval
 /// warning) and returns the port when an invocation resolved, or the reason
@@ -3727,19 +3750,31 @@ fn handoff_port(
     println!("{}", handoff.notice());
     match handoff.invocation {
         Ok(invocation) => (
-            Some(super::escalation::Orchestrator::new(
-                super::escalation::HandoffSetup {
-                    invocation,
-                    repo_root: repo_root.to_path_buf(),
-                    broker_url: broker_url.cloned(),
-                    log_path: super::escalation::escalation_log_path(repo_root, session),
-                    timeout,
-                },
-                crate::command_runner::RealCommandRunner,
-                super::escalation::BrokerOutcomePublisher {
-                    broker_url: broker_url.cloned(),
-                },
-            )),
+            Some(
+                super::escalation::Orchestrator::new(
+                    super::escalation::HandoffSetup {
+                        invocation,
+                        repo_root: repo_root.to_path_buf(),
+                        broker_url: broker_url.cloned(),
+                        log_path: super::escalation::escalation_log_path(repo_root, session),
+                        timeout,
+                    },
+                    crate::command_runner::RealCommandRunner,
+                    super::escalation::BrokerOutcomePublisher {
+                        broker_url: broker_url.cloned(),
+                    },
+                )
+                .with_spawn_recorder({
+                    let session = session.clone();
+                    move |invocation| {
+                        if let Err(e) = crate::session::store::SessionStore::open()
+                            .and_then(|store| record_invocation(&store, &session, invocation))
+                        {
+                            eprintln!("warning: could not record the orchestrator invocation: {e}");
+                        }
+                    }
+                }),
+            ),
             None,
         ),
         Err(reason) => (None, Some(reason)),
@@ -3924,7 +3959,7 @@ mod tests {
     /// The layout the loop runs under in production: `commands::supervisor::supervisor` is its
     /// only caller, so the dashboard sits at 0 and coding agents from 1.
     fn supervised_layout() -> SessionLayout {
-        SessionLayout::planned(crate::session::SessionMode::Coordinated, true)
+        SessionLayout::planned(crate::session::SessionMode::Coordinated, true, true)
     }
 
     /// The embedded default, as profile resolution hands it to an agent with
@@ -10078,6 +10113,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
         let trace = trace_one_sweep(
@@ -10113,7 +10149,7 @@ mod tests {
     fn bare_layout_sweeps_only_coding_surfaces_and_types_nowhere() {
         let agents = two_agents();
         let trace = trace_one_sweep(
-            SessionLayout::planned(crate::session::SessionMode::Bare, true),
+            SessionLayout::planned(crate::session::SessionMode::Bare, true, true),
             &agents,
             vec![
                 pane(0, "/repo"),
@@ -10146,6 +10182,39 @@ mod tests {
             trace.keyed
         );
         assert_eq!(trace.outcome, DriveOutcome::Heartbeat);
+    }
+
+    /// The default coordinated shape, no dashboard: pane 0 is the first
+    /// coding agent, so the sweep covers it and escalates its prompt under
+    /// its own id ("Broker fields alone do not place a dashboard", and
+    /// tmux-orchestration "Without a dashboard the agent rows fill the
+    /// window").
+    #[test]
+    fn a_coordinated_session_without_a_dashboard_sweeps_pane_zero_as_an_agent() {
+        let agents = two_agents();
+        let trace = trace_one_sweep(
+            SessionLayout::planned(crate::session::SessionMode::Coordinated, true, false),
+            &agents,
+            vec![pane(0, "/repo-feat-a"), pane(1, "/repo-feat-b")],
+            &[
+                (0, &live_safe_capture("frobnicate --all")),
+                (1, &live_safe_capture("cargo build")),
+            ],
+        );
+
+        assert_eq!(trace.swept, vec![0, 1], "pane 0 is an agent here");
+        assert_eq!(
+            trace.escalated,
+            vec![
+                ("feat-a".to_string(), PERMISSION_PROMPT_VERDICT.to_string()),
+                ("feat-b".to_string(), PERMISSION_PROMPT_VERDICT.to_string()),
+            ]
+        );
+        assert!(
+            trace.keyed.is_empty(),
+            "nothing is typed into: {:?}",
+            trace.keyed
+        );
     }
 
     /// A CODING branch whose slug collides with the supervisor wire identity
@@ -11165,6 +11234,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
         assert_eq!(
@@ -11722,6 +11792,72 @@ mod tests {
                 }))
             },
         )
+    }
+
+    /// Scenario "An invocation is recorded at spawn": the session file lists
+    /// the invocation with its CLI and assigned session id while it still
+    /// runs, and a CLI without a session-id template records none.
+    #[test]
+    fn an_invocation_is_recorded_at_spawn() {
+        use super::super::escalation::{HandOff, HandOffKind, HandoffPort as _};
+        for (session_id_args, expect_id) in [
+            (
+                Some(format!(
+                    "--session-id {}",
+                    crate::config::SESSION_ID_PLACEHOLDER
+                )),
+                true,
+            ),
+            (None, false),
+        ] {
+            let sessions = tempfile::tempdir().unwrap();
+            let repo = tempfile::tempdir().unwrap();
+            let name = crate::domain::SessionName::from_recorded("paw-test".to_string());
+            let store = crate::session::store::SessionStore::in_dir(sessions.path());
+            store
+                .create(
+                    &crate::session::Session {
+                        session_name: name.clone(),
+                        ..crate::session::test_support::session()
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            let mut setup = handoff_setup(repo.path());
+            setup.invocation.session_id_args = session_id_args;
+            let runner = countdown_runner(3);
+            let mut port = super::super::escalation::Orchestrator::new(
+                setup,
+                &runner,
+                RecordedOutcomes::default(),
+            )
+            .with_spawn_recorder({
+                let (store, name) = (store.clone(), name.clone());
+                move |inv| record_invocation(&store, &name, inv).unwrap()
+            });
+            assert!(port.enqueue(HandOff {
+                agent_id: "feat-a".to_string(),
+                kind: HandOffKind::Question {
+                    question: "RS256 or HS256?".to_string(),
+                },
+                ..crate::supervisor::escalation::test_support::hand_off()
+            }));
+            port.pump(std::time::Instant::now(), true);
+
+            assert!(port.has_in_flight(), "the invocation is still running");
+            let saved = crate::session::load_session_from(&name, sessions.path())
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.orchestrator_invocations.len(), 1);
+            let recorded = &saved.orchestrator_invocations[0];
+            assert_eq!(recorded.cli, "claude");
+            assert_eq!(recorded.cli_session_id.is_some(), expect_id);
+            assert_eq!(
+                recorded.cli_session_id,
+                port.sessions()[0].session_id,
+                "the recorded id is the one the invocation was spawned with"
+            );
+        }
     }
 
     fn handoff_setup(repo: &Path) -> super::super::escalation::HandoffSetup {

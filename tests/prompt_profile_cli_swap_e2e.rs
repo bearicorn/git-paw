@@ -3,7 +3,8 @@
 //! git-paw's launch record*).
 //!
 //! Drives the real binary on an isolated tmux socket and `HOME`: start
-//! `feat/x` under `cat`, `remove --keep-worktree`, then `add --cli mycli`.
+//! `feat/x` (and a bystander `keep`) under `cat`, `remove --keep-worktree`,
+//! then `add --cli mycli`.
 //! The launch records git-paw then holds are what the drive loop (the session
 //! receipt) and the helper (the per-repo discovery roster) resolve the pane's
 //! CLI from. Skips when tmux is unavailable.
@@ -130,7 +131,10 @@ fn a_cli_swap_on_a_kept_worktree_re_resolves_the_profile() {
         home.path(),
         &tmux_env,
         &path_env,
-        &["start", "--supervisor", "--branches", "feat/x"],
+        // The bystander `keep` holds the session open: with the broker off
+        // there is no dashboard pane, so removing the only agent would end
+        // the tmux session and leave nothing live for `add` to attach to.
+        &["start", "--supervisor", "--branches", "feat/x,keep"],
     );
     assert_ok(&started, "start");
     let session = String::from_utf8_lossy(&started.stdout)

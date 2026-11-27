@@ -958,7 +958,8 @@ fn parse_config_str(contents: &str) -> Result<ParsedConfig, String> {
     } else {
         (Vec::new(), Vec::new())
     };
-    if doc.get("supervisor").is_none() && v1_auto_paths.is_empty() {
+    let implies_dashboard = from == 1 && migrate::v1_implies_dashboard(&doc);
+    if doc.get("supervisor").is_none() && v1_auto_paths.is_empty() && !implies_dashboard {
         let file = toml::from_str::<wire::ConfigFile>(contents).map_err(|e| e.to_string())?;
         return Ok(ParsedConfig {
             config: file.into(),
@@ -1564,9 +1565,10 @@ worktree_placement = "child"
 # or: links = [".pip-wheels"]      # pip wheelhouse
 # or: links = [".cache/downloads"] # any tool you point at an in-repo cache
 
-# Dashboard message log configuration.
+# Dashboard pane: a usage-and-events view at pane 0. Needs the broker;
+# `git paw start --dashboard` turns it on for one launch.
 # [dashboard]
-# show_message_log = false
+# enabled = true
 #
 # Broker log panel — a scrolling, type-filterable view of recent broker
 # messages. An absent table loads these defaults.

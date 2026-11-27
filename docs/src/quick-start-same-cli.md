@@ -86,7 +86,7 @@ printed on success: git-paw attaches you straight to the session. (From a
 non-interactive terminal it prints `Session 'paw-my-app' started in detached
 mode.` and a `tmux attach -t paw-my-app` hint instead.)
 
-You're now inside a tmux session with three panes, each running Claude in its own worktree. Each pane's border label shows its pane index and branch (with `[broker] enabled = true`, the dashboard takes pane 0 and the agents start at pane 1):
+You're now inside a tmux session with three panes, each running Claude in its own worktree. Each pane's border label shows its pane index and branch (with the opt-in [dashboard](user-guide/dashboard.md), the dashboard takes pane 0 and the agents start at pane 1):
 
 ```
 ┌─── 0: feat/api ───────────────┬─── 1: feat/auth ──────────────┐

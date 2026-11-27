@@ -207,8 +207,9 @@ Options:
       --specs-format <SPECS_FORMAT>  Override spec format (openspec, markdown, speckit, superpowers) [possible values: openspec, markdown, speckit, superpowers]
       --dry-run                      Preview the session plan without executing; each worker's `runs:` line is its exact pane command
       --preset <PRESET>              Use a named preset from config
-      --coordinated                  Start in coordinated mode: dashboard at pane 0, agents from pane 1; orchestrate from your own session via .git-paw/AGENTS.local.md
+      --coordinated                  Start in coordinated mode: one coding agent per pane; orchestrate from your own session via .git-paw/AGENTS.local.md
       --bare                         Start in bare mode (worktrees and agent panes only), overriding default_mode in config
+      --dashboard                    Open the usage-and-events dashboard at pane 0 for this launch (needs the broker)
       --force                        Launch even when selected specs have uncommitted changes
       --no-rebase                    Skip rebasing existing agent branches onto the default branch before opening worktrees
       --max-agents <N>               Most coding agents this session may hold; overrides [layout] max_agents (default 25)
@@ -226,8 +227,9 @@ Options:
 | `--specs-format` | `openspec`, `markdown`, `speckit`, `superpowers` | Select the spec system for this launch (overrides `[specs] type` in config). git-paw does not auto-detect the spec system from the filesystem. |
 | `--dry-run` | (flag) | Print the session plan; create no worktrees and run no tmux commands. Each worker's `runs:` line is the exact pane command (`command`, `args`, approval flags), and an ambiguous PATH shim fails the dry run as it would the launch. |
 | `--preset` | preset name from config | Use a named `[presets.<name>]` entry. |
-| `--coordinated` | (flag) | Start in coordinated mode: the dashboard at pane 0 and one coding agent per pane from pane 1; you orchestrate from your own agent session via `.git-paw/AGENTS.local.md`. Overrides `default_mode = "bare"`. Mutually exclusive with `--bare`. Deprecated spelling: `--supervisor` (hidden; warns; removed in 1.0.0). |
+| `--coordinated` | (flag) | Start in coordinated mode: the broker and one coding agent per pane (from pane 1 when the session has a [dashboard](user-guide/dashboard.md) at pane 0, from pane 0 otherwise); you orchestrate from your own agent session via `.git-paw/AGENTS.local.md`. Overrides `default_mode = "bare"`. Mutually exclusive with `--bare`. Deprecated spelling: `--supervisor` (hidden; warns; removed in 1.0.0). |
 | `--bare` | (flag) | Start in bare mode — worktrees and agent panes only (highest precedence in the [resolution chain](#start-mode-resolution-chain)). Overrides `default_mode = "coordinated"`. Mutually exclusive with `--coordinated` and `--unattended`. Deprecated spelling: `--no-supervisor` (hidden; warns; removed in 1.0.0). |
+| `--dashboard` | (flag) | Open the [usage-and-events dashboard](user-guide/dashboard.md) at pane 0 for this launch, whatever [`[dashboard] enabled`](configuration/README.md#dashboard) says; the agents then start at pane 1. The dashboard needs the broker: on a launch that runs no broker (bare mode without `[broker] enabled = true`), `--dashboard` fails before any worktree is created, with an error naming `[broker] enabled` and coordinated mode. Combines with `--coordinated`, `--bare`, `--unattended` and every selection flag. A session keeps the dashboard it was started with; restart from pause and recovery ignore the flag. |
 | `--force` | (flag) | Launch from specs even when a selected spec has uncommitted changes: `git paw start --from-all-specs --force`. Without it, a spec-mode launch, in coordinated mode as well as bare mode, whose specs are untracked or modified exits **2** before creating any worktree, session or tmux server, naming each spec and `start --force`: worktree agents check out committed history, so they would not see the changes. Each spec is checked where its format keeps it (an `OpenSpec` change directory, a Spec Kit feature directory, a Markdown file). With `--force` the launch proceeds and prints one warning naming the specs it ignored. A `--dry-run` preview never refuses: it warns and shows the plan. A spec kept outside the repository (`[specs] dir = "../shared-specs"`) is not checked. |
 | `--no-rebase` | (flag) | Skip the default-on rebase of existing agent branches onto the repository's default branch. The rebase always runs inside the branch's own worktree, never in the main checkout: a branch with no worktree gets its worktree first and is rebased there. Without `--no-rebase`, a branch is still never rebased over uncommitted work: when its worktree has changes besides git-paw's own `.git-paw/` files, or its status cannot be read, `start` launches the branch on its current HEAD, leaves the changes untouched and prints one stderr notice, `notice: rebase skipped for '<branch>': <reason>. Pass --no-rebase to launch without a rebase.` With `--no-rebase` there is no check and no notice. |
 | `--max-agents` | integer ≥ 1 | Cap on coding agents for this launch, overriding [`[layout] max_agents`](configuration/README.md#layout) (default 25). A launch above the cap is refused before anything is created. The cap is recorded with the session, so `git paw add` keeps refusing past it whatever the config says later. `0` is a usage error. |
@@ -309,6 +311,9 @@ git paw start --specs   # interactive picker (requires a TTY)
 # Coordinated mode honours the same selection flags
 git paw start --coordinated --specs add-auth        # one agent, for add-auth only
 git paw start --coordinated --from-all-specs        # one agent per discovered spec
+
+# Add the usage-and-events dashboard at pane 0 for this launch
+git paw start --coordinated --dashboard
 
 # Start bare for this session even when `default_mode = "coordinated"` is set
 git paw start --bare
@@ -663,7 +668,7 @@ git paw purge --stale --all-repos   # every repository on the machine
 
 ## `git paw status`
 
-Displays the current session status, branches, CLIs, and worktree paths for the repository in the current directory. When the session was launched with the broker, also shows the broker URL and whether it is running (with its agent count and uptime), paused, not responding, or held by another repository's git-paw broker (see [Multi-repo port assignment](configuration/README.md#multi-repo-port-assignment)). The broker is reported **running** only when this repository's broker answers *and* the session's broker host is alive; a process still answering on the port after `git paw stop` is reported as a leftover broker with no live session host, never as running.
+Displays the current session status, branches, CLIs, and worktree paths for the repository in the current directory, and, when the session's broker answers, each agent's state. When the session was launched with the broker, also shows the broker URL and whether it is running (with its agent count and uptime), paused, not responding, or held by another repository's git-paw broker (see [Multi-repo port assignment](configuration/README.md#multi-repo-port-assignment)). The broker is reported **running** only when this repository's broker answers *and* the session's broker host is alive; a process still answering on the port after `git paw stop` is reported as a leftover broker with no live session host, never as running.
 
 ```
 Usage: git-paw status [OPTIONS]
@@ -693,12 +698,27 @@ A session with **no agent pane at all** — every agent removed with
 `git paw remove` — is not "exited": nothing died, its dashboard and broker still
 run, so it stays `🟢 active` and `git paw add` refills it.
 
+Each worktree line names the branch, its CLI and its worktree path. When the
+session's broker answers, the line also shows the agent's broker-reported phase
+(or its status when it reports no phase), how long ago it last reported, and
+its pane index (`pane ?` when the pane cannot be resolved):
+
+```
+  feat/a → claude (/path/to/repo-feat-a) — running tests, 40s ago, pane 1
+  feat/b → claude (/path/to/repo-feat-b) — working, 3m ago, pane 2
+```
+
+When the broker does not answer (paused, not running, or no broker), the lines
+show only branch, CLI and path. An agent the broker has no record of yet gets no
+suffix. This is where agent state lives; the
+[dashboard](user-guide/dashboard.md) shows usage and events only.
+
 `🔴 stale` (and the JSON `"stale"` value) means only that the tmux session is
 gone. When the status is `🔴 stale`, `git paw start` recovers it on its existing
 worktrees, keeping any uncommitted work (see [`git paw start`](#git-paw-start)),
 or `git paw purge --stale` clears it. The `--json` output is the [`status` document](#git-paw-status---json):
 an object with `schema_version`, `session`, `status`, `terminal_alive`, `broker`,
-`worktrees`, `usage_total`, `usage_by_profile` and `wave` fields, where `wave` is `null`
+`worktrees`, `usage_total`, `orchestrator_usage`, `usage_by_profile` and `wave` fields, where `wave` is `null`
 unless the session's own broker is reachable (just `{ "schema_version": 1, "session": null }` when the repository has no
 session); its `status` field carries the matching lowercase value (`active`,
 `paused`, `stopped`, or `stale`).
@@ -740,6 +760,7 @@ Each entry in `--json`'s `worktrees` array carries:
 | `worktree_path` | string | Absolute path to the worktree. |
 | `cli_session_id` | string or `null` | The session identifier git-paw assigned this worker's CLI at launch, or `null` when the CLI has no assignment template. Resume it by hand with the CLI's own resume flag (e.g. `claude --resume <id>`), or let `git paw start` do it automatically on recovery. |
 | `usage` | object or `null` | The worker's attributed token usage, or `null` when it is unknown (the CLI declares no usage source, the session has no assigned id, or its report cannot be read). Unknown is not zero. |
+| `agent` | object or `null` | The agent's broker-reported state: `status` (string), `phase` (string or `null`), `last_seen_seconds` (integer: seconds since it last reported) and `pane_index` (integer, or `null` when its pane cannot be resolved). `null` when the broker does not answer or has no record of the agent. |
 
 A `usage` object carries `input_tokens`, `output_tokens`, `cache_read_tokens`
 and `cache_write_tokens` (integers), plus `cost`: a number in the CLI's own
@@ -761,6 +782,20 @@ Each `--json` call reads every worker's transcripts in full.
 "usage_total": {"input_tokens": 5, "output_tokens": 150, "cache_read_tokens": 2500, "cache_write_tokens": 520, "cost": null, "tokens": 3175, "unknown_workers": 1}
 ```
 
+`orchestrator_usage` covers the headless orchestrator invocations the
+unattended drive loop started and recorded in the session file. It is `null`
+when the session records none. Otherwise it carries `invocations` (how many
+were recorded), their summed known `input_tokens`, `output_tokens`,
+`cache_read_tokens`, `cache_write_tokens` and `tokens` (the same four-kind
+sum), `cost` (their summed cost, or `null` unless every invocation with known
+usage reports one, as in `usage_total`) and `unknown_invocations` (how many it does not cover, including any
+invocation whose CLI assigns no session id). `usage_total` never includes
+these figures; the [dashboard](user-guide/dashboard.md) shows both.
+
+```json
+"orchestrator_usage": {"invocations": 2, "input_tokens": 40, "output_tokens": 10, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost": null, "tokens": 50, "unknown_invocations": 0}
+```
+
 `usage_by_profile` breaks the spend down by [agent profile](user-guide/agent-profiles.md):
 an object keyed by profile name whose values carry `kind` (`worker` or
 `delegate`), `workers` and `delegate_runs` (counts), `usage` (the sum of their
@@ -773,7 +808,8 @@ additive breakdown: `usage_total` keeps counting the workers only, profiled or
 not, and no delegate spend.
 
 The human-readable table (no `--json`) never shows `cli_session_id` or usage —
-they are operator/tooling data surfaced only in JSON.
+they are operator/tooling data surfaced only in JSON (and usage on the
+[dashboard](user-guide/dashboard.md)).
 
 **Example:**
 ```bash
@@ -1367,10 +1403,11 @@ The `--json` roster is `status`, `doctor`, `approvals`, `add`, `remove`,
 {"schema_version": 1, "session": "paw-my-project", "status": "active",
  "terminal_alive": true, "broker": {"url": "http://127.0.0.1:9119", "state": "running"},
  "worktrees": [{"branch": "feat/x", "cli": "claude", "profile": null,
-   "worktree_path": "/path/to/my-project-feat-x", "cli_session_id": null, "usage": null}],
+   "worktree_path": "/path/to/my-project-feat-x", "cli_session_id": null, "usage": null,
+   "agent": {"status": "working", "phase": null, "last_seen_seconds": 12, "pane_index": 0}}],
  "usage_total": {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
    "cache_write_tokens": 0, "cost": null, "tokens": 0, "unknown_workers": 1},
- "usage_by_profile": {}, "wave": null}
+ "orchestrator_usage": null, "usage_by_profile": {}, "wave": null}
 ```
 
 With no session it is `{"schema_version": 1, "session": null}`. See

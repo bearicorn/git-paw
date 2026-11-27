@@ -3,13 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::agent_cli::{CliProfile, UsageReport, UsageSummary, UsageTotals};
+use crate::agent_cli::{CliProfile, UsageReport, UsageTotals};
 use crate::broker;
 use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::output::{
-    self, BrokerOutput, NoSessionOutput, ProfileUsageOutput, StatusOutput, StatusWorktree,
-    UsageOutput, UsageTotalOutput,
+    self, AgentStateOutput, BrokerOutput, NoSessionOutput, OrchestratorUsageOutput,
+    ProfileUsageOutput, StatusOutput, StatusWorktree, UsageOutput, UsageTotalOutput,
 };
 use crate::session;
 use crate::terminal::TerminalBackend;
@@ -47,6 +47,8 @@ pub enum StatusOutcome {
 /// `wave` is set only when the session's own broker answered (see
 /// [`status`]), so it is `null` otherwise rather than a zeroed object a
 /// script could mistake for "idle since the epoch".
+// Each argument is one independent fact the probe in `status` gathered.
+#[allow(clippy::too_many_arguments)]
 fn status_json(
     ctx: &CommandContext,
     existing: &session::Session,
@@ -54,6 +56,7 @@ fn status_json(
     terminal_alive: bool,
     broker: Option<BrokerOutput>,
     wave: Option<broker::WaveStatus>,
+    agents: &[Option<AgentStateOutput>],
     out: &mut dyn Output,
 ) -> StatusOutput {
     let usage = &worker_usage(ctx, existing, out);
@@ -61,29 +64,37 @@ fn status_json(
         .worktrees
         .iter()
         .zip(usage)
-        .map(|(e, usage)| StatusWorktree {
+        .zip(agents)
+        .map(|((e, usage), agent)| StatusWorktree {
             branch: e.branch.clone(),
             cli: e.cli.clone(),
             profile: e.profile.clone(),
             worktree_path: e.worktree_path.as_path().to_path_buf(),
             cli_session_id: e.cli_session_id.clone(),
             usage: usage.known().map(usage_json),
+            agent: agent.clone(),
         })
         .collect();
-    let summary = UsageSummary::from_reports(
-        existing
-            .worktrees
-            .iter()
-            .zip(usage)
-            .map(|(e, u)| (e.cli.as_str(), e.branch.as_str(), u)),
-    );
+    let workers: Vec<crate::usage::WorkerReport> = existing
+        .worktrees
+        .iter()
+        .zip(usage)
+        .map(|(e, report)| crate::usage::WorkerReport {
+            agent_id: e.branch.clone(),
+            tier: e.cli.clone(),
+            report: report.clone(),
+        })
+        .collect();
+    let invocations = invocation_usage(ctx, existing, out);
+    let aggregate = crate::usage::aggregate(&workers, &invocations);
     // `tokens` uses the same formula as `budget_max_tokens`
     // (`UsageTotals::tokens`), over current workers only.
     let usage_total = UsageTotalOutput {
-        usage: usage_json(&summary.total),
-        tokens: summary.total.tokens(),
-        unknown_workers: summary.unknown.len(),
+        usage: usage_json(&aggregate.workers.known),
+        tokens: aggregate.workers.known.tokens(),
+        unknown_workers: aggregate.workers.unknown,
     };
+    let orchestrator_usage = orchestrator_usage_json(&aggregate.orchestrator);
     StatusOutput {
         schema_version: output::SCHEMA_VERSION,
         session: existing.session_name.to_string(),
@@ -92,6 +103,7 @@ fn status_json(
         broker,
         worktrees,
         usage_total,
+        orchestrator_usage,
         usage_by_profile: usage_by_profile(ctx, existing, usage, out),
         wave,
     }
@@ -203,6 +215,103 @@ fn worker_usage(
                 .usage(e.cli_session_id.as_deref(), e.worktree_path.as_path())
         })
         .collect()
+}
+
+/// `orchestrator_usage`: `None` with no recorded invocation. Its `cost` is
+/// the complete cost only, `null` unless every known invocation reported
+/// one, as `usage_total.cost` is.
+fn orchestrator_usage_json(o: &crate::usage::GroupTotals) -> Option<OrchestratorUsageOutput> {
+    (o.sessions > 0).then(|| OrchestratorUsageOutput {
+        invocations: o.sessions,
+        usage: usage_json(&o.known),
+        tokens: o.known.tokens(),
+        unknown_invocations: o.unknown,
+    })
+}
+
+/// The usage of each headless orchestrator invocation the session recorded,
+/// read through its CLI's usage facet at the repository root. One without a
+/// CLI session id is unknown.
+fn invocation_usage(
+    ctx: &CommandContext,
+    existing: &session::Session,
+    out: &mut dyn Output,
+) -> Vec<UsageReport> {
+    let clis = ctx.config(out).map(|c| c.clis.clone()).unwrap_or_default();
+    existing
+        .orchestrator_invocations
+        .iter()
+        .map(|inv| {
+            CliProfile::resolve(&inv.cli, &clis)
+                .usage(inv.cli_session_id.as_deref(), &existing.repo_path)
+        })
+        .collect()
+}
+
+/// Each worktree's agent state: the broker's `/status` row for its agent id
+/// joined with the pane its worktree owns. All `None` when the broker did
+/// not answer; `None` for an agent the broker has no record of.
+fn join_agent_states(
+    worktrees: &[session::WorktreeEntry],
+    agents: Option<&[broker::wire::AgentStatus]>,
+    pane_paths: &[(usize, String)],
+) -> Vec<Option<AgentStateOutput>> {
+    worktrees
+        .iter()
+        .map(|entry| {
+            let id = crate::domain::BranchName::new(&entry.branch)
+                .agent_id()
+                .into_string();
+            let agent = agents?.iter().find(|a| a.agent_id == id)?;
+            Some(AgentStateOutput {
+                status: agent.status.clone(),
+                phase: agent.phase.clone().filter(|p| !p.trim().is_empty()),
+                last_seen_seconds: agent.last_seen_seconds,
+                pane_index: crate::coordination::inventory::match_pane(&id, pane_paths),
+            })
+        })
+        .collect()
+}
+
+/// [`join_agent_states`] against the live panes; the terminal is read only
+/// when the broker answered.
+fn live_agent_states(
+    existing: &session::Session,
+    broker_status: Option<&broker::wire::StatusResponse>,
+    terminal_alive: bool,
+) -> Vec<Option<AgentStateOutput>> {
+    let panes = if broker_status.is_some() && terminal_alive {
+        pane_paths(&existing.session_name)
+    } else {
+        Vec::new()
+    };
+    join_agent_states(
+        &existing.worktrees,
+        broker_status.map(|st| st.agents.as_slice()),
+        &panes,
+    )
+}
+
+/// The `(pane index, owning directory)` of every surface in the session's
+/// terminal; empty when they cannot be listed.
+fn pane_paths(session_name: &SessionName) -> Vec<(usize, String)> {
+    use crate::terminal::TerminalBackend as _;
+    crate::terminal::tmux::TmuxBackend::new()
+        .list_surfaces(session_name)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| Some((s.position, s.owner.as_ref()?.to_string_lossy().into_owned())))
+        .collect()
+}
+
+/// ` — <phase or status>, <age>, pane <n>` for a worktree line.
+fn agent_suffix(agent: &AgentStateOutput) -> String {
+    let what = agent.phase.as_deref().unwrap_or(&agent.status);
+    let age = crate::dashboard::format_age(std::time::Duration::from_secs(agent.last_seen_seconds));
+    let pane = agent
+        .pane_index
+        .map_or_else(|| "pane ?".to_string(), |p| format!("pane {p}"));
+    format!(" \u{2014} {what}, {age}, {pane}")
 }
 
 /// What `git paw status` knows about the session's broker: the
@@ -459,6 +568,8 @@ pub fn status(
     // extra is shown.
     let wave = broker_status.as_ref().and_then(|st| st.wave);
 
+    let agents = live_agent_states(&existing, broker_status.as_ref(), terminal_alive);
+
     let broker = broker_endpoint.zip(broker_probe).map(|(url, probe)| {
         let view = BrokerView {
             probe,
@@ -473,7 +584,16 @@ pub fn status(
             url: url.clone(),
             state: BrokerState::of(view, display).as_str(),
         });
-        let doc = status_json(ctx, &existing, display, terminal_alive, broker, wave, out);
+        let doc = status_json(
+            ctx,
+            &existing,
+            display,
+            terminal_alive,
+            broker,
+            wave,
+            &agents,
+            out,
+        );
         output::print_json(out, &doc, false)?;
         return Ok(StatusOutcome::Session {
             session_name: existing.session_name.into_string(),
@@ -497,12 +617,13 @@ pub fn status(
     if existing.worktrees.is_empty() {
         out.line("  (no worktrees)");
     } else {
-        for entry in &existing.worktrees {
+        for (entry, agent) in existing.worktrees.iter().zip(&agents) {
             out.line(&format!(
-                "  {} \u{2192} {} ({})",
+                "  {} \u{2192} {} ({}){}",
                 entry.branch,
                 entry.cli,
-                entry.worktree_path.display()
+                entry.worktree_path.display(),
+                agent.as_ref().map(agent_suffix).unwrap_or_default()
             ));
         }
     }
@@ -580,8 +701,86 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         }
+    }
+
+    fn agent(id: &str, status: &str, phase: Option<&str>, seen: u64) -> broker::wire::AgentStatus {
+        broker::wire::AgentStatus {
+            agent_id: id.to_string(),
+            status: status.to_string(),
+            phase: phase.map(String::from),
+            last_seen_seconds: seen,
+            ..serde_json::from_str(r#"{"agent_id":""}"#).unwrap()
+        }
+    }
+
+    /// Scenarios "A live broker adds the agent state", "JSON carries the
+    /// agent object", "An agent with no phase shows its status", "An agent
+    /// the broker does not know is null", "An unresolved pane is null" and
+    /// "An unreachable broker leaves the lines unchanged".
+    #[test]
+    fn agent_state_joins_the_broker_row_with_the_owned_pane() {
+        let worktrees = vec![
+            worktree("feat/a", "claude", None),
+            worktree("feat/b", "claude", None),
+            worktree("feat/c", "claude", None),
+        ];
+        let agents = [
+            agent("feat-a", "working", Some("running tests"), 40),
+            agent("feat-c", "working", None, 5),
+        ];
+        let panes = vec![(1, "/repo/.git-paw/worktrees/repo-feat-a".to_string())];
+        let states = join_agent_states(&worktrees, Some(&agents), &panes);
+
+        let a = states[0].as_ref().expect("feat/a is known");
+        assert_eq!(
+            serde_json::to_value(a).unwrap(),
+            serde_json::json!({
+                "status": "working",
+                "phase": "running tests",
+                "last_seen_seconds": 40,
+                "pane_index": 1
+            })
+        );
+        assert_eq!(agent_suffix(a), " \u{2014} running tests, 40s ago, pane 1");
+        assert!(states[1].is_none(), "the broker has no record of feat-b");
+        let c = states[2].as_ref().expect("feat/c is known");
+        assert_eq!(c.pane_index, None, "no pane resolves to feat-c");
+        assert!(agent_suffix(c).contains("working"), "{}", agent_suffix(c));
+
+        let unreachable = join_agent_states(&worktrees, None, &panes);
+        assert!(unreachable.iter().all(Option::is_none));
+    }
+
+    /// `orchestrator_usage.cost` is the complete cost only: with one
+    /// invocation reporting 12.00 and one reporting none it is `null`, and
+    /// with both reporting it is their sum.
+    #[test]
+    fn orchestrator_cost_is_null_unless_every_invocation_reports_one() {
+        let report = |cost| {
+            UsageReport::Known(UsageTotals {
+                input: 10,
+                output: 1,
+                cost,
+                ..UsageTotals::default()
+            })
+        };
+        let cost_of = |reports: &[UsageReport]| {
+            let agg = crate::usage::aggregate(&[], reports);
+            let out = orchestrator_usage_json(&agg.orchestrator).expect("invocations recorded");
+            serde_json::to_value(out).unwrap()["cost"].clone()
+        };
+        assert_eq!(
+            cost_of(&[report(Some(12.0)), report(None)]),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            cost_of(&[report(Some(12.0)), report(Some(3.0))]),
+            serde_json::json!(15.0)
+        );
+        assert!(orchestrator_usage_json(&crate::usage::GroupTotals::default()).is_none());
     }
 
     /// Spec scenario "Status JSON carries the profile".
@@ -602,6 +801,7 @@ mod tests {
             false,
             None,
             None,
+            &[None, None],
             &mut crate::commands::CaptureOutput::default(),
         ))
         .unwrap();

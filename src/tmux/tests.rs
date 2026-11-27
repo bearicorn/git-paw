@@ -797,6 +797,65 @@ fn supervisor_session_titles_are_roles_and_emits_affordances() {
     );
 }
 
+/// Asserts `cmds` set the shell-startup-prompt suppression (W2-2) on
+/// `new-session` and in the session environment, before any `send-keys`.
+fn assert_suppresses_startup_prompts(cmds: &[String]) {
+    let new_session = cmds
+        .iter()
+        .find(|c| c.contains("new-session"))
+        .unwrap_or_else(|| panic!("no new-session; cmds:\n{cmds:#?}"));
+    let first_keys = cmds
+        .iter()
+        .position(|c| c.contains("send-keys"))
+        .unwrap_or(cmds.len());
+    for key in ["DISABLE_AUTO_UPDATE", "DISABLE_UPDATE_PROMPT"] {
+        assert!(
+            new_session.contains(&format!("-e {key}=true")),
+            "new-session must set {key}; cmds:\n{cmds:#?}"
+        );
+        let env = cmds
+            .iter()
+            .position(|c| c.contains("set-environment") && c.ends_with(&format!(" {key} true")))
+            .unwrap_or_else(|| panic!("session env must carry {key}; cmds:\n{cmds:#?}"));
+        assert!(env < first_keys, "{key} is set before any launch");
+    }
+}
+
+/// The bare (broker-off) build carries the same startup-prompt suppression as
+/// the supervisor build, so its split panes and restarted pane 0 inherit it.
+#[test]
+fn bare_build_suppresses_startup_prompts() {
+    let session = TmuxSessionBuilder::new("proj")
+        .add_pane(make_pane("feat/a", "/tmp/wt-a", "claude"))
+        .add_pane(make_pane("feat/b", "/tmp/wt-b", "claude"))
+        .build()
+        .expect("session builds");
+    assert_suppresses_startup_prompts(&session.command_strings());
+}
+
+/// The agentless (broker-first, no dashboard) build carries the startup-prompt
+/// suppression into the session environment, so the agents split off its
+/// placeholder pane 0 inherit it.
+#[test]
+fn agentless_build_suppresses_startup_prompts() {
+    let session = build_agentless_session("paw-proj", "/repo", true, true, &[]);
+    assert_suppresses_startup_prompts(&session.command_strings());
+}
+
+/// The agentless build's pane 0 runs a no-op directly at the repository root,
+/// so no shell reads its rc in a pane the grid fill is about to kill.
+#[test]
+fn agentless_build_opens_pane_0_as_a_no_op_at_the_root() {
+    let session = build_agentless_session("paw-proj", "/repo", false, false, &[]);
+    let cmds = session.command_strings();
+    assert_eq!(
+        cmds[0],
+        "tmux new-session -d -s paw-proj -x 480 -y 140 \
+         -e DISABLE_AUTO_UPDATE=true -e DISABLE_UPDATE_PROMPT=true \
+         -c /repo sleep 2147483647"
+    );
+}
+
 /// W2-2 (supervisor-cli-launch-robustness): the supervisor build suppresses
 /// shell startup prompts (so an oh-my-zsh-style update prompt can't eat the
 /// launch keystroke) and clears the input line before each launch.
@@ -1237,7 +1296,7 @@ fn set_environment_emits_correct_tmux_command() {
     let cmds = session.command_strings();
     let env_cmds: Vec<_> = commands_containing(&cmds, "set-environment")
         .into_iter()
-        .filter(|c| !c.contains(" -r GIT_PAW_ACTOR"))
+        .filter(|c| !c.contains(" -r GIT_PAW_ACTOR") && !c.contains(" DISABLE_"))
         .collect();
     assert_eq!(env_cmds.len(), 1, "should have exactly one set-environment");
     assert!(
@@ -1285,7 +1344,7 @@ fn multiple_env_vars_both_appear() {
     let cmds = session.command_strings();
     let env_cmds: Vec<_> = commands_containing(&cmds, "set-environment")
         .into_iter()
-        .filter(|c| !c.contains(" -r GIT_PAW_ACTOR"))
+        .filter(|c| !c.contains(" -r GIT_PAW_ACTOR") && !c.contains(" DISABLE_"))
         .collect();
     assert_eq!(
         env_cmds.len(),

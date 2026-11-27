@@ -436,9 +436,10 @@ fn worker_overrides_resolve_by_key_and_launch_command() {
 
 /// `[supervisor] cli = "claude-oss"` with `[clis.claude-oss] command = <stub>`
 /// and `approval = "full-auto"`: no pane runs an orchestrator, so the
-/// configured command is never spawned — pane 0 is the dashboard and the
-/// agent runs `--cli`, an input sink so the boot block typed into its pane is
-/// never parsed by a shell.
+/// configured command is never spawned. The broker is off, so there is no
+/// dashboard either: the session's only pane is the agent at pane 0, running
+/// `--cli`, an input sink so the boot block typed into its pane is never
+/// parsed by a shell.
 #[test]
 #[serial]
 fn supervisor_cli_is_never_launched_in_a_pane() {
@@ -498,33 +499,36 @@ fn supervisor_cli_is_never_launched_in_a_pane() {
     );
 
     let session_name = format!("paw-{project}");
-    // Pane 1 is the agent sink: once its marker renders, every pane has been
+    // Pane 0 is the agent sink: once its marker renders, every pane has been
     // launched. Only an orchestrator pane could have spawned the stub.
-    let pane1 = wait_for_pane_content(
-        &tmux_env,
-        &session_name,
-        1,
-        AGENT_MARKER,
-        Duration::from_secs(15),
-    );
     let pane0 = wait_for_pane_content(
         &tmux_env,
         &session_name,
         0,
-        SUP_SENTINEL,
-        Duration::from_secs(3),
+        AGENT_MARKER,
+        Duration::from_secs(15),
     );
+    let pane_count = {
+        let mut c = StdCommand::new("tmux");
+        tmux_env.apply(&mut c);
+        let out = c
+            .args(["list-panes", "-t", &format!("{session_name}:0")])
+            .output()
+            .expect("tmux list-panes");
+        String::from_utf8_lossy(&out.stdout).lines().count()
+    };
     let log = wait_for_log(&st.log, ARGV_MARKER, Duration::from_secs(3));
     kill_session(&tmux_env, &session_name);
 
     assert!(
-        pane1.contains(AGENT_MARKER),
-        "the agent launched; capture:\n{pane1}"
+        pane0.contains(AGENT_MARKER),
+        "the agent launched; capture:\n{pane0}"
     );
     assert!(
         !pane0.contains(STUB_BIN) && !pane0.contains(SUP_SENTINEL),
-        "pane 0 is the dashboard, not the orchestrator CLI; capture:\n{pane0}"
+        "pane 0 is the agent, not the orchestrator CLI; capture:\n{pane0}"
     );
+    assert_eq!(pane_count, 1, "the agent is the session's only pane");
     assert!(
         !log.contains(ARGV_MARKER),
         "the [supervisor].cli command must never be spawned; log:\n{log}"

@@ -130,7 +130,7 @@ pub enum Command {
                       git paw start --dry-run\n  \
                       git paw start --preset backend\n  \
                       git paw start --profile routine --branches feat/auth   # worker profile from [profiles.routine]\n  \
-                      git paw start --coordinated   # dashboard + agents; your own session orchestrates\n  \
+                      git paw start --coordinated   # agents only; your own session orchestrates\n  \
                       git paw start --bare   # worktrees and agent panes only (overrides config)\n  \
                       git paw start --no-rebase   # skip rebasing agent branches onto the default branch\n  \
                       git paw start --unattended --from-all-specs   # drive the wave; re-run to drive it again"
@@ -210,8 +210,9 @@ pub enum Command {
 
         /// Start this session in coordinated mode.
         ///
-        /// Builds the dashboard at pane 0 (a full-width top row) and one
-        /// coding agent per pane from pane 1. No pane runs an orchestrator:
+        /// Builds one coding agent per pane, behind the dashboard at pane 0
+        /// when `--dashboard` or `[dashboard] enabled` turns it on. No pane
+        /// runs an orchestrator:
         /// the orchestrator is your own agent session outside tmux, pointed
         /// at the context the launch writes to `.git-paw/AGENTS.local.md`
         /// and prints with the attach hint. The agents' CLI resolves from
@@ -220,7 +221,7 @@ pub enum Command {
             long,
             alias = "supervisor",
             default_value_t = false,
-            help = "Start in coordinated mode: dashboard at pane 0, agents from pane 1; orchestrate from your own session via .git-paw/AGENTS.local.md"
+            help = "Start in coordinated mode: one coding agent per pane; orchestrate from your own session via .git-paw/AGENTS.local.md"
         )]
         coordinated: bool,
 
@@ -233,6 +234,20 @@ pub enum Command {
             help = "Start in bare mode (worktrees and agent panes only), overriding default_mode in config"
         )]
         bare: bool,
+
+        /// Open the usage-and-events dashboard at pane 0 for this launch,
+        /// whatever `[dashboard] enabled` says.
+        ///
+        /// The dashboard shows token and cost usage per agent against the
+        /// budget caps, and the broker's event log. It needs the broker: a
+        /// launch without the broker refuses the flag before creating any
+        /// worktree.
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Open the usage-and-events dashboard at pane 0 for this launch (needs the broker)"
+        )]
+        dashboard: bool,
 
         /// Launch even when selected specs have uncommitted changes.
         #[arg(
@@ -1419,6 +1434,7 @@ mod tests {
         force: bool,
         no_rebase: bool,
         unattended: bool,
+        dashboard: bool,
     }
 
     fn start_fields(args: &[&str]) -> StartFields {
@@ -1436,6 +1452,7 @@ mod tests {
                 force,
                 no_rebase,
                 unattended,
+                dashboard,
                 ..
             } => StartFields {
                 cli,
@@ -1450,6 +1467,7 @@ mod tests {
                 force,
                 no_rebase,
                 unattended,
+                dashboard,
             },
             other => panic!("expected Start, got {other:?}"),
         }
@@ -1576,6 +1594,32 @@ mod tests {
                 vec!["start", "--bare"],
                 StartFields {
                     bare: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                vec!["start", "--coordinated", "--dashboard"],
+                StartFields {
+                    coordinated: true,
+                    dashboard: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                vec!["start", "--bare", "--dashboard", "--branches", "feat/a"],
+                StartFields {
+                    bare: true,
+                    dashboard: true,
+                    branches: Some(strs(&["feat/a"])),
+                    ..Default::default()
+                },
+            ),
+            (
+                vec!["start", "--unattended", "--dashboard", "--from-all-specs"],
+                StartFields {
+                    unattended: true,
+                    dashboard: true,
+                    from_all_specs: true,
                     ..Default::default()
                 },
             ),
@@ -1724,6 +1768,24 @@ mod tests {
         ] {
             assert_eq!(start_fields(&args), expected, "args: {args:?}");
         }
+    }
+
+    /// Spec scenario "--dashboard appears in help output" (`cli-parsing`).
+    #[test]
+    fn start_help_describes_dashboard_as_the_usage_view_needing_the_broker() {
+        let err = Cli::try_parse_from(["git-paw", "start", "--help"])
+            .expect_err("--help exits via Err(DisplayHelp)");
+        let help = err
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let Some((_, rest)) = help.split_once("--dashboard ") else {
+            panic!("start --help must list --dashboard; got: {help}");
+        };
+        let entry = rest.split(" --").next().unwrap_or_default();
+        assert!(entry.contains("usage-and-events dashboard"), "{entry}");
+        assert!(entry.contains("needs the broker"), "{entry}");
     }
 
     // -- Task 1.3 / cli-parsing: --unattended flag --

@@ -521,32 +521,39 @@ fn heartbeat_key(msg: &BrokerMessage) -> Option<(&str, &str, Option<&str>, Optio
     }
 }
 
-/// Collapses consecutive identical status heartbeats into single counted rows,
-/// so frequent bare heartbeats do not bury real state transitions.
+/// Collapses each agent's run of identical status heartbeats into one counted
+/// row, so frequent bare heartbeats do not bury real state transitions.
 ///
 /// `entries` is consumed newest-first — the order [`BrokerLog::iter_visible`]
-/// yields — so each run's representative is its newest member and the row
-/// carries the latest timestamp of that run. A status differing in agent,
-/// status label, activity, or message ends the run, as does any non-status
-/// message in between. The underlying message log is unchanged.
+/// yields — so each run's representative is its newest member, and the row
+/// sits where that latest heartbeat sits. Runs are kept per agent: another
+/// agent's messages in between do not end one. A status from the same agent
+/// that differs in status label, activity or message ends its run, as does
+/// any non-status message from that agent. The underlying log is unchanged.
 #[must_use]
 pub fn collapse_status_runs<'a>(
     entries: impl IntoIterator<Item = &'a LogEntry>,
 ) -> Vec<CollapsedRow<'a>> {
     let mut rows: Vec<CollapsedRow<'a>> = Vec::new();
+    // Each agent's open run: the index of its row, while its newest-seen
+    // message so far is a status heartbeat.
+    let mut open: std::collections::HashMap<&'a str, usize> = std::collections::HashMap::new();
     for entry in entries {
+        let agent = entry.2.agent_id();
         let key = heartbeat_key(&entry.2);
-        let extends_run = key.is_some()
-            && rows
-                .last()
-                .is_some_and(|last| heartbeat_key(&last.entry.2) == key);
-        if extends_run {
-            if let Some(last) = rows.last_mut() {
-                last.repeat += 1;
-            }
+        if key.is_some()
+            && let Some(&row) = open.get(agent)
+            && heartbeat_key(&rows[row].entry.2) == key
+        {
+            rows[row].repeat += 1;
             continue;
         }
         rows.push(CollapsedRow { entry, repeat: 1 });
+        if key.is_some() {
+            open.insert(agent, rows.len() - 1);
+        } else {
+            open.remove(agent);
+        }
     }
     rows
 }
@@ -1278,6 +1285,49 @@ mod tests {
             2,
             "heartbeats from different agents must stay separate rows"
         );
+    }
+
+    /// Scenario "Interleaved agents still collapse per agent": each agent's
+    /// run survives the other's heartbeats, and its row sits at its latest
+    /// heartbeat.
+    #[test]
+    fn interleaved_agents_still_collapse_per_agent() {
+        let entries = vec![
+            entry(1, status("feat-a", "working", None)),
+            entry(2, status("feat-b", "working", None)),
+            entry(3, status("feat-a", "working", None)),
+            entry(4, status("feat-b", "working", None)),
+            entry(5, status("feat-a", "working", None)),
+        ];
+        let rows = rows_of(&entries);
+
+        assert_eq!(rows.len(), 2, "one row per agent");
+        assert_eq!(rows[0].entry.2.agent_id(), "feat-a");
+        assert_eq!((rows[0].repeat, rows[0].entry.1), (3, ts(5)));
+        assert_eq!(rows[1].entry.2.agent_id(), "feat-b");
+        assert_eq!((rows[1].repeat, rows[1].entry.1), (2, ts(4)));
+    }
+
+    /// Another agent's non-status message does not end a run either.
+    #[test]
+    fn another_agents_question_does_not_break_a_run() {
+        let entries = vec![
+            entry(1, status("feat-a", "working", None)),
+            entry(
+                2,
+                BrokerMessage::Question {
+                    agent_id: "feat-b".to_string(),
+                    payload: QuestionPayload {
+                        question: "rs256 or hs256?".to_string(),
+                    },
+                },
+            ),
+            entry(3, status("feat-a", "working", None)),
+        ];
+        let rows = rows_of(&entries);
+
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].repeat, 2, "feat-a's run spans feat-b's question");
     }
 
     #[test]

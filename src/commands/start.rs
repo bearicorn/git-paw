@@ -46,6 +46,10 @@ use crate::agent_cli::{LaunchSession, resolve_for_launch};
 
 /// Options for [`start`]: the `git paw start` flags, plus the picker the
 /// branch and CLI selection runs through when the flags leave it open.
+///
+/// The booleans mirror command-line flags one for one; re-encoding them as
+/// enums would only hide which flag a branch reacts to.
+#[allow(clippy::struct_excessive_bools)]
 pub struct StartOptions<'a> {
     /// `--cli`.
     pub cli: Option<String>,
@@ -63,6 +67,8 @@ pub struct StartOptions<'a> {
     pub no_rebase: bool,
     /// `--max-agents`: this launch's agent cap, over `[layout] max_agents`.
     pub max_agents: Option<usize>,
+    /// `--dashboard`: open the dashboard whatever the config says.
+    pub dashboard: bool,
     /// The caller's branch / CLI picker. The command never prompts itself.
     pub prompter: &'a dyn interactive::Prompter,
 }
@@ -91,6 +97,7 @@ pub fn start(
         no_supervisor,
         no_rebase,
         max_agents,
+        dashboard,
         prompter,
     } = opts;
     let preset = preset.as_deref();
@@ -158,12 +165,15 @@ pub fn start(
                 no_rebase,
                 max_agents,
                 unattended: false,
+                dashboard,
                 prompter,
                 interactive: false,
             },
             out,
         );
     }
+    let has_dashboard =
+        super::launch::launch_has_dashboard(dashboard, &config, config.broker.enabled)?;
 
     let custom_defs = config_to_custom_defs(&config);
 
@@ -328,7 +338,7 @@ pub fn start(
     // and `add` do. The grid builder does not check it (recovery rebuilds
     // past a lowered cap), and a later refusal would leave the worktrees the
     // loop below creates without a session.
-    crate::surface::layout_for(selection.mappings.len(), broker_config.enabled, &grid)?;
+    crate::surface::layout_for(selection.mappings.len(), has_dashboard, &grid)?;
 
     let backend = TmuxBackend::new();
     // Broker: a dashboard surface and the broker URL in the session env.
@@ -337,6 +347,7 @@ pub fn start(
         mouse,
         config.border_affordances_enabled(),
         &broker_config,
+        has_dashboard,
         &repo_root,
         grid,
     );
@@ -488,7 +499,7 @@ pub fn start(
     // Every reserved-index fact for this launch — the logging offset below,
     // the recorded `dashboard_pane`, the discovery-file offset and the
     // boot-block pane targets — comes from this one layout record.
-    let layout = SessionLayout::planned(SessionMode::Bare, broker_config.enabled);
+    let layout = SessionLayout::planned(SessionMode::Bare, broker_config.enabled, has_dashboard);
 
     // The per-session broker authority credential, minted before anything
     // is launched; the host gets it through the one-shot hand-off file and
@@ -549,6 +560,7 @@ pub fn start(
         layout: layout.recorded_pane_layout(),
         broker_authority: authority,
         grid: Some(grid),
+        orchestrator_invocations: Vec::new(),
     };
 
     if broker_config.enabled {
@@ -560,9 +572,8 @@ pub fn start(
     // The discovery file is written under the session lock, right after
     // the session file it is derived from.
     SessionStore::open()?.create(&state, |saved| {
-        // Write the per-repo discovery file sweep.sh reads. In the bare layout
-        // the dashboard occupies pane 0 when the broker is enabled, so coding
-        // agents start at pane 1; without the broker they start at pane 0.
+        // Write the per-repo discovery file sweep.sh reads. Coding agents
+        // start at pane 1 when the launch has a dashboard, else at pane 0.
         write_repo_discovery_file(
             &saved.repo_path,
             &saved.session_name,
@@ -625,14 +636,15 @@ pub fn start(
 }
 
 /// The bare launch plan before any agent surface is added: a dashboard
-/// surface at the repository root and the broker URL in the session
-/// environment when the broker is enabled, plus `NO_COLOR` when it is set at
-/// launch.
+/// surface at the repository root when the launch has one, the broker URL in
+/// the session environment when the broker is enabled, plus `NO_COLOR` when
+/// it is set at launch.
 fn bare_plan(
     session_name: &SessionName,
     mouse: bool,
     show_labels: bool,
     broker_config: &config::BrokerConfig,
+    has_dashboard: bool,
     repo_root: &Path,
     grid: crate::surface::GridSettings,
 ) -> SessionPlan {
@@ -640,13 +652,14 @@ fn bare_plan(
     SessionPlan {
         name: session_name.clone(),
         mode: SessionMode::Bare,
-        dashboard: broker.then(|| SurfaceSpec {
+        dashboard: has_dashboard.then(|| SurfaceSpec {
             label: "dashboard".to_string(),
             owner: repo_root.to_path_buf(),
             launch_command: dashboard_command(),
             ..Default::default()
         }),
         surfaces: Vec::new(),
+        root: repo_root.to_path_buf(),
         env: broker
             .then(|| ("GIT_PAW_BROKER_URL".to_string(), broker_config.url()))
             .into_iter()
@@ -681,6 +694,8 @@ pub struct StartWithSpecsOptions<'a> {
     pub no_rebase: bool,
     /// `--max-agents`: this launch's agent cap, over `[layout] max_agents`.
     pub max_agents: Option<usize>,
+    /// `--dashboard`: open the dashboard whatever the config says.
+    pub dashboard: bool,
     /// The caller's spec / CLI picker. The command never prompts itself.
     pub prompter: &'a dyn interactive::Prompter,
     /// Whether the caller can ask at all (an interactive terminal). The bare
@@ -710,6 +725,7 @@ pub fn start_with_specs(
         force,
         no_rebase,
         max_agents,
+        dashboard,
         prompter,
         interactive,
     } = opts;
@@ -746,6 +762,8 @@ pub fn start_with_specs(
     // Fresh launch from specs (or dry-run preview)
     tmux::ensure_tmux_installed()?;
     let config = ctx.config(out)?.clone();
+    let has_dashboard =
+        super::launch::launch_has_dashboard(dashboard, &config, config.broker.enabled)?;
 
     // Scan for pending specs (honouring `--specs-format` override; for
     // SpecMode::All, the format's wave), then apply the spec-mode filter
@@ -862,6 +880,7 @@ pub fn start_with_specs(
         &project,
         mouse,
         no_rebase,
+        has_dashboard,
         config.grid_settings(max_agents),
         out,
     )
@@ -878,6 +897,7 @@ fn launch_spec_session(
     project: &str,
     mouse: bool,
     no_rebase: bool,
+    has_dashboard: bool,
     grid: crate::surface::GridSettings,
     out: &mut dyn Output,
 ) -> Result<LaunchOutcome, PawError> {
@@ -905,7 +925,7 @@ fn launch_spec_session(
     warn_if_broker_is_exposed(&broker_config, out);
 
     // And, as in `start`, the agent cap before any worktree is created.
-    crate::surface::layout_for(mappings.len(), broker_config.enabled, &grid)?;
+    crate::surface::layout_for(mappings.len(), has_dashboard, &grid)?;
 
     let backend = TmuxBackend::new();
     // Broker: a dashboard surface and the broker URL in the session env.
@@ -914,6 +934,7 @@ fn launch_spec_session(
         mouse,
         config.border_affordances_enabled(),
         &broker_config,
+        has_dashboard,
         repo_root,
         grid,
     );
@@ -1077,7 +1098,7 @@ fn launch_spec_session(
     // Every reserved-index fact for this launch — the logging offset, the
     // recorded `dashboard_pane`, the discovery-file offset and the per-agent
     // prompt targets — comes from this one layout record.
-    let layout = SessionLayout::planned(SessionMode::Bare, broker_config.enabled);
+    let layout = SessionLayout::planned(SessionMode::Bare, broker_config.enabled, has_dashboard);
 
     // The per-session broker authority credential, minted before anything
     // is launched; the host gets it through the one-shot hand-off file and
@@ -1089,8 +1110,8 @@ fn launch_spec_session(
     };
 
     // Open the session, attach session logging (no-op unless `[logging]
-    // enabled`; agent indices shift by 1 when the broker's dashboard occupies
-    // pane 0), and even the grid's columns.
+    // enabled`; agent indices shift by 1 when a dashboard occupies pane 0),
+    // and even the grid's columns.
     launch_session(&backend, &plan, &layout, Some((config, repo_root)), out)?;
 
     // Bring the broker host up in its detached service surface, wait for it
@@ -1139,6 +1160,7 @@ fn launch_spec_session(
         layout: layout.recorded_pane_layout(),
         broker_authority: authority,
         grid: Some(grid),
+        orchestrator_invocations: Vec::new(),
     };
 
     if broker_config.enabled {
@@ -1151,9 +1173,8 @@ fn launch_spec_session(
     // the session file it is derived from.
     SessionStore::open()?.create(&state, |saved| {
         // Write the per-repo discovery file sweep.sh reads. Mirrors `start`:
-        // in the bare layout the dashboard occupies pane 0 when the broker is
-        // enabled, so coding agents start at pane 1; without the broker they
-        // start at pane 0.
+        // coding agents start at pane 1 when the launch has a dashboard, else
+        // at pane 0.
         write_repo_discovery_file(
             &saved.repo_path,
             &saved.session_name,
@@ -1461,6 +1482,44 @@ pub(crate) fn handle_existing_session(
     }
 }
 
+/// Recreates the dashboard surface at `dashboard_index` unless a git-paw
+/// process labelled `dashboard` still runs there.
+fn recreate_dashboard_if_gone(
+    backend: TmuxBackend,
+    existing: &Session,
+    repo_root: &Path,
+    dashboard_index: u32,
+) -> Result<(), PawError> {
+    let anchor = backend.surface_at(&existing.session_name, dashboard_index as usize);
+    // The label alone is not enough: a pane whose dashboard quit keeps
+    // its `dashboard` title while a shell runs in it. Only a pane still
+    // running git-paw under that label counts.
+    let dashboard_running = backend
+        .label_of(&anchor)
+        .is_some_and(|label| label.trim() == "dashboard")
+        && backend
+            .foreground_process(&anchor)
+            .is_some_and(|process| runs_git_paw(&process));
+    if !dashboard_running {
+        // Anchor the new surface on the recorded dashboard position (the
+        // first agent's, which still exists in the live session); it is
+        // inserted before that surface, mirroring the original layout.
+        // The surface's label matches the per-pane labelling scheme: its
+        // role.
+        backend.spawn_surface(
+            &existing.session_name,
+            &SurfaceSpec {
+                label: "dashboard".to_string(),
+                owner: repo_root.to_path_buf(),
+                launch_command: dashboard_command(),
+                ..Default::default()
+            },
+            &SurfacePlacement::Before(anchor),
+        )?;
+    }
+    Ok(())
+}
+
 /// Restarts a paused session: recreates the broker host (and the dashboard
 /// pane, only when none is running) and updates status to `Active`. Skips
 /// worktree creation, CLI spawning, and boot-prompt injection — coding-agent
@@ -1584,33 +1643,10 @@ pub(crate) fn restart_from_pause_detached(
         // Pause leaves the dashboard running; it reconnects on its own once
         // the host answers. Only a session paused before the host split —
         // whose pause killed the dashboard pane, since that pane was the
-        // broker — has none, and gets it recreated.
-        let anchor = backend.surface_at(&existing.session_name, dashboard_index as usize);
-        // The label alone is not enough: a pane whose dashboard quit keeps
-        // its `dashboard` title while a shell runs in it. Only a pane still
-        // running git-paw under that label counts.
-        let dashboard_running = backend
-            .label_of(&anchor)
-            .is_some_and(|label| label.trim() == "dashboard")
-            && backend
-                .foreground_process(&anchor)
-                .is_some_and(|process| runs_git_paw(&process));
-        if !dashboard_running {
-            // Anchor the new surface on the recorded dashboard position (the
-            // first agent's, which still exists in the live session); it is
-            // inserted before that surface, mirroring the original layout.
-            // The surface's label matches the per-pane labelling scheme: its
-            // role.
-            backend.spawn_surface(
-                &existing.session_name,
-                &SurfaceSpec {
-                    label: "dashboard".to_string(),
-                    owner: repo_root.to_path_buf(),
-                    launch_command: dashboard_command(),
-                    ..Default::default()
-                },
-                &SurfacePlacement::Before(anchor),
-            )?;
+        // broker — has none, and gets it recreated. A session that recorded
+        // no dashboard never gains one, whatever the flag or config says now.
+        if existing.has_dashboard() {
+            recreate_dashboard_if_gone(backend, existing, repo_root, dashboard_index)?;
         }
     }
 

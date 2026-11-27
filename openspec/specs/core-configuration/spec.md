@@ -1052,3 +1052,114 @@ Loading configuration SHALL NOT write to stderr. It SHALL return every warning i
 - **THEN** it SHALL document `"openspec"`, `"markdown"`, `"speckit"` and `"superpowers"` as valid values
 
 Test: `tests/configuration_reference_docs.rs::the_specs_example_lists_every_specs_type_value`
+
+### Requirement: The dashboard is enabled by a `[dashboard]` key
+
+The `[dashboard]` table SHALL accept an optional boolean `enabled`. When it is `true`, new broker sessions get a dashboard pane, per `broker-runtime`'s "Start flow conditionally creates dashboard pane". Absent in a version-2 or later document, it SHALL default to `false` and SHALL be omitted on serialization. It SHALL merge as part of the `[dashboard]` table, so a repository `[dashboard]` table replaces the global one. `show_message_log` SHALL still be accepted and SHALL have no effect.
+
+#### Scenario: Absent key means no dashboard
+
+- **GIVEN** a version-2 config with `[broker] enabled = true` and no `[dashboard]` table
+- **WHEN** the config is loaded
+- **THEN** the dashboard SHALL resolve as not enabled
+
+#### Scenario: The key enables the dashboard
+
+- **GIVEN** a version-2 config with `[dashboard] enabled = true`
+- **WHEN** the config is loaded
+- **THEN** the dashboard SHALL resolve as enabled
+
+#### Scenario: The key round-trips
+
+- **GIVEN** a config with `[dashboard] enabled = true` and `[dashboard.broker_log] height_lines = 30`
+- **WHEN** the config is loaded and saved back
+- **THEN** both values SHALL be preserved
+
+#### Scenario: The legacy message-log key is accepted
+
+- **GIVEN** a config with `[dashboard] show_message_log = true`
+- **WHEN** the config is loaded
+- **THEN** loading SHALL succeed and the dashboard's content SHALL be the same as without the key
+
+#### Scenario: An absent key is not written
+
+- **GIVEN** a version-2 config with a `[dashboard.broker_log]` table and no `[dashboard] enabled`
+- **WHEN** the config is loaded and saved back
+- **THEN** the saved file SHALL contain no `enabled` key in `[dashboard]`
+
+#### Scenario: A repository dashboard table replaces the global one
+
+- **GIVEN** a global config with `[dashboard] enabled = true` and a version-2 repository config with a `[dashboard]` table that does not set `enabled`
+- **WHEN** the configs are merged
+- **THEN** the dashboard SHALL resolve as not enabled
+
+### Requirement: The dashboard key is documented
+
+The configuration reference SHALL document `[dashboard] enabled`, its default, its need for the broker, and that `git paw start --dashboard` overrides it for one launch. The `git paw init` default config SHALL show it as a commented example.
+
+#### Scenario: The reference documents the key
+
+- **WHEN** the configuration reference is inspected
+- **THEN** it SHALL describe `[dashboard] enabled`, state that it defaults to `false` and needs the broker, and state that `git paw start --dashboard` overrides it for one launch
+
+#### Scenario: The init template shows the key commented out
+
+- **WHEN** `git paw init` writes its default config
+- **THEN** the config SHALL contain `enabled` under `[dashboard]` as a commented example
+
+### Requirement: Version-1 configs keep the dashboard they implied
+
+The version-1 to version-2 configuration migration SHALL set `[dashboard] enabled = true` in a version-1 document that does not set that key itself and that either sets `[broker] enabled = true` or contains a `[dashboard]` table, so it keeps the dashboard it produced before. The rule SHALL be a pure function of the document, applied in memory without writing the file. It SHALL NOT apply to a document that declares version 2 or later, which is read as written.
+
+#### Scenario: A version-1 broker config keeps its dashboard
+
+- **GIVEN** a config with no `version`, `[broker] enabled = true` and no `[dashboard]` table
+- **WHEN** it is loaded
+- **THEN** the dashboard SHALL resolve as enabled
+- **AND** the file's bytes SHALL be unchanged
+
+#### Scenario: A version-1 dashboard table implies the dashboard
+
+- **GIVEN** a repository config with no `version` whose only dashboard setting is `[dashboard.broker_log] height_lines = 30`
+- **WHEN** it is loaded
+- **THEN** its `[dashboard]` table SHALL resolve with `enabled = true` and `height_lines = 30`
+
+#### Scenario: A version-1 file without broker or dashboard settings implies nothing
+
+- **GIVEN** a global config with no `version` that contains only `[clis.my-agent]`
+- **WHEN** it is loaded
+- **THEN** it SHALL contribute no `[dashboard]` table
+
+#### Scenario: An explicit value in a version-1 file wins
+
+- **GIVEN** a config with no `version`, `[broker] enabled = true` and `[dashboard] enabled = false`
+- **WHEN** it is loaded
+- **THEN** the dashboard SHALL resolve as not enabled
+
+#### Scenario: A version-2 file is read as written
+
+- **GIVEN** a config declaring `version = 2` with `[broker] enabled = true` and no `[dashboard] enabled`
+- **WHEN** it is loaded
+- **THEN** the dashboard SHALL resolve as not enabled
+
+### Requirement: Stamping a version-1 file keeps its implied dashboard
+
+When git-paw writes `version = 2` into a version-1 file, or rewrites a version-1 file in the version-2 layout, it SHALL write `[dashboard] enabled = true` into that file whenever the rule in "Version-1 configs keep the dashboard they implied" implied it, so the stamped file keeps its meaning. These writes are `git paw init`'s version backfill and the `add-cli` / `remove-cli` rewrite. The configuration reference SHALL state this rule next to its migration table.
+
+#### Scenario: Stamping a version-1 broker config writes the key
+
+- **GIVEN** an existing `.git-paw/config.toml` with only `[broker] enabled = true`
+- **WHEN** `git paw init` backfills `version = 2` into it
+- **THEN** the file SHALL declare `version = 2` and `[dashboard] enabled = true`
+- **AND** loading it SHALL resolve the dashboard as enabled
+
+#### Scenario: Rewriting a version-1 file through add-cli writes the key
+
+- **GIVEN** a version-1 config with `[broker] enabled = true` and no `[dashboard]` table
+- **WHEN** `git paw add-cli my-agent /usr/local/bin/my-agent` rewrites it in the version-2 layout
+- **THEN** the file SHALL contain `[dashboard] enabled = true`
+
+#### Scenario: The reference states the stamping rule
+
+- **WHEN** the configuration reference is inspected
+- **THEN** its migration table SHALL be accompanied by the rule that a version-1 broker or dashboard config gains `[dashboard] enabled = true`, in memory and when stamped

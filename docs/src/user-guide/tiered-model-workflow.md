@@ -75,6 +75,15 @@ for its usage to be read. Usage a CLI cannot report reads as unknown, never as z
 your own session is never included; see
 [Usage and the budget guardrail](supervisor.md#usage-and-the-budget-guardrail).
 
+To watch the split live, open the [dashboard](dashboard.md) with
+`git paw start --dashboard` (or `[dashboard] enabled = true`; it needs the
+broker). Its usage panel shows each worker's tier (the CLI id it was launched
+with) and a subtotal per tier, with fresh input, cache reads, cache writes and
+output in separate columns, an orchestrator row for the drive loop's headless
+invocations, and progress against `budget_max_tokens` / `budget_max_cost`. So
+per-model `[clis.*]` shims such as `sonnet` and `opus` read as tiers directly.
+The dashboard only displays the caps; the unattended drive loop enforces them.
+
 ## Step 1 — Plan first; planning is not a git-paw command
 
 git-paw does not author your change set — it *executes* one. Author the plan

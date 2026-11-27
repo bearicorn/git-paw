@@ -6,6 +6,7 @@ command = "/usr/local/bin/my-agent"
 submit_delay_ms = 250
 
 [dashboard]
+enabled = true
 show_message_log = true
 
 [dashboard.broker_log]

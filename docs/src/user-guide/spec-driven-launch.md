@@ -338,8 +338,8 @@ git paw start --specs add-auth --dry-run
 `--from-all-specs --coordinated` (or `--from-all-specs` with `default_mode = "coordinated"`
 in your config) engages the orchestrator flow against the discovered specs.
 git-paw scans the configured specs directory, creates one worktree per spec,
-and builds one tmux session with the dashboard pane (pane 0) and the per-spec
-agent panes from pane 1 — the orchestrator runs outside the session, reading
+and builds one tmux session with the per-spec agent panes (from pane 1 below
+the dashboard at pane 0 when the dashboard is enabled, else from pane 0) — the orchestrator runs outside the session, reading
 the context rendered into `.git-paw/AGENTS.local.md` — then returns with an
 attach hint (or, with `--unattended`, runs the in-process drive loop instead)
 — same coordinated-mode architecture as `--branches`-driven sessions, just with

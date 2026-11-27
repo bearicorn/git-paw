@@ -777,9 +777,21 @@ pub struct Orchestrator<R: CommandRunner, P: OutcomePublisher> {
     timed_out: usize,
     capped: usize,
     sessions: Vec<HeadlessSession>,
+    on_spawn: Option<SpawnRecorder>,
 }
 
+/// Called with each invocation right after it is spawned.
+type SpawnRecorder = Box<dyn FnMut(&HeadlessSession)>;
+
 impl<R: CommandRunner, P: OutcomePublisher> Orchestrator<R, P> {
+    /// Calls `record` with each invocation right after it is spawned, so it
+    /// can be persisted while the invocation still runs.
+    #[must_use]
+    pub fn with_spawn_recorder(mut self, record: impl FnMut(&HeadlessSession) + 'static) -> Self {
+        self.on_spawn = Some(Box::new(record));
+        self
+    }
+
     /// Counts `outcome` in its bucket and publishes it.
     fn record(&mut self, outcome: &InvocationOutcome) {
         match outcome.result {
@@ -802,6 +814,7 @@ impl<R: CommandRunner, P: OutcomePublisher> Orchestrator<R, P> {
             timed_out: 0,
             capped: 0,
             sessions: Vec::new(),
+            on_spawn: None,
         }
     }
 }
@@ -839,6 +852,7 @@ impl<R: CommandRunner, P: OutcomePublisher> HandoffPort for Orchestrator<R, P> {
         let setup = &self.setup;
         let runner = &self.runner;
         let sessions = &mut self.sessions;
+        let on_spawn = &mut self.on_spawn;
         let finished = self.queue.pump(now, dequeue, &mut |handoff| {
             log_line(
                 &setup.log_path,
@@ -851,11 +865,15 @@ impl<R: CommandRunner, P: OutcomePublisher> HandoffPort for Orchestrator<R, P> {
                 .and_then(|_| crate::random::generate_uuid_v4().ok());
             let child =
                 runner.spawn(&setup.spawn_spec_with_session(handoff, session_id.as_deref()))?;
-            sessions.push(HeadlessSession {
+            let session = HeadlessSession {
                 cli: setup.invocation.cli.clone(),
                 cwd: setup.repo_root.clone(),
                 session_id,
-            });
+            };
+            if let Some(record) = on_spawn.as_mut() {
+                record(&session);
+            }
+            sessions.push(session);
             // The pid is also the process group id: what to kill by hand if
             // git-paw itself is interrupted while the one-shot runs.
             log_line(

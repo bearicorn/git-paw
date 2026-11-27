@@ -73,7 +73,7 @@ git-paw creates a worktree per branch, opens the `paw-my-app` tmux session with
 each branch's chosen CLI in its own pane, and attaches you to it — nothing else
 is printed on success.
 
-Each pane's border label shows its pane index and branch (with `[broker] enabled = true`, the dashboard takes pane 0 and the agents start at pane 1):
+Each pane's border label shows its pane index and branch (with the opt-in [dashboard](user-guide/dashboard.md), the dashboard takes pane 0 and the agents start at pane 1):
 
 ```
 ┌─── 0: feat/api ───────────────┬─── 1: feat/auth ──────────────┐

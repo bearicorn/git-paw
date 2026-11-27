@@ -95,7 +95,7 @@ It describes the code as it is today. For the structure the code is moving towar
 | **Lock** | `src/lock.rs` | Advisory OS file lock on `<repo>/.git-paw/.add-remove.lock`, taken without waiting by `git paw add` and `git paw remove` so two concurrent pane splices cannot interleave. The OS releases it when its holder exits, so a crash never leaves it held; the file itself persists. |
 | **Random** | `src/random.rs` | Version-4 UUIDs built from OS randomness (no `uuid` dependency), used for CLI session ids. |
 | **Static regex** | `src/static_regex.rs` | The single audited compiler for regex patterns fixed at build time. `static_regex(pattern: &'static str)` carries the only `#[allow(clippy::expect_used)]` in non-test code; every pattern routed through it is compiled by a unit test, so an invalid static pattern fails `cargo test` instead of panicking at run time. Patterns that arrive at run time are compiled by their caller with the error propagated. |
-| **Dashboard** | `src/dashboard.rs`, `src/dashboard/` | The `git paw __dashboard` TUI (status table + Broker log panel), a thin HTTP client of the broker. Detail below. |
+| **Dashboard** | `src/dashboard.rs`, `src/dashboard/` | The opt-in `git paw __dashboard` TUI (usage panel + Broker log panel), a thin HTTP client of the broker. Detail below. |
 | **Broker** | `src/broker/` | HTTP coordination server (axum) with watcher + conflict detector + learnings subsystems. Detail below. |
 | **Supervisor** | `src/supervisor/` | Coordinated-mode subsystems (unattended drive loop and its one-loop-per-session binding, permission-prompt detection, the live-prompt gate and per-pane claim, keystroke dispatch, manual-decision log, branch refresh). Detail below. |
 | **Specs** | `src/specs/` | Spec scanning. Four backends (`openspec`, `markdown`, `speckit`, `superpowers`); `mod.rs` holds the dispatch entry point and `resolve.rs` resolves `--specs` names. |
@@ -120,25 +120,28 @@ It describes the code as it is today. For the structure the code is moving towar
 | `src/broker/learnings.rs` | Opt-in learnings subsystem. Aggregates the deterministic signals (stuck durations, recovery cycles, conflict events, permission patterns) plus published qualitative `agent.learning` records, and flushes them to `.git-paw/session-learnings.md`. |
 
 `src/dashboard.rs` (top-level, not inside `src/broker/`) renders the dashboard
-pane — the live status table and the optional message-log panel — by polling
-the broker over HTTP (`GET /status`, `GET /log?since=<seq>`). It holds no
-broker state. The dashboard pane sits at pane index 0 whenever the
-session has one — in coordinated mode (see the layout diagram below) and in
-bare broker mode alike.
+pane: the usage panel and the Broker log panel. It polls the broker over HTTP
+(`GET /status` for reachability and the wave status, `GET /log?since=<seq>` for
+the log) and reads usage on its own thread every 10 seconds with the same
+query as `git paw status --json` (`src/usage.rs`). It holds no broker state and
+writes no session, config or broker state. The dashboard is opt-in
+(`[dashboard] enabled` or `git paw start --dashboard`) and needs the broker; a
+session that has one keeps it at pane index 0, in coordinated and bare
+sessions alike (see the layout diagrams below).
 
 The dashboard is structured as **Model-View-Update**:
 
 | File | Purpose |
 |------|---------|
-| `src/dashboard.rs` | The **Model** (`Model` — the redraw state: derived agent rows, footer status line, Broker log buffer, quit flag) and the **Update** (`Msg` + a pure `update(&mut Model, Msg)`), plus what MVU cannot own: terminal setup/teardown, the `poll_tty` FFI, the `getppid() == 1` orphan-exit gate, the broker poll, and the event loop. A failed poll sets the Model's broker-unreachable flag (rendered in the status line, last snapshot kept); a lower `/status` `uptime_seconds` than last seen is a restarted host, which rewinds the log cursor. |
-| `src/dashboard/view.rs` | The **View** — a pure function of the `Model` producing the rendered frame (`render`, `render_dashboard`, `draw_frame`, and the `status_symbol` / `format_age` / `format_agent_rows` / `arrange_with_supervisor_pinned` / `format_status_line` helpers). No I/O, so frames are asserted against a `TestBackend` without a live pty. |
-| `src/dashboard/broker_log.rs` | The Broker log panel: ring buffer, filter chips, selection/overlay state, key handling, and its own rendering. |
+| `src/dashboard.rs` | The **Model** (`Model` — every input to the view: the latest usage snapshot and when it was read, the configured budget caps, the Broker log buffer, filter, focus and selection, the broker-reachability and stalled-wave indicators, and the current time) and the **Update** (`Msg` + a pure `update(&mut Model, Msg)`), plus what MVU cannot own: terminal setup/teardown, the `poll_tty` FFI, the `getppid() == 1` orphan-exit gate, the broker poll, and the event loop. A failed poll sets the Model's broker-unreachable flag (rendered in the status line; the log keeps its rows and a stalled-wave warning stays, marked stale); a lower `/status` `uptime_seconds` than last seen is a restarted host, which rewinds the log cursor. |
+| `src/dashboard/view.rs` | The **View**. `view_model` is a pure function from the `Model` to the view state: usage rows, tier subtotals, the orchestrator and total rows, cap progress, the visible Broker log rows after filtering and per-agent heartbeat collapse, the status line, and the focus and selection markers. It does no I/O, reads no clock and takes no lock; the draw step only lays out what it returns, so view states are asserted in tests without a terminal. |
+| `src/dashboard/broker_log.rs` | The Broker log panel: ring buffer, filter chips, per-agent heartbeat collapse, selection/overlay state, key handling, and its own rendering. |
 
-The event loop drains crossterm key presses, the per-tick status snapshot, and
-new broker-log entries into `Msg` values, routes each through `update`, and
-renders the resulting `Model` via the View — rather than mutating local state
-inline. The View re-exports keep `crate::dashboard::{render_dashboard,
-format_agent_rows, …}` resolving from the parent module.
+The event loop drains crossterm key presses, the per-tick broker poll, new
+broker-log entries and usage snapshots from the reader thread into `Msg`
+values, routes each through `update`, and renders the view state of the
+resulting `Model`, rather than mutating local state inline. A slow usage read
+never delays key handling.
 
 ### `src/supervisor/` modules
 
@@ -342,19 +345,20 @@ git paw start
      │
      ▼
 ┌─ Pane layout by mode ────────────────────────────────────┐
-│  coordinated  → Pane 0 = `git paw __dashboard`           │
+│  dashboard    → Pane 0 = `git paw __dashboard`           │
+│  (broker on and                                          │
+│   [dashboard] enabled                                    │
+│   or --dashboard)                                        │
 │                 Pane 1..N = per-agent CLIs               │
-│                 (supervisor() builds it with             │
-│                  tmux::build_supervisor_session; the     │
-│                  orchestrator runs outside the session)  │
-│  broker-only  → Pane 0 = `git paw __dashboard`           │
-│                 Pane 1..N = per-branch agent CLIs        │
-│  no broker    → Pane 0..N = per-branch agent CLIs        │
+│  no dashboard → Pane 0..N-1 = per-agent CLIs             │
+│                 (also when the broker runs)              │
 │                                                          │
-│  With the broker on, the tmux session environment        │
-│  carries GIT_PAW_BROKER_URL into every pane, and the     │
-│  dashboard pane renders the status table as a client     │
-│  of the broker host started next.                        │
+│  Coordinated mode builds it with                         │
+│  tmux::build_supervisor_session; the orchestrator runs   │
+│  outside the session. With the broker on, the tmux       │
+│  session environment carries GIT_PAW_BROKER_URL into     │
+│  every pane, and a dashboard pane is a client of the     │
+│  broker host started next.                               │
 └──────────────────────────────────────────────────────────┘
      │
      ▼
@@ -398,8 +402,8 @@ just the first launch — the bare launch, the spec-driven launch with or
 without coordinated mode, the coordinated launch, **recovery of a stopped
 session**, and **restart of a paused session**. The last two matter because
 they change the layout: recovery rebuilds every pane from the saved receipt,
-and a resume splits a fresh dashboard pane into the live session at whatever
-index tmux assigns. A file left by the original launch would then record pane
+and a resume of a session with a dashboard splits a fresh dashboard pane into
+the live session at whatever index tmux assigns when the old one is gone. A file left by the original launch would then record pane
 indices that no longer describe the session. Recovery rewrites it from the
 offsets of the layout it just rebuilt; the resume path reads each agent's pane
 index back from the running session (`list-panes` matched on
@@ -466,16 +470,17 @@ Broker host process (git paw __broker, window `broker`):
 └── Main thread
     └── waits for SIGHUP, reparent-to-init, or its terminal hanging up
 
-Dashboard pane process (git paw __dashboard, pane 0):
+Dashboard pane process (git paw __dashboard, pane 0; only when the session has a dashboard):
 └── ratatui dashboard (800ms idle tick; a keystroke wakes it immediately)
-    └── each tick: GET /status + GET /log?since=<cursor> through BrokerClient
+    ├── each tick: GET /status + GET /log?since=<cursor> through BrokerClient
+    └── usage reader thread: the status --json usage query every 10s
 ```
 
 **Verdict authority.** `POST /publish` refuses a verdict — any `agent.verified`, and any `agent.feedback` whose `from` is the root identity `orchestrator` (or its deprecated spelling `supervisor`) — — and `DELETE /watch`, which withdraws an agent from the conflict detector — unless the request's `X-Paw-Authority` header matches the session's authority credential (constant-time compare; `403 {"error":"authority required"}`, no state change). The launcher mints the credential, persists it in the user-data `Session` (`0600`) with the receipt, and hands it to the host through a one-shot `0600` file in the sessions directory (never argv or env); the host reads it from there, else from the saved `Session`, and back-fills one only for a session saved before the credential existed. `BrokerState` holds it as an `Option` — `None` accepts no verdict. In-process publishers (conflict detector, role guard) are not gated; root-side HTTP publishers (the drive loop, `sweep.sh` verdict verbs via `git paw __authority`) attach the header. See [Security Posture](user-guide/security-posture.md#broker-verdict-authority).
 
 The host renders nothing and needs no `$TMUX`. It exits — dropping `BrokerHandle`, so the final broker-log flush and the learnings flush run — on `SIGHUP` (tmux kills its window on `pause` and every window on `stop`), on reparent-to-init (`getppid() == 1`, Unix only), or when a terminal it was given hangs up. It ignores `SIGINT`, sends no keystrokes to any surface, and a bind or probe failure exits non-zero with a diagnostic naming the port rather than retrying.
 
-The dashboard's render loop is bound to the session's lifecycle the same way: a single exit gate checked every iteration (on all paths, including the degraded branch) terminates it on reparent-to-init or when the controlling terminal is gone (a poll error or a failed terminal write — catching reparent-to-a-lingering-shell). An unreachable broker is never an exit condition: the dashboard keeps the last snapshot, shows "broker unreachable" in its status line, and reconnects on its own. See the [Dashboard chapter](user-guide/dashboard.md#lifecycle-and-exit-conditions) for the user-facing description.
+The dashboard's render loop is bound to the session's lifecycle the same way: a single exit gate checked every iteration (on all paths, including the degraded branch) terminates it on reparent-to-init or when the controlling terminal is gone (a poll error or a failed terminal write — catching reparent-to-a-lingering-shell). An unreachable broker is never an exit condition: the dashboard keeps its broker-log rows, keeps refreshing usage, shows "broker unreachable" in its status line, and reconnects on its own. See the [Dashboard chapter](user-guide/dashboard.md#lifecycle-and-exit-conditions) for the user-facing description.
 
 ### Broker state
 
@@ -487,7 +492,7 @@ shared between the axum server handlers, the watchers, the conflict detector,
 and the learnings aggregator, all inside the broker host. The server
 validates incoming messages (`src/broker/server.rs`) and hands them to
 `src/broker/delivery.rs`, which sequences, logs, and routes them; the dashboard
-reads the latest snapshot over `GET /status` each tick.
+reads `GET /status` and new log entries each tick.
 
 The log flush thread periodically appends new messages to the session's broker
 log in the session-state directory
@@ -505,8 +510,9 @@ When the broker is enabled, git-paw sets `GIT_PAW_BROKER_URL=http://<bind>:<port
 ## Coordinated Mode Layout
 
 When `--coordinated` is active (or `default_mode = "coordinated"`), the tmux
-session is laid out as the dashboard in a full-width top row plus a row-major
-agent grid below. No pane runs an orchestrator CLI.
+session is laid out as a row-major agent grid, below the dashboard's
+full-width top row when the session has a dashboard. No pane runs an
+orchestrator CLI. With a dashboard:
 
 ```
 ┌─────────────────────────────────────────────────────┐
@@ -518,12 +524,27 @@ agent grid below. No pane runs an orchestrator CLI.
 └──┴──┴──┴──┴──┴──────────────────────────────────────┘
 ```
 
-Pane 0 always hosts the dashboard; pane indices 1 onwards host one CLI per
-agent. The **orchestrator runs outside the tmux session** — the operator's own
+Without a dashboard (the default, also when the broker runs) there is no top
+row: the agents start at pane 0 and the grid uses the whole window.
+
+```
+┌──┬──┬──┬──┬──┬──────────────────────────────────────┐
+│ 0│ 1│ 2│ 3│ 4│  agent grid (row 1)                  │
+├──┴──┴──┴──┴──┤                                      │
+│ 5│..│..│..│ N│  agent grid (row 2..M)               │
+└──┴──┴──┴──┴──┴──────────────────────────────────────┘
+```
+
+With a dashboard, pane 0 hosts it and pane indices 1 onwards host one CLI per
+agent; without one, pane 0 onwards do. The dashboard needs the broker and is
+opt-in (`[dashboard] enabled = true` or `git paw start --dashboard`). The
+broker host never takes a grid pane: it runs in the detached `broker` window.
+The **orchestrator runs outside the tmux session** — the operator's own
 agent session, pointed at the repo-root sidecar `.git-paw/AGENTS.local.md` that
 the launch writes and names. It drives the run through the broker, the bundled
-helpers (`.git-paw/skills/orchestrator/scripts/sweep.sh`, `broker.sh`) or the MCP server; the
-dashboard reads the same broker state for its status table.
+helpers (`.git-paw/skills/orchestrator/scripts/sweep.sh`, `broker.sh`) or the MCP server;
+`git paw status` shows each agent's broker-reported state, and the dashboard,
+when present, shows usage and the broker log.
 
 A live session saved by an earlier release (orchestrator CLI at pane 0,
 dashboard at pane 1, agents from 2) keeps resolving until it ends: every
@@ -537,9 +558,17 @@ above.
 There is a single pane layout. Bare `start`, spec-driven `start` and
 coordinated-mode `start` — and the recovery of any of them — all build the grid
 above through one routine, so the geometry never depends on how the session
-was launched. With the broker disabled there is no dashboard: the agent rows
+was launched. Without a dashboard (not enabled, or no broker) the agent rows
 start at pane 0 and share the full window height instead of the 50% the
 dashboard row leaves.
+
+A session keeps the dashboard it was built with. It records `dashboard_pane`
+only when its launch created a dashboard pane, alongside its layout, and
+recovery and restart from pause rebuild exactly what it recorded: a session
+started without a dashboard never gains one, and one started with a
+dashboard gets it back, whatever the current `[dashboard] enabled` or
+`--dashboard` would select. A session saved before the layout record existed
+is treated as having a dashboard when it recorded a broker.
 
 This is why `git paw add` and `git paw remove` work on every session. The grid
 is laid out by explicit `split-window` + `resize-pane` calls with predictable,
@@ -556,11 +585,12 @@ records it.
 
 ### Row-height proportions
 
-The top row is always half the session height — the dashboard spans its full
-width — and the agent rows share the remaining 50% evenly, each taking
-`50 / agent_rows` percent. This is a fixed rule rather
+With a dashboard, the top row is always half the session height — the
+dashboard spans its full width — and the agent rows share the remaining 50%
+evenly, each taking `50 / agent_rows` percent. This is a fixed rule rather
 than a per-agent-count table: adding agents shrinks the agent rows, never the
-top row.
+top row. Without a dashboard the agent rows share the full height, each
+taking `100 / agent_rows` percent.
 
 | Agent rows | Top row | Each agent row |
 |------------|---------|----------------|
@@ -648,9 +678,9 @@ since neither path injects anything into them.
 
 ## Bare Mode Layout
 
-When coordinated mode is off (bare mode) and the broker is on, the dashboard occupies
-pane 0 and the agent CLIs occupy panes 1 onwards in a single row-major
-grid (no top row):
+When coordinated mode is off (bare mode), the layout is the same agent grid.
+With the broker on and the dashboard enabled, the dashboard occupies pane 0 as
+the full-width top row and the agent CLIs occupy panes 1 onwards:
 
 ```
 ┌───────────────────────────────────────────────────────┐
@@ -662,8 +692,8 @@ grid (no top row):
 └──┴──┴──┴──┴──┴───────────────────────────────────────┘
 ```
 
-When the broker is disabled too, every pane (0..N) is an agent CLI and
-there is no dashboard pane.
+Without a dashboard (not enabled, or the broker is off), every pane from 0 is
+an agent CLI and the grid uses the whole window.
 
 ## Worktree Lifecycle
 
@@ -761,8 +791,14 @@ Session state is persisted as JSON under `~/.local/share/git-paw/sessions/`
 ```
 
 `status` is `active`, `paused`, or `stopped`. `broker_port`, `broker_bind`,
-`broker_log_path`, and `dashboard_pane` are present only when the broker is
-enabled; `git paw status` uses the bind and port to probe the broker, and
+and `broker_log_path` are present only when the broker is enabled.
+`dashboard_pane` is present only when the launch created a dashboard pane;
+recovery and restart from pause rebuild the dashboard from it, never from the
+current config.
+`orchestrator_invocations` lists each headless orchestrator invocation the
+unattended drive loop started (`cli` and, when its CLI assigns one,
+`cli_session_id`), so `git paw status --json` and the dashboard can attribute
+its usage; it is omitted when empty. `git paw status` uses the bind and port to probe the broker, and
 `git paw purge` uses `broker_log_path` to clean up that session's broker log. `mode` (`bare`
 or `supervisor`, the coordinated spelling git-paw keeps writing until v1.0.0 so older releases can read the file; `coordinated` is read as the same) records the pane layout so recovery rebuilds the same shape.
 `branch_created` records whether git-paw created the branch (rather than

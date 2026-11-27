@@ -423,6 +423,44 @@ fn mcp_error(e: PawError) -> PawError {
     }
 }
 
+/// The outcome label, session and resume facts `start_session` reports for
+/// a launch outcome.
+fn outcome_fields(
+    outcome: LaunchOutcome,
+    dry_run: bool,
+    root: &Path,
+) -> Result<
+    (
+        &'static str,
+        Option<crate::domain::SessionName>,
+        Vec<ResumeFacts>,
+    ),
+    PawError,
+> {
+    Ok(match outcome {
+        LaunchOutcome::Attach {
+            session_name,
+            resume,
+        } => ("launched", Some(session_name), resume),
+        LaunchOutcome::AlreadyRunning {
+            session_name,
+            resume,
+        } => ("already_running", Some(session_name), resume),
+        LaunchOutcome::Done if dry_run => ("dry_run", None, Vec::new()),
+        // A supervised launch reports its own hint and returns `Done`; the
+        // session it saved names what came up.
+        LaunchOutcome::Done => match crate::session::find_session_for_repo(root)? {
+            Some(session) => ("launched", Some(session.session_name), Vec::new()),
+            None => ("nothing_launched", None, Vec::new()),
+        },
+        LaunchOutcome::DriveFresh { .. } | LaunchOutcome::DriveExisting { .. } => {
+            return Err(PawError::McpError(
+                "start_session never runs the unattended drive loop".to_string(),
+            ));
+        }
+    })
+}
+
 fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionResponse, PawError> {
     let spec_mode = spec_mode_for(p)?;
     let ctx = CommandContext::new(root.to_path_buf());
@@ -449,6 +487,7 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
                 no_rebase: false,
                 max_agents: None,
                 unattended: false,
+                dashboard: false,
                 prompter: &NoPicker,
                 interactive: false,
             },
@@ -466,6 +505,7 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
                 no_supervisor: true,
                 no_rebase: false,
                 max_agents: None,
+                dashboard: false,
                 prompter: &NoPicker,
             },
             &mut out,
@@ -482,6 +522,7 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
                 force: false,
                 no_rebase: false,
                 max_agents: None,
+                dashboard: false,
                 prompter: &NoPicker,
                 interactive: false,
             },
@@ -489,28 +530,7 @@ fn launch_for_mcp(root: &Path, p: &StartSessionParams) -> Result<StartSessionRes
         )?
     };
 
-    let (outcome, session_name, resume) = match outcome {
-        LaunchOutcome::Attach {
-            session_name,
-            resume,
-        } => ("launched", Some(session_name), resume),
-        LaunchOutcome::AlreadyRunning {
-            session_name,
-            resume,
-        } => ("already_running", Some(session_name), resume),
-        LaunchOutcome::Done if p.dry_run => ("dry_run", None, Vec::new()),
-        // A supervised launch reports its own hint and returns `Done`; the
-        // session it saved names what came up.
-        LaunchOutcome::Done => match crate::session::find_session_for_repo(root)? {
-            Some(session) => ("launched", Some(session.session_name), Vec::new()),
-            None => ("nothing_launched", None, Vec::new()),
-        },
-        LaunchOutcome::DriveFresh { .. } | LaunchOutcome::DriveExisting { .. } => {
-            return Err(PawError::McpError(
-                "start_session never runs the unattended drive loop".to_string(),
-            ));
-        }
-    };
+    let (outcome, session_name, resume) = outcome_fields(outcome, p.dry_run, root)?;
     let orchestrator_context = if session_name.is_some() && root.join(SIDECAR_REL_PATH).is_file() {
         vec![SIDECAR_REL_PATH.to_string()]
     } else {

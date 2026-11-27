@@ -965,6 +965,8 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
     out: &mut dyn Output,
 ) -> Result<(SessionPlan, SessionLayout, Vec<WorkerRelaunch>), PawError> {
     let mut warnings = LaunchWarnings::default();
+    // The session's own record decides, never the current flag or config.
+    let has_dashboard = existing.has_dashboard();
     let (surfaces, relaunches): (Vec<SurfaceSpec>, Vec<WorkerRelaunch>) = existing
         .worktrees
         .iter()
@@ -995,13 +997,14 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
     let plan = SessionPlan {
         name: existing.session_name.clone(),
         mode: SessionMode::Bare,
-        dashboard: broker_url.map(|_| SurfaceSpec {
+        dashboard: has_dashboard.then(|| SurfaceSpec {
             label: "dashboard".to_string(),
             owner: repo_root.to_path_buf(),
             launch_command: dashboard_command(),
             ..Default::default()
         }),
         surfaces,
+        root: repo_root.to_path_buf(),
         env: broker_url
             .map(|url| ("GIT_PAW_BROKER_URL".to_string(), url.to_string()))
             .into_iter()
@@ -1022,9 +1025,8 @@ fn recover_bare_session<S: std::hash::BuildHasher>(
         ));
     }
 
-    // The dashboard occupies pane 0 when the broker is enabled, so coding
-    // agents start at pane 1; without it they start at pane 0.
-    let layout = SessionLayout::planned(SessionMode::Bare, broker_url.is_some());
+    // Coding agents start at pane 1 behind a dashboard, else at pane 0.
+    let layout = SessionLayout::planned(SessionMode::Bare, broker_url.is_some(), has_dashboard);
     Ok((plan, layout, relaunches))
 }
 
@@ -1055,12 +1057,14 @@ fn recover_supervisor_session(
         .as_ref()
         .unwrap_or(&default_supervisor_cfg);
 
-    let dashboard_pane = SurfaceSpec {
+    // The session's own record decides, never the current flag or config.
+    let has_dashboard = existing.has_dashboard();
+    let dashboard_pane = has_dashboard.then(|| SurfaceSpec {
         label: "dashboard".to_string(),
         owner: repo_root.to_path_buf(),
         launch_command: dashboard_command(),
         ..Default::default()
-    };
+    });
     let (agent_panes, relaunches): (Vec<SurfaceSpec>, Vec<WorkerRelaunch>) = existing
         .worktrees
         .iter()
@@ -1098,8 +1102,9 @@ fn recover_supervisor_session(
     let plan = SessionPlan {
         name: existing.session_name.clone(),
         mode: SessionMode::Coordinated,
-        dashboard: Some(dashboard_pane),
+        dashboard: dashboard_pane,
         surfaces: agent_panes,
+        root: repo_root.to_path_buf(),
         env: env_vars,
         mouse,
         show_labels: config.border_affordances_enabled(),
@@ -1108,7 +1113,11 @@ fn recover_supervisor_session(
 
     Ok((
         plan,
-        SessionLayout::planned(SessionMode::Coordinated, broker_url.is_some()),
+        SessionLayout::planned(
+            SessionMode::Coordinated,
+            broker_url.is_some(),
+            has_dashboard,
+        ),
         relaunches,
     ))
 }
@@ -1116,6 +1125,28 @@ fn recover_supervisor_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scenario "The list survives restart and recovery and goes with the
+    /// session", on the recovery side: the re-save copies only the fields a
+    /// recovery owns, so the recorded invocations stay as the file has them.
+    #[test]
+    fn recovery_keeps_the_recorded_orchestrator_invocations() {
+        let recorded = vec![crate::session::OrchestratorInvocation {
+            cli: "claude".to_string(),
+            cli_session_id: Some("11111111-2222-3333-4444-555555555555".to_string()),
+        }];
+        let mut on_disk = Session {
+            orchestrator_invocations: recorded.clone(),
+            ..crate::session::test_support::session()
+        };
+        let rebuilt = Session {
+            dashboard_pane: Some(0),
+            ..crate::session::test_support::session()
+        };
+        apply_recovered_fields(&mut on_disk, &rebuilt);
+        assert_eq!(on_disk.orchestrator_invocations, recorded);
+        assert_eq!(on_disk.dashboard_pane, Some(0));
+    }
 
     fn recovery_command(
         e: &WorktreeEntry,
@@ -1232,6 +1263,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
 
@@ -1425,6 +1457,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
         record_assigned_ids(&mut session, &[relaunch]);
@@ -1528,6 +1561,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
         let store = SessionStore::in_dir(store_dir);
@@ -1959,6 +1993,7 @@ mod tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         };
         let clis = HashMap::new();

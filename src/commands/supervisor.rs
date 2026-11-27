@@ -349,6 +349,8 @@ pub struct SupervisorOptions<'a> {
     /// `--unattended`: hand the session to the drive loop instead of the
     /// terminal ([`LaunchOutcome::DriveFresh`] / [`LaunchOutcome::DriveExisting`]).
     pub unattended: bool,
+    /// `--dashboard`: open the dashboard whatever the config says.
+    pub dashboard: bool,
     /// The caller's branch / spec / CLI picker. The command never prompts
     /// itself.
     pub prompter: &'a dyn interactive::Prompter,
@@ -390,6 +392,7 @@ pub fn supervisor(
         no_rebase,
         max_agents,
         unattended,
+        dashboard,
         prompter,
         interactive,
     } = opts;
@@ -451,6 +454,8 @@ pub fn supervisor(
     if !dry_run {
         broker::resolve_start_port(&config.broker, repo_root)?;
     }
+    let has_dashboard =
+        super::launch::launch_has_dashboard(dashboard, config, config.broker.enabled)?;
 
     // Fall back to a synthesized default when [supervisor] is absent.
     // `resolve_start_mode` already prompts the user to opt in to
@@ -746,9 +751,7 @@ pub fn supervisor(
     }
 
     // The agent cap (`grid.max_agents`), checked before any worktree exists.
-    // A supervised launch always builds the dashboard as the full-width top
-    // row, broker or not, so the grid always has one.
-    crate::surface::supervisor_layout(branches.len(), true, &grid)?;
+    crate::surface::supervisor_layout(branches.len(), has_dashboard, &grid)?;
 
     // Resolve every branch's CLI first, so an ambiguous PATH shim or a
     // disabled native sandbox refuses the launch before any worktree exists.
@@ -807,12 +810,12 @@ pub fn supervisor(
     // identical, un-interpolatable string.
     let branch_refs: Vec<&str> = branches.iter().map(String::as_str).collect();
 
-    let dashboard_pane = SurfaceSpec {
+    let dashboard_pane = has_dashboard.then(|| SurfaceSpec {
         label: "dashboard".to_string(),
         owner: repo_root.to_path_buf(),
         launch_command: dashboard_command(),
         ..Default::default()
-    };
+    });
 
     // Pre-compute per-agent panes, prompts, and worktree records.
     let mut agent_panes: Vec<SurfaceSpec> = Vec::with_capacity(branches.len());
@@ -846,8 +849,9 @@ pub fn supervisor(
     let mut plan = SessionPlan {
         name: session_name.clone(),
         mode: SessionMode::Coordinated,
-        dashboard: Some(dashboard_pane),
+        dashboard: dashboard_pane,
         surfaces: Vec::new(),
+        root: repo_root.to_path_buf(),
         env: env_vars,
         mouse,
         show_labels: config.border_affordances_enabled(),
@@ -859,7 +863,11 @@ pub fn supervisor(
     // gate/submit targets below — comes from this one layout record.
     // (`layout` above is the grid GEOMETRY for `agent_count` panes; this is
     // the index record for the window those panes land in.)
-    let session_layout = SessionLayout::planned(SessionMode::Coordinated, broker_config.enabled);
+    let session_layout = SessionLayout::planned(
+        SessionMode::Coordinated,
+        broker_config.enabled,
+        has_dashboard,
+    );
 
     // The per-session broker authority credential, minted before anything
     // is launched; the host gets it through the one-shot hand-off file and
@@ -870,8 +878,9 @@ pub fn supervisor(
         None
     };
 
-    // Broker first (design D8): open the session with only its dashboard,
-    // bring the broker host up in its detached service surface and wait for
+    // Broker first (design D8): open the session with only its dashboard (or,
+    // without one, a placeholder pane 0 the grid fill replaces with the first
+    // agent), bring the broker host up in its detached service surface and wait for
     // it to answer as this repository's broker — all before any worktree's
     // `on_create` runs, so an orchestrator that backgrounded the launch can
     // publish as soon as `broker ready` appears. The receipt is still saved
@@ -949,7 +958,7 @@ pub fn supervisor(
     plan.surfaces = agent_panes;
 
     // Create the agent grid, attach session logging (no-op unless `[logging]
-    // enabled`) — the supervised layout reserves pane 0 for the dashboard, so
+    // enabled`) — a supervised layout with a dashboard reserves pane 0 for it, so
     // coding agents start at the layout's first agent index — and even the
     // grid's columns. With the broker the session is already open, and the
     // grid is filled with exactly the splits opening it at once would make.
@@ -989,13 +998,13 @@ pub fn supervisor(
         broker_bind: None,
         broker_log_path: None,
         mode: SessionMode::Coordinated,
-        // Every supervised launch builds the dashboard at pane 0, broker or
-        // not, and records it, so a recorded `None` keeps meaning "an earlier
-        // binary" (design D6).
+        // Records the dashboard's pane only when the session has one (the
+        // opt-in `[dashboard]`); without one it records `None`.
         dashboard_pane: session_layout.recorded_dashboard_pane(),
         layout: session_layout.recorded_pane_layout(),
         broker_authority: authority,
         grid: Some(grid),
+        orchestrator_invocations: Vec::new(),
     };
     if broker_config.enabled {
         state.broker_port = Some(broker_config.url_port());
@@ -1789,6 +1798,7 @@ mod orchestrator_context_tests {
             broker_log_path: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             mode: SessionMode::Coordinated,
             dashboard_pane: Some(0),
             layout: None,
@@ -1851,6 +1861,7 @@ mod session_broker_config_tests {
             layout: None,
             broker_authority: None,
             grid: None,
+            orchestrator_invocations: Vec::new(),
             ..crate::session::test_support::session()
         }
     }
@@ -1895,6 +1906,7 @@ pub mod test_support {
             no_rebase: false,
             max_agents: None,
             unattended: false,
+            dashboard: false,
             prompter,
             interactive: false,
         }

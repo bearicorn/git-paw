@@ -104,6 +104,7 @@ fn dead_panes_receipt(session_name: &str, repo_path: &Path) -> Session {
         layout: None,
         broker_authority: None,
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     }
 }

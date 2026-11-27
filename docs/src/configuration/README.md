@@ -153,6 +153,11 @@ cli = "codex"
 # bind = "127.0.0.1"
 # wave_stall_minutes = 30
 
+# Dashboard pane: a usage-and-events view at pane 0. Needs the broker;
+# `git paw start --dashboard` turns it on for one launch.
+# [dashboard]
+# enabled = true
+
 # Pointers to user-maintained governance docs (all optional)
 # [governance]
 # adr = "docs/adr"
@@ -202,6 +207,9 @@ defaults. The migration is **strictly additive** — it appends
   table: a version-1 file is left unversioned and byte-identical, and init
   prints one line pointing at `git paw config check`, which lists each key's
   version-2 name (see [Migrating from `[supervisor]`](#migrating-from-supervisor)).
+  When the stamped file is a version-1 file that implied the dashboard, init
+  writes `[dashboard] enabled = true` with it (see
+  [Version-1 configs keep their dashboard](#version-1-configs-keep-their-dashboard)).
 
 An existing but empty `config.toml` is instead seeded with the full generated
 template. The other sections appear in the template only as commented examples,
@@ -254,8 +262,8 @@ version of `0`, a negative number, or a non-integer fails to load too.
 ### `default_mode`
 
 The start mode `git paw start` uses when neither `--coordinated` nor `--bare`
-is passed: `"coordinated"` (the broker, agent boot prompts and the dashboard,
-with your own agent session as the orchestrator — see
+is passed: `"coordinated"` (the broker and agent boot prompts, plus the
+dashboard when [`[dashboard] enabled`](#dashboard) is set, with your own agent session as the orchestrator — see
 [Coordinated mode](#coordinated-mode)) or `"bare"` (worktrees and agent panes
 only). Any other value fails the load with an error naming the key and both
 accepted values. Absent, `git paw start` asks "Start in coordinated mode?"
@@ -1105,8 +1113,9 @@ See [Agent Coordination](../user-guide/coordination.md) for usage details.
 
 ## Coordinated mode
 
-Coordinated mode runs the broker, the agents' coordination boot prompts and
-the dashboard, with your own agent session as the **orchestrator**. Its
+Coordinated mode runs the broker and the agents' coordination boot prompts
+(plus the opt-in [dashboard](#dashboard)), with your own agent session as the
+**orchestrator**. Its
 configuration lives in three version-2 tables, each with its own sub-tables,
 plus the top-level [`default_mode`](#default_mode) key:
 
@@ -1538,6 +1547,34 @@ and `[drive]`. A version-1 file keeps working:
 
 A sub-table row moves the whole table with its keys unchanged.
 
+### Version-1 configs keep their dashboard
+
+Before `[dashboard] enabled` existed, every session that ran the broker had a
+dashboard. So a version-1 file (no `version` key) that sets
+`[broker] enabled = true` or contains any `[dashboard]` table is read with
+`[dashboard] enabled = true`, unless it sets `enabled` itself. Like the rest
+of the migration, this happens in memory and leaves the file untouched. A file
+that declares `version = 2` is read as written: without `[dashboard] enabled`
+it has no dashboard.
+
+A version-1 file that enables the supervisor but not the broker
+(`[supervisor] enabled = true` with no `[broker] enabled = true`) gets no
+dashboard pane: earlier releases opened one that only showed "broker
+unreachable". To get the dashboard, enable the broker and the dashboard
+(`[dashboard] enabled = true` in a version-2 file, or `git paw start --dashboard`).
+
+When git-paw stamps such a file, it writes the key so the file keeps its
+meaning: `git paw init`'s `version = 2` backfill and the `git paw add-cli` /
+`git paw remove-cli` rewrite add `[dashboard] enabled = true` (under the
+existing `[dashboard]` header, or as a new table).
+
+| Version-1 file | Read as |
+|---|---|
+| `[broker] enabled = true`, no `[dashboard]` table | `[dashboard] enabled = true` |
+| any `[dashboard]` table, e.g. `[dashboard.broker_log] height_lines = 30` | `[dashboard] enabled = true`, other keys kept |
+| `[broker] enabled = true` and `[dashboard] enabled = false` | no dashboard (the explicit value wins) |
+| neither `[broker] enabled = true` nor a `[dashboard]` table | no `[dashboard]` table |
+
 One value changes meaning as well as place: the approval value `"auto"` — at
 `agent_approval`, `[supervisor] approval` or `[profiles.<name>] approval` —
 loads as `"accept-edits"` in a version-1 file, and an `approval_args` key
@@ -1755,11 +1792,15 @@ The section is optional; omitting it (or `name`) makes the server advertise `git
 
 ## Dashboard
 
-Configure the dashboard TUI rendered in its own pane when the broker is enabled (pane 0 in every mode; in coordinated mode it is the full-width top row).
+Configure the dashboard: an opt-in view of token and cost usage and of the
+broker log. When a session has one, it is pane 0, the full-width top row
+above the agent grid, in every mode. Without one, the agents start at pane 0
+and the agent grid uses the whole window. See
+[Dashboard](../user-guide/dashboard.md).
 
 ```toml
 [dashboard]
-show_message_log = true
+enabled = true
 
 [dashboard.broker_log]
 max_messages = 500
@@ -1769,19 +1810,24 @@ height_lines = 20
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `show_message_log` | `false` | When `true`, the dashboard renders the legacy scrolling broker-message panel. Superseded by the type-filterable **Broker log** panel below; leave `false` for a more compact layout. |
+| `enabled` | `false` | When `true`, new sessions that run the broker get a dashboard pane. The dashboard needs the broker: with `enabled = true` and no broker, a session gets no dashboard and the launch still succeeds. `git paw start --dashboard` overrides it for one launch (and fails when the launch runs no broker). A session keeps the dashboard it was started with: restart from pause and recovery follow the session record, not this key. A version-1 file can imply `true`; see [Version-1 configs keep their dashboard](#version-1-configs-keep-their-dashboard). |
+| `show_message_log` | `false` | Accepted for older configs and has no effect. The **Broker log** panel below replaced the panel it controlled. |
+
+The `[dashboard]` table merges as a whole: a repository `[dashboard]` table
+(including one holding only `[dashboard.broker_log]`) replaces the global one,
+so a global `enabled = true` does not carry over into it.
 
 ### Broker log panel
 
-The `[dashboard.broker_log]` table configures the v0.6.0 **Broker log**
-panel — a scrolling, type-filterable view of recent broker messages that
-fills the screen region freed when v0.5.0 removed the prompt inbox.
+The `[dashboard.broker_log]` table configures the **Broker log** panel, a
+scrolling, type-filterable view of recent broker messages below the usage
+panel.
 
 | Field | Default | Description |
 |-------|---------|-------------|
 | `max_messages` | `500` | Maximum number of messages retained in the panel's in-memory ring buffer. When the buffer is full, the oldest message drops off as new ones arrive. The log is in-memory only and is not persisted across dashboard restarts. |
 | `default_visible` | `true` | Whether the panel is shown when the dashboard first launches. The `l` hotkey toggles visibility at runtime regardless of this value. |
-| `height_lines` | `20` | Number of terminal rows the panel occupies when visible — raised from the v0.6.0 fixed `12` so more messages show without scrolling. The agent-status table keeps a positive minimum height and absorbs slack, so the panel stays at this height on tall terminals and yields space before the table shrinks on short ones. |
+| `height_lines` | `20` | Number of terminal rows the panel occupies when visible — raised from the v0.6.0 fixed `12` so more messages show without scrolling. The usage panel keeps a positive minimum height and absorbs slack, so the broker log stays at this height on tall terminals and yields space before the usage panel shrinks on short ones. |
 
 An absent `[dashboard.broker_log]` table — as in any v0.5.0 config —
 loads these defaults, so existing config files parse unchanged.

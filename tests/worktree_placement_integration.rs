@@ -92,6 +92,7 @@ fn session_with_worktree(repo: &Path, branch: &str, wt_path: &Path) -> Session {
         layout: None,
         broker_authority: None,
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     }
 }

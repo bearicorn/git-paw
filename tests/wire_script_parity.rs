@@ -129,6 +129,7 @@ fn fixture(dir: &Path, home: &Path, port: u16) -> PathBuf {
         layout: None,
         broker_authority: Some(CREDENTIAL.to_string()),
         grid: None,
+        orchestrator_invocations: Vec::new(),
         ..git_paw::session::test_support::session()
     };
     save_session_in(&session, &sessions).unwrap();

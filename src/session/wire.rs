@@ -14,7 +14,8 @@ use std::time::SystemTime;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
-    PaneLayout, Session, SessionMode, SessionStatus, WorktreeEntry, format_iso8601, parse_iso8601,
+    OrchestratorInvocation, PaneLayout, Session, SessionMode, SessionStatus, WorktreeEntry,
+    format_iso8601, parse_iso8601,
 };
 use crate::domain::{SessionName, WorktreePath};
 use crate::error::PawError;
@@ -60,6 +61,34 @@ pub struct SessionFile {
     broker_authority: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grid: Option<GridSettingsFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    orchestrator_invocations: Vec<OrchestratorInvocationFile>,
+}
+
+/// One headless orchestrator invocation recorded in the session file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrchestratorInvocationFile {
+    cli: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cli_session_id: Option<String>,
+}
+
+impl From<&OrchestratorInvocation> for OrchestratorInvocationFile {
+    fn from(i: &OrchestratorInvocation) -> Self {
+        Self {
+            cli: i.cli.clone(),
+            cli_session_id: i.cli_session_id.clone(),
+        }
+    }
+}
+
+impl From<OrchestratorInvocationFile> for OrchestratorInvocation {
+    fn from(f: OrchestratorInvocationFile) -> Self {
+        Self {
+            cli: f.cli,
+            cli_session_id: f.cli_session_id,
+        }
+    }
 }
 
 /// The agent-grid settings recorded in the session file. A missing key reads
@@ -144,6 +173,11 @@ impl From<&Session> for SessionFile {
             layout: s.layout,
             broker_authority: s.broker_authority.clone(),
             grid: s.grid.map(GridSettingsFile::from),
+            orchestrator_invocations: s
+                .orchestrator_invocations
+                .iter()
+                .map(OrchestratorInvocationFile::from)
+                .collect(),
         }
     }
 }
@@ -165,6 +199,11 @@ impl From<SessionFile> for Session {
             layout: f.layout,
             broker_authority: f.broker_authority,
             grid: f.grid.map(GridSettings::from),
+            orchestrator_invocations: f
+                .orchestrator_invocations
+                .into_iter()
+                .map(OrchestratorInvocation::from)
+                .collect(),
         }
     }
 }

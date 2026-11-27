@@ -19,7 +19,7 @@ Running `git paw` (or `git paw start`) with no flags launches the interactive fl
 | State | Behavior |
 |-------|----------|
 | Active tmux session exists | Reattaches immediately (with no TTY — a script — it refuses with an error naming the session instead) |
-| Paused session | Restarts the dashboard/broker and reattaches; the CLI panes are untouched |
+| Paused session | Restarts the broker (and the dashboard, if the session has one) and reattaches; the CLI panes are untouched |
 | Stopped session (`git paw stop`, or a paused session whose tmux died), or a live tmux session whose agent panes have all dropped back to a shell | Recovers: reuses worktrees, recreates tmux, relaunches CLIs (resuming conversations where the CLI supports it) |
 | Stale receipt (says active, but its tmux session is gone — a crash or reboot) | Clears the receipt the way `git paw purge --stale` does, then launches fresh |
 | No session | Full interactive launch |

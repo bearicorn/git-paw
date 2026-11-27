@@ -22,6 +22,15 @@ cli = "my-agent"
 args = "--model haiku"
 approval = "accept-edits"
 
+[dashboard]
+enabled = true
+show_message_log = false
+
+[dashboard.broker_log]
+max_messages = 500
+default_visible = true
+height_lines = 20
+
 [broker]
 enabled = true
 port = 9300

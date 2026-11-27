@@ -20,7 +20,7 @@ As your very first action, publish your working status with a "booting" message:
 {{BROKER_HELPER}} --agent {{BRANCH_ID}} status booting
 ```
 
-This makes you visible in the dashboard immediately.
+This makes you visible to the orchestrator and in `git paw status` immediately.
 
 ### 2. DONE: Task completion reporting
 
@@ -52,7 +52,7 @@ Replace `<describe what you need>` and `<agent-id or resource>` with specific de
 {{BROKER_HELPER}} --agent {{BRANCH_ID}} question "<your specific question>"
 ```
 
-**DO NOT CONTINUE UNTIL YOU RECEIVE AN ANSWER!** The orchestrator or human will respond via the dashboard prompts section. Check for new messages before proceeding (`{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll`).
+**DO NOT CONTINUE UNTIL YOU RECEIVE AN ANSWER!** The orchestrator or human reads it from the broker and answers there. Check for new messages before proceeding (`{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll`).
 
 ### PASTE HANDLING
 

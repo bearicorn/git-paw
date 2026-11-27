@@ -818,11 +818,24 @@ fn migrate_existing_config(path: &Path) -> Result<ConfigMigration, PawError> {
         }
     }
 
+    // Stamping `version = 2` onto a version-1 file that implied the
+    // dashboard would drop it, so the stamp writes the key the migration set.
+    let stamps_version = !seeded_template && missing_keys.iter().any(|(key, _)| key == "version");
+    let implied_dashboard = stamps_version
+        && toml::from_str::<toml::Value>(&new_content)
+            .is_ok_and(|doc| config::migrate::v1_implies_dashboard(&doc));
+    if implied_dashboard {
+        write_dashboard_enabled(&mut new_content);
+    }
+
     // The start mode: asked only when the file records none, either as
     // `default_mode` or as a version-1 [supervisor] table. Presence is a
     // line-based scan rather than a TOML parse so comments and field order
     // survive.
     let mut keys_added: Vec<String> = missing_keys.into_iter().map(|(key, _)| key).collect();
+    if implied_dashboard {
+        keys_added.push("dashboard.enabled".to_string());
+    }
     let mut sections_added = seeded_template;
     let has_mode = top_level_key_lines(&new_content)
         .iter()
@@ -844,6 +857,29 @@ fn migrate_existing_config(path: &Path) -> Result<ConfigMigration, PawError> {
     fs::write(path, new_content)
         .map_err(|e| PawError::InitError(format!("failed to write config: {e}")))?;
     Ok(migration)
+}
+
+/// Writes `enabled = true` under the active `[dashboard]` header, or appends
+/// a `[dashboard]` table when the file has none. Leaves every other line as
+/// it was.
+fn write_dashboard_enabled(content: &mut String) {
+    let mut offset = 0;
+    for line in content.split_inclusive('\n') {
+        offset += line.len();
+        let header = line.split('#').next().unwrap_or_default().trim();
+        if header == "[dashboard]" {
+            if !line.ends_with('\n') {
+                content.push('\n');
+                offset += 1;
+            }
+            content.insert_str(offset, "enabled = true\n");
+            return;
+        }
+    }
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str("\n[dashboard]\nenabled = true\n");
 }
 
 /// Returns the simple top-level `key = value` lines in `content`, as
@@ -1638,6 +1674,63 @@ cli = "echo"
             Some("version = 2")
         );
         assert_eq!(parsed.broker.port, Some(9119));
+    }
+
+    /// Scenario "Stamping a version-1 broker config writes the key"
+    /// (`core-configuration`): the version-1 file implied the dashboard, so
+    /// stamping `version = 2` writes `[dashboard] enabled = true` with it —
+    /// under an existing `[dashboard]` header, or as a new table.
+    #[test]
+    fn stamping_a_version1_file_that_implied_the_dashboard_writes_the_key() {
+        for initial in [
+            "[broker]\nenabled = true\n",
+            "[broker]\nenabled = true\n[dashboard]  # panel\nshow_message_log = false\n",
+            "[dashboard.broker_log]\nheight_lines = 30\n",
+        ] {
+            let dir = TempDir::new().unwrap();
+            let config_path = dir.path().join("config.toml");
+            fs::write(&config_path, initial).unwrap();
+
+            let migration = migrate_existing_config(&config_path).unwrap();
+            assert!(
+                migration
+                    .keys_added
+                    .contains(&"dashboard.enabled".to_string()),
+                "{initial}: {:?}",
+                migration.keys_added
+            );
+
+            let after = fs::read_to_string(&config_path).unwrap();
+            let parsed: crate::config::PawConfig =
+                crate::config::wire::test_support::parse_config(&after)
+                    .unwrap_or_else(|e| panic!("{e}\n{after}"));
+            assert_eq!(
+                after.lines().find(|l| l.starts_with("version")),
+                Some("version = 2"),
+                "{after}"
+            );
+            assert!(
+                parsed.dashboard.is_some_and(|d| d.is_enabled()),
+                "{initial} stamped as:\n{after}"
+            );
+        }
+    }
+
+    /// A version-1 file that implied no dashboard is stamped without one.
+    #[test]
+    fn stamping_a_version1_file_without_broker_writes_no_dashboard() {
+        let dir = TempDir::new().unwrap();
+        let config_path = dir.path().join("config.toml");
+        fs::write(&config_path, "[broker]\nenabled = false\n").unwrap();
+
+        let migration = migrate_existing_config(&config_path).unwrap();
+        assert!(
+            !migration
+                .keys_added
+                .contains(&"dashboard.enabled".to_string())
+        );
+        let after = fs::read_to_string(&config_path).unwrap();
+        assert!(!after.contains("enabled = true"), "{after}");
     }
 
     /// Running migrate twice must produce identical content — the second run

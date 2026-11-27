@@ -1,29 +1,36 @@
-//! Ratatui TUI status table for pane 0.
+//! The opt-in usage-and-events dashboard for pane 0.
 //!
 //! A thin client of the broker: it polls `GET /status` and
-//! `GET /log?since=<seq>` through [`BrokerClient`] on its idle cadence and
-//! renders a read-only agent status table. It holds no broker state, so
-//! closing it never affects the broker, and an unreachable broker is a
-//! degraded display, never an exit. The dashboard is display-only — the only
-//! interaction is quitting with `q` and the broker-log panel's keys.
+//! `GET /log?since=<seq>` through [`BrokerClient`] on its idle cadence, and
+//! reads the session's attributed usage on its own thread. It shows a usage
+//! panel and the broker log. It holds no broker state, so closing it never
+//! affects the broker, and an unreachable broker is a degraded display,
+//! never an exit. It is display-only: `Tab` moves focus between the two
+//! panels, the navigation keys scroll them, and `q` quits.
 //!
 //! The dashboard is structured as **Model-View-Update**:
 //!
-//! - the **Model** ([`Model`]) holds the redraw state — the derived agent rows,
-//!   the footer status line, the Broker log buffer, and the quit flag;
+//! - the **Model** ([`Model`]) holds the redraw state — the usage snapshot,
+//!   the caps, focus and selection, the wave status, the Broker log buffer,
+//!   and the quit flag;
 //! - the **View** ([`mod@view`]) is a pure function of the Model producing the
 //!   rendered frame;
 //! - the **Update** ([`update`]) applies a [`Msg`] — a key press, a status
-//!   snapshot, or a broker-log ingest — to the Model, and performs no I/O.
+//!   poll, a usage read, or a broker-log ingest — to the Model, and performs
+//!   no I/O.
 //!
 //! This module keeps what MVU cannot: the terminal lifecycle, the SIGHUP/
 //! `poll_tty` FFI, the orphan-exit gate, and the event loop that drains
 //! crossterm events into `Msg` values and renders the resulting Model.
 
 pub mod broker_log;
+pub mod usage_panel;
 pub mod view;
 
 use std::io::{self, IsTerminal, Stdout};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -31,16 +38,18 @@ use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+use crate::broker::WaveStatus;
 use crate::broker::client::BrokerClient;
 use crate::broker::wire::StatusResponse;
-use crate::broker::{AgentStatusEntry, WaveStatus};
 use crate::dashboard::broker_log::{BrokerLog, LogEntry, LogKeyAction};
+use crate::dashboard::usage_panel::{USAGE_INTERVAL, UsageSnapshot, UsageSource};
 use crate::error::PawError;
+use crate::usage::Caps;
 
-pub use view::{
-    AgentRow, AgentTableRow, arrange_with_supervisor_pinned, format_age, format_agent_rows,
-    format_status_line, format_status_line_with_wave, render_dashboard, status_symbol,
-};
+pub use view::{DashboardView, format_age, view_model};
+
+/// The read-only usage query the dashboard's usage panel is fed by.
+pub type UsageReader = Box<dyn UsageSource>;
 
 /// Idle refresh interval for the dashboard draw loop.
 ///
@@ -264,10 +273,24 @@ fn should_exit(shutdown: bool, orphaned: bool, tty_gone: bool) -> bool {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
 pub struct Model {
-    /// The formatted agent rows rendered in the status table.
-    pub rows: Vec<AgentRow>,
-    /// The footer summary line (agent counts by status).
-    pub status_line: String,
+    /// The latest usage snapshot, `None` until the first read completes.
+    pub usage: Option<UsageSnapshot>,
+    /// When [`Self::usage`] was read.
+    pub usage_read_at: Option<Instant>,
+    /// Why the latest usage read failed, until a read succeeds.
+    pub usage_failed: Option<String>,
+    /// The configured budget caps the usage panel shows progress against.
+    pub caps: Caps,
+    /// Which panel the navigation keys act on.
+    pub focus: Focus,
+    /// The selected worker row of the usage panel, by sorted position.
+    pub usage_selected: usize,
+    /// The broker's wave-progress object from the last successful poll.
+    pub wave: Option<WaveStatus>,
+    /// When [`Self::wave`] was last confirmed by a successful poll. While the
+    /// broker is unreachable a stalled wave stays shown, marked stale with
+    /// the time since.
+    pub wave_confirmed_at: Option<Instant>,
     /// The Broker log ring buffer and its panel state.
     ///
     /// Owned by the dashboard for its whole lifetime and never cleared, so a
@@ -279,11 +302,11 @@ pub struct Model {
     /// `[dashboard.broker_log] height_lines`).
     pub panel_height: u16,
     /// Whether the most recent poll failed to reach the broker. Rendered as
-    /// the status line's "broker unreachable" indicator; the rows and log keep
-    /// the last successful snapshot meanwhile.
+    /// the status line's "broker unreachable" indicator; the log keeps its
+    /// history and the usage panel keeps refreshing meanwhile.
     pub broker_unreachable: bool,
-    /// The broker's `uptime_seconds` at the last successful snapshot. A later
-    /// snapshot reporting less means the broker host restarted.
+    /// The broker's `uptime_seconds` at the last successful poll. A later
+    /// poll reporting less means the broker host restarted.
     pub last_uptime: Option<u64>,
     /// The `/log` epoch (the serving host's start time) last seen. A
     /// different epoch also means the host restarted — the signal that
@@ -296,17 +319,40 @@ pub struct Model {
     /// `NO_COLOR` and the terminal ([`crate::terminal_env::colour_enabled`]);
     /// when off, every state the View shows is carried by text attributes.
     pub colour: bool,
+    /// The instant of the latest [`Msg::Tick`]: the View's "now", so
+    /// neither [`update`] nor the View reads a clock.
+    pub now: Option<Instant>,
+}
+
+/// Which panel the navigation keys act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    /// The usage panel's worker rows.
+    Usage,
+    /// The broker log.
+    Log,
 }
 
 impl Model {
     /// Builds the dashboard's initial state, mirroring the draw loop's state
-    /// before its first iteration: no rows, an empty status line, a fresh
-    /// Broker log sized by `max_messages`/`default_visible`, and not quitting.
+    /// before its first iteration: no usage read yet, a fresh Broker log sized
+    /// by `max_messages`/`default_visible`, focus on the log (on the usage
+    /// panel when the log starts hidden), and not quitting.
     #[must_use]
     pub fn new(max_messages: usize, default_visible: bool, panel_height: u16) -> Self {
         Self {
-            rows: Vec::new(),
-            status_line: String::new(),
+            usage: None,
+            usage_read_at: None,
+            usage_failed: None,
+            caps: Caps::default(),
+            focus: if default_visible {
+                Focus::Log
+            } else {
+                Focus::Usage
+            },
+            usage_selected: 0,
+            wave: None,
+            wave_confirmed_at: None,
             broker_log: BrokerLog::new(max_messages, default_visible),
             quit: false,
             panel_height,
@@ -315,21 +361,12 @@ impl Model {
             last_epoch: None,
             broker_disabled: false,
             colour: true,
+            now: None,
         }
     }
 
-    /// The status line as rendered: the summary, plus the broker-unreachable
-    /// indicator while the last poll failed. Independent of the stalled-wave
-    /// indicator the summary itself may carry.
-    #[must_use]
-    pub fn displayed_status_line(&self) -> String {
-        if self.broker_disabled {
-            format!("{}  \u{b7}  broker disabled", self.status_line)
-        } else if self.broker_unreachable {
-            format!("{}  \u{b7}  \u{26a0} broker unreachable", self.status_line)
-        } else {
-            self.status_line.clone()
-        }
+    fn worker_count(&self) -> usize {
+        self.usage.as_ref().map_or(0, |u| u.workers.len())
     }
 }
 
@@ -344,31 +381,33 @@ impl Model {
 /// owns the resulting state transition.
 #[derive(Debug)]
 pub enum Msg {
-    /// A key was pressed. Offered to the Broker log panel first; a key the
-    /// panel ignores falls through to the quit check.
+    /// A key was pressed.
     Key(KeyCode),
-    /// The tick/redraw event: a fresh agent-status snapshot taken at `now`,
-    /// from which the rows and the footer status line are derived.
-    Snapshot {
-        /// The agent status entries read from the broker.
-        agents: Vec<AgentStatusEntry>,
-        /// The instant the snapshot was taken, used to age each row.
-        now: Instant,
-        /// The broker's wave-progress object at the same instant, from which
-        /// the footer's stalled-wave indicator is derived. `None` leaves the
-        /// footer unchanged — the per-agent summary alone, as before.
-        ///
-        /// Read from the same `GET /status` answer as the roster, so the
-        /// dashboard and an external reader can never disagree about whether
-        /// the wave is stalled.
+    /// A successful `GET /status` poll: the wave-progress object and the
+    /// host's uptime from the same answer.
+    Status {
+        /// The broker's wave-progress object; `None` from a broker that
+        /// predates the field.
         wave: Option<WaveStatus>,
-        /// The broker's `uptime_seconds` in the same answer. Lower than the
-        /// last one seen means the broker host restarted, and its log begins
-        /// again at sequence 1. `None` skips restart detection.
+        /// The broker's `uptime_seconds`. Lower than the last one seen means
+        /// the host restarted, and its log begins again at sequence 1.
+        /// `None` skips restart detection.
         uptime_seconds: Option<u64>,
     },
-    /// The poll could not reach the broker: keep the last snapshot and show
-    /// the broker-unreachable indicator.
+    /// A usage read finished.
+    Usage {
+        /// What it read.
+        snapshot: UsageSnapshot,
+        /// When it was read.
+        read_at: Instant,
+    },
+    /// A usage read failed; the last snapshot, if any, stays.
+    UsageFailed {
+        /// Why it failed.
+        reason: String,
+    },
+    /// The poll could not reach the broker: keep the log and the last wave
+    /// status, and show the broker-unreachable indicator.
     BrokerUnreachable,
     /// The epoch of the broker that served the last `/log` answer. A change
     /// from the one last seen is a restarted host: the cursor rewinds.
@@ -377,6 +416,12 @@ pub enum Msg {
     BrokerDisabled,
     /// Broker-log entries newer than the log's cursor, to append to the panel.
     BrokerIngest(Vec<LogEntry>),
+    /// The draw loop woke at `now`. The loop reads the clock; the Model
+    /// only stores it.
+    Tick {
+        /// The wake-up instant.
+        now: Instant,
+    },
 }
 
 /// Applies one [`Msg`] to the [`Model`].
@@ -386,19 +431,8 @@ pub enum Msg {
 /// be asserted directly against a constructed `Model`.
 pub fn update(model: &mut Model, msg: Msg) {
     match msg {
-        Msg::Key(code) => {
-            // Offer the key to the panel first. It returns `Ignored`
-            // for keys it does not own (notably `q`), which then
-            // fall through to the quit check.
-            if broker_log::handle_key(&mut model.broker_log, code) == LogKeyAction::Ignored
-                && should_quit(code)
-            {
-                model.quit = true;
-            }
-        }
-        Msg::Snapshot {
-            agents,
-            now,
+        Msg::Key(code) => handle_key(model, code),
+        Msg::Status {
             wave,
             uptime_seconds,
         } => {
@@ -414,18 +448,19 @@ pub fn update(model: &mut Model, msg: Msg) {
                 }
                 model.last_uptime = Some(uptime);
             }
-            model.rows = format_agent_rows(&agents, now);
-            let working = agents.iter().filter(|a| a.status == "working").count();
-            let done = agents
-                .iter()
-                .filter(|a| a.status == "done" || a.status == "verified")
-                .count();
-            let blocked = agents.iter().filter(|a| a.status == "blocked").count();
-            let committed = agents.iter().filter(|a| a.status == "committed").count();
-            // Recomputed on every snapshot, so the indicator clears itself on
-            // the first refresh that reports the wave progressing again.
-            model.status_line =
-                format_status_line_with_wave(agents.len(), working, done, blocked, committed, wave);
+            // Replaced on every poll, so the indicator clears itself on the
+            // first answer reporting the wave progressing again.
+            model.wave = wave;
+            model.wave_confirmed_at = model.now;
+        }
+        Msg::UsageFailed { reason } => model.usage_failed = Some(reason),
+        Msg::Usage { snapshot, read_at } => {
+            model.usage_failed = None;
+            model.usage = Some(snapshot);
+            model.usage_read_at = Some(read_at);
+            model.usage_selected = model
+                .usage_selected
+                .min(model.worker_count().saturating_sub(1));
         }
         // Push the messages newer than the cursor onto the ring buffer
         // (newest ends up at the top).
@@ -439,6 +474,58 @@ pub fn update(model: &mut Model, msg: Msg) {
             model.last_epoch = Some(epoch);
         }
         Msg::BrokerDisabled => model.broker_disabled = true,
+        Msg::Tick { now } => model.now = Some(now),
+    }
+}
+
+/// Rows a page key moves the usage selection by.
+const USAGE_PAGE: usize = 10;
+
+/// A key press. `Tab` toggles focus while the log is shown; with focus on
+/// the usage panel the navigation keys move its selection; every other key
+/// goes to the broker log, whose `l` hides it (moving focus to the usage
+/// panel), and a key nobody claims falls through to the quit check.
+fn handle_key(model: &mut Model, code: KeyCode) {
+    if code == KeyCode::Tab {
+        model.focus = if model.focus == Focus::Usage && model.broker_log.visible {
+            Focus::Log
+        } else {
+            Focus::Usage
+        };
+        return;
+    }
+    if model.focus == Focus::Usage {
+        let last = model.worker_count().saturating_sub(1);
+        let selected = model.usage_selected;
+        let moved = match code {
+            KeyCode::Up | KeyCode::Char('k') => Some(selected.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => Some((selected + 1).min(last)),
+            KeyCode::PageUp => Some(selected.saturating_sub(USAGE_PAGE)),
+            KeyCode::PageDown => Some((selected + USAGE_PAGE).min(last)),
+            KeyCode::Home => Some(0),
+            KeyCode::End => Some(last),
+            _ => None,
+        };
+        if let Some(row) = moved {
+            model.usage_selected = row;
+            return;
+        }
+        if code != KeyCode::Char('l') {
+            if should_quit(code) {
+                model.quit = true;
+            }
+            return;
+        }
+    }
+    // The log claims its keys first and returns `Ignored` for the rest
+    // (notably `q`), which then fall through to the quit check.
+    if broker_log::handle_key(&mut model.broker_log, code) == LogKeyAction::Ignored
+        && should_quit(code)
+    {
+        model.quit = true;
+    }
+    if !model.broker_log.visible {
+        model.focus = Focus::Usage;
     }
 }
 
@@ -482,12 +569,10 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result
 }
 
 /// Returns true when the given key code should terminate the dashboard
-/// event loop. Only `q` (lowercase, no modifiers) quits; every other key
-/// — including `Tab`, printable characters, and arrow keys — is ignored.
+/// event loop. Only `q` (lowercase, no modifiers) quits.
 ///
-/// The supervisor-as-pane removal (v0.5.0) deleted the prompt inbox, so
-/// the dashboard has no input buffer to accumulate characters into and
-/// no focusable element for `Tab` to advance through.
+/// The dashboard has no input buffer to accumulate characters into: `Tab`
+/// moves focus between its two panels, never into a reply field.
 pub(crate) fn should_quit(code: KeyCode) -> bool {
     matches!(code, KeyCode::Char('q'))
 }
@@ -496,31 +581,101 @@ pub(crate) fn should_quit(code: KeyCode) -> bool {
 // Main loop
 // ---------------------------------------------------------------------------
 
-/// Runs the dashboard TUI against the broker `client` talks to.
+/// Runs the dashboard TUI against the broker `client` talks to, with its
+/// usage panel fed by `usage`.
 ///
-/// Polls `GET /status` and `GET /log?since=<seq>` on the idle cadence. Press
-/// `q` to quit, or set `shutdown` to `true` to trigger a graceful exit (used
-/// by the SIGHUP handler when tmux kills the session). The dashboard holds no
-/// broker state: exiting it has no effect on the broker.
-///
-/// The dashboard is observation-only: it does not collect human input
-/// beyond the `q`-to-quit keybind and the broker-log panel's keys.
+/// Polls `GET /status` and `GET /log?since=<seq>` on the idle cadence and
+/// reads usage on its own thread every [`USAGE_INTERVAL`]. Press `q` to quit,
+/// or set `shutdown` to `true` to trigger a graceful exit (used by the SIGHUP
+/// handler when tmux kills the session). The dashboard holds no broker
+/// state: exiting it has no effect on the broker.
 ///
 /// # Errors
 /// Returns [`PawError::DashboardError`] when the terminal cannot be set up
 /// or restored.
 pub fn run_dashboard(
     client: &BrokerClient,
-    shutdown: &std::sync::atomic::AtomicBool,
+    usage: UsageReader,
+    shutdown: &AtomicBool,
 ) -> Result<(), PawError> {
     let mut resolve = || BrokerSource::Ready(client.clone());
     run_dashboard_with_panes(
         &mut resolve,
+        usage,
+        Caps::default(),
         shutdown,
-        500,
-        false,
-        crate::config::BrokerLogConfig::default().height_lines,
+        &crate::config::BrokerLogConfig::default(),
     )
+}
+
+/// Sets its flag when dropped: stops the usage reader however the draw loop
+/// returns.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Starts the usage reader: `source` is read at once and then every
+/// [`USAGE_INTERVAL`] on its own thread, each result sent with the instant
+/// it was read. The thread ends once `stop` is set or the receiver is gone.
+///
+/// A read that panics is sent as an error, so the panel says the read failed
+/// instead of loading forever; the next read is tried on the usual cadence.
+pub fn spawn_usage_reader(
+    mut source: Box<dyn UsageSource>,
+    stop: Arc<AtomicBool>,
+) -> Receiver<UsageRead> {
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name(USAGE_READER_THREAD.to_string())
+        .spawn(move || {
+            const SLICE: Duration = Duration::from_millis(200);
+            while !stop.load(Ordering::Relaxed) {
+                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.read()))
+                    .map_err(|panic| {
+                        panic
+                            .downcast_ref::<&str>()
+                            .map(|s| (*s).to_string())
+                            .or_else(|| panic.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "the usage reader panicked".to_string())
+                    });
+                if tx.send((read, Instant::now())).is_err() {
+                    return;
+                }
+                let mut waited = Duration::ZERO;
+                while waited < USAGE_INTERVAL && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(SLICE);
+                    waited += SLICE;
+                }
+            }
+        });
+    // A thread that cannot start leaves the panel loading, as before.
+    drop(spawned);
+    rx
+}
+
+/// One usage read as the reader sends it: the snapshot or why the read
+/// failed, and when it ended.
+pub type UsageRead = (Result<UsageSnapshot, String>, Instant);
+
+/// The usage reader's thread name. The terminal-restoring panic hook leaves
+/// the terminal alone for a panic on this thread, which the reader catches.
+const USAGE_READER_THREAD: &str = "usage-reader";
+
+/// Applies every usage read that finished since the last wake-up.
+fn drain_usage(model: &mut Model, usage_rx: &Receiver<UsageRead>) {
+    while let Ok((read, read_at)) = usage_rx.try_recv() {
+        update(
+            model,
+            match read {
+                Ok(snapshot) => Msg::Usage { snapshot, read_at },
+                Err(reason) => Msg::UsageFailed { reason },
+            },
+        );
+    }
 }
 
 /// One poll of the broker: the status snapshot, then the log entries after
@@ -562,23 +717,28 @@ pub enum BrokerSource {
 /// receipt the URL is read from — and the dashboard renders degraded
 /// meanwhile.
 ///
-/// `max_messages` caps the Broker log panel's ring buffer, `default_visible`
-/// sets its initial visibility, and `height_lines` sizes the visible panel's
-/// vertical segment (all from `[dashboard.broker_log]`).
+/// `usage` feeds the usage panel from its own thread, and `caps` are the
+/// budget caps it shows progress against. `broker_log` caps the Broker log
+/// panel's ring buffer, sets its initial visibility and sizes its segment.
 ///
 /// # Errors
 /// Returns [`PawError::DashboardError`] when the terminal cannot be set up
 /// or restored.
 pub fn run_dashboard_with_panes(
     resolve: &mut dyn FnMut() -> BrokerSource,
-    shutdown: &std::sync::atomic::AtomicBool,
-    max_messages: usize,
-    default_visible: bool,
-    height_lines: u16,
+    usage: Box<dyn UsageSource>,
+    caps: Caps,
+    shutdown: &AtomicBool,
+    broker_log: &crate::config::BrokerLogConfig,
 ) -> Result<(), PawError> {
     // Install a panic hook that restores the terminal before printing the panic.
     let original_hook = std::panic::take_hook();
+    // A panic on the usage reader's thread is caught there and shown in the
+    // panel, so it leaves the terminal as it is and prints nothing over it.
     std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() == Some(USAGE_READER_THREAD) {
+            return;
+        }
         let _ = terminal::disable_raw_mode();
         let _ = crossterm::execute!(io::stdout(), LeaveAlternateScreen);
         original_hook(info);
@@ -591,7 +751,14 @@ pub fn run_dashboard_with_panes(
     // process for its whole lifetime: it is fed each tick from `GET /log` via
     // a seq cursor and is never cleared, so a broker outage, pause or restart
     // leaves history intact. Every mutation below goes through `update`.
-    let mut model = Model::new(max_messages, default_visible, height_lines);
+    let mut model = Model::new(
+        broker_log.max_messages,
+        broker_log.default_visible,
+        broker_log.height_lines,
+    );
+    model.caps = caps;
+    let stop = StopOnDrop(Arc::new(AtomicBool::new(false)));
+    let usage_rx = spawn_usage_reader(usage, Arc::clone(&stop.0));
     model.colour = crate::terminal_env::colour_enabled(
         std::env::var_os(crate::terminal_env::NO_COLOR).as_deref(),
         io::stdout().is_terminal(),
@@ -611,11 +778,7 @@ pub fn run_dashboard_with_panes(
         // (reparented to init), or when the controlling terminal is gone.
         // Hoisting the single check here means no branch below — normal or
         // error/degraded — can bypass it and busy-render to a dead terminal.
-        if should_exit(
-            shutdown.load(std::sync::atomic::Ordering::Relaxed),
-            orphaned(),
-            tty_gone,
-        ) {
+        if should_exit(shutdown.load(Ordering::Relaxed), orphaned(), tty_gone) {
             break;
         }
 
@@ -675,20 +838,19 @@ pub fn run_dashboard_with_panes(
                 BrokerSource::Disabled => update(&mut model, Msg::BrokerDisabled),
             }
         }
+        update(
+            &mut model,
+            Msg::Tick {
+                now: Instant::now(),
+            },
+        );
+        drain_usage(&mut model, &usage_rx);
         let cursor = model.broker_log.last_seq();
         match client.as_ref().and_then(|c| poll_broker(c, cursor)) {
             Some((status, epoch, entries)) => {
-                let now = Instant::now();
-                let agents = status
-                    .agents
-                    .into_iter()
-                    .map(|row| row.into_entry(now))
-                    .collect();
                 update(
                     &mut model,
-                    Msg::Snapshot {
-                        agents,
-                        now,
+                    Msg::Status {
                         wave: status.wave,
                         uptime_seconds: Some(status.uptime_seconds),
                     },
@@ -781,15 +943,77 @@ mod tests {
     // who remembers the pre-removal shape (Tab to focus, printable chars
     // to type into a buffer).
 
+    /// Scenario "Tab moves focus, never into a reply field": Tab toggles
+    /// focus between the two panels and opens no input of any kind.
     #[test]
-    fn tab_key_ignored_no_buffer() {
-        // Tab is not a quit key — the handler must ignore it. There is no
-        // observable side effect to assert beyond `should_quit` returning
-        // false, because the dashboard has no buffer or focus state for
-        // Tab to mutate.
-        assert!(
-            !should_quit(KeyCode::Tab),
-            "Tab must not quit the dashboard and must not have any other side effect (no input buffer exists)",
+    fn tab_moves_focus_between_the_panels() {
+        let mut model = Model::new(500, true, default_panel_height());
+        assert_eq!(model.focus, Focus::Log, "focus starts on the log");
+        update(&mut model, Msg::Key(KeyCode::Tab));
+        assert_eq!(model.focus, Focus::Usage);
+        update(&mut model, Msg::Key(KeyCode::Tab));
+        assert_eq!(model.focus, Focus::Log);
+        assert!(!model.quit);
+    }
+
+    /// With the log hidden there is nothing to move focus to.
+    #[test]
+    fn tab_stays_on_usage_while_the_log_is_hidden() {
+        let mut model = Model::new(500, false, default_panel_height());
+        assert_eq!(model.focus, Focus::Usage, "a hidden log starts on usage");
+        update(&mut model, Msg::Key(KeyCode::Tab));
+        assert_eq!(model.focus, Focus::Usage);
+    }
+
+    fn usage_of(n: usize) -> Msg {
+        Msg::Usage {
+            snapshot: UsageSnapshot {
+                workers: (0..n)
+                    .map(|i| usage_panel::UsageWorker {
+                        agent_id: format!("feat-{i:02}"),
+                        family: "claude".to_string(),
+                        tier: "sonnet".to_string(),
+                        report: crate::agent_cli::UsageReport::Unknown("none".into()),
+                    })
+                    .collect(),
+                invocations: Vec::new(),
+            },
+            read_at: Instant::now(),
+        }
+    }
+
+    /// Scenario "Page and Home keys move the selection", with the arrow and
+    /// vi keys: the usage selection moves only while usage has focus, and
+    /// stays within the worker rows.
+    #[test]
+    fn usage_keys_move_the_selection_within_the_workers() {
+        let mut model = Model::new(500, true, default_panel_height());
+        update(&mut model, usage_of(25));
+        update(&mut model, Msg::Key(KeyCode::Down));
+        assert_eq!(model.usage_selected, 0, "the log has focus");
+        update(&mut model, Msg::Key(KeyCode::Tab));
+        for (code, expected) in [
+            (KeyCode::Down, 1),
+            (KeyCode::Char('j'), 2),
+            (KeyCode::Char('k'), 1),
+            (KeyCode::Up, 0),
+            (KeyCode::Up, 0),
+            (KeyCode::PageDown, 10),
+            (KeyCode::End, 24),
+            (KeyCode::Down, 24),
+            (KeyCode::PageUp, 14),
+            (KeyCode::Home, 0),
+        ] {
+            update(&mut model, Msg::Key(code));
+            assert_eq!(model.usage_selected, expected, "after {code:?}");
+        }
+        update(&mut model, usage_of(3));
+        assert_eq!(model.usage_selected, 0);
+        update(&mut model, Msg::Key(KeyCode::End));
+        update(&mut model, usage_of(2));
+        assert_eq!(
+            model.usage_selected, 1,
+            "a shorter read clamps the selection"
         );
     }
 
@@ -827,20 +1051,6 @@ mod tests {
         crate::config::BrokerLogConfig::default().height_lines
     }
 
-    /// Builds a status entry seen `0s` ago, for the snapshot transitions.
-    fn entry(agent_id: &str, status: &str) -> AgentStatusEntry {
-        AgentStatusEntry {
-            agent_id: agent_id.to_string(),
-            cli: "claude".to_string(),
-            status: status.to_string(),
-            last_seen: Instant::now(),
-            last_seen_seconds: 0,
-            phase: None,
-            modified_files: Vec::new(),
-            ..crate::broker::test_support::agent_status_entry()
-        }
-    }
-
     /// Builds a broker-log entry for the ingest transitions.
     fn log_entry(seq: u64, agent_id: &str) -> LogEntry {
         (
@@ -863,11 +1073,8 @@ mod tests {
         // Before its first iteration the pre-refactor loop had no rows, no
         // status line, a freshly constructed Broker log, and no quit signal.
         let model = Model::new(500, true, default_panel_height());
-        assert!(model.rows.is_empty(), "no rows before the first snapshot");
-        assert!(
-            model.status_line.is_empty(),
-            "no status line before the first snapshot"
-        );
+        assert!(model.usage.is_none(), "no usage before the first read");
+        assert_eq!(model.focus, Focus::Log);
         assert!(!model.quit, "the loop does not start in the quit state");
         assert_eq!(model.panel_height, default_panel_height());
         assert!(
@@ -907,138 +1114,14 @@ mod tests {
         // Keys the panel ignores and `should_quit` rejects leave the Model
         // untouched — the dashboard has no buffer to accumulate them into.
         let mut model = Model::new(500, false, default_panel_height());
-        for code in [KeyCode::Tab, KeyCode::Char('z'), KeyCode::Char(' ')] {
+        for code in [KeyCode::Char('z'), KeyCode::Char(' ')] {
             update(&mut model, Msg::Key(code));
             assert!(!model.quit, "{code:?} must not quit the dashboard");
             assert!(
                 !model.broker_log.visible,
                 "{code:?} must not touch the panel"
             );
-            assert!(model.rows.is_empty(), "{code:?} must not touch the rows");
         }
-    }
-
-    #[test]
-    fn update_snapshot_derives_the_same_rows_and_status_line_as_the_inline_recompute() {
-        // The pre-refactor loop called `format_agent_rows`, tallied the four
-        // status buckets, and built the status line inline. The `Snapshot`
-        // message must produce byte-identical results.
-        let agents = vec![
-            entry("supervisor", "working"),
-            entry("feat-a", "done"),
-            entry("feat-b", "blocked"),
-            entry("feat-c", "committed"),
-            entry("feat-d", "verified"),
-        ];
-        let now = Instant::now();
-        let expected_rows = format_agent_rows(&agents, now);
-        // total=5, working=1, done+verified=2, blocked=1, committed=1.
-        let expected_status_line = format_status_line(5, 1, 2, 1, 1);
-
-        let mut model = Model::new(500, false, default_panel_height());
-        update(
-            &mut model,
-            Msg::Snapshot {
-                agents,
-                now,
-                wave: None,
-                uptime_seconds: None,
-            },
-        );
-
-        assert_eq!(
-            model.rows, expected_rows,
-            "the snapshot must yield the same rows the loop computed inline"
-        );
-        assert_eq!(
-            model.status_line, expected_status_line,
-            "the snapshot must yield the same counters the loop computed inline"
-        );
-    }
-
-    #[test]
-    fn update_snapshot_replaces_rather_than_accumulates_rows() {
-        // Each tick re-derived the rows from scratch; a second snapshot must
-        // not append to the previous one.
-        let mut model = Model::new(500, false, default_panel_height());
-        update(
-            &mut model,
-            Msg::Snapshot {
-                agents: vec![entry("feat-a", "working"), entry("feat-b", "working")],
-                now: Instant::now(),
-                wave: None,
-                uptime_seconds: None,
-            },
-        );
-        assert_eq!(model.rows.len(), 2);
-
-        update(
-            &mut model,
-            Msg::Snapshot {
-                agents: vec![entry("feat-a", "done")],
-                now: Instant::now(),
-                wave: None,
-                uptime_seconds: None,
-            },
-        );
-        assert_eq!(
-            model.rows.len(),
-            1,
-            "a snapshot replaces the derived rows, it does not accumulate"
-        );
-        assert_eq!(model.status_line, format_status_line(1, 0, 1, 0, 0));
-    }
-
-    /// `broker-dashboard`'s two scenarios at the REFRESH level, not the
-    /// formatter level: a snapshot carrying a stalled wave puts the
-    /// indicator in the model's status line, and the next snapshot
-    /// reporting progress takes it away.
-    ///
-    /// The render tests build the status line by hand, so they cannot catch
-    /// the draw loop passing `wave: None` — exactly the regression that
-    /// would silently un-ship this feature.
-    #[test]
-    fn a_snapshot_carrying_a_stalled_wave_puts_the_indicator_in_the_status_line() {
-        let wave = |idle_seconds, stalled| {
-            Some(WaveStatus {
-                last_progress_unix_secs: 1_000,
-                idle_seconds,
-                stall_threshold_seconds: 1_800,
-                stalled,
-                ..crate::broker::test_support::wave_status()
-            })
-        };
-        let mut model = Model::new(500, false, default_panel_height());
-
-        update(
-            &mut model,
-            Msg::Snapshot {
-                agents: vec![entry("feat-a", "working")],
-                now: Instant::now(),
-                wave: wave(3_600, true),
-                uptime_seconds: None,
-            },
-        );
-        assert!(
-            model.status_line.contains("wave stalled") && model.status_line.contains("1h"),
-            "got {:?}",
-            model.status_line
-        );
-
-        update(
-            &mut model,
-            Msg::Snapshot {
-                agents: vec![entry("feat-a", "working")],
-                now: Instant::now(),
-                wave: wave(3, false),
-                uptime_seconds: None,
-            },
-        );
-        assert!(
-            !model.status_line.contains("wave stalled"),
-            "the next progressing refresh must clear it; got {:?}",
-            model.status_line
-        );
     }
 
     #[test]
@@ -1066,14 +1149,49 @@ mod tests {
         );
     }
 
-    /// A status snapshot at `uptime_seconds` with one working agent.
+    /// A successful status poll at `uptime_seconds`.
     fn snapshot_at(uptime_seconds: u64) -> Msg {
-        Msg::Snapshot {
-            agents: vec![entry("feat-a", "working")],
-            now: Instant::now(),
+        Msg::Status {
             wave: None,
             uptime_seconds: Some(uptime_seconds),
         }
+    }
+
+    fn status_text(model: &Model) -> String {
+        view::view_model(model).status_text
+    }
+
+    /// The wave indicator comes from the poll, and the next poll reporting
+    /// progress takes it away.
+    #[test]
+    fn a_poll_carrying_a_stalled_wave_puts_the_indicator_in_the_status_line() {
+        let wave = |idle_seconds, stalled| {
+            Some(WaveStatus {
+                last_progress_unix_secs: 1_000,
+                idle_seconds,
+                stall_threshold_seconds: 1_800,
+                stalled,
+                ..crate::broker::test_support::wave_status()
+            })
+        };
+        let mut model = Model::new(500, false, default_panel_height());
+        update(
+            &mut model,
+            Msg::Status {
+                wave: wave(3_600, true),
+                uptime_seconds: None,
+            },
+        );
+        let line = status_text(&model);
+        assert!(line.contains("wave stalled 1h"), "got {line:?}");
+        update(
+            &mut model,
+            Msg::Status {
+                wave: wave(3, false),
+                uptime_seconds: None,
+            },
+        );
+        assert!(!status_text(&model).contains("wave stalled"));
     }
 
     /// `broker-dashboard` "Paused broker shows the indicator": a failed poll
@@ -1082,16 +1200,21 @@ mod tests {
     fn an_unreachable_broker_shows_the_indicator_and_keeps_the_last_snapshot() {
         let mut model = Model::new(500, false, default_panel_height());
         update(&mut model, snapshot_at(10));
-        let rows = model.rows.clone();
+        update(&mut model, usage_of(2));
 
         update(&mut model, Msg::BrokerUnreachable);
 
         assert!(
-            model.displayed_status_line().contains("broker unreachable"),
+            status_text(&model).contains("broker unreachable"),
             "got {:?}",
-            model.displayed_status_line()
+            status_text(&model)
         );
-        assert_eq!(model.rows, rows, "the agent table keeps the last snapshot");
+        update(&mut model, usage_of(3));
+        assert_eq!(
+            model.usage.as_ref().map(|u| u.workers.len()),
+            Some(3),
+            "usage keeps refreshing while the broker is down"
+        );
         assert!(
             !model.quit,
             "an unreachable broker is never an exit condition"
@@ -1105,9 +1228,9 @@ mod tests {
         update(&mut model, Msg::BrokerUnreachable);
         update(&mut model, snapshot_at(1));
         assert!(
-            !model.displayed_status_line().contains("broker unreachable"),
+            !status_text(&model).contains("broker unreachable"),
             "got {:?}",
-            model.displayed_status_line()
+            status_text(&model)
         );
     }
 
@@ -1118,9 +1241,7 @@ mod tests {
         let mut model = Model::new(500, false, default_panel_height());
         update(
             &mut model,
-            Msg::Snapshot {
-                agents: vec![entry("feat-a", "working")],
-                now: Instant::now(),
+            Msg::Status {
                 wave: Some(WaveStatus {
                     last_progress_unix_secs: 0,
                     idle_seconds: 3_600,
@@ -1132,7 +1253,7 @@ mod tests {
             },
         );
         update(&mut model, Msg::BrokerUnreachable);
-        let line = model.displayed_status_line();
+        let line = status_text(&model);
         assert!(
             line.contains("wave stalled") && line.contains("broker unreachable"),
             "got {line:?}"
@@ -1223,7 +1344,7 @@ mod tests {
     fn a_session_without_a_broker_shows_broker_disabled_not_unreachable() {
         let mut model = Model::new(500, false, default_panel_height());
         update(&mut model, Msg::BrokerDisabled);
-        let line = model.displayed_status_line();
+        let line = status_text(&model);
         assert!(line.contains("broker disabled"), "got {line:?}");
         assert!(!line.contains("unreachable"), "got {line:?}");
     }
@@ -1245,31 +1366,160 @@ mod tests {
         // observable state — and every one of these calls runs with no
         // terminal, no tty, and no process spawned.
         let now = Instant::now();
-        let agents = vec![entry("feat-a", "working"), entry("supervisor", "blocked")];
         let entries = vec![log_entry(1, "feat-a")];
 
         let mut first = Model::new(500, true, default_panel_height());
         let mut second = Model::new(500, true, default_panel_height());
         for model in [&mut first, &mut second] {
+            update(model, Msg::Tick { now });
             update(
                 model,
-                Msg::Snapshot {
-                    agents: agents.clone(),
-                    now,
+                Msg::Status {
                     wave: None,
                     uptime_seconds: None,
                 },
             );
+            update(model, usage_of(2));
             update(model, Msg::BrokerIngest(entries.clone()));
             update(model, Msg::Key(KeyCode::Char('q')));
         }
 
-        assert_eq!(first.rows, second.rows);
-        assert_eq!(first.status_line, second.status_line);
+        assert_eq!(first.usage, second.usage);
         assert_eq!(first.quit, second.quit);
         assert_eq!(
             first.broker_log.iter_visible().collect::<Vec<_>>(),
             second.broker_log.iter_visible().collect::<Vec<_>>(),
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Polling: the log cursor and the usage reader thread
+    // -----------------------------------------------------------------------
+
+    /// Serves `bodies` in order, one per connection, recording each request.
+    fn stub_broker(bodies: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let addr = listener.local_addr().expect("stub address");
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for body in bodies {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                requests.push(String::from_utf8_lossy(&buf[..read]).to_string());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+            requests
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    /// Scenario "The log reads only new entries": a dashboard holding entries
+    /// up to sequence 12 asks the broker for `since=12`.
+    #[test]
+    fn the_log_poll_carries_the_cursor() {
+        let (url, server) = stub_broker(vec![
+            r#"{"git_paw":true,"uptime_seconds":5,"agents":[]}"#.to_string(),
+            r#"{"entries":[],"last_seq":12,"epoch":1000}"#.to_string(),
+        ]);
+        let client = BrokerClient::new(url);
+        assert!(poll_broker(&client, 12).is_some(), "the stub answers");
+        let requests = server.join().expect("stub thread");
+        let log_request = requests[1].lines().next().unwrap_or_default();
+        assert!(log_request.contains("since=12"), "{log_request}");
+    }
+
+    /// A usage source whose read takes `delay`.
+    struct SlowSource {
+        delay: Duration,
+    }
+
+    impl UsageSource for SlowSource {
+        fn read(&mut self) -> UsageSnapshot {
+            std::thread::sleep(self.delay);
+            UsageSnapshot::default()
+        }
+    }
+
+    /// Scenario "A slow usage read does not block input": the read runs on
+    /// its own thread, so the loop's drain returns at once and a `q` is
+    /// handled while the read is still in flight.
+    #[test]
+    fn a_slow_usage_read_does_not_block_input() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let rx = spawn_usage_reader(
+            Box::new(SlowSource {
+                delay: Duration::from_secs(5),
+            }),
+            Arc::clone(&stop),
+        );
+        let mut model = Model::new(500, true, default_panel_height());
+        let started = Instant::now();
+        drain_usage(&mut model, &rx);
+        update(&mut model, Msg::Key(KeyCode::Char('q')));
+        assert!(model.quit);
+        assert!(model.usage.is_none(), "the read has not finished");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "nothing waited on it"
+        );
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Scenario "Usage refreshes on its cadence", at the reader: the first
+    /// read arrives as a message with the instant it was read.
+    #[test]
+    fn the_usage_reader_sends_each_read_with_its_time() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let before = Instant::now();
+        let rx = spawn_usage_reader(
+            Box::new(SlowSource {
+                delay: Duration::ZERO,
+            }),
+            Arc::clone(&stop),
+        );
+        let (read, read_at) = rx.recv_timeout(Duration::from_secs(5)).expect("first read");
+        stop.store(true, Ordering::Relaxed);
+        let snapshot = read.expect("the read succeeds");
+        assert_eq!(snapshot, UsageSnapshot::default());
+        assert!(read_at >= before);
+        let mut model = Model::new(500, true, default_panel_height());
+        update(&mut model, Msg::Usage { snapshot, read_at });
+        assert_eq!(model.usage_read_at, Some(read_at));
+    }
+
+    /// Scenarios "Idle dashboard does not busy-loop" and "Dashboard
+    /// refreshes within one second of a state change": the idle wait is
+    /// bounded between 800 ms and one second.
+    #[test]
+    fn the_idle_wait_is_between_800ms_and_one_second() {
+        assert!(TICK_INTERVAL >= Duration::from_millis(800));
+        assert!(TICK_INTERVAL <= Duration::from_secs(1));
+    }
+
+    /// A source whose read panics.
+    struct PanickingSource;
+
+    impl UsageSource for PanickingSource {
+        fn read(&mut self) -> UsageSnapshot {
+            panic!("transcript unreadable");
+        }
+    }
+
+    /// A panicking read reaches the loop as a failure, not as silence.
+    #[test]
+    fn a_panicking_usage_read_is_sent_as_a_failure() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let rx = spawn_usage_reader(Box::new(PanickingSource), Arc::clone(&stop));
+        let (read, _) = rx.recv_timeout(Duration::from_secs(5)).expect("a result");
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(read, Err("transcript unreadable".to_string()));
     }
 }
