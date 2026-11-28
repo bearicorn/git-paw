@@ -259,6 +259,20 @@ fn resolve_add(
             "add",
         ));
     }
+    // The new pane splits off the grid's last pane, so a live session whose
+    // grid window is gone (only its broker window left) has nothing to split.
+    let backend = TmuxBackend::new();
+    if backend
+        .session_alive(&existing.session_name)
+        .unwrap_or(false)
+        && backend.list_surfaces(&existing.session_name)?.is_empty()
+    {
+        return Err(PawError::SessionError(format!(
+            "session '{}' has no agent grid to add to. Run `git paw stop`, then \
+             `git paw start` to relaunch it.",
+            existing.session_name
+        )));
+    }
 
     tmux::ensure_tmux_installed()?;
     let config = ctx.config(out)?.clone();

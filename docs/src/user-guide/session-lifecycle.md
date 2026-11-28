@@ -548,7 +548,12 @@ What it does:
 `git paw remove orchestrator` (and its deprecated spelling
 `git paw remove supervisor`) is refused before anything is touched — the
 orchestrator is the repository-root session, not a pane; to end the whole
-session use `git paw stop` (or `git paw purge`). The orchestrator notices a removed
+session use `git paw stop` (or `git paw purge`). Removing an agent whose pane
+is the last one in a running session's grid — a session with no dashboard
+pane — is refused the same way, before anything is touched: closing that pane
+would end the session, or leave only the broker's window with no grid to add
+agents to. End the session with
+`git paw stop` (keeps worktrees) or `git paw purge` (also removes them). The orchestrator notices a removed
 agent passively: its heartbeat stops, and the orchestrator drops it from
 its coordination scope on the next `/status` poll.
 
@@ -617,14 +622,18 @@ landed, `3` when something was skipped, and `1` when an error stopped it
 
 ### Refilling an emptied session
 
-Removing the **last** agent leaves the session running: its dashboard and
-broker keep serving, and `git paw status` keeps it `🟢 active` (an empty
+Removing the **last** agent of a session with a dashboard leaves the session
+running: its dashboard and broker keep serving, and `git paw status` keeps it `🟢 active` (an empty
 session is not one whose agents exited). Refill it with `git paw add`:
 
 ```bash
 git paw remove feat/a      # the last agent
 git paw add feat/b         # attaches to the same running session
 ```
+
+A session without a dashboard has no other pane to keep its grid open, so `remove` refuses
+its last agent (see `git paw remove` above): add the next agent first, then
+remove the old one.
 
 `git paw start` with a launch selection (`--branches`, `--specs`,
 `--from-all-specs`) never silently drops that selection on a session that

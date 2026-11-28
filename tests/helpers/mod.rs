@@ -41,6 +41,27 @@ pub mod pty;
 /// that fall-back fast instead of paying the production default per pane.
 const TEST_READINESS_TIMEOUT_MS: &str = "120";
 
+/// Deadline for one `git paw start` in an e2e test. A launch whose agents run
+/// `echo` types each boot block into a bare shell, which takes seconds per
+/// pane alone and several times that under the parallel suite. A shorter
+/// deadline kills a healthy launch with SIGKILL, so it fails with nothing but
+/// the deprecation warnings on stderr; [`describe_exit`] names that case.
+pub const LAUNCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// How a finished command exited, for an assertion message: its exit code,
+/// or the signal that killed it (as a test's deadline does).
+#[must_use]
+pub fn describe_exit(status: std::process::ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt as _;
+    match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exit code {code}"),
+        (None, Some(signal)) => {
+            format!("killed by signal {signal} (the test's deadline, if it was 9)")
+        }
+        (None, None) => "unknown exit".to_string(),
+    }
+}
+
 /// A test sandbox containing a git repository.
 ///
 /// The repo lives at `<sandbox>/repo/` so that worktrees created at

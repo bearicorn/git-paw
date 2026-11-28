@@ -233,6 +233,11 @@ fn a_failing_hook_takes_the_broker_down_with_the_session() {
     assert!(!status.unwrap().success(), "the launch must fail:\n{log}");
     assert!(log.contains("broker ready"), "{log}");
     assert!(
+        log.lines()
+            .any(|l| l.starts_with("error: provisioning b failed:")),
+        "the failure must name its step:\n{log}"
+    );
+    assert!(
         wait_until(Duration::from_secs(5), || !broker_answers(port)),
         "no broker host may remain after the failed launch:\n{log}"
     );
@@ -371,6 +376,10 @@ fn an_interrupt_during_provisioning_takes_the_session_and_broker_down() {
     let log = read(&events);
     assert_eq!(status.unwrap().code(), Some(130), "{log}");
     assert_eq!(log.matches("interrupted").count(), 1, "one message: {log}");
+    assert!(
+        log.lines().any(|l| l.starts_with("error: interrupted")),
+        "the interrupt must be reported as an error: {log}"
+    );
     assert!(!log.contains("on_create"), "no hook-failure report: {log}");
     assert!(
         wait_until(Duration::from_secs(5), || !broker_answers(port)),
@@ -498,5 +507,115 @@ fn an_unattended_recovery_of_a_stopped_session_prints_broker_ready() {
         read(&second).contains("Recovering session"),
         "{}",
         read(&second)
+    );
+}
+
+/// Waits up to a minute for `child` to exit and returns its exit status.
+fn wait_for_exit(child: &mut PawChild, events: &Path) -> std::process::ExitStatus {
+    let mut status = None;
+    assert!(
+        wait_until(LAUNCH_TIMEOUT, || {
+            status = child.try_wait().ok().flatten();
+            status.is_some()
+        }),
+        "the launch never finished:\n{}",
+        read(events)
+    );
+    status.unwrap()
+}
+
+#[test]
+#[serial]
+fn a_broker_that_cannot_start_fails_the_launch_with_a_named_error() {
+    let tr = setup_test_repo();
+    let tmux_env = tmux_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let events = out.path().join("events.log");
+    // A listener that is not a broker holds the configured port.
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = squatter.local_addr().unwrap().port();
+    write_config(tr.path(), port, "true");
+
+    let mut child = spawn_start(
+        tr.path(),
+        home.path(),
+        tmux_env.socket_dir(),
+        "--coordinated",
+        "a",
+        &events,
+    );
+    let status = wait_for_exit(&mut child, &events);
+    let log = read(&events);
+    assert!(!status.success(), "the launch must fail:\n{log}");
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with("error: broker start-up failed:")),
+        "the failure must name its step:\n{log}"
+    );
+    drop(squatter);
+}
+
+/// Makes a directory writable again when dropped.
+struct ReadOnly<'a>(&'a Path);
+
+impl Drop for ReadOnly<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[test]
+#[serial]
+fn a_receipt_that_cannot_be_written_fails_the_launch_with_a_named_error() {
+    let tr = setup_test_repo();
+    let tmux_env = tmux_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let events = out.path().join("events.log");
+    // No broker, so nothing but the receipt is written to the sessions
+    // directory, which is made read-only.
+    let paw_dir = tr.path().join(".git-paw");
+    fs::create_dir_all(&paw_dir).unwrap();
+    fs::write(
+        paw_dir.join("config.toml"),
+        "default_cli = \"echo\"\n\n[supervisor]\nenabled = true\ncli = \"echo\"\n",
+    )
+    .unwrap();
+    let data_dir = if cfg!(target_os = "macos") {
+        home.path().join("Library/Application Support")
+    } else {
+        home.path().join(".local/share")
+    };
+    let sessions = data_dir.join("git-paw/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    // Restored on drop, so a failing assertion still leaves a removable dir.
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&sessions, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    let read_only = ReadOnly(&sessions);
+
+    let mut child = spawn_start(
+        tr.path(),
+        home.path(),
+        tmux_env.socket_dir(),
+        "--coordinated",
+        "a",
+        &events,
+    );
+    let status = wait_for_exit(&mut child, &events);
+    drop(read_only);
+    let log = read(&events);
+    assert!(!status.success(), "the launch must fail:\n{log}");
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with("error: receipt write failed:")),
+        "the failure must name its step:\n{log}"
+    );
+    assert!(
+        !any_session(tmux_env.socket_dir()),
+        "the half-launched session must be torn down"
     );
 }

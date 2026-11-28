@@ -7,12 +7,6 @@
 # See CONTRIBUTING.md, "Known flaky tests". Checked by tests/flake_register.rs.
 
 [[flake]]
-test = "tests/e2e_supervisor_approval_flags.rs::coding_agents_resolve_flags_from_agent_approval"
-symptom = "an agent pane never shows its sentinel flag within capture_pane_until's fixed 10 s deadline while two agent CLIs and the supervisor boot under load"
-first_seen = "2026-11-11"
-tracking = "v0.19.0 release review"
-
-[[flake]]
 test = "tests/e2e_supervisor_stop.rs::stop_revokes_the_drive_loop_binding"
 symptom = "the unattended drive loop's binding file does not appear within the 60 s wait under parallel load"
 first_seen = "2026-11-11"
@@ -44,12 +38,6 @@ tracking = "W2-09, v0.21.0 dogfood"
 
 
 [[flake]]
-test = "tests/e2e_supervisor_stop.rs::stop_kills_tmux_and_shuts_down_broker"
-symptom = "start fails with empty output under parallel load; passes alone"
-first_seen = "2026-11-18"
-tracking = "W3-11, v0.21.0 dogfood"
-
-[[flake]]
 test = "tests/add_remove_e2e.rs::paused_add_holds_its_entry_point_and_the_restart_submits_both"
 symptom = "the probe log stays empty: the supervised start's prompt is not submitted in time under parallel load; passes alone"
 first_seen = "2026-11-19"
@@ -62,34 +50,10 @@ first_seen = "2026-11-19"
 tracking = "W3-11, v0.21.0 dogfood"
 
 [[flake]]
-test = "tests/e2e_supervisor_launch.rs::supervisor_cli_is_the_agents_last_fallback"
-symptom = "the launch assertion fails with only deprecation warnings on stderr under parallel load; passes alone"
-first_seen = "2026-11-19"
-tracking = "W3-11, v0.21.0 dogfood"
-
-[[flake]]
 test = "src/broker/watcher.rs::watch_worktree_reenters_working_after_commit"
 symptom = "the watcher does not report the worktree as working again within the test's wait under parallel load; passes alone"
 first_seen = "2026-11-20"
 tracking = "W4-05, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/cli_supervisor_no_config.rs::supervisor_without_section_uses_default_when_default_cli_present"
-symptom = "the coordinated launch exits non-zero with only the deprecation warning on stderr under parallel load; passes alone"
-first_seen = "2026-11-23"
-tracking = "W4-05, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/e2e_supervisor_approval_flags.rs::approval_changes_no_pane_command"
-symptom = "fails in the full parallel run (launch timing); passes alone"
-first_seen = "2026-11-24"
-tracking = "W5, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/e2e_supervisor_returns.rs::cmd_supervisor_returns_immediately_with_attach_hint"
-symptom = "fails in the full parallel run (launch timing); passes alone"
-first_seen = "2026-11-24"
-tracking = "W5, v0.21.0 dogfood"
 
 [[flake]]
 test = "tests/sweep_sh_conflict_ack.rs::conflict_ack_publishes_a_tagged_feedback_to_both_agents"
@@ -102,12 +66,6 @@ test = "src/broker/watcher.rs::watch_worktree_burst_republishes_working_once"
 symptom = "the watcher's burst republish misses the test's wait under parallel load; passes alone"
 first_seen = "2026-11-24"
 tracking = "W5, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/e2e_supervisor_launch.rs::launch_does_not_require_an_orchestrator_cli"
-symptom = "the coordinated launch exits non-zero with only deprecation warnings on stderr (about 1 run in 6, also alone); same symptom as the cli_supervisor_no_config entry"
-first_seen = "2026-11-24"
-tracking = "W5-08, v0.21.0 dogfood"
 
 [[flake]]
 test = "tests/sweep_sh_stuck_detection.rs::permission_prompt_with_stale_heartbeat_publishes_stuck"

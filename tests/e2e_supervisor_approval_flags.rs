@@ -74,7 +74,9 @@ fn rename_repo_basename(tr: &TestRepo, new_basename: &str) -> std::path::PathBuf
 /// callers assert).
 fn capture_pane_until(env: &TmuxTestEnv, session: &str, pane: usize, needle: &str) -> String {
     let target = format!("{session}:0.{pane}");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Polls, so a long deadline costs nothing when the pane is quick; a
+    // parallel suite can take tens of seconds to boot two agent CLIs.
+    let deadline = Instant::now() + LAUNCH_TIMEOUT;
     let mut buffer = String::new();
     while Instant::now() < deadline {
         let mut capture_cmd = StdCommand::new("tmux");
@@ -151,14 +153,15 @@ fn launch(tr: &TestRepo, env: &TmuxTestEnv, config: &str) -> (Option<String>, St
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--coordinated", "--branches", "a,b"])
-        .timeout(Duration::from_secs(40))
+        .timeout(LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
         out.status.success(),
-        "supervisor start failed; stdout:\n{stdout}\nstderr:\n{stderr}"
+        "supervisor start failed ({}); stdout:\n{stdout}\nstderr:\n{stderr}",
+        describe_exit(out.status)
     );
     let session = stdout
         .lines()
@@ -397,7 +400,7 @@ fn recovery_of_a_pre_relocation_session_rebuilds_the_new_layout() {
     tmux_env.apply_assert(&mut start_cmd);
     let start_out = start_cmd
         .args(["start", "--no-supervisor"])
-        .timeout(Duration::from_secs(40))
+        .timeout(LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     let start_stdout = String::from_utf8_lossy(&start_out.stdout).to_string();

@@ -15,7 +15,6 @@
 
 use std::fs;
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -71,7 +70,7 @@ cli = "echo"
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "a,b"])
-        .timeout(Duration::from_secs(10));
+        .timeout(LAUNCH_TIMEOUT);
 
     let output = command.output().expect("run start --supervisor");
 
@@ -80,7 +79,8 @@ cli = "echo"
 
     assert!(
         output.status.success(),
-        "supervisor launch should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+        "supervisor launch should exit 0 ({}); stdout:\n{stdout}\nstderr:\n{stderr}",
+        describe_exit(output.status)
     );
     assert!(
         stdout.contains("Coordinated session 'paw-"),

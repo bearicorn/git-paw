@@ -383,7 +383,14 @@ fn start_then_teardown_keeps_the_cache(teardown: &[&str]) {
         );
     };
 
-    run(&["start", "--branches", "teardown-a", "--cli", "idleprobe"]);
+    // `teardown-b` keeps the session open for `remove teardown-a`.
+    run(&[
+        "start",
+        "--branches",
+        "teardown-a,teardown-b",
+        "--cli",
+        "idleprobe",
+    ]);
     let worktree = repo
         .parent()
         .expect("repo parent")

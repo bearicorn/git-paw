@@ -540,7 +540,8 @@ fn remove_keeps_a_created_branch_that_has_unmerged_commits() {
     let home = TempDir::new().unwrap();
     let tmux_env = tmux_test_env();
 
-    let session = start_session(tr.path(), home.path(), &tmux_env, "a");
+    // `b` keeps the session open: its last pane cannot be removed.
+    let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
     let wt_a = tr.path().parent().unwrap().join("repo-a");
     assert!(wt_a.exists(), "worktree for 'a' should exist");
     commit_in(&wt_a, "work.txt", "agent work", "agent work");
@@ -591,7 +592,8 @@ fn remove_deletes_a_created_branch_that_is_fully_merged() {
     let home = TempDir::new().unwrap();
     let tmux_env = tmux_test_env();
 
-    let session = start_session(tr.path(), home.path(), &tmux_env, "a");
+    // `b` keeps the session open: its last pane cannot be removed.
+    let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
     let tip_before = branch_tip(tr.path(), "a").expect("branch 'a' exists before remove");
     let short_tip = tip_before[..7].to_string();
 
@@ -634,7 +636,8 @@ fn remove_dirty_refuses_then_keep_worktree_succeeds() {
     let home = TempDir::new().unwrap();
     let tmux_env = tmux_test_env();
 
-    let session = start_session(tr.path(), home.path(), &tmux_env, "a");
+    // `b` keeps the session open: its last pane cannot be removed.
+    let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
     let wt_a = tr.path().parent().unwrap().join("repo-a");
     assert!(wt_a.exists(), "worktree for 'a' should exist");
     // Dirty the worktree.
@@ -703,7 +706,8 @@ fn remove_refuses_a_worktree_whose_status_cannot_be_read() {
     let home = TempDir::new().unwrap();
     let tmux_env = tmux_test_env();
 
-    let session = start_session(tr.path(), home.path(), &tmux_env, "a");
+    // `b` keeps the session open: its last pane cannot be removed.
+    let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
     let wt_a = tr.path().parent().unwrap().join("repo-a");
     let gitfile = wt_a.join(".git");
     let original = fs::read(&gitfile).expect("worktree .git file");
@@ -757,7 +761,8 @@ fn remove_just_started_clean_agent_succeeds_without_force() {
     let home = TempDir::new().unwrap();
     let tmux_env = tmux_test_env();
 
-    let session = start_session(tr.path(), home.path(), &tmux_env, "a");
+    // `b` keeps the session open: its last pane cannot be removed.
+    let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
     let wt_a = tr.path().parent().unwrap().join("repo-a");
     assert!(wt_a.exists(), "worktree for 'a' should exist after start");
     // The injected sidecar is present — its mere presence must NOT block remove.
@@ -799,7 +804,7 @@ fn remove_just_started_clean_agent_succeeds_without_force() {
         "remove should close exactly the agent's pane"
     );
     assert!(wt_gone, "worktree for 'a' should be removed from disk");
-    assert_eq!(agent_count, 0, "session JSON should list no agents");
+    assert_eq!(agent_count, 1, "session JSON should list only 'b'");
     assert!(
         !raw.contains("\"branch_id\": \"a\""),
         "removed branch 'a' should be gone from the discovery file; raw:\n{raw}"
@@ -826,7 +831,8 @@ fn remove_refuses_genuine_edit_and_hides_managed_files() {
     let home = TempDir::new().unwrap();
     let tmux_env = tmux_test_env();
 
-    let session = start_session(tr.path(), home.path(), &tmux_env, "a");
+    // `b` keeps the session open: its last pane cannot be removed.
+    let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
     let wt_a = tr.path().parent().unwrap().join("repo-a");
     assert!(wt_a.exists(), "worktree for 'a' should exist after start");
     assert!(

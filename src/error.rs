@@ -138,6 +138,15 @@ pub enum PawError {
     /// I/O operation failed.
     #[error("I/O: {0}")]
     IoError(#[from] std::io::Error),
+
+    /// A named step of a multi-step command failed; see [`PawError::during`].
+    #[error("{step} failed: {source}")]
+    StepFailed {
+        /// The step that failed, such as `broker start-up`.
+        step: String,
+        /// Why it failed.
+        source: Box<PawError>,
+    },
 }
 
 impl PawError {
@@ -148,6 +157,20 @@ impl PawError {
             Self::NotAttempted(_) => exit_code::NOT_ATTEMPTED,
             Self::IntegrationRefused(_) => exit_code::INTEGRATION_REFUSED,
             _ => exit_code::ERROR,
+        }
+    }
+
+    /// Names the step that failed, so the reported `error:` line says where
+    /// a multi-step command stopped. A cancel, refusal or not-attempted
+    /// outcome keeps its own message and exit code.
+    #[must_use]
+    pub fn during(self, step: &str) -> Self {
+        match self {
+            Self::UserCancelled | Self::NotAttempted(_) | Self::IntegrationRefused(_) => self,
+            source => Self::StepFailed {
+                step: step.to_string(),
+                source: Box::new(source),
+            },
         }
     }
 
@@ -312,6 +335,27 @@ mod tests {
                 !err.to_string().to_ascii_lowercase().contains("error"),
                 "wrapping variant Display must not embed 'error': {err}"
             );
+        }
+    }
+
+    #[test]
+    fn a_failed_step_names_the_step_and_its_cause() {
+        let err = PawError::TmuxError("no server".into()).during("pane attach");
+        assert_eq!(err.to_string(), "pane attach failed: Tmux: no server");
+        assert_eq!(err.exit_code(), exit_code::ERROR);
+    }
+
+    #[test]
+    fn a_cancel_or_refusal_keeps_its_own_message_and_exit_code() {
+        for err in [
+            PawError::UserCancelled,
+            PawError::NotAttempted("skipped".into()),
+            PawError::IntegrationRefused("refused".into()),
+        ] {
+            let (message, code) = (err.to_string(), err.exit_code());
+            let named = err.during("provisioning feat/a");
+            assert_eq!(named.to_string(), message);
+            assert_eq!(named.exit_code(), code);
         }
     }
 }
