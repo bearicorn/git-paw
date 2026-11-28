@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(broker)* An acknowledged conflict also stops repeat in-flight warnings and no longer ages out while the overlap is quiet
 - *(hooks)* The commit hooks give up on the broker after 3 seconds instead of hanging `git commit` or `git rebase`, run under a user hook's `set -u`, and a merge commit concluded with `git commit` lists its changes against the first parent
 - *(tmux)* Agent panes never inherit `GIT_PAW_ACTOR`, even when git-paw or the tmux server was started from a shell that exports it
+- *(start)* Every failed coordinated start names its step on the `error:` line (broker start-up, provisioning a branch, pane attach, receipt write), and an interrupted start reports `error: interrupted`
+- *(remove)* `git paw remove` refuses, before changing anything, to remove the agent whose pane is the last one in a running session's grid (no dashboard pane), since that closes the grid or ends the session; it names `git paw stop` and `git paw purge` instead. `git paw add` refuses a running session whose grid is already gone with an `error:` line instead of crashing
 
 ## [0.20.0] - 2026-11-13
 

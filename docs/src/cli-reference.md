@@ -440,6 +440,12 @@ Safe by default: `remove` refuses to delete a worktree with uncommitted changes 
 error: Session: refusing to remove the orchestrator (the repository-root session). To end the whole session, run `git paw stop` (or `git paw purge` to also remove worktrees).
 ```
 
+Removing the agent whose pane is the last one in a running session's grid — a session with no dashboard pane — is refused the same way, before anything is touched, since closing that pane would end the session or leave only the broker's window with no grid to add agents to. It exits 1, prints no `--json` document, and names the ways to end the session:
+
+```
+error: Session: refusing to remove 'feat/a': it has the last pane of session 'paw-repo', and closing it would leave the session without its agent grid. To end the session, run `git paw stop` (keeps worktrees) or `git paw purge` (also removes worktrees).
+```
+
 ```
 Usage: git-paw remove [OPTIONS] <BRANCH>
 

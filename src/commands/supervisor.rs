@@ -452,7 +452,8 @@ pub fn supervisor(
     // it never probes; the reattach and recover paths returned above and do
     // their own checks.
     if !dry_run {
-        broker::resolve_start_port(&config.broker, repo_root)?;
+        broker::resolve_start_port(&config.broker, repo_root)
+            .map_err(|e| PawError::from(e).during("broker start-up"))?;
     }
     let has_dashboard =
         super::launch::launch_has_dashboard(dashboard, config, config.broker.enabled)?;
@@ -891,7 +892,9 @@ pub fn supervisor(
     // host — down with it.
     let mut half_launched = None;
     if broker_config.enabled {
-        backend.open_session(&plan)?;
+        backend
+            .open_session(&plan)
+            .map_err(|e| e.during("broker start-up"))?;
         half_launched = Some(HalfLaunched::arm(&backend, &session_name));
         let started = session::broker_log_path(&session_name).and_then(|log| {
             start_broker_host(
@@ -903,7 +906,7 @@ pub fn supervisor(
                 authority.as_deref(),
             )
         });
-        started?;
+        started.map_err(|e| e.during("broker start-up"))?;
         out.warn(&broker_ready_line(&broker_config));
     }
 
@@ -937,7 +940,8 @@ pub fn supervisor(
         let slot = crate::worktree_provision::allocate_slot(&worktree_entries);
         // A failed provisioning (e.g. an `on_create` that exits non-zero)
         // takes the session and its broker host down through the guard.
-        let attached = attach_agent(&attach_ctx, branch, spec_by_branch.get(branch), slot, out)?;
+        let attached = attach_agent(&attach_ctx, branch, spec_by_branch.get(branch), slot, out)
+            .map_err(|e| e.during(&format!("provisioning {branch}")))?;
         if let Some(reason) = &attached.rebase_skipped {
             out.warn(&super::launch::rebase_skip_notice(branch, reason));
         }
@@ -969,7 +973,8 @@ pub fn supervisor(
             &session_layout,
             Some((config, repo_root)),
             out,
-        )?;
+        )
+        .map_err(|e| e.during("pane attach"))?;
     } else {
         launch_session(
             &backend,
@@ -977,7 +982,8 @@ pub fn supervisor(
             &session_layout,
             Some((config, repo_root)),
             out,
-        )?;
+        )
+        .map_err(|e| e.during("pane attach"))?;
         half_launched = Some(HalfLaunched::arm(&backend, &session_name));
     }
     let agent_commands: Vec<String> = plan
@@ -1009,22 +1015,28 @@ pub fn supervisor(
     if broker_config.enabled {
         state.broker_port = Some(broker_config.url_port());
         state.broker_bind = Some(broker_config.bind.clone());
-        state.broker_log_path = Some(session::broker_log_path(&state.session_name)?);
+        state.broker_log_path = Some(
+            session::broker_log_path(&state.session_name).map_err(|e| e.during("receipt write"))?,
+        );
     }
     // The discovery file is written under the session lock, right after
     // the session file it is derived from.
-    SessionStore::open()?.create(&state, |saved| {
-        // Write the per-repo discovery file sweep.sh reads. Coding agents start
-        // at the layout's first agent index (dashboard pane 0); no orchestrator
-        // entry is written, since no pane runs one.
-        write_repo_discovery_file(
-            repo_root,
-            &saved.session_name,
-            &saved.worktrees,
-            session_layout.first_agent_index(),
-            out,
-        );
-    })?;
+    SessionStore::open()
+        .and_then(|store| {
+            store.create(&state, |saved| {
+                // Write the per-repo discovery file sweep.sh reads. Coding agents
+                // start at the layout's first agent index (dashboard pane 0); no
+                // orchestrator entry is written, since no pane runs one.
+                write_repo_discovery_file(
+                    repo_root,
+                    &saved.session_name,
+                    &saved.worktrees,
+                    session_layout.first_agent_index(),
+                    out,
+                );
+            })
+        })
+        .map_err(|e| e.during("receipt write"))?;
     // The receipt names the session now: `git paw stop` can end it.
     if let Some(guard) = half_launched {
         guard.disarm();
@@ -1061,7 +1073,8 @@ pub fn supervisor(
             &agent_cli,
             &agent_commands[idx],
             &config.clis,
-        )?;
+        )
+        .map_err(|e| e.during("pane attach"))?;
         submit_prompt_to_pane(&backend, &session_name, pane_idx, prompt, agent_delay);
         super::launch::record_conversation_marker(
             &session_name,

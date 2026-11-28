@@ -155,6 +155,8 @@ fn detach_agent(
     };
     let target = existing.worktrees[pos].clone();
 
+    refuse_closing_the_last_pane(&TmuxBackend::new(), &existing, &target)?;
+
     // 5.3 Uncommitted-work safety check (D7) — unless --force or --keep-worktree.
     if !force && !keep_worktree {
         // A status that cannot be read counts as dirty: refusing is the
@@ -255,6 +257,35 @@ fn detach_agent(
     })
 }
 
+/// Refuses, before anything changes, to remove `target` when its pane is the
+/// last one in `existing`'s live grid window. Closing it would close that
+/// window: tmux ends a session left with no window, and a session kept by
+/// its broker window alone has no grid for `git paw add` to split. A
+/// dashboard pane keeps the grid open.
+fn refuse_closing_the_last_pane(
+    backend: &dyn TerminalBackend,
+    existing: &Session,
+    target: &WorktreeEntry,
+) -> Result<(), PawError> {
+    let session_name = &existing.session_name;
+    if !backend.session_alive(session_name).unwrap_or(false) {
+        return Ok(());
+    }
+    let panes = backend.list_surfaces(session_name)?.len();
+    let target_pane = backend
+        .surface_owned_by(session_name, target.worktree_path.as_path())?
+        .is_some();
+    if panes > usize::from(target_pane) {
+        return Ok(());
+    }
+    Err(PawError::SessionError(format!(
+        "refusing to remove '{}': it has the last pane of session '{session_name}', and \
+         closing it would leave the session without its agent grid. To end the session, \
+         run `git paw stop` (keeps worktrees) or `git paw purge` (also removes worktrees).",
+        target.branch
+    )))
+}
+
 /// Closes `target`'s terminal surface when `existing`'s terminal session is
 /// running, and re-flows the remaining agents. A session with no running
 /// terminal (stopped) has no surface to close: nothing happens.
@@ -343,4 +374,66 @@ pub(crate) fn drop_session_entry(
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::test_support::{session, worktree_entry};
+    use crate::terminal::SessionLiveness;
+    use crate::terminal::fake::FakeBackend;
+    use std::path::PathBuf;
+
+    /// A live `paw-test` whose only agent is `feat/test`, with the panes
+    /// `extra` names ahead of the agent's own.
+    fn live_session(extra: &[&str]) -> (FakeBackend, Session, WorktreeEntry) {
+        let target = worktree_entry();
+        let backend = FakeBackend::new();
+        backend.script_session("paw-test", true, SessionLiveness::Alive);
+        for (position, owner) in extra.iter().enumerate() {
+            backend.add_surface("paw-test", position, Some(&PathBuf::from(owner)));
+        }
+        backend.add_surface(
+            "paw-test",
+            extra.len(),
+            Some(target.worktree_path.as_path()),
+        );
+        let existing = Session {
+            worktrees: vec![target.clone()],
+            ..session()
+        };
+        (backend, existing, target)
+    }
+
+    #[test]
+    fn the_last_pane_of_a_live_session_is_refused_naming_stop_and_purge() {
+        let (backend, existing, target) = live_session(&[]);
+        let err = refuse_closing_the_last_pane(&backend, &existing, &target)
+            .expect_err("removing the last pane must be refused");
+        let message = err.to_string();
+        assert!(message.contains("git paw stop"), "{message}");
+        assert!(message.contains("git paw purge"), "{message}");
+        assert!(backend.operations().iter().all(|op| !op.is_keystroke()));
+    }
+
+    #[test]
+    fn a_dashboard_pane_keeps_the_session_open() {
+        let (backend, existing, target) = live_session(&["/repo"]);
+        assert!(refuse_closing_the_last_pane(&backend, &existing, &target).is_ok());
+    }
+
+    #[test]
+    fn the_broker_window_does_not_keep_the_grid_open() {
+        let (backend, mut existing, target) = live_session(&[]);
+        existing.broker_port = Some(9300);
+        backend.script_service("paw-test", crate::commands::helpers::BROKER_SERVICE, true);
+        assert!(refuse_closing_the_last_pane(&backend, &existing, &target).is_err());
+    }
+
+    #[test]
+    fn a_stopped_session_has_no_pane_to_close() {
+        let (backend, existing, target) = live_session(&[]);
+        backend.script_session("paw-test", false, SessionLiveness::Stale);
+        assert!(refuse_closing_the_last_pane(&backend, &existing, &target).is_ok());
+    }
 }

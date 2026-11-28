@@ -117,9 +117,12 @@ pub fn guard_launch_interrupts(mut out: Box<dyn Output + Send>) {
                 let closed = half_launched().take().map(|session| {
                     crate::terminal::tmux::TmuxBackend::new().close_session(&session)
                 });
+                // An `error:` line, like every other failed start.
                 match closed {
-                    Some(Err(e)) => out.warn(&format!("interrupted: {e}")),
-                    _ => out.warn("interrupted: the launch stopped and its session was closed"),
+                    Some(Err(e)) => out.warn(&format!("error: interrupted: {e}")),
+                    Some(Ok(())) => out
+                        .warn("error: interrupted: the launch stopped and its session was closed"),
+                    None => out.warn("error: interrupted: the launch stopped"),
                 }
                 std::process::exit(128 + signo);
             }

@@ -11,7 +11,6 @@
 
 use std::fs;
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -83,11 +82,16 @@ fn launch_supervised(config: &str, args: &[&str]) -> Launch {
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor"])
         .args(args)
-        .timeout(Duration::from_secs(40))
+        .timeout(LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    // A launch killed at its deadline prints nothing of its own: say so.
+    let stderr = format!(
+        "{}\n[{}]",
+        String::from_utf8_lossy(&out.stderr),
+        describe_exit(out.status)
+    );
 
     let mut panes = Vec::new();
     let mut discovery = None;
@@ -339,7 +343,7 @@ fn supervisor_agents_md_after_launch(config: &str) -> String {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "a"])
-        .timeout(Duration::from_secs(40))
+        .timeout(LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -474,13 +478,17 @@ fn run_paw(
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(args)
-        .timeout(Duration::from_secs(20))
+        .timeout(LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw");
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).to_string(),
-        String::from_utf8_lossy(&out.stderr).to_string(),
+        format!(
+            "{}\n[{}]",
+            String::from_utf8_lossy(&out.stderr),
+            describe_exit(out.status)
+        ),
     )
 }
 

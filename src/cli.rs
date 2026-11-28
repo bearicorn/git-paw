@@ -461,7 +461,10 @@ pub enum Command {
                       and it is fully merged into the default branch; otherwise it is kept and \
                       reported with its tip SHA and how to resume or discard it. \
                       `remove orchestrator` is refused — use `git paw stop` to end \
-                      the whole session. The orchestrator notices the departure on its next broker \
+                      the whole session. So is removing the agent whose pane is the last \
+                      one in a running session's grid (no dashboard pane), since closing \
+                      it would close the grid or end the session: end it with `git paw stop` \
+                      (keeps worktrees) or `git paw purge`. The orchestrator notices the departure on its next broker \
                       poll (the agent stops heartbeating) — no restart.\n\n\
                       Works on every session built with the agent grid. A live session started \
                       by an earlier git-paw with the tiled layout is refused: stop it and run \

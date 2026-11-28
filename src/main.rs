@@ -41,6 +41,13 @@ fn main() {
     // history-writing git calls.
     // SAFETY: first statement of `main`, before any thread is spawned.
     unsafe { std::env::remove_var(git_paw::agents::ACTOR_ENV) };
+    // A panic exits non-zero too, so it gets an `error:` line like every
+    // other failure; the default report (location, backtrace hint) follows.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!("error: internal error: {info}");
+        default_hook(info);
+    }));
     let args = Cli::parse();
     // clap does not report which spelling of a flag matched, so deprecated
     // spellings are found in the raw arguments.

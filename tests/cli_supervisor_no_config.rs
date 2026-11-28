@@ -7,7 +7,6 @@
 
 use std::fs;
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -57,7 +56,7 @@ fn supervisor_without_section_uses_default_when_default_cli_present() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "a,b"])
-        .timeout(Duration::from_secs(10))
+        .timeout(LAUNCH_TIMEOUT)
         .output()
         .expect("run start --supervisor --branches a,b");
 
@@ -66,8 +65,9 @@ fn supervisor_without_section_uses_default_when_default_cli_present() {
 
     assert!(
         output.status.success(),
-        "supervisor launch without [supervisor] should succeed using default_cli; \
-         stdout:\n{stdout}\nstderr:\n{stderr}"
+        "supervisor launch without [supervisor] should succeed using default_cli ({}); \
+         stdout:\n{stdout}\nstderr:\n{stderr}",
+        describe_exit(output.status)
     );
     assert!(
         stdout.contains("Coordinated session 'paw-"),
@@ -114,7 +114,7 @@ fn supervisor_without_section_or_default_cli_still_errors() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "a,b"])
-        .timeout(Duration::from_secs(10))
+        .timeout(LAUNCH_TIMEOUT)
         .output()
         .expect("run start --supervisor --branches a,b");
 
