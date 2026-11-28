@@ -122,10 +122,9 @@ fn strip_recorded_layout(home: &Path, session: &str) {
     .expect("write session receipt");
 }
 
-/// Split a placeholder pane in ahead of pane 0, so every existing pane moves
-/// up one index. Rebuilds the leading panes an earlier binary put ahead of the
-/// agents (its dashboard, and before that its supervisor pane): this binary
-/// builds no dashboard for a broker-less supervised session.
+/// Split a pane in ahead of pane 0, so every existing pane moves up one index.
+/// Rebuilds the extra panes an older binary put ahead of the agents; this
+/// binary builds none without the broker.
 fn insert_leading_pane(tmux_env: &TmuxTestEnv, session: &str, dir: &Path) {
     let mut split = StdCommand::new("tmux");
     tmux_env.apply(&mut split);
@@ -144,7 +143,7 @@ fn insert_leading_pane(tmux_env: &TmuxTestEnv, session: &str, dir: &Path) {
     assert!(status.success(), "could not insert a leading pane");
 }
 
-/// Record `dashboard_pane` in the saved session, as an earlier binary did.
+/// Record `dashboard_pane` in the saved session, as an older binary did.
 fn set_recorded_dashboard_pane(home: &Path, session: &str, pane: u32) {
     let path = session_receipt_path(home, session);
     let raw = fs::read_to_string(&path).expect("read session receipt");
@@ -475,10 +474,24 @@ fn remove_clean_agent_detaches_and_updates_session() {
     );
     assert_eq!(panes, 2, "remove should close one pane (3 -> 2)");
     assert_eq!(agent_count, 2, "discovery file should list 2 agents");
+    let discovery: serde_json::Value = serde_json::from_str(&raw).expect("parse discovery file");
+    let branch_ids: Vec<&str> = discovery["agents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("discovery file has no agents array; raw:\n{raw}"))
+        .iter()
+        .filter_map(|agent| agent["branch_id"].as_str())
+        .collect();
+    // Single-word branches register as `agent-<name>`.
     assert!(
-        !raw.contains("\"branch_id\": \"b\""),
+        !branch_ids.contains(&"agent-b"),
         "removed branch 'b' should be gone from the discovery file; raw:\n{raw}"
     );
+    for kept in ["agent-a", "agent-c"] {
+        assert!(
+            branch_ids.contains(&kept),
+            "{kept} should still be in the discovery file; raw:\n{raw}"
+        );
+    }
     assert!(wt_gone, "worktree for 'b' should be removed from disk");
 }
 
@@ -1751,9 +1764,8 @@ fn add_still_works_on_a_supervised_session_saved_without_a_layout() {
     let tmux_env = tmux_test_env();
 
     let session = start_session(tr.path(), home.path(), &tmux_env, "a,b");
-    // Recreate what an earlier binary saved: its dashboard at pane 0 (this
-    // binary builds none without the broker), agents from pane 1, a recorded
-    // `dashboard_pane` and no layout.
+    // An older binary's session: a dashboard at pane 0, agents from pane 1,
+    // a recorded `dashboard_pane` and no layout.
     insert_leading_pane(&tmux_env, &session, tr.path());
     strip_recorded_layout(home.path(), &session);
     set_recorded_dashboard_pane(home.path(), &session, 0);
@@ -2201,10 +2213,8 @@ fn adding_a_sixth_agent_to_a_pre_relocation_session_keeps_its_offset() {
 
     let session = start_session(tr.path(), home.path(), &tmux_env, "a,b,c,d,e");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // Recreate the pre-relocation shape: the old supervisor pane at 0 and
-        // the dashboard at pane 1 (this binary builds neither without the
-        // broker), so the agents run from pane 2, and a receipt that records
-        // it that way.
+        // A pre-relocation session: a supervisor pane at 0, the dashboard at
+        // 1 and the agents from pane 2, recorded that way in the receipt.
         insert_leading_pane(&tmux_env, &session, tr.path());
         insert_leading_pane(&tmux_env, &session, tr.path());
         strip_recorded_layout(home.path(), &session);

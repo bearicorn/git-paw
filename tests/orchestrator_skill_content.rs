@@ -1091,3 +1091,132 @@ fn a_delegate_call_gets_a_tool_timeout_covering_the_run() {
         s.contains("give the call a tool timeout at least that long, or run it in the background")
     );
 }
+
+/// The skill's text with every fenced code block removed, and the lines inside
+/// those blocks, so inline spans and code lines can be checked separately.
+fn prose_and_code_lines(text: &str) -> (String, Vec<String>) {
+    let mut prose = String::new();
+    let mut code = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        } else if in_fence {
+            code.push(line.trim().to_string());
+        } else {
+            prose.push_str(line);
+            prose.push('\n');
+        }
+    }
+    (prose, code)
+}
+
+/// The sentences of collapsed `text`, split at `. ` boundaries.
+fn sentences(text: &str) -> Vec<String> {
+    collapse(text).split(". ").map(str::to_string).collect()
+}
+
+/// A sentence that forbids what it names.
+fn forbids(sentence: &str) -> bool {
+    sentence.contains("never") || sentence.contains("do not")
+}
+
+// skill-agent / Scenario: The skill's tmux commands carry the prefix
+#[test]
+fn tmux_commands_bypass_shell_aliases() {
+    let skill = template();
+    let (prose, code) = prose_and_code_lines(&skill);
+    for line in &code {
+        assert!(
+            !line.starts_with("tmux "),
+            "a code-block tmux command lacks the `command` prefix: {line}"
+        );
+    }
+    assert!(
+        code.iter()
+            .any(|l| l.starts_with("command tmux display-message"))
+    );
+    // Inline spans sit at the odd positions of a backtick split; an
+    // unprefixed one may appear only where a sentence forbids it.
+    for sentence in sentences(&prose) {
+        let unprefixed = sentence
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .any(|span| span.starts_with("tmux "));
+        assert!(
+            !unprefixed || forbids(&sentence),
+            "an inline tmux command lacks the `command` prefix: {sentence}"
+        );
+    }
+    for run in ["tmux display-message", "tmux list-panes"] {
+        assert!(
+            prose.contains(&format!("`command {run}")),
+            "missing `command {run}`"
+        );
+    }
+    let whole = collapse(&skill);
+    assert!(whole.contains("bypasses a shell alias or function named `tmux`"));
+}
+
+// skill-agent / Scenario: The skill names the ask-rule remedy
+// skill-agent / Scenario: Neither text suggests allowing approve
+#[test]
+fn approve_step_names_an_ask_rule_not_an_allow_rule() {
+    let s = section("### Who decides a permission prompt");
+    assert!(s.contains("refuses or stalls an approve the human sanctioned"));
+    assert!(s.contains("ask rule for `sweep.sh approve`"));
+    assert!(s.contains("git paw setup-cli"));
+    assert!(!s.contains("permissions.allow"));
+    for sentence in sentences(&s) {
+        if sentence.contains("approve") && sentence.contains("allow") {
+            assert!(
+                forbids(&sentence),
+                "approve is paired with an allow outside a prohibition: {sentence}"
+            );
+        }
+    }
+}
+
+// skill-agent / Scenario: The skill launches over a stopped empty session
+#[test]
+fn a_stopped_empty_session_is_replaced_not_purged() {
+    let skill = collapse(&template());
+    let start = skill
+        .find("launch over a stopped session that records no agents")
+        .expect("the stopped-empty-session paragraph");
+    let para = &skill[start..];
+    assert!(para.contains("run `git paw start` with the wave's selection"));
+    assert!(para.contains("`--specs`"));
+    assert!(para.contains("it replaces that session"));
+    // Skill-wide: the only mentions of purge are the two prohibitions.
+    let without_prohibitions = skill
+        .replace("do not purge it", "")
+        .replace("do not run `git paw purge`", "");
+    assert!(
+        !without_prohibitions.contains("purge"),
+        "the skill mentions purge other than to forbid it on a stopped empty session"
+    );
+}
+
+// skill-agent / Scenario: The skill treats a kept branch as not landed
+#[test]
+fn a_kept_branch_on_remove_means_the_merge_did_not_land() {
+    let s = section("### Merge orchestration");
+    let check = s
+        .find("git merge-base --is-ancestor")
+        .expect("the landing check");
+    let kept = s
+        .find("a `kept branch` line from `git paw remove`")
+        .expect("the kept-branch paragraph");
+    assert!(
+        check < kept,
+        "the kept-branch note follows the landing check"
+    );
+    let para = &s[kept..];
+    assert!(para.contains("not in <branch>)"));
+    assert!(!para.contains("not in <default>"));
+    assert!(para.contains("did not land"));
+    assert!(para.contains("could not be determined"));
+    assert!(para.contains("archive nothing and publish nothing for that branch"));
+}

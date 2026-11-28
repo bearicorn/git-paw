@@ -797,17 +797,18 @@ fn supervisor_session_titles_are_roles_and_emits_affordances() {
     );
 }
 
-/// Asserts `cmds` set the shell-startup-prompt suppression (W2-2) on
-/// `new-session` and in the session environment, before any `send-keys`.
+/// Asserts `cmds` set the shell-startup-prompt suppression on `new-session`
+/// and in the session environment before the first pane-creating command,
+/// since a pane takes the session environment when it is created.
 fn assert_suppresses_startup_prompts(cmds: &[String]) {
     let new_session = cmds
         .iter()
         .find(|c| c.contains("new-session"))
         .unwrap_or_else(|| panic!("no new-session; cmds:\n{cmds:#?}"));
-    let first_keys = cmds
+    let first_pane = cmds
         .iter()
-        .position(|c| c.contains("send-keys"))
-        .unwrap_or(cmds.len());
+        .position(|c| c.contains("split-window") || c.contains("new-window"))
+        .unwrap_or_else(|| panic!("no split-window or new-window; cmds:\n{cmds:#?}"));
     for key in ["DISABLE_AUTO_UPDATE", "DISABLE_UPDATE_PROMPT"] {
         assert!(
             new_session.contains(&format!("-e {key}=true")),
@@ -817,7 +818,10 @@ fn assert_suppresses_startup_prompts(cmds: &[String]) {
             .iter()
             .position(|c| c.contains("set-environment") && c.ends_with(&format!(" {key} true")))
             .unwrap_or_else(|| panic!("session env must carry {key}; cmds:\n{cmds:#?}"));
-        assert!(env < first_keys, "{key} is set before any launch");
+        assert!(
+            env < first_pane,
+            "{key} must be set before the first pane is created; cmds:\n{cmds:#?}"
+        );
     }
 }
 
@@ -838,8 +842,18 @@ fn bare_build_suppresses_startup_prompts() {
 /// placeholder pane 0 inherit it.
 #[test]
 fn agentless_build_suppresses_startup_prompts() {
-    let session = build_agentless_session("paw-proj", "/repo", true, true, &[]);
-    assert_suppresses_startup_prompts(&session.command_strings());
+    let layout =
+        crate::surface::supervisor_layout(2, false, &crate::surface::GridSettings::default())
+            .expect("layout");
+    let agents = [
+        make_pane("feat/a", "/tmp/wt-a", "claude"),
+        make_pane("feat/b", "/tmp/wt-b", "claude"),
+    ];
+    let mut cmds = build_agentless_session("paw-proj", "/repo", true, true, &[]).command_strings();
+    cmds.extend(
+        build_agent_grid_from_pane0_commands("paw-proj", &agents, layout, true).command_strings(),
+    );
+    assert_suppresses_startup_prompts(&cmds);
 }
 
 /// The agentless build's pane 0 runs a no-op directly at the repository root,
@@ -848,16 +862,22 @@ fn agentless_build_suppresses_startup_prompts() {
 fn agentless_build_opens_pane_0_as_a_no_op_at_the_root() {
     let session = build_agentless_session("paw-proj", "/repo", false, false, &[]);
     let cmds = session.command_strings();
-    assert_eq!(
-        cmds[0],
-        "tmux new-session -d -s paw-proj -x 480 -y 140 \
-         -e DISABLE_AUTO_UPDATE=true -e DISABLE_UPDATE_PROMPT=true \
-         -c /repo sleep 2147483647"
+    let new_session = &cmds[0];
+    assert!(
+        new_session.starts_with("tmux new-session "),
+        "first command opens the session: {new_session}"
+    );
+    assert!(
+        new_session.contains(" -c /repo "),
+        "pane 0 starts at the root: {new_session}"
+    );
+    assert!(
+        new_session.ends_with(" sleep 2147483647"),
+        "pane 0 runs the sleep no-op: {new_session}"
     );
 }
 
-/// W2-2 (supervisor-cli-launch-robustness): the supervisor build suppresses
-/// shell startup prompts (so an oh-my-zsh-style update prompt can't eat the
+/// The supervisor build suppresses shell startup prompts (so an oh-my-zsh-style update prompt can't eat the
 /// launch keystroke) and clears the input line before each launch.
 #[test]
 fn supervisor_build_suppresses_startup_prompts_and_clears_input() {

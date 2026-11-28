@@ -948,8 +948,8 @@ boot:
 - **Panes that reverted to a bare shell.** git-paw launches every pane as a
   shell and `send-keys`s the CLI command into it. When a CLI process exits —
   whether from an unanswered dialog, a crash, or any other reason — the pane
-  does not close; it reverts to its underlying interactive shell. `tmux
-  has-session` alone cannot tell a live wave from one where every agent's CLI
+  does not close; it reverts to its underlying interactive shell. `command
+  tmux has-session` alone cannot tell a live wave from one where every agent's CLI
   has quietly died, because the session (kept up by its panes' shells) still
   exists. `git paw status` and `git paw doctor` now additionally
   require at least one agent pane whose foreground process is not a bare
@@ -980,7 +980,7 @@ row and the agent grid below) is easy to see. By default each session gets:
   With a dashboard, pane `0` is `dashboard` (without one, the agents start at
   pane `0`), and the agent panes are labelled with their
   branch id (`feat/<branch>`). The index shown is the
-  same one you pass to `tmux send-keys -t <session>:0.<N>` (window 0; the
+  same one you pass to `command tmux send-keys -t <session>:0.<N>` (window 0; the
   session's second window, `broker`, hosts the broker), so you can
   cross-reference the label strip with the broker's `/status` agent listing.
 - **An active-pane highlight** — the focused pane's border is cyan-bold while
@@ -1051,7 +1051,7 @@ in place of its status label when one is set, so the orchestrator-published
 
 ## Resolve Pane to Agent via `pane_current_path`
 
-Before the orchestrator `tmux capture-pane`s a specific agent's pane, it
+Before the orchestrator captures a specific agent's pane (`sweep.sh capture`), it
 needs the pane index for that agent. The bundled orchestrator skill
 is explicit that **pane indices are NOT alphabetical by `agent_id`, NOT in
 the CLI-argument order from `git paw start --specs A B C`, and SHALL NOT be
@@ -1062,8 +1062,15 @@ to the launcher's internal scan order).
 The canonical resolution command queries tmux directly:
 
 ```bash
-tmux display-message -t <session>:0.<pane> -p '#{pane_current_path}'
+command tmux display-message -t <session>:0.<pane> -p '#{pane_current_path}'
 ```
+
+The `command` prefix bypasses a shell alias or function named `tmux`. The usual
+cause is oh-my-zsh's `tmux` plugin, whose alias runs in place of tmux in an
+interactive shell and makes the unprefixed form fail. Write every `tmux`
+command you run from the orchestrator's shell this way, including the pane
+inventory (`command tmux list-panes -t <session>:0 -F '#{pane_index} #{pane_current_path}'`).
+`sweep.sh` is unaffected: a script does not load the interactive shell's aliases.
 
 `<session>` is the session name recorded in `.git-paw/AGENTS.local.md`;
 window 0 holds the panes (the session's second window, `broker`, hosts the
@@ -1091,7 +1098,7 @@ the helpers or the MCP `get_session_status` tool.
 
 The bundled `.git-paw/skills/orchestrator/scripts/sweep.sh` invokes this command on every sweep
 iteration. If the helper is missing for any reason, the orchestrator falls
-back to invoking `tmux display-message` directly — this is the documented
+back to invoking `command tmux display-message` directly — this is the documented
 escape hatch.
 
 The orchestrator MUST NOT use `git paw status` output (or the dashboard's row
@@ -1292,6 +1299,17 @@ classifying. With no classifier there is nothing to normalise for, and the
 reaches a pane, and nothing in git-paw runs it for you. A human runs it, or
 tells the orchestrator to run it. It answers the prompt **once**, with option
 `1`, and consults nothing about the command.
+
+**When the orchestrator's own CLI blocks an approve you sanctioned.** The
+orchestrator runs `sweep.sh approve` through its own CLI, whose permission check
+may refuse the call or leave it stalled even though you told it to approve. The
+remedy is an **ask** rule for `sweep.sh approve` in the orchestrator session's
+settings, so the CLI asks you instead of deciding itself. `git paw setup-cli`
+writes one (see [CLI Setup](cli-setup.md)); for `claude` it is
+`Bash(.git-paw/skills/orchestrator/scripts/sweep.sh approve *)`, plus the same
+rule at `.git-paw/scripts/sweep.sh`. Use an ask rule, never an allow rule: an
+allow rule would let any agent that reaches those settings press keys in a
+peer's pane without anyone being asked.
 
 Four guards sit between that instruction and the keystroke.
 
