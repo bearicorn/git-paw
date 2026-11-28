@@ -538,6 +538,13 @@ What it does:
    `--force` relaxes the uncommitted-work check only; it never deletes a
    branch with unmerged commits.
 
+   A `Kept branch` line is also a signal. If it names a branch you believed
+   merged, its tip is not on the branch the line names (`… not in <branch>`:
+   the branch it was created from, or the default branch): the merge did not
+   land, or the worker committed after it. A line saying the merge state could
+   not be determined is no proof of a merge either. Check before you archive
+   or announce anything for that branch.
+
 `git paw remove orchestrator` (and its deprecated spelling
 `git paw remove supervisor`) is refused before anything is touched — the
 orchestrator is the repository-root session, not a pane; to end the whole
@@ -628,6 +635,11 @@ records no agents:
 - a **stopped** empty session has nothing to recover, so it is discarded and
   a fresh session launches the selection (`Session '<name>' had no agents;
   replacing it with the selection...`).
+
+So a stopped empty session needs no `git paw purge`: `git paw start --specs …`
+(or `--branches`, `--from-all-specs`) replaces it. That helps when an agent's
+own permission check refuses `git paw purge --force`, a destructive command it
+is right to be wary of.
 
 Without a selection flag, or on a session that still has agents, `start`
 behaves as before: it reattaches, restarts or recovers. When it does that

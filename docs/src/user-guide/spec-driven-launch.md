@@ -66,6 +66,15 @@ specs/
     tasks.md
 ```
 
+**Telemetry.** The `openspec` CLI, which you and your OpenSpec workers run, sends
+anonymous usage telemetry by default. That telemetry comes from the `openspec` CLI, not
+from git-paw, which sends none. Setting `OPENSPEC_TELEMETRY=0` turns it off. Set it in
+your shell profile (for example `export OPENSPEC_TELEMETRY=0` in `~/.zshrc` or
+`~/.bashrc`), not only in your current shell, so that every pane git-paw launches,
+worker panes included, inherits it. See the Telemetry notes in
+[OpenSpec's README](https://github.com/Fission-AI/OpenSpec#other) for the other
+opt-outs it accepts.
+
 **Discovery is by archive status, not task completion.** `--from-all-specs` includes every change subdirectory under `specs/` *except* anything under `specs/archive/`. A change with all tasks marked `- [x]` in its `tasks.md` is still picked up — task-completion is a progress tracker, not a discovery filter. After completing and verifying a change, run:
 
 ```bash

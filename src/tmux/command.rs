@@ -208,10 +208,9 @@ fn new_session_no_color_args(env_vars: &[(String, String)]) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Variables that suppress interactive shell startup prompts, which could
-/// otherwise swallow the first keystroke of a pane's launch command (W2-2:
-/// oh-my-zsh's `Would you like to update? [Y/n]` ate the leading `c` of the
-/// CLI name). Inert for shells that don't read them.
+/// Stops shell startup prompts, such as oh-my-zsh's update prompt, from eating
+/// the first keystroke of a pane's launch command; shells that ignore these
+/// variables are unaffected.
 const SHELL_PROMPT_SUPPRESSION: [&str; 2] = ["DISABLE_AUTO_UPDATE", "DISABLE_UPDATE_PROMPT"];
 
 /// `new-session` arguments that set [`SHELL_PROMPT_SUPPRESSION`] before pane
@@ -814,7 +813,6 @@ pub fn build_supervisor_session(
         "-y",
         "140",
     ];
-    // `-e` sets the prompt suppression BEFORE pane 0's shell reads its rc.
     new_session.extend(NEW_SESSION_PROMPT_SUPPRESSION_ARGS);
     new_session.extend(no_color_args.iter().map(String::as_str));
     new_session.extend(["-c", dashboard.worktree.as_str()]);
