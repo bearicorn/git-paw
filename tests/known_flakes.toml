@@ -42,11 +42,6 @@ symptom = "another test binary's reaper pass acts on the fixture's shared socket
 first_seen = "2026-11-18"
 tracking = "W2-09, v0.21.0 dogfood"
 
-[[flake]]
-test = "src/commands/helpers.rs::a_spaced_binary_path_launches_the_dashboard_command_in_a_pane"
-symptom = "the probe pane's login shell is still starting when send-keys types the command, so the marker stays empty past the 5 s deadline; fails about one run in three even alone on a slow-starting shell"
-first_seen = "2026-11-18"
-tracking = "W3-09, v0.21.0 dogfood"
 
 [[flake]]
 test = "tests/e2e_supervisor_stop.rs::stop_kills_tmux_and_shuts_down_broker"
@@ -113,3 +108,9 @@ test = "tests/e2e_supervisor_launch.rs::launch_does_not_require_an_orchestrator_
 symptom = "the coordinated launch exits non-zero with only deprecation warnings on stderr (about 1 run in 6, also alone); same symptom as the cli_supervisor_no_config entry"
 first_seen = "2026-11-24"
 tracking = "W5-08, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/sweep_sh_stuck_detection.rs::permission_prompt_with_stale_heartbeat_publishes_stuck"
+symptom = "the fixture's `git paw init` or the publish wait exceeds its budget under load (failed at the setup assert or the publish assert); passes alone most runs"
+first_seen = "2026-11-25"
+tracking = "W5, v0.21.0 dogfood"
