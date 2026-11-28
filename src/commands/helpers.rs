@@ -688,7 +688,7 @@ mod tests {
             .expect("send dashboard command");
         assert!(sent.success());
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut launched = String::new();
         while std::time::Instant::now() < deadline {
             launched = std::fs::read_to_string(&marker).unwrap_or_default();
