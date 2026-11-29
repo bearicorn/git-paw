@@ -591,6 +591,14 @@ usage() {
                                       there is nothing to fix if none is given
   answer <agent> <text> [re]          publish agent.answer from the orchestrator to <agent>
                                       (the asking agent); [re] names the question
+  delivery <agent|pane> [<seq>]       has the agent read orchestrator message <seq>
+                                      (its broker read cursor)? prints read / unread and
+                                      exits 0 / 1; without <seq> lists each unread
+                                      orchestrator message as `seq <N> age <age>`
+
+  feedback-gate, verified, freeze, conflict-ack and answer end their success
+  line with `(seq <N>)`, the broker sequence number of each message published,
+  for a later `delivery` check.
   advanced-main <merged-branch> <summary…>
                                       publish agent.advanced-main after a merge; run on
                                       the branch merged into — base, the 12-char HEAD
@@ -683,6 +691,23 @@ publish_verdict() {
   fi
   cat "${body}"
   rm -f "${body}"
+}
+
+# Prints " (seq <N>)" for a /publish response body $1 that carries the
+# message's sequence number, and nothing for one that does not (an older
+# broker answers with an empty body). The body reaches Python through the
+# environment, never argv.
+seq_note() {
+  PUBLISH_RESPONSE="$1" "${PY}" -c "$(cat <<'PY'
+import json, os
+try:
+    seq = json.loads(os.environ.get("PUBLISH_RESPONSE", "")).get("seq")
+except Exception:  # noqa: BLE001
+    seq = None
+if isinstance(seq, int) and not isinstance(seq, bool):
+    print(f" (seq {seq})", end="")
+PY
+)"
 }
 
 cmd_snapshot() {
@@ -1238,6 +1263,69 @@ PY
 )"
 }
 
+# Reports whether agent $1 has read orchestrator message <seq> $2, from the
+# read cursor broker /status records (the highest `since` the agent has
+# polled its inbox with). With a seq: prints `read` or `unread`. Without one:
+# lists the agent's unread orchestrator messages, one `seq <N> age <age>`
+# line each, or `read` when there are none. Exits 0 when everything asked
+# about is read, 1 otherwise (an agent /status does not list included).
+cmd_delivery() {
+  local agent=${1:-} seq=${2:-}
+  if [[ -z "${agent}" || ( -n "${seq}" && ! "${seq}" =~ ^[0-9]+$ ) ]]; then
+    echo "usage: $0 delivery <agent|pane> [<seq>]" >&2
+    exit 2
+  fi
+  if [[ "${agent}" =~ ^[0-9]+$ ]]; then
+    resolve_target "${agent}"
+    case $? in
+      0) agent=${TARGET_AGENT} ;;
+      3)
+        printf '%s\n' "${TARGET_REFUSAL}"
+        exit 3
+        ;;
+      *) target_lookup_failed ;;
+    esac
+  fi
+  ensure_broker
+  local status
+  if ! status=$(curl -sS "${PAW_BROKER_CURL_BOUNDS[@]}" "${BROKER}/status"); then
+    echo "sweep.sh: delivery: cannot read ${BROKER}/status" >&2
+    exit 5
+  fi
+  STATUS_JSON="${status}" AGENT="${agent}" SEQ="${seq}" "${PY}" -c "$(cat <<'PY'
+import json, os, sys
+try:
+    data = json.loads(os.environ["STATUS_JSON"])
+except Exception as exc:  # noqa: BLE001
+    print(f"sweep.sh: failed to parse broker /status: {exc}", file=sys.stderr)
+    sys.exit(5)
+agent, seq = os.environ["AGENT"], os.environ["SEQ"]
+row = next((r for r in data.get("agents", []) if r.get("agent_id") == agent), None)
+if row is None:
+    print(f"unknown: /status lists no agent {agent}")
+    sys.exit(1)
+if "read_through" not in row:
+    print("unknown: this broker does not report read cursors (it predates them)")
+    sys.exit(1)
+if seq:
+    read = int(seq) <= int(row.get("read_through", 0))
+    print("read" if read else "unread")
+    sys.exit(0 if read else 1)
+unread = (row.get("unread") or {}).get("messages", [])
+if not unread:
+    print("read")
+    sys.exit(0)
+def age(s):
+    m, s = divmod(int(s), 60)
+    h, m = divmod(m, 60)
+    return f"{h}h{m}m" if h else (f"{m}m{s}s" if m else f"{s}s")
+for m in unread:
+    print(f"seq {m.get('seq')} age {age(m.get('age_seconds', 0))}")
+sys.exit(1)
+PY
+)"
+}
+
 # Print the worktree path of the agent whose broker id is $1, resolved from
 # `git worktree list --porcelain` by slugifying each branch the way git-paw
 # derives agent ids. Prints nothing and returns 1 when no worktree matches.
@@ -1327,11 +1415,12 @@ import json, sys
 print(json.dumps({"type": "orchestrator.freeze", "agent_id": sys.argv[1], "sha": sys.argv[2]}))
 PY
 )
-  if ! publish_verdict "${payload}" >/dev/null; then
+  local resp
+  if ! resp=$(publish_verdict "${payload}"); then
     rm -f "${gd}/paw-frozen"
     exit 1
   fi
-  echo "frozen: ${target} at ${sha}"
+  echo "frozen: ${target} at ${sha}$(seq_note "${resp}")"
 }
 
 cmd_unfreeze() {
@@ -1372,9 +1461,10 @@ PY
 )
   local frozen
   frozen=$(frozen_sha "${target}")
-  publish_verdict "${payload}" >/dev/null || exit 1
+  local resp
+  resp=$(publish_verdict "${payload}") || exit 1
   lift_freeze "${target}" "${frozen}"
-  echo "feedback (${gate}) -> ${target}"
+  echo "feedback (${gate}) -> ${target}$(seq_note "${resp}")"
 }
 
 cmd_verified() {
@@ -1425,9 +1515,10 @@ print(json.dumps({
 }))
 PY
 )
-  publish_verdict "${payload}" >/dev/null || exit 1
+  local resp
+  resp=$(publish_verdict "${payload}") || exit 1
   lift_freeze "${target}" "${frozen_at:-}"
-  echo "verified: ${target}"
+  echo "verified: ${target}$(seq_note "${resp}")"
 }
 
 # Record an orchestrator adjudication of an in-flight conflict.
@@ -1452,7 +1543,7 @@ cmd_conflict_ack() {
     echo "usage: $0 conflict-ack <agent-a> <agent-b> <file> [note]" >&2
     exit 2
   fi
-  local target payload
+  local target payload resp notes=""
   for target in "${a}" "${b}"; do
     payload=$("${PY}" - "${target}" "${a}" "${b}" "${file}" "${note}" <<'PY'
 import json, sys
@@ -1473,9 +1564,10 @@ PY
     # Both acks must land: the pair only stops re-escalating when each agent
     # has been told. A publish the broker rejects exits non-zero here rather
     # than letting the success line claim a delivery that did not happen.
-    publish_verdict "${payload}" >/dev/null || exit 1
+    resp=$(publish_verdict "${payload}") || exit 1
+    notes+=$(seq_note "${resp}")
   done
-  echo "conflict-ack: ${a} + ${b} on ${file}"
+  echo "conflict-ack: ${a} + ${b} on ${file}${notes}"
 }
 
 # Publish an agent.answer from the orchestrator to the agent that asked.
@@ -1499,8 +1591,9 @@ if re:
 print(json.dumps({"type": "agent.answer", "agent_id": target, "payload": body}))
 PY
 )
-  publish "${payload}" >/dev/null || exit 1
-  echo "answer -> ${target}"
+  local resp
+  resp=$(publish "${payload}") || exit 1
+  echo "answer -> ${target}$(seq_note "${resp}")"
 }
 
 # Publish an agent.advanced-main after a merge to the default branch.
@@ -2490,6 +2583,7 @@ main() {
     unfreeze) cmd_unfreeze "$@" ;;
     conflict-ack) cmd_conflict_ack "$@" ;;
     answer) cmd_answer "$@" ;;
+    delivery) cmd_delivery "$@" ;;
     advanced-main) cmd_advanced_main "$@" ;;
     status-publish) cmd_status_publish "$@" ;;
     learn) cmd_learn "$@" ;;

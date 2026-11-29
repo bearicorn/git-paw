@@ -330,6 +330,8 @@ fn uptime_human(seconds: u64) -> String {
         idle_seconds: seconds,
         stall_threshold_seconds: 0,
         stalled: false,
+        last_activity_unix_secs: None,
+        busy_agents: Vec::new(),
     }
     .idle_human()
 }
@@ -566,7 +568,7 @@ pub fn status(
     // Wave staleness: whether *anything* in the session has progressed
     // recently. A broker that predates the field yields `None`, and nothing
     // extra is shown.
-    let wave = broker_status.as_ref().and_then(|st| st.wave);
+    let wave = broker_status.as_ref().and_then(|st| st.wave.clone());
 
     let agents = live_agent_states(&existing, broker_status.as_ref(), terminal_alive);
 
@@ -832,6 +834,7 @@ mod tests {
                     last_seen_seconds: 0,
                     phase: None,
                     modified_files: Vec::new(),
+                    ..Default::default()
                 })
                 .collect(),
             wave: None,

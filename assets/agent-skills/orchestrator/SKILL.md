@@ -168,8 +168,31 @@ every one. Capture a pane (`sweep.sh capture <agent>`) when an event or a stalle
 tells you to look — capture is for inspection, not detection.
 
 **Act on a stalled wave.** When a read (or `git paw status`) reports the wave as
-`stalled`, no agent has made progress for the stall window: investigate — capture the
-quiet agents' panes and run `sweep.sh detect-stuck` — rather than waiting longer.
+`stalled`, no agent has made progress for the stall window and no pane has shown
+activity in it: investigate — capture the quiet agents' panes and run
+`sweep.sh detect-stuck` — rather than waiting longer. An agent listed in the wave's
+`busy_agents` is visibly mid-response with a changing screen: it is working, not
+progressing, so leave it be.
+
+**Check delivery before acting on silence.** Every verdict verb prints the broker
+sequence number of what it sent, as `(seq <N>)`. Before you treat an agent's silence
+after feedback as stuck or as disregard, ask whether it read the message:
+
+```bash
+{{SWEEP_HELPER}} delivery __FILL_IN_AGENT_ID__ __FILL_IN_SEQ__
+```
+
+It prints `read` (exit 0) or `unread` (exit 1); without a seq it lists every unread
+orchestrator message as `seq <N> age <age>`. An agent reads its inbox by polling it,
+so `unread` means the agent has not polled since you sent it: tell it to poll its inbox
+(`{{SWEEP_HELPER}} tell`) rather than repeating the feedback.
+
+**`[delivery]` questions.** When an agent commits while orchestrator feedback or a
+freeze sits unread in its inbox, the broker puts one `agent.question` into your inbox,
+starting `[delivery]` and naming the agent, the commit's SHA and each unread seq. The
+commit was made without the instruction — a requested rebase, say — so do not verify
+it as though it followed it: tell the agent to poll its inbox and act on the feedback,
+and verify the commit that does. The question comes once per unread set.
 
 **Escalated prompts arrive as events.** When the in-process drive loop is running it
 escalates every live permission prompt to the broker and approves none. Relay each

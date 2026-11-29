@@ -297,7 +297,9 @@ fn update_agent_record(inner: &mut BrokerStateInner, msg: &BrokerMessage) {
 ///   - `Artifact` -- broadcast to every other registered agent's inbox
 ///   - `Blocked` -- delivered to `payload.from`'s inbox (if registered)
 /// - Appends the message to the in-memory log
-pub fn publish_message(state: &Arc<BrokerState>, msg: &BrokerMessage) {
+///
+/// Returns the sequence number the message was logged under.
+pub fn publish_message(state: &Arc<BrokerState>, msg: &BrokerMessage) -> u64 {
     let seq = state.next_seq();
     let (progressed, verified_tip) = {
         let mut inner = state.write();
@@ -340,6 +342,33 @@ pub fn publish_message(state: &Arc<BrokerState>, msg: &BrokerMessage) {
         && let Ok(mut a) = agg.lock()
     {
         a.observe(msg);
+    }
+
+    // Delivery check: a commit made while orchestrator feedback or a freeze
+    // sits unread in the committer's inbox raises one question for the
+    // orchestrator, so an instruction the worker never read cannot pass
+    // silently. Published after the lock is released, and ahead of the
+    // commit's verify nudge so the orchestrator reads it first.
+    if let BrokerMessage::Artifact { agent_id, payload } = msg
+        && payload.status == "committed"
+        && let Some(unread) = take_unflagged_unread(state, agent_id)
+    {
+        let seqs = unread
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let question = BrokerMessage::Question {
+            agent_id: DELIVERY_CHECK_SENDER.to_string(),
+            payload: super::messages::QuestionPayload {
+                question: format!(
+                    "[delivery] '{agent_id}' committed {} over unread orchestrator messages \
+                     (seq {seqs}). Check whether the commit followed them.",
+                    payload.sha.as_deref().unwrap_or("(sha not reported)")
+                ),
+            },
+        };
+        publish_message(state, &question);
     }
 
     // Verification nudge: when the feature is enabled, a `committed`
@@ -406,6 +435,91 @@ pub fn publish_message(state: &Arc<BrokerState>, msg: &BrokerMessage) {
     {
         crate::opsx::role_guard::run_guard(state, agent_id, payload, ctx);
     }
+
+    seq
+}
+
+/// Sender id of the broker's `[delivery]` questions. Like
+/// [`MERGE_CHECK_SENDER`], not a coding agent's id, and reserved: `/publish`
+/// refuses it.
+pub const DELIVERY_CHECK_SENDER: &str = "delivery-check";
+
+/// Whether `msg` is an orchestrator instruction a worker must read before
+/// committing: orchestrator `agent.feedback` or `orchestrator.freeze`.
+fn is_orchestrator_instruction(msg: &BrokerMessage) -> bool {
+    match msg {
+        BrokerMessage::Feedback { payload, .. } => payload.from == ROOT_AGENT_ID,
+        BrokerMessage::Freeze { .. } => true,
+        _ => false,
+    }
+}
+
+/// The `seq`s of `agent_id`'s unread orchestrator instructions, when that
+/// set is non-empty and differs from the set its last `[delivery]` question
+/// named. Records the returned set as flagged.
+fn take_unflagged_unread(state: &Arc<BrokerState>, agent_id: &str) -> Option<Vec<u64>> {
+    let mut inner = state.write();
+    let cursor = inner.read_through.get(agent_id).copied().unwrap_or(0);
+    let unread: Vec<u64> = inner
+        .queues
+        .get(agent_id)?
+        .iter()
+        .filter(|(seq, m)| *seq > cursor && is_orchestrator_instruction(m))
+        .map(|(seq, _)| *seq)
+        .collect();
+    if unread.is_empty() || inner.delivery_flagged.get(agent_id) == Some(&unread) {
+        return None;
+    }
+    inner
+        .delivery_flagged
+        .insert(agent_id.to_string(), unread.clone());
+    Some(unread)
+}
+
+/// Records that `agent_id` polled its inbox from `since`, advancing its read
+/// cursor when `since` exceeds the recorded one. The cursor never rewinds.
+///
+/// A `since` above the highest sequence number this broker has assigned is a
+/// cursor kept from an earlier broker, whose numbering this one restarted: it
+/// proves nothing about this broker's messages, so it records nothing (and
+/// [`poll_messages`] answers it from the start of the inbox). An agent with no
+/// inbox records nothing either.
+pub fn record_read(state: &Arc<BrokerState>, agent_id: &str, since: u64) {
+    if since > state.last_seq() {
+        return;
+    }
+    let mut inner = state.write();
+    if !inner.queues.contains_key(agent_id) {
+        return;
+    }
+    let cursor = inner.read_through.entry(agent_id.to_string()).or_default();
+    *cursor = (*cursor).max(since);
+}
+
+/// One agent's read state: its cursor and the messages from the
+/// orchestrator in its inbox above it, as `(seq, logged_at)`, oldest first.
+pub fn unread_orchestrator_messages(
+    inner: &BrokerStateInner,
+    agent_id: &str,
+) -> (u64, Vec<(u64, SystemTime)>) {
+    let cursor = inner.read_through.get(agent_id).copied().unwrap_or(0);
+    let mut unread: Vec<(u64, SystemTime)> = inner
+        .queues
+        .get(agent_id)
+        .into_iter()
+        .flatten()
+        .filter(|(seq, m)| *seq > cursor && sender_id(m) == ROOT_AGENT_ID)
+        .map(|(seq, _)| {
+            let logged_at = inner
+                .message_log
+                .iter()
+                .find(|(s, _, _)| s == seq)
+                .map_or(SystemTime::now(), |(_, t, _)| *t);
+            (*seq, logged_at)
+        })
+        .collect();
+    unread.sort_by_key(|(seq, _)| *seq);
+    (cursor, unread)
 }
 
 /// Sender id of the broker's `[merge-check]` questions. Not a coding agent's
@@ -611,12 +725,19 @@ fn route_message(inner: &mut BrokerStateInner, msg: &BrokerMessage, seq: u64) {
 /// poll — including empty polls — without ever re-reading already-seen
 /// messages. This is a non-destructive read -- messages remain in the inbox.
 ///
+/// The one exception: a `since` above the highest sequence number this broker
+/// has assigned was issued by an earlier broker, whose numbering this one
+/// restarted. Such a poll is answered as `since = 0` — the whole inbox, with a
+/// `last_seq` from this broker — so the client resyncs instead of holding a
+/// cursor that would skip everything this broker delivers.
+///
 /// Uses a read lock only.
 pub fn poll_messages(
     state: &Arc<BrokerState>,
     agent_id: &str,
     since: u64,
 ) -> (Vec<BrokerMessage>, u64) {
+    let since = if since > state.last_seq() { 0 } else { since };
     let inner = state.read();
 
     let Some(inbox) = inner.queues.get(agent_id) else {

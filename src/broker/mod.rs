@@ -130,7 +130,7 @@ pub struct AgentStatusEntry {
 /// [`delivery::message_is_progress`]). Per-agent `last_seen` cannot answer
 /// that question, because a repeated `working` heartbeat keeps it fresh while
 /// the wave sits on an unanswered prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct WaveStatus {
     /// Wall-clock seconds since the Unix epoch at the last observed progress.
     /// The broker's start time until the first progress is observed.
@@ -139,8 +139,19 @@ pub struct WaveStatus {
     pub idle_seconds: u64,
     /// Configured stall threshold in seconds; `0` disables [`Self::stalled`].
     pub stall_threshold_seconds: u64,
-    /// `true` when the threshold is non-zero and `idle_seconds` exceeds it.
+    /// `true` when the threshold is non-zero and both `idle_seconds` and the
+    /// time since [`Self::last_activity_unix_secs`] exceed it.
     pub stalled: bool,
+    /// Wall-clock seconds since the Unix epoch at the last pane activity: a
+    /// sampled agent pane mid-response whose screen changed since the
+    /// previous sample. `None` before any. Activity is not progress — it
+    /// leaves `idle_seconds` alone — but it keeps a busy wave from reading
+    /// stalled.
+    #[serde(default)]
+    pub last_activity_unix_secs: Option<u64>,
+    /// Agents whose latest pane sample showed activity.
+    #[serde(default)]
+    pub busy_agents: Vec<String>,
 }
 
 impl WaveStatus {
@@ -199,6 +210,14 @@ pub struct BrokerStateInner {
     /// `orchestrator.freeze`; cleared by `agent.verified` or orchestrator
     /// `agent.feedback` for that agent.
     pub frozen: HashMap<String, String>,
+    /// How far each agent has read its inbox: the highest `since` it has
+    /// polled `GET /messages/<id>` with. A poll from `N` proves the agent
+    /// processed every message up to `N`.
+    pub read_through: HashMap<String, u64>,
+    /// The unread orchestrator `seq`s each agent's last `[delivery]`
+    /// question named, so a later commit over the same unread set is not
+    /// flagged again.
+    pub delivery_flagged: HashMap<String, Vec<u64>>,
 }
 
 /// A running watcher's per-target cancel token and task, kept so
@@ -270,6 +289,11 @@ pub struct BrokerState {
     /// `[broker] wave_stall_minutes` at broker start; `0` disables the
     /// `stalled` flag.
     wave_stall_seconds: AtomicU64,
+    /// Unix seconds at the last pane activity; `0` before any. See
+    /// [`BrokerState::record_pane_activity`].
+    last_activity_unix: AtomicU64,
+    /// Agents whose latest pane sample showed activity.
+    busy_agents: std::sync::Mutex<Vec<String>>,
     /// Identifies this broker instance: its start time in Unix
     /// milliseconds.
     ///
@@ -343,6 +367,8 @@ impl BrokerState {
                 watched_paths: HashMap::new(),
                 verified_shas: HashMap::new(),
                 frozen: HashMap::new(),
+                read_through: HashMap::new(),
+                delivery_flagged: HashMap::new(),
             }),
             next_seq: AtomicU64::new(0),
             log_path,
@@ -360,6 +386,8 @@ impl BrokerState {
             wave_stall_seconds: AtomicU64::new(
                 crate::config::BrokerConfig::DEFAULT_WAVE_STALL_MINUTES * 60,
             ),
+            last_activity_unix: AtomicU64::new(0),
+            busy_agents: std::sync::Mutex::new(Vec::new()),
             epoch: now_unix_millis(),
             authority: None,
             watchers: std::sync::Mutex::new(HashMap::new()),
@@ -588,21 +616,49 @@ impl BrokerState {
         self.last_progress_unix.store(unix_secs, Ordering::Relaxed);
     }
 
+    /// Records one pane-sampling sweep taken at `now_unix_secs`: `busy` are
+    /// the agents whose pane showed activity. Any activity stamps the wave's
+    /// last-activity time; it is never progress.
+    pub fn record_pane_activity(&self, busy: Vec<String>, now_unix_secs: u64) {
+        if !busy.is_empty() {
+            self.last_activity_unix
+                .store(now_unix_secs, Ordering::Relaxed);
+        }
+        if let Ok(mut agents) = self.busy_agents.lock() {
+            *agents = busy;
+        }
+    }
+
     /// Returns the current wave-progress snapshot.
     ///
     /// `stalled` is true only when the configured threshold is non-zero and
-    /// `idle_seconds` exceeds it, so `wave_stall_minutes = 0` keeps reporting
-    /// idleness without ever raising the flag.
+    /// both `idle_seconds` and the time since the last pane activity exceed
+    /// it, so `wave_stall_minutes = 0` keeps reporting idleness without ever
+    /// raising the flag, and a visibly busy agent keeps the wave from reading
+    /// stalled.
     #[must_use]
     pub fn wave_status(&self) -> WaveStatus {
+        let now = now_unix_secs();
         let last_progress_unix_secs = self.last_progress_unix.load(Ordering::Relaxed);
         let stall_threshold_seconds = self.wave_stall_seconds.load(Ordering::Relaxed);
-        let idle_seconds = now_unix_secs().saturating_sub(last_progress_unix_secs);
+        let idle_seconds = now.saturating_sub(last_progress_unix_secs);
+        let last_activity_unix_secs =
+            Some(self.last_activity_unix.load(Ordering::Relaxed)).filter(|&t| t != 0);
+        let active_within_threshold = last_activity_unix_secs
+            .is_some_and(|t| now.saturating_sub(t) <= stall_threshold_seconds);
         WaveStatus {
             last_progress_unix_secs,
             idle_seconds,
             stall_threshold_seconds,
-            stalled: stall_threshold_seconds != 0 && idle_seconds > stall_threshold_seconds,
+            stalled: stall_threshold_seconds != 0
+                && idle_seconds > stall_threshold_seconds
+                && !active_within_threshold,
+            last_activity_unix_secs,
+            busy_agents: self
+                .busy_agents
+                .lock()
+                .map(|agents| agents.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -653,6 +709,15 @@ impl BrokerState {
     /// Atomically allocates the next sequence number (starting at 1).
     pub fn next_seq(&self) -> u64 {
         self.next_seq.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// The highest sequence number this broker has assigned (`0` before any).
+    ///
+    /// A cursor above it was issued by an earlier broker, whose numbering this
+    /// one restarted.
+    #[must_use]
+    pub fn last_seq(&self) -> u64 {
+        self.next_seq.load(Ordering::Relaxed)
     }
 
     /// Returns the number of seconds since the broker was started.
@@ -1721,6 +1786,7 @@ mod tests {
             idle_seconds,
             stall_threshold_seconds: 60,
             stalled: true,
+            ..Default::default()
         };
         assert_eq!(wave(11_520).idle_human(), "3h12m");
         assert_eq!(wave(3_600).idle_human(), "1h");
@@ -2443,6 +2509,8 @@ pub mod test_support {
             idle_seconds: 0,
             stall_threshold_seconds: 0,
             stalled: false,
+            last_activity_unix_secs: None,
+            busy_agents: Vec::new(),
         }
     }
 }

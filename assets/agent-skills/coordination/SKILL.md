@@ -113,6 +113,25 @@ convention, and any "no AI-assistant trailer" rule). git-paw's bundled skill
 does not mandate, default to, or recommend any commit-message format. Defer
 entirely to whatever your project's `AGENTS.md` specifies.
 
+**Poll your inbox before every commit.** Immediately before each `git commit`,
+run the helper's `poll`, passing your last `last_seq` as the cursor:
+
+```bash
+{{BROKER_HELPER}} --agent {{BRANCH_ID}} poll <last_seq>
+```
+
+If it returns an `agent.feedback` or an `orchestrator.freeze`, handle it first —
+fix what the feedback asks (a rebase, a gate failure), or wait out the freeze —
+and only then commit. The orchestrator's instructions must be read before the
+work they affect is committed.
+
+Your poll cursor is also your read receipt: the broker records the `since` you
+poll **with** as how far you have read — not the `last_seq` a poll returns. So
+after handling what a poll returned, poll once more with the new `last_seq`
+right before you commit. A commit made while orchestrator feedback or a freeze
+lies above your recorded cursor raises a `[delivery]` question to the
+orchestrator, even if you did act on it.
+
 **Why per-group, not per-task.** A group corresponds to a coherent unit of
 work, so one commit per group maps cleanly to release-notes prose. Per-task
 commits produce dozens of low-information messages; whole-change commits lose
