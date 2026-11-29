@@ -378,7 +378,12 @@ repository cannot change what a granted entry runs without a prompt:
 - `Edit(**/.git-paw/scripts/**)` in `permissions.deny`, refusing the same tools on any compatibility
   helper-script directory at any depth;
 - `Edit(**/.git-paw/config.toml)` in `permissions.ask`, so a change to the configuration the helpers
-  read (for example the broker address) always prompts.
+  read (for example the broker address) always prompts;
+- `Edit(//<main-checkout>/.git-paw/skills/**)` and `Edit(//<main-checkout>/.git-paw/scripts/**)` in
+  `permissions.deny`, where `<main-checkout>` is the main checkout's canonical absolute path without
+  its leading `/`. The relative rules resolve against each session's working directory, so they do
+  not cover the main checkout's helpers when a worker reaches them by absolute path from its own
+  worktree; these two rules do.
 
 The allowlist entries SHALL NOT be planned without these protection rules, and the fact row SHALL be
 marked verified only after the protection has been confirmed against the CLI for the file-editing
@@ -405,6 +410,24 @@ Test: `cli_setup::plan::tests::protection_is_planned_with_the_grants_in_one_file
 - **AND** the setup record SHALL NOT list it
 
 Test: `cli_setup::plan::tests::a_protection_rule_already_present_is_not_planned`
+
+#### Scenario: Absolute-path protection is planned for the main checkout
+
+- **GIVEN** a main checkout at `/work/repo`
+- **WHEN** the allowlist item is planned for `claude`
+- **THEN** the plan SHALL list `Edit(//work/repo/.git-paw/skills/**)` and `Edit(//work/repo/.git-paw/scripts/**)` under `permissions.deny`
+- **AND** they SHALL be recorded in the setup record and removed by `--undo` like every other protection entry
+
+Test: `cli_setup::plan::tests::absolute_protection_is_planned_for_the_main_checkout`
+
+#### Scenario: An allowlist without the absolute-path protection is out of date
+
+- **GIVEN** an applied allowlist whose deny rules lack `Edit(//<main-checkout>/.git-paw/skills/**)`, or name another checkout's path
+- **WHEN** `git paw doctor` runs
+- **THEN** it SHALL report the applied allowlist out of date
+- **AND** it SHALL name `git paw setup-cli claude --allowlist --yes` as the fix
+
+Test: `cli_setup::doctor::tests::an_allowlist_without_absolute_protection_is_out_of_date`
 
 ### Requirement: Writes add only the planned entries
 

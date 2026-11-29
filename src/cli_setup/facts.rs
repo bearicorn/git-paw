@@ -6,6 +6,8 @@
 //! repository root — never from a command argument, from the consumer's
 //! configuration or from repository content.
 
+use std::path::Path;
+
 /// The deprecated compatibility directory, relative to a session's working
 /// directory, that every installed helper is also copied to.
 ///
@@ -316,7 +318,15 @@ impl CliSetupFacts {
 ///   of those targets, plus `sed -i` and both `cd`-prefixed forms (F6-1…20);
 ///   an ordinary file is still edited without a prompt (F5g/F6-ctl), and
 ///   without the deny rules the same writes to a package go through unprompted
-///   (no-deny controls), so the refusals are the rules' doing.
+///   (no-deny controls), so the refusals are the rules' doing;
+/// - the absolute-path deny rules ([`absolute_protection_rules`]) hold where
+///   the relative ones do not (F7, Claude Code 2.1.332, `--permission-mode
+///   auto`, 2026-11-27): from a worker's worktree, with the relative rules
+///   alone, the Edit tool rewrote the main checkout's
+///   `.git-paw/skills/coordination/scripts/broker.sh` by absolute path without
+///   a prompt; with `Edit(//<main-checkout>/.git-paw/skills/**)` in place, the
+///   Edit tool and a shell `echo … >>` redirect against that file were both
+///   refused, again without a prompt.
 pub const CLAUDE: CliSetupFacts = CliSetupFacts {
     identity: "claude",
     items: &[SetupItem::Allowlist],
@@ -396,14 +406,73 @@ pub fn planned_ask_entries() -> Vec<String> {
     entries
 }
 
-/// Returns the `permissions.deny` entries the allowlist item plans.
+/// The `.git-paw/` subdirectories the absolute-path deny rules guard in the
+/// main checkout: the same two the relative deny rules name.
+const ABSOLUTE_PROTECTION_DIRS: &[&str] = &["skills", "scripts"];
+
+/// Characters a permission rule's path reads as pattern syntax (`*`, `?`,
+/// `[…]`, `\\`) or that end the rule early (`)`, and `(` to match it).
+const RULE_SYNTAX_CHARS: &[char] = &['*', '?', '[', ']', '\\', '(', ')'];
+
+/// Returns whether `main_checkout` holds a character that keeps it from being
+/// named literally in a permission rule.
+///
+/// A rule naming such a path would match something else or nothing at all,
+/// so no absolute-path protection is planned for it and both setup and
+/// doctor say so instead.
 #[must_use]
-pub fn planned_deny_entries() -> Vec<String> {
-    PROTECTION_RULES
+pub fn absolute_protection_is_inexpressible(main_checkout: &Path) -> bool {
+    main_checkout.to_string_lossy().contains(RULE_SYNTAX_CHARS)
+}
+
+/// Returns the deny rules that name the main checkout's helper directories by
+/// absolute path (`Edit(//<main-checkout>/.git-paw/skills/**)`, the same for
+/// `scripts`), where `main_checkout` is its canonical path — none when the
+/// path cannot be named literally in a rule
+/// ([`absolute_protection_is_inexpressible`]).
+///
+/// The relative [`PROTECTION_RULES`] resolve against each session's working
+/// directory, so a worker in its own worktree reaching the main checkout's
+/// helpers by absolute path is not covered by them; these rules are. The CLI
+/// marks an absolute path with a leading `//`, so the path's own leading `/`
+/// is dropped.
+#[must_use]
+pub fn absolute_protection_rules(main_checkout: &Path) -> Vec<String> {
+    if absolute_protection_is_inexpressible(main_checkout) {
+        return Vec::new();
+    }
+    let root = main_checkout.to_string_lossy();
+    let root = root.trim_start_matches('/').trim_end_matches('/');
+    ABSOLUTE_PROTECTION_DIRS
+        .iter()
+        .map(|dir| format!("Edit(//{root}/.git-paw/{dir}/**)"))
+        .collect()
+}
+
+/// Returns the checkout path an absolute-path protection rule names, whatever
+/// checkout that is, or `None` when `value` is not such a rule.
+#[must_use]
+pub fn absolute_protection_checkout(value: &str) -> Option<&str> {
+    let inner = value.strip_prefix("Edit(/")?.strip_suffix("/**)")?;
+    ABSOLUTE_PROTECTION_DIRS.iter().find_map(|dir| {
+        inner
+            .strip_suffix(&format!("/.git-paw/{dir}"))
+            .filter(|root| root.starts_with('/'))
+    })
+}
+
+/// Returns the `permissions.deny` entries the allowlist item plans for the
+/// main checkout at `main_checkout`: the relative protection rules, then the
+/// absolute-path ones.
+#[must_use]
+pub fn planned_deny_entries(main_checkout: &Path) -> Vec<String> {
+    let mut entries: Vec<String> = PROTECTION_RULES
         .iter()
         .filter(|rule| rule.kind == ProtectionKind::Deny)
         .map(|rule| rule.value.to_string())
-        .collect()
+        .collect();
+    entries.extend(absolute_protection_rules(main_checkout));
+    entries
 }
 
 #[cfg(test)]
@@ -691,22 +760,59 @@ mod tests {
     #[test]
     fn protection_rules_accompany_the_grants() {
         assert_eq!(
-            planned_deny_entries(),
+            planned_deny_entries(Path::new("/work/repo")),
             [
                 "Edit(**/.git-paw/skills/**)",
-                "Edit(**/.git-paw/scripts/**)"
+                "Edit(**/.git-paw/scripts/**)",
+                "Edit(//work/repo/.git-paw/skills/**)",
+                "Edit(//work/repo/.git-paw/scripts/**)"
             ]
         );
         assert!(planned_ask_entries().contains(&"Edit(**/.git-paw/config.toml)".to_string()));
     }
 
     #[test]
+    fn a_checkout_path_with_rule_syntax_gets_no_absolute_rules() {
+        for path in [
+            "/Users/me/proj[old]",
+            "/work/a*b",
+            "/work/what?",
+            "/work/x)y",
+            "/work/(x",
+            "/work/back\\slash",
+        ] {
+            let root = Path::new(path);
+            assert!(absolute_protection_is_inexpressible(root), "{path}");
+            assert!(absolute_protection_rules(root).is_empty(), "{path}");
+        }
+        let plain = Path::new("/work/my repo-1.2");
+        assert!(!absolute_protection_is_inexpressible(plain));
+        assert_eq!(absolute_protection_rules(plain).len(), 2);
+    }
+
+    #[test]
+    fn an_absolute_rule_names_its_checkout() {
+        for rule in absolute_protection_rules(Path::new("/work/repo")) {
+            assert_eq!(absolute_protection_checkout(&rule), Some("/work/repo"));
+        }
+        assert_eq!(
+            absolute_protection_checkout("Edit(**/.git-paw/skills/**)"),
+            None
+        );
+        assert_eq!(
+            absolute_protection_checkout("Edit(//work/repo/.git-paw/config.toml)"),
+            None
+        );
+    }
+
+    #[test]
     fn planned_entries_do_not_depend_on_anything_but_the_tables() {
-        // Called twice with no inputs at all: there is nowhere for repository
-        // state or configuration to enter.
+        // Called twice with no inputs but the main checkout's path: there is
+        // nowhere for other repository state or configuration to enter.
+        let root = Path::new("/work/repo");
         assert_eq!(planned_allow_entries(), planned_allow_entries());
         assert_eq!(planned_ask_entries(), planned_ask_entries());
-        assert_eq!(planned_deny_entries(), planned_deny_entries());
+        assert_eq!(planned_deny_entries(root), planned_deny_entries(root));
     }
 
     #[test]

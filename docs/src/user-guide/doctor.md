@@ -284,6 +284,18 @@ Entries applied by v0.19.0 or earlier name the pre-package `.git-paw/scripts/`
 paths, so after the upgrade they are reported this way; doctor leaves them in
 place, and only you replace them.
 
+The **absolute-path helper protection** — the two deny rules that name the
+main checkout's `.git-paw/skills/` and `.git-paw/scripts/` by absolute path —
+is reported by name. An allowlist applied before these rules existed lacks
+them; the fix is `git paw setup-cli claude --allowlist --yes`, with no
+`--undo` first. When the rules name another path, the main checkout has moved:
+doctor says so and names the old path. Run `git paw setup-cli claude --undo
+--yes` (it only forgets the old record), then `git paw setup-cli claude
+--allowlist --yes`, and delete the two old-path rules from
+`.claude/settings.local.json` by hand. A main checkout whose path holds any of
+`* ? [ ] \ ( )` cannot be named in a rule at all, so doctor warns instead of
+reporting OK — see [CLI setup](cli-setup.md#the-protection-rules).
+
 **Broad grants**, an advisory over the allowlist item's target file when it
 exists. It lists every `permissions.allow` entry whose shape grants more than
 one specific command — a bare tool rule, a single-word prefix grant, a shell

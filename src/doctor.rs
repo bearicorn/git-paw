@@ -3346,6 +3346,7 @@ fn probe_cli_setup(repo_root: &Path) -> crate::cli_setup::doctor::SetupProbe {
         files,
         targets,
         helpers,
+        main_checkout: layout.main_checkout,
     }
 }
 

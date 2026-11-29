@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- *(setup-cli)* The Claude allowlist also denies edits to the main checkout's helpers by absolute path (`Edit(//<main-checkout>/.git-paw/skills/**)`, the same for `scripts`): the relative rules resolve against each session's working directory, so a worker in auto mode could rewrite the orchestrator's helper scripts by absolute path without a prompt. `git paw doctor` reports an allowlist applied without these rules (or for a checkout that has since moved) as out of date; re-run `git paw setup-cli claude --allowlist --yes` (after `git paw setup-cli claude --undo --yes` if doctor says the record holds entries this version no longer plans) — see [CLI setup](https://bearicorn.github.io/git-paw/user-guide/cli-setup.html#the-protection-rules)
+
 ### Features
 
 - *(config,worktree)* Share repo-local download caches across worktrees with `[worktree.shared_deps] links`: each listed gitignored directory becomes a symlink to the same directory in the main checkout, made before `on_create` and removed before a worktree is torn down. Build and install output (`target`, `node_modules`, `.venv`, `venv`), tracked or non-ignored paths, paths already in the worktree, an entry ignored only by a directory pattern (`entry/`, which does not match the link), and an entry reached through a symlink in the main checkout are refused with a warning — see [Runtime isolation](https://bearicorn.github.io/git-paw/user-guide/runtime-isolation.html#sharing-a-repo-local-download-cache)

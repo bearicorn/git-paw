@@ -87,6 +87,9 @@ pub struct Snapshots {
     pub exclude: FileSnapshot,
     /// Absolute path of the setup record.
     pub record_path: PathBuf,
+    /// Canonical absolute path of the repository's main checkout, which the
+    /// absolute-path protection rules name.
+    pub main_checkout: PathBuf,
 }
 
 /// One entry the plan would add to a file.
@@ -156,6 +159,8 @@ pub struct SetupPlan {
     pub files: Vec<PlannedFile>,
     /// Absolute path of the setup record.
     pub record_path: PathBuf,
+    /// What the plan cannot protect, shown with it.
+    pub warnings: Vec<String>,
 }
 
 impl SetupPlan {
@@ -303,7 +308,7 @@ pub fn plan(
         &mut entries,
         &existing,
         row.deny_key_path,
-        &facts::planned_deny_entries(),
+        &facts::planned_deny_entries(&snapshots.main_checkout),
     );
 
     files.push(PlannedFile {
@@ -339,7 +344,26 @@ pub fn plan(
         verified_with: row.verified_with.to_string(),
         files,
         record_path: snapshots.record_path.clone(),
+        warnings: inexpressible_checkout_warning(&snapshots.main_checkout)
+            .into_iter()
+            .collect(),
     })))
+}
+
+/// Returns the warning for a main checkout whose path cannot be named
+/// literally in a permission rule, or `None` when it can.
+#[must_use]
+pub fn inexpressible_checkout_warning(main_checkout: &Path) -> Option<String> {
+    facts::absolute_protection_is_inexpressible(main_checkout).then(|| {
+        format!(
+            "the main checkout's path {} holds a character a permission rule reads as \
+             pattern syntax (one of * ? [ ] \\ ( )), so the absolute-path helper \
+             protection cannot be expressed: a worker reaching the main checkout's helpers \
+             by absolute path is not refused. Move the checkout to a path without those \
+             characters and re-run `git paw setup-cli claude --allowlist --yes`.",
+            main_checkout.display()
+        )
+    })
 }
 
 /// Returns the anchored exclusion line for a row's target file.
@@ -478,6 +502,7 @@ mod tests {
             target: FileSnapshot::absent(target_path()),
             exclude: FileSnapshot::absent(exclude_path()),
             record_path: record_path(),
+            main_checkout: PathBuf::from(ROOT),
         }
     }
 
@@ -633,7 +658,9 @@ mod tests {
             planned_under(&p, "permissions.deny"),
             [
                 "Edit(**/.git-paw/skills/**)",
-                "Edit(**/.git-paw/scripts/**)"
+                "Edit(**/.git-paw/scripts/**)",
+                "Edit(//repo/.git-paw/skills/**)",
+                "Edit(//repo/.git-paw/scripts/**)"
             ]
         );
         assert!(
@@ -697,8 +724,82 @@ mod tests {
         let p = plan_ok(&CLAUDE, &snaps);
         assert_eq!(
             planned_under(&p, "permissions.deny"),
-            ["Edit(**/.git-paw/skills/**)"],
+            [
+                "Edit(**/.git-paw/skills/**)",
+                "Edit(//repo/.git-paw/skills/**)",
+                "Edit(//repo/.git-paw/scripts/**)"
+            ],
             "already there, so not claimed"
+        );
+    }
+
+    #[test]
+    fn absolute_protection_is_planned_for_the_main_checkout() {
+        let snaps = Snapshots {
+            target: FileSnapshot::absent("/work/repo/.claude/settings.local.json"),
+            exclude: FileSnapshot::absent("/work/repo/.git/info/exclude"),
+            record_path: PathBuf::from("/work/repo/.git/git-paw/cli-setup.json"),
+            main_checkout: PathBuf::from("/work/repo"),
+        };
+        let p = plan_ok(&CLAUDE, &snaps);
+        let deny = planned_under(&p, "permissions.deny");
+        for rule in [
+            "Edit(//work/repo/.git-paw/skills/**)",
+            "Edit(//work/repo/.git-paw/scripts/**)",
+        ] {
+            assert!(deny.contains(&rule.to_string()), "{rule} in {deny:?}");
+        }
+        // In the same file replacement as the grants, so it is recorded and
+        // undone with them.
+        let settings = p
+            .files
+            .iter()
+            .find(|f| f.path == snaps.target.path)
+            .expect("the settings file is planned");
+        assert!(
+            settings
+                .entries
+                .iter()
+                .any(|e| e.value() == "Edit(//work/repo/.git-paw/skills/**)")
+        );
+    }
+
+    #[test]
+    fn a_checkout_path_with_rule_syntax_is_warned_about_not_planned() {
+        let snaps = Snapshots {
+            main_checkout: PathBuf::from("/Users/me/proj[old]"),
+            ..snapshots()
+        };
+        let p = plan_ok(&CLAUDE, &snaps);
+        assert!(
+            !planned_under(&p, "permissions.deny")
+                .iter()
+                .any(|v| v.starts_with("Edit(//")),
+            "a rule naming that path would not match it"
+        );
+        assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
+        assert!(
+            p.warnings[0].contains("/Users/me/proj[old]"),
+            "{}",
+            p.warnings[0]
+        );
+        assert!(
+            p.warnings[0].contains("cannot be expressed"),
+            "{}",
+            p.warnings[0]
+        );
+
+        assert!(plan_ok(&CLAUDE, &snapshots()).warnings.is_empty());
+    }
+
+    #[test]
+    fn an_absolute_protection_rule_already_present_is_not_planned() {
+        let snaps = with_target(r#"{"permissions":{"deny":["Edit(//repo/.git-paw/scripts/**)"]}}"#);
+        let p = plan_ok(&CLAUDE, &snaps);
+        assert!(
+            !planned_under(&p, "permissions.deny")
+                .contains(&"Edit(//repo/.git-paw/scripts/**)".to_string()),
+            "the user's own copy is not claimed"
         );
     }
 
@@ -706,7 +807,7 @@ mod tests {
     fn nothing_to_do_when_every_entry_is_present() {
         let mut all = facts::planned_allow_entries();
         let ask = facts::planned_ask_entries();
-        let deny = facts::planned_deny_entries();
+        let deny = facts::planned_deny_entries(Path::new(ROOT));
         let body = serde_json::json!({
             "permissions": { "allow": all, "ask": ask, "deny": deny }
         });
@@ -884,16 +985,22 @@ mod tests {
     #[test]
     fn two_differently_configured_repositories_plan_identical_entries() {
         // The planner takes no configuration at all, so the only thing that
-        // could differ is the repository path. Entries must not vary with it.
+        // could differ is the repository path. Only the absolute-path
+        // protection rules may name it; every other entry must not vary.
         let other = Snapshots {
             target: FileSnapshot::absent("/elsewhere/.claude/settings.local.json"),
             exclude: FileSnapshot::absent("/elsewhere/.git/info/exclude"),
             record_path: PathBuf::from("/elsewhere/.git/git-paw/cli-setup.json"),
+            main_checkout: PathBuf::from("/elsewhere"),
         };
-        assert_eq!(
-            planned_values(&plan_ok(&CLAUDE, &snapshots())),
-            planned_values(&plan_ok(&CLAUDE, &other))
-        );
+        let without_absolute = |snaps: &Snapshots| -> Vec<String> {
+            let absolute = facts::absolute_protection_rules(&snaps.main_checkout);
+            planned_values(&plan_ok(&CLAUDE, snaps))
+                .into_iter()
+                .filter(|v| !absolute.contains(v))
+                .collect()
+        };
+        assert_eq!(without_absolute(&snapshots()), without_absolute(&other));
     }
 
     #[test]
@@ -936,6 +1043,7 @@ pub mod test_support {
             target: FileSnapshot::absent("/repo/settings.json"),
             exclude: FileSnapshot::absent("/repo/.git/info/exclude"),
             record_path: PathBuf::from("/repo/record.json"),
+            main_checkout: PathBuf::from("/repo"),
         }
     }
 }

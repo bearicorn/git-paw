@@ -43,6 +43,9 @@ pub fn render_plan(plan: &SetupPlan) -> String {
     );
     out.push('\n');
     out.push_str(&render_verification(plan));
+    for warning in &plan.warnings {
+        let _ = write!(out, "\nWarning: {warning}\n");
+    }
 
     if plan.is_empty() {
         out.push('\n');
@@ -284,6 +287,8 @@ create  /repo/.claude/settings.local.json
     permissions.ask += Edit(**/.git-paw/config.toml)
     permissions.deny += Edit(**/.git-paw/skills/**)
     permissions.deny += Edit(**/.git-paw/scripts/**)
+    permissions.deny += Edit(//repo/.git-paw/skills/**)
+    permissions.deny += Edit(//repo/.git-paw/scripts/**)
 
 create  /repo/.git/info/exclude
     line += /.claude/settings.local.json
@@ -294,6 +299,20 @@ record  /repo/.git/git-paw/cli-setup.json
     #[test]
     fn a_verified_plan_renders_exactly_the_golden() {
         assert_eq!(rendered(&verified_row(), &snapshots()), GOLDEN);
+    }
+
+    #[test]
+    fn a_checkout_path_with_rule_syntax_is_warned_about_in_the_plan() {
+        let snaps = Snapshots {
+            main_checkout: PathBuf::from("/Users/me/proj[old]"),
+            ..snapshots()
+        };
+        let out = rendered(&verified_row(), &snaps);
+        assert!(
+            out.contains("Warning: the main checkout's path /Users/me/proj[old]"),
+            "{out}"
+        );
+        assert!(out.contains("cannot be expressed"), "{out}");
     }
 
     // -----------------------------------------------------------------------
@@ -428,7 +447,7 @@ record  /repo/.git/git-paw/cli-setup.json
             "permissions": {
                 "allow": crate::cli_setup::facts::planned_allow_entries(),
                 "ask": crate::cli_setup::facts::planned_ask_entries(),
-                "deny": crate::cli_setup::facts::planned_deny_entries(),
+                "deny": crate::cli_setup::facts::planned_deny_entries(&snapshots().main_checkout),
             }
         });
         let snaps = Snapshots {
