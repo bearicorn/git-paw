@@ -72,3 +72,9 @@ test = "tests/sweep_sh_stuck_detection.rs::permission_prompt_with_stale_heartbea
 symptom = "the fixture's `git paw init` or the publish wait exceeds its budget under load (failed at the setup assert or the publish assert); passes alone most runs"
 first_seen = "2026-11-25"
 tracking = "W5, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/sweep_sh_stuck_detection.rs::each_shape_dedups_per_agent_and_shape"
+symptom = "the fixture's `git paw init` exceeds its 10 s budget, or the first publish misses its 2 s timeout so nothing is deduped, under load; a fresh binary's first run here took 18 s; passes alone most runs"
+first_seen = "2026-11-26"
+tracking = "W6-05, v0.21.0 dogfood"

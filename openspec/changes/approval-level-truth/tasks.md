@@ -17,13 +17,13 @@
   - Step 3: read-only `rg` / `grep` over worktree files ran without a prompt.
   - Caveat: that session was not launched exactly as git-paw launches a worker. Its argv had no `--setting-sources project,local`, and `CLAUDE_CODE_PLUGIN_DIRS` was set to a plugin directory instead of empty. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` were set.
 
-  Pending a person:
-  - [ ] Repeat steps 1–3 in a worker launched by `git paw start` (exact isolation env and `--setting-sources project,local`).
-  - [ ] Step 4: under `--permission-mode auto`, `setup-cli`'s `approve` and `tell` ask rules still prompt.
-  - [ ] Step 5: what happens when auto mode is unavailable to the account or model (launch error, fallback with a notice, or silent fallback).
-  - [ ] Step 6: `claude --permission-mode auto -p` (the orchestrator hand-off form) runs and behaves as auto mode.
+  Recorded 2026-11-27 on Claude Code 2.1.332, in a scratch repository with git-paw's default config, `git paw setup-cli claude --allowlist` applied, and one worker started by `git paw start --cli claude` (exact isolation env, `--setting-sources project,local --permission-mode auto`):
+  - [x] Steps 1–3 repeated: the status line showed "auto mode on"; `cargo test`, a file write, `git add`, `git commit` and `grep` all ran without a prompt ("Allowed by auto mode"). Each command took about 10 s to be judged.
+  - [x] Step 4: `sweep.sh tell` prompted: "Rule Bash(.git-paw/skills/orchestrator/scripts/sweep.sh tell *) from project local settings overrides auto mode." The worker got this rule from the main checkout's `.claude/settings.local.json`, since its worktree sits inside the main checkout (finding W6-06).
+  - [x] Step 5 (2026-11-30, forced with `permissions.disableAutoMode = "disable"` in the project-local settings): the interactive worker started with "⏸ manual mode on" and no notice; headless `-p` exited 0 and refused each command that needed approval. Silent fallback. Person's decision 2026-11-27: fail with an error that asks for another approval level, implemented by `auto-mode-fallback-check`.
+  - [x] Step 6: `claude --setting-sources project,local --permission-mode auto -p` ran `git log` and `cargo build` with no approval needed.
   - [ ] Whether `--settings <file>` is honoured alongside `--setting-sources project,local` (gates task 6.5).
-  - [ ] Under `--permission-mode auto`, the `setup-cli` deny rules `Edit(**/.git-paw/skills/**)` and `Edit(**/.git-paw/scripts/**)` still block edits and filesystem commands against helpers (docs/src/user-guide/cli-setup.md).
+  - [ ] Under `--permission-mode auto`, the `setup-cli` deny rules `Edit(**/.git-paw/skills/**)` and `Edit(**/.git-paw/scripts/**)` still block edits and filesystem commands against helpers (docs/src/user-guide/cli-setup.md). **Fails (2026-11-27, W6-07):** a worker edited the main checkout's `.git-paw/skills/coordination/scripts/broker.sh` by absolute path with the Edit tool, "Allowed by auto mode", no prompt. (Reverted.)
 - [x] 0.3 Freeze the current table: rename `pre_provider_approval_flags` in `src/agent_cli/tests.rs:61-70` (or copy it) as the version-1 `auto` table that the `accept-edits` and migration tests compare against.
 
 ## 1. Level set
