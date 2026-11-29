@@ -1028,7 +1028,7 @@ wave_stall_minutes = 30
 | `enabled` | `false` | Whether to start the coordination broker |
 | `port` | per repository | HTTP port for the broker server. Unset, it is `9120 + (FNV-1a 64 of the main working tree's path) mod 800`, the same from every worktree of the repository; a set value is used verbatim. Set `port = 9119` to keep the pre-0.21 default |
 | `bind` | `"127.0.0.1"` | Bind address -- never bind to `0.0.0.0` on shared machines |
-| `wave_stall_minutes` | `30` | Minutes without wave progress after which the broker reports the wave as stalled on `GET /status`, in `git paw status`, and on the dashboard status line. "Progress" is a wave phase advancing or a branch tip moving, and nothing else — see [Wave staleness](../user-guide/coordination.md#wave-staleness). `0` disables the `stalled` flag while still reporting `idle_seconds`. Omitted → the documented default |
+| `wave_stall_minutes` | `30` | Minutes without wave progress after which the broker reports the wave as stalled on `GET /status`, in `git paw status`, and on the dashboard status line. "Progress" is a wave phase advancing or a branch tip moving, and nothing else — see [Wave staleness](../user-guide/coordination.md#wave-staleness). A pane visibly busy mid-response within the window also keeps the flag down. `0` disables the `stalled` flag while still reporting `idle_seconds`. Omitted → the documented default |
 
 The default of 30 minutes sits just above the unattended drive loop's 25-minute heartbeat, so a wave that is merely between heartbeats is not reported as stalled. A config written before the key existed loads unchanged and gets the default.
 

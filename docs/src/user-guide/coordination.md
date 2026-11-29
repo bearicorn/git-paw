@@ -708,6 +708,57 @@ This cursor-based approach is lossless -- no messages are missed between polls, 
 
 Coding agents make the same read through the bundled helper, never a raw `curl` — `.git-paw/skills/coordination/scripts/broker.sh poll [since]` issues `GET /messages/<agent-id>?since=<n>`, prints the returned messages, and ends with a `last_seq: <n>` line to pass as the next `since` (see [Broker helper](#broker-helper)).
 
+### The read cursor — did the agent read it?
+
+The `since` an agent polls with is also a receipt. A poll from `since=N` shows
+the agent has processed everything up to `N`, so the broker records the highest
+`since` each agent has polled with as that agent's **read cursor**. It never
+moves backwards: a later poll from `since=0` leaves it where it was.
+
+Every accepted `POST /publish` answers `202` with the sequence number the
+message was logged under:
+
+```json
+{ "seq": 42 }
+```
+
+Each `/status` agent row then reports the cursor, and the messages from the
+orchestrator above it that the agent has not read yet:
+
+```json
+{ "agent_id": "feat-auth", "read_through": 40,
+  "unread": { "count": 1, "oldest_seq": 42, "oldest_age_seconds": 310,
+              "messages": [ { "seq": 42, "age_seconds": 310 } ] }, ... }
+```
+
+`unread` counts every message the orchestrator sent the agent — feedback, a
+freeze, an answer, a verdict, an advanced-main — while the `[delivery]` question
+below looks only at unread feedback and freezes, the two that change what the
+agent should commit. With nothing unread, `unread` is `{ "count": 0 }`. A
+`since` above the highest sequence number the running broker has assigned is a
+cursor kept from an earlier broker, whose numbering a restart began again: it
+records nothing, and the broker answers it as `since=0` — the whole inbox, with
+a `last_seq` from the running broker — so the agent picks up its messages and
+resyncs. A poll for an agent with no inbox records nothing either.
+
+**Known limit:** `GET /messages` is not authenticated, so anything that can
+reach the broker can poll another agent's inbox and so mark its messages read.
+The cursor is a delivery signal between cooperating agents, not a proof. Older publishers that ignore
+the `202` body keep working, and every refusal keeps its status and body.
+
+**A commit over unread feedback raises a question.** When an agent commits (a
+`committed` `agent.artifact`) while orchestrator `agent.feedback` or an
+`orchestrator.freeze` sits unread in its inbox, the broker puts one
+`agent.question` into the orchestrator inbox, tagged `[delivery]`. It names the
+agent, the commit's `sha` and each unread `seq`, so an instruction the agent never
+read — "rebase onto main", say — cannot pass unnoticed. The question is raised
+once per unread set: a second commit over the same unread messages raises
+nothing new. It is sent as the broker's own `delivery-check` identity, which
+`/publish` refuses from anyone else. The cursor is the `since` an agent polls
+**with**, not the `last_seq` a poll returns, so the coordination skill has agents
+poll before every commit and, after handling what that poll returned, poll once
+more with the new `last_seq` right before committing.
+
 ## Waiting for Events
 
 `/messages/<agent_id>` is one agent's inbox. `GET /log` is the whole session's
@@ -837,7 +888,9 @@ for days with every pane alive and every agent reporting `working`. So
   "last_progress_unix_secs": 1761500000,
   "idle_seconds": 11520,
   "stall_threshold_seconds": 1800,
-  "stalled": true
+  "stalled": true,
+  "last_activity_unix_secs": null,
+  "busy_agents": []
 }
 ```
 
@@ -871,8 +924,25 @@ arriving while a wave sits on an unanswered prompt, so counting them would
 make the signal report healthy exactly when it matters most.
 
 A broker that has accepted no message at all reports its own start time as the
-last progress. `stalled` is `true` when the threshold is non-zero and
-`idle_seconds` exceeds it.
+last progress. `stalled` is `true` when the threshold is non-zero, `idle_seconds`
+exceeds it, **and** no agent has shown pane activity within it.
+
+**A busy agent is not a stall.** A turn that reads, thinks or runs a long test
+suite publishes nothing and moves no branch tip, yet the agent is plainly at
+work. So the broker host samples each registered agent's pane every 30 seconds
+through the terminal backend. A pane showing the CLI mid-response (its prompt
+profile's `mid_response_markers`, the check `__send` makes before typing) whose
+screen changed since the previous sample counts as **activity**. Activity is
+not progress — `idle_seconds` keeps counting — but it stamps
+`last_activity_unix_secs` (`null` before any) and keeps `stalled` false, and
+`busy_agents` lists the agents whose latest sample showed it. A hung stream
+keeps its mid-response footer but its screen stops changing, so it still
+stalls. The comparison ignores what ticks by itself: lines carrying a
+mid-response marker, numbers (with any unit glued to them, such as `6s`) and
+non-ASCII characters such as spinner glyphs — so a working line like
+`✽ Stewing… (6s · ↓ 321 tokens)` whose timer keeps counting over a hung stream
+is not activity. For the same reason a change in digits alone — a counter or a
+percentage moving — does not count as activity.
 
 The threshold is the `[broker] wave_stall_minutes` key — default **30**
 minutes, `0` to disable the flag while still reporting `idle_seconds`. See the

@@ -302,7 +302,7 @@ pub struct StatusResponse {
 }
 
 /// One agent row of a `GET /status` response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentStatus {
     /// Agent identifier (slugified branch name).
     pub agent_id: String,
@@ -321,6 +321,70 @@ pub struct AgentStatus {
     /// The agent's most recently reported modified files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modified_files: Vec<String>,
+    /// The agent's read cursor: the highest `since` it has polled its inbox
+    /// with. Every message at or below it has been read.
+    #[serde(default)]
+    pub read_through: u64,
+    /// Orchestrator messages in the agent's inbox above its read cursor.
+    #[serde(default)]
+    pub unread: UnreadSummary,
+}
+
+/// The orchestrator messages an agent has not read yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadSummary {
+    /// How many there are.
+    #[serde(default)]
+    pub count: u64,
+    /// The oldest one's sequence number, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_seq: Option<u64>,
+    /// Seconds since the oldest one was logged, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_age_seconds: Option<u64>,
+    /// Each one, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<UnreadMessage>,
+}
+
+/// One unread orchestrator message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadMessage {
+    /// Its sequence number.
+    pub seq: u64,
+    /// Seconds since it was logged.
+    pub age_seconds: u64,
+}
+
+impl UnreadSummary {
+    /// Summarises unread `(seq, logged_at)` pairs, oldest first, aged from `now`.
+    #[must_use]
+    pub fn from_unread(
+        unread: &[(u64, std::time::SystemTime)],
+        now: std::time::SystemTime,
+    ) -> Self {
+        let messages: Vec<UnreadMessage> = unread
+            .iter()
+            .map(|(seq, at)| UnreadMessage {
+                seq: *seq,
+                age_seconds: now.duration_since(*at).map_or(0, |d| d.as_secs()),
+            })
+            .collect();
+        let oldest = messages.first();
+        Self {
+            count: messages.len() as u64,
+            oldest_seq: oldest.map(|m| m.seq),
+            oldest_age_seconds: oldest.map(|m| m.age_seconds),
+            messages,
+        }
+    }
+}
+
+/// The `202` body of an accepted `POST /publish`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishResponse {
+    /// The sequence number the message was logged under.
+    pub seq: u64,
 }
 
 impl AgentStatus {
@@ -351,6 +415,8 @@ impl From<&AgentStatusEntry> for AgentStatus {
             last_seen_seconds: e.last_seen_seconds,
             phase: e.phase.clone(),
             modified_files: e.modified_files.clone(),
+            read_through: 0,
+            unread: UnreadSummary::default(),
         }
     }
 }

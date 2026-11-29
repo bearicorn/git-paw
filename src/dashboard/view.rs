@@ -120,7 +120,7 @@ fn status_line(model: &Model) -> String {
         Focus::Usage => "focus: usage (Tab: log)".to_string(),
         Focus::Log => "focus: log (Tab: usage)".to_string(),
     }];
-    if let Some(wave) = model.wave.filter(|w| w.stalled) {
+    if let Some(wave) = model.wave.as_ref().filter(|w| w.stalled) {
         let mut text = format!("\u{26a0} wave stalled {}", wave.idle_human());
         if model.broker_unreachable {
             let age = model

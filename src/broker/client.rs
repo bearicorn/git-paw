@@ -523,6 +523,7 @@ mod tests {
             last_seen_seconds: 30,
             phase: None,
             modified_files: Vec::new(),
+            ..Default::default()
         };
         let entry = row.into_entry(now);
         assert_eq!(

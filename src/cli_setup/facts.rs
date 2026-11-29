@@ -165,6 +165,9 @@ pub const SWEEP_GRANTED: &[&str] = &[
 ///   and `advanced-main` tells the drive loop the default branch moved, which
 ///   makes it rebase worker branches — the grant target reaches worker
 ///   sessions too, so neither may run there without a prompt;
+/// - `delivery` only reads the broker's status, but granting it would change
+///   every applied grant table; it stays behind a prompt until a change
+///   decides to grant it;
 /// - `classify` is removed by `classifier-retirement`; it is listed so the
 ///   dispatch guard keeps passing on either side of that merge.
 pub const SWEEP_NEVER_GRANTED: &[&str] = &[
@@ -177,6 +180,7 @@ pub const SWEEP_NEVER_GRANTED: &[&str] = &[
     "conflict-ack",
     "answer",
     "advanced-main",
+    "delivery",
     "classify",
 ];
 

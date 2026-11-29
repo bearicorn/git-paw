@@ -2302,3 +2302,12 @@ Test: `tests/orchestrator_skill_content.rs::a_kept_branch_on_remove_means_the_me
 - **THEN** it SHALL say that a `Kept branch` line for a branch you believed merged means the merge did not land, or that the worker committed after it
 
 Test: `tests/docs_dogfood_notes.rs::session_lifecycle_reads_a_kept_branch_as_not_landed`
+
+### Requirement: Coordination skill — poll the inbox before each commit
+
+The coordination skill SHALL instruct the coding agent to poll its broker inbox, and act on any `agent.feedback` or `orchestrator.freeze` it finds, before every commit, so orchestrator instructions are read before the work they affect is committed.
+
+#### Scenario: Skill orders poll before commit
+
+- **WHEN** the embedded coordination skill's commit guidance is inspected
+- **THEN** it instructs the agent to run the helper's `poll` before each `git commit` and to handle feedback and freeze messages first

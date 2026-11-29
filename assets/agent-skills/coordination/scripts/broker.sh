@@ -189,9 +189,10 @@ USAGE
 # POST a JSON BrokerMessage payload to /publish via the shared preamble's
 # status-checking publisher: a publish the broker rejects prints its error to
 # stderr and returns non-zero, so no subcommand reports a rejected publish as
-# done.
+# done. The broker's 202 body (the message's sequence number) is not for the
+# agent, so it is discarded rather than printed.
 publish() {
-  paw_publish "${BROKER}" "$1"
+  paw_publish "${BROKER}" "$1" >/dev/null
 }
 
 cmd_status() {

@@ -4587,6 +4587,7 @@ mod tests {
             last_seen_seconds: 0,
             cli: String::new(),
             modified_files: Vec::new(),
+            ..Default::default()
         }
     }
 

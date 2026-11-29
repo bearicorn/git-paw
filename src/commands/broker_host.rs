@@ -335,6 +335,13 @@ pub fn cmd_broker_host(
         }
     }
 
+    spawn_pane_sampler(
+        Arc::clone(&handle.state),
+        session_name.clone(),
+        config.clis.clone(),
+        Arc::clone(&shutdown),
+    );
+
     // Block until shutdown: SIGHUP, reparented to init, or a controlling
     // terminal it was given hanging up. Each wait is bounded, so every
     // condition is re-checked at least once per tick.
@@ -348,6 +355,178 @@ pub fn cmd_broker_host(
     // shutdown flush.
     drop(handle);
     Ok(())
+}
+
+/// How often the host samples each agent's pane for activity.
+const PANE_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Tells a busy agent from a dead one by sampling its pane.
+///
+/// A pane counts as **active** when its screen shows the CLI mid-response
+/// (the prompt profile's `mid_response_markers`, the check `__send` makes)
+/// and differs from the previous sample's. A hung stream keeps its
+/// mid-response footer but stops changing, so it is never active.
+#[derive(Debug, Default)]
+struct PaneActivitySampler {
+    /// Hash of each agent's previous capture.
+    last_capture: std::collections::HashMap<String, u64>,
+}
+
+/// An agent to sample: its id, the worktree that owns its pane, and the
+/// prompt profile of the CLI running there.
+struct SampleTarget {
+    agent_id: String,
+    worktree: PathBuf,
+    profile: config::CompiledPromptProfile,
+}
+
+impl PaneActivitySampler {
+    /// Captures each target's pane once and returns the agents that are
+    /// active, in target order. An agent without a live pane is not active
+    /// and forgets its previous capture.
+    fn sample<B: crate::terminal::TerminalBackend>(
+        &mut self,
+        backend: &B,
+        session: &SessionName,
+        targets: &[SampleTarget],
+    ) -> Vec<String> {
+        use std::hash::{Hash, Hasher};
+        let surfaces = backend.list_surfaces(session).unwrap_or_default();
+        let mut active = Vec::new();
+        for target in targets {
+            let roster = [(target.agent_id.as_str(), target.worktree.as_path())];
+            let capture = surfaces
+                .iter()
+                .find(|s| {
+                    s.owner
+                        .as_deref()
+                        .is_some_and(|owner| crate::surface::resolve_agent(owner, roster).is_some())
+                })
+                .and_then(|s| backend.capture_tail(&s.id));
+            let Some(capture) = capture else {
+                self.last_capture.remove(&target.agent_id);
+                continue;
+            };
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            screen_content(&capture, &target.profile).hash(&mut hasher);
+            let hash = hasher.finish();
+            let changed = self
+                .last_capture
+                .insert(target.agent_id.clone(), hash)
+                .is_some_and(|previous| previous != hash);
+            if changed && crate::supervisor::drive::pane_is_mid_response(&capture, &target.profile)
+            {
+                active.push(target.agent_id.clone());
+            }
+        }
+        active
+    }
+}
+
+/// The part of a captured screen that changes only when the agent does
+/// something: lines carrying a mid-response marker are dropped, and in the
+/// rest every number — with a unit glued to it, as in `4s`, `1m` or `12k` —
+/// and every non-ASCII character is removed and whitespace runs collapse.
+///
+/// A CLI's working line ticks by itself — a spinner glyph and an elapsed
+/// timer (`✽ Stewing… (6s · ↓ 321 tokens)`) keep changing while the stream
+/// behind them is hung — so hashing the raw capture would read a hung pane
+/// as busy forever.
+fn screen_content(capture: &str, profile: &config::CompiledPromptProfile) -> String {
+    let mut out = String::with_capacity(capture.len());
+    for line in capture.lines() {
+        let lowered = line.to_ascii_lowercase();
+        if profile
+            .mid_response_markers
+            .iter()
+            .any(|marker| lowered.contains(marker.as_str()))
+        {
+            continue;
+        }
+        let mut after_number = false;
+        let mut words = String::with_capacity(line.len());
+        for c in line.chars() {
+            if c.is_ascii_digit() || (after_number && c.is_ascii_alphabetic()) {
+                after_number = true;
+                continue;
+            }
+            after_number = false;
+            if c.is_ascii() {
+                words.push(c);
+            }
+        }
+        out.push_str(&words.split_whitespace().collect::<Vec<_>>().join(" "));
+        out.push('\n');
+    }
+    out
+}
+
+/// The broker's registered agents as sample targets: each watched worktree,
+/// with the prompt profile of its agent's CLI. A profile that does not
+/// compile leaves its agent unsampled.
+fn sample_targets(
+    state: &broker::BrokerState,
+    clis: &std::collections::HashMap<String, config::CustomCli>,
+) -> Vec<SampleTarget> {
+    let inner = state.read();
+    let mut targets: Vec<SampleTarget> = inner
+        .watched_paths
+        .iter()
+        .filter_map(|(worktree, agent_id)| {
+            let cli = inner.agent_clis.get(agent_id).map_or("", String::as_str);
+            let profile = crate::agent_cli::CliProfile::resolve(cli, clis)
+                .compiled_prompt_profile()
+                .ok()?;
+            Some(SampleTarget {
+                agent_id: agent_id.clone(),
+                worktree: worktree.clone(),
+                profile,
+            })
+        })
+        .collect();
+    targets.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+    targets
+}
+
+/// Samples every registered agent's pane each [`PANE_SAMPLE_INTERVAL`] on
+/// its own thread — the backend call blocks, so it stays off the broker's
+/// async workers — and records the result on the wave status. Stops once
+/// `shutdown` is set.
+fn spawn_pane_sampler(
+    state: Arc<broker::BrokerState>,
+    session: SessionName,
+    clis: std::collections::HashMap<String, config::CustomCli>,
+    shutdown: Arc<AtomicBool>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("pane-sampler".to_string())
+        .spawn(move || {
+            let backend = crate::terminal::tmux::TmuxBackend::new();
+            let mut sampler = PaneActivitySampler::default();
+            loop {
+                let targets = sample_targets(&state, &clis);
+                let active = sampler.sample(&backend, &session, &targets);
+                state.record_pane_activity(active, now_unix_secs());
+                let mut waited = Duration::ZERO;
+                while waited < PANE_SAMPLE_INTERVAL {
+                    if shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(LIFECYCLE_TICK);
+                    waited += LIFECYCLE_TICK;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("git-paw broker: pane sampling disabled ({e})");
+    }
+}
+
+/// Wall-clock seconds since the Unix epoch.
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Makes `SIGINT` harmless to this process: it is caught by a handler that
@@ -689,5 +868,120 @@ mod tests {
         .unwrap()
         .expect("receipt");
         assert_eq!(on_disk.broker_authority.as_deref(), Some("other-host"));
+    }
+
+    /// A broker state with a 60 s stall threshold, last progress five minutes
+    /// ago, and `feat-x` (claude) registered with a pane owned by `worktree`
+    /// on the fake backend, whose successive captures are `screens`.
+    fn busy_wave_fixture(
+        worktree: &Path,
+        screens: &[Option<&str>],
+    ) -> (broker::BrokerState, crate::terminal::fake::FakeBackend) {
+        let state = broker::BrokerState::new(None);
+        state.set_wave_stall_seconds(60);
+        state.set_last_progress_unix_secs(now_unix_secs() - 300);
+        state.register_watch_target(&broker::WatchTarget {
+            agent_id: "feat-x".to_string(),
+            cli: "claude".to_string(),
+            worktree_path: worktree.to_path_buf(),
+            ..Default::default()
+        });
+        let backend = crate::terminal::fake::FakeBackend::new();
+        let surface = backend.add_surface("paw-test", 1, Some(worktree));
+        backend.script_screens(&surface, screens);
+        (state, backend)
+    }
+
+    /// Samples the fixture's panes `sweeps` times, recording each sweep.
+    fn sample_sweeps(
+        state: &broker::BrokerState,
+        backend: &crate::terminal::fake::FakeBackend,
+        sweeps: usize,
+    ) {
+        let session = SessionName::from_recorded("paw-test".to_string());
+        let mut sampler = PaneActivitySampler::default();
+        for _ in 0..sweeps {
+            let targets = sample_targets(state, &std::collections::HashMap::new());
+            let active = sampler.sample(backend, &session, &targets);
+            state.record_pane_activity(active, now_unix_secs());
+        }
+    }
+
+    /// Scenario: A long silent turn is busy, not stalled.
+    #[test]
+    fn a_changing_mid_response_pane_keeps_the_wave_from_stalling() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (state, backend) = busy_wave_fixture(
+            tmp.path(),
+            &[
+                Some("Reading src/lib.rs\n esc to interrupt"),
+                Some("Running cargo test\n esc to interrupt"),
+            ],
+        );
+
+        sample_sweeps(&state, &backend, 2);
+
+        let wave = state.wave_status();
+        assert!(!wave.stalled, "{wave:?}");
+        assert!(wave.idle_seconds >= 300, "{wave:?}");
+        assert_eq!(wave.busy_agents, vec!["feat-x".to_string()]);
+        assert!(wave.last_activity_unix_secs.is_some());
+    }
+
+    /// Scenario: A frozen pane still stalls.
+    #[test]
+    fn a_static_mid_response_pane_still_stalls() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (state, backend) =
+            busy_wave_fixture(tmp.path(), &[Some("Thinking\n esc to interrupt")]);
+
+        sample_sweeps(&state, &backend, 3);
+
+        let wave = state.wave_status();
+        assert!(wave.stalled, "{wave:?}");
+        assert!(wave.busy_agents.is_empty(), "{wave:?}");
+        assert_eq!(wave.last_activity_unix_secs, None);
+    }
+
+    /// A hung stream keeps ticking its spinner glyph and elapsed timer; a
+    /// screen that differs only there is not activity.
+    #[test]
+    fn a_ticking_spinner_on_a_hung_stream_still_stalls() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (state, backend) = busy_wave_fixture(
+            tmp.path(),
+            &[
+                Some(
+                    "Edited src/lib.rs\n\u{273d} Stewing\u{2026} (6s \u{b7} \u{2193} 321 tokens)\n esc to interrupt",
+                ),
+                Some(
+                    "Edited src/lib.rs\n\u{273b} Stewing\u{2026} (19s \u{b7} \u{2193} 321 tokens)\n esc to interrupt",
+                ),
+                Some(
+                    "Edited src/lib.rs\n\u{2722} Stewing\u{2026} (1m 4s \u{b7} \u{2193} 321 tokens)\n esc to interrupt",
+                ),
+            ],
+        );
+
+        sample_sweeps(&state, &backend, 3);
+
+        let wave = state.wave_status();
+        assert!(wave.stalled, "{wave:?}");
+        assert!(wave.busy_agents.is_empty(), "{wave:?}");
+    }
+
+    /// A pane that changes at its idle input box is not mid-response, so it
+    /// is not activity.
+    #[test]
+    fn a_changing_idle_pane_is_not_activity() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (state, backend) =
+            busy_wave_fixture(tmp.path(), &[Some("done\n> "), Some("done again\n> ")]);
+
+        sample_sweeps(&state, &backend, 2);
+
+        let wave = state.wave_status();
+        assert!(wave.stalled, "{wave:?}");
+        assert!(wave.busy_agents.is_empty(), "{wave:?}");
     }
 }

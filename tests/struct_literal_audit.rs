@@ -67,6 +67,7 @@ const COVERED: &[Covered] = &[
     builder("RepoSessionFile", "src/session.rs"),
     builder("AgentStatusEntry", "src/broker/mod.rs"),
     builder("WaveStatus", "src/broker/mod.rs"),
+    builder("AgentStatus", "src/broker/wire.rs"),
     builder("RecordEntry", "src/cli_setup/record.rs"),
     builder("ActiveRun", "src/delegate.rs"),
     builder("ManualApproval", "src/supervisor/manual_approvals.rs"),

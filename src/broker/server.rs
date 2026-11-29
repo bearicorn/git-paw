@@ -332,7 +332,10 @@ async fn publish(
             // The conflict detector publishes in-process; nothing over HTTP
             // may speak as it.
             let sender = delivery::sender_id(&msg);
-            if sender == CONFLICT_DETECTOR_SENDER || sender == delivery::MERGE_CHECK_SENDER {
+            if sender == CONFLICT_DETECTOR_SENDER
+                || sender == delivery::MERGE_CHECK_SENDER
+                || sender == delivery::DELIVERY_CHECK_SENDER
+            {
                 return (
                     StatusCode::BAD_REQUEST,
                     axum::Json(ErrorBody::new(format!(
@@ -359,17 +362,21 @@ async fn publish(
             // async worker thread and stall the rest of the HTTP surface. The
             // delivery path itself — lock scope, routing, and the guard it
             // invokes — is unchanged; only where it executes moves.
-            if tokio::task::spawn_blocking(move || delivery::publish_message(&state, &msg))
-                .await
-                .is_err()
+            match tokio::task::spawn_blocking(move || delivery::publish_message(&state, &msg)).await
             {
-                return (
+                // The body tells the publisher the message's sequence number,
+                // so it can later ask whether its recipient read it.
+                Ok(seq) => (
+                    StatusCode::ACCEPTED,
+                    axum::Json(super::wire::PublishResponse { seq }),
+                )
+                    .into_response(),
+                Err(_) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     axum::Json(ErrorBody::new("publish task failed")),
                 )
-                    .into_response();
+                    .into_response(),
             }
-            StatusCode::ACCEPTED.into_response()
         }
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -608,6 +615,7 @@ async fn messages(
         None => 0,
     };
 
+    delivery::record_read(&state, &agent_id, since);
     let (msgs, last_seq) = delivery::poll_messages(&state, &agent_id, since);
     (
         StatusCode::OK,
@@ -749,6 +757,22 @@ async fn status(State(state): State<Arc<BrokerState>>) -> Response {
         }
         (inner.verified_shas.clone(), inner.frozen.clone())
     };
+    let now = std::time::SystemTime::now();
+    let agents: Vec<AgentStatus> = {
+        let inner = state.read();
+        agents
+            .iter()
+            .map(|entry| {
+                let (read_through, unread) =
+                    delivery::unread_orchestrator_messages(&inner, &entry.agent_id);
+                AgentStatus {
+                    read_through,
+                    unread: super::wire::UnreadSummary::from_unread(&unread, now),
+                    ..AgentStatus::from(entry)
+                }
+            })
+            .collect()
+    };
     // `repo_root` is what the stale-broker probe compares against its own
     // repository before it will reattach, so a broker that was started
     // without a declared repository reports an empty string rather than
@@ -766,7 +790,7 @@ async fn status(State(state): State<Arc<BrokerState>>) -> Response {
             version: env!("CARGO_PKG_VERSION").to_string(),
             schema_version: SCHEMA_VERSION,
             uptime_seconds: uptime,
-            agents: agents.iter().map(AgentStatus::from).collect(),
+            agents,
             repo_root,
             // Wave-level progress, alongside the per-agent rows: `agents[]`
             // answers "is anyone alive", `wave` answers "has anything
@@ -3067,5 +3091,235 @@ mod tests {
                 .is_empty()
         );
         assert!(!state.read().agents.contains_key("conflict-detector"));
+    }
+
+    /// GETs `uri` and returns the JSON body.
+    async fn get_json(state: &Arc<BrokerState>, uri: &str) -> serde_json::Value {
+        let resp = router(Arc::clone(state), true)
+            .oneshot(
+                loopback_request()
+                    .method("GET")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// The `/status` row for `agent`.
+    async fn status_row(state: &Arc<BrokerState>, agent: &str) -> serde_json::Value {
+        get_status(state).await["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["agent_id"] == agent)
+            .cloned()
+            .unwrap_or_else(|| panic!("no /status row for {agent}"))
+    }
+
+    /// Orchestrator feedback for `feat-xx`, published with the credential;
+    /// returns the `seq` the broker answered with.
+    async fn send_rebase_feedback(state: &Arc<BrokerState>) -> u64 {
+        let feedback = r#"{"type":"agent.feedback","agent_id":"feat-xx","payload":{"from":"orchestrator","errors":["rebase onto main"]}}"#;
+        let (status, body) = post_authority(state, feedback, Some(AUTHORITY)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        body["seq"].as_u64().expect("publish answers with a seq")
+    }
+
+    /// The `[delivery]` questions in the orchestrator inbox.
+    fn delivery_questions(state: &BrokerState) -> Vec<String> {
+        state
+            .read()
+            .queues
+            .get("orchestrator")
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, m)| match m {
+                BrokerMessage::Question { payload, .. }
+                    if payload.question.starts_with("[delivery]") =>
+                {
+                    Some(payload.question.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    const COMMIT: &str = r#"{"type":"agent.artifact","agent_id":"feat-xx","payload":{"status":"committed","exports":[],"modified_files":[],"sha":"ccc333"}}"#;
+
+    /// Scenario: The publisher learns the sequence number — the publish body
+    /// carries the seq `/log` lists the message under.
+    #[tokio::test]
+    async fn publish_answers_with_the_seq_the_log_lists() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let before = state.read().message_log.last().unwrap().0;
+
+        let seq = send_rebase_feedback(&state).await;
+
+        assert_eq!(seq, before + 1);
+        let log = get_json(&state, &format!("/log?since={before}")).await;
+        let entries = log["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{log}");
+        assert_eq!(entries[0]["seq"], seq);
+        assert_eq!(entries[0]["message"]["type"], "agent.feedback");
+    }
+
+    /// Scenarios: An unpolled message is unread; polling past it marks it read.
+    #[tokio::test]
+    async fn the_read_cursor_tracks_unread_orchestrator_messages() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let seq = send_rebase_feedback(&state).await;
+        get_json(&state, &format!("/messages/feat-xx?since={}", seq - 1)).await;
+
+        let row = status_row(&state, "feat-xx").await;
+        assert_eq!(row["read_through"], seq - 1);
+        assert_eq!(row["unread"]["count"], 1, "{row}");
+        assert_eq!(row["unread"]["oldest_seq"], seq);
+        assert!(row["unread"]["oldest_age_seconds"].is_u64(), "{row}");
+        assert_eq!(row["unread"]["messages"][0]["seq"], seq, "{row}");
+
+        get_json(&state, &format!("/messages/feat-xx?since={seq}")).await;
+        let row = status_row(&state, "feat-xx").await;
+        assert_eq!(row["read_through"], seq);
+        assert_eq!(row["unread"]["count"], 0, "{row}");
+        assert!(row["unread"].get("oldest_seq").is_none(), "{row}");
+
+        // The cursor never rewinds: a re-read from 0 keeps the message read.
+        get_json(&state, "/messages/feat-xx?since=0").await;
+        assert_eq!(status_row(&state, "feat-xx").await["read_through"], seq);
+    }
+
+    /// Scenarios: Unread rebase feedback followed by a commit is flagged once;
+    /// a second commit over the same unread set is not re-flagged.
+    #[tokio::test]
+    async fn a_commit_over_unread_feedback_raises_one_delivery_question() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let seq = send_rebase_feedback(&state).await;
+
+        assert_eq!(
+            post_authority(&state, COMMIT, None).await.0,
+            StatusCode::ACCEPTED
+        );
+        let questions = delivery_questions(&state);
+        assert_eq!(questions.len(), 1, "{questions:?}");
+        assert!(questions[0].contains("feat-xx"), "{}", questions[0]);
+        assert!(questions[0].contains("ccc333"), "{}", questions[0]);
+        assert!(questions[0].contains(&seq.to_string()), "{}", questions[0]);
+
+        let again = COMMIT.replace("ccc333", "ddd444");
+        assert_eq!(
+            post_authority(&state, &again, None).await.0,
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(delivery_questions(&state).len(), 1);
+    }
+
+    /// A commit made after the worker polled past the feedback raises nothing,
+    /// and the delivery-check sender id is reserved.
+    #[tokio::test]
+    async fn a_commit_after_reading_the_feedback_raises_no_question() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let seq = send_rebase_feedback(&state).await;
+        get_json(&state, &format!("/messages/feat-xx?since={seq}")).await;
+
+        assert_eq!(
+            post_authority(&state, COMMIT, None).await.0,
+            StatusCode::ACCEPTED
+        );
+        assert!(delivery_questions(&state).is_empty());
+
+        let spoof = r#"{"type":"agent.question","agent_id":"delivery-check","payload":{"question":"[delivery] fake"}}"#;
+        assert_eq!(
+            post_authority(&state, spoof, None).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    /// Scenario: a worker resyncs after a broker restart. Its cursor from the
+    /// earlier broker (`since=500`) is above anything this broker numbered:
+    /// the poll records nothing and answers from the start of the inbox, so
+    /// feedback published since is delivered and stays unread until the
+    /// worker polls past it with this broker's `last_seq`.
+    #[tokio::test]
+    async fn a_stale_cursor_after_a_restart_resyncs_and_marks_nothing_read() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let seq = send_rebase_feedback(&state).await;
+
+        let first = get_json(&state, "/messages/feat-xx?since=500").await;
+        let delivered = first["messages"].as_array().unwrap();
+        assert!(
+            delivered.iter().any(|m| m["type"] == "agent.feedback"),
+            "{first}"
+        );
+        assert_eq!(first["last_seq"], seq, "{first}");
+        let row = status_row(&state, "feat-xx").await;
+        assert_eq!(row["read_through"], 0, "{row}");
+        assert_eq!(row["unread"]["oldest_seq"], seq, "{row}");
+
+        // A second stale poll still marks nothing read.
+        get_json(&state, "/messages/feat-xx?since=500").await;
+        assert_eq!(status_row(&state, "feat-xx").await["unread"]["count"], 1);
+
+        // Polling with the cursor this broker returned is the read receipt.
+        get_json(&state, &format!("/messages/feat-xx?since={seq}")).await;
+        let row = status_row(&state, "feat-xx").await;
+        assert_eq!(row["read_through"], seq, "{row}");
+        assert_eq!(row["unread"]["count"], 0, "{row}");
+    }
+
+    /// Scenario: a poll for an agent with no inbox records no cursor.
+    #[tokio::test]
+    async fn a_poll_for_an_unknown_agent_records_no_cursor() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        get_json(&state, "/messages/feat-nobody?since=1").await;
+        assert!(!state.read().read_through.contains_key("feat-nobody"));
+    }
+
+    /// The `[delivery]` question reaches the orchestrator inbox ahead of the
+    /// same commit's verify nudge.
+    #[tokio::test]
+    async fn the_delivery_question_precedes_the_verify_nudge() {
+        let state = Arc::new(
+            BrokerState::new(None)
+                .with_authority(Some(AUTHORITY.to_string()))
+                .with_verify_on_commit_nudge(true),
+        );
+        register(&state, "feat-xx").await;
+        send_rebase_feedback(&state).await;
+
+        assert_eq!(
+            post_authority(&state, COMMIT, None).await.0,
+            StatusCode::ACCEPTED
+        );
+
+        let inner = state.read();
+        let inbox = inner
+            .queues
+            .get("orchestrator")
+            .expect("orchestrator inbox");
+        let position = |pred: &dyn Fn(&BrokerMessage) -> bool| {
+            inbox
+                .iter()
+                .position(|(_, m)| pred(m))
+                .expect("message present")
+        };
+        let question = position(
+            &|m| matches!(m, BrokerMessage::Question { payload, .. } if payload.question.starts_with("[delivery]")),
+        );
+        let nudge = position(&|m| matches!(m, BrokerMessage::VerifyNow { .. }));
+        assert!(question < nudge, "{inbox:?}");
     }
 }
