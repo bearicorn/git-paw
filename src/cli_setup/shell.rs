@@ -157,6 +157,7 @@ pub fn collect_snapshots(
         target,
         exclude,
         record_path: record::record_path(&layout.git_common_dir),
+        main_checkout: layout.main_checkout.clone(),
     })
 }
 

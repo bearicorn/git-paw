@@ -78,3 +78,9 @@ test = "tests/sweep_sh_stuck_detection.rs::each_shape_dedups_per_agent_and_shape
 symptom = "the fixture's `git paw init` exceeds its 10 s budget, or the first publish misses its 2 s timeout so nothing is deduped, under load; a fresh binary's first run here took 18 s; passes alone most runs"
 first_seen = "2026-11-26"
 tracking = "W6-05, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/unattended_drive_e2e.rs::unattended_reports_escalated_for_review_when_branch_unmerged"
+symptom = "the fixture's `git commit --allow-empty` in commit_ahead fails under parallel load; passes alone (3/3)"
+first_seen = "2026-11-30"
+tracking = "W7, v0.21.0 dogfood"

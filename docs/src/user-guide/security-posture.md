@@ -283,6 +283,18 @@ the Write tool, on a package helper, its preamble, a package `SKILL.md` and a
 compatibility copy, at any depth, from a worker's directory and from a root
 session reaching into a worker's copy.
 
+Those `**/` rules resolve against each session's working directory, so they do
+not reach the main checkout's helpers — the ones the orchestrator runs — when a
+worker names them by absolute path from its own worktree. The item therefore
+also writes `Edit(//<main-checkout>/.git-paw/skills/**)` and
+`Edit(//<main-checkout>/.git-paw/scripts/**)` to `deny`, naming the main
+checkout by its absolute path. On Claude Code 2.1.332 in auto mode a worker
+rewrote the main checkout's `broker.sh` by absolute path without a prompt
+under the relative rules alone; with the absolute rules the Edit tool and a
+shell redirect against it were both refused. `git paw doctor` reports an
+allowlist without them, or with rules naming another checkout path, as out of
+date.
+
 **After an upgrade from v0.19.0 or earlier**, grants applied by the older
 version name `.git-paw/scripts/…`, which nothing bundled calls any more;
 `git paw doctor` reports them out of date, and only you replace them

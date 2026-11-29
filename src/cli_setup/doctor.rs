@@ -49,6 +49,9 @@ pub struct SetupProbe {
     /// Helper scripts in the main checkout and the current session's
     /// worktrees, checked against the bundled copies.
     pub helpers: Vec<HelperState>,
+    /// Canonical absolute path of the main checkout, which the absolute-path
+    /// protection rules must name.
+    pub main_checkout: PathBuf,
 }
 
 /// Everything the broad-grant advisory reads.
@@ -87,6 +90,12 @@ fn check_one(identity: &str, probe: &SetupProbe) -> CheckResult {
 
     if recorded.is_empty() {
         return CheckResult::ok(GROUP_CLIS, name, available_items(row)).with_id(&setup_id);
+    }
+
+    // Checked before the hand-edit check: after a move every recorded entry
+    // names the old settings file, so that check would misreport the cause.
+    if let Some(warning) = check_moved_checkout(identity, &name, row, &recorded, probe) {
+        return warning;
     }
 
     // A recorded entry that is gone from its file, or no longer equal to what
@@ -138,6 +147,132 @@ fn check_one(identity: &str, probe: &SetupProbe) -> CheckResult {
     .with_id(&setup_id)
 }
 
+/// Reports an applied allowlist whose absolute-path protection names a
+/// checkout path other than the main checkout's current one: the checkout
+/// moved, so those rules guard nothing.
+fn check_moved_checkout(
+    identity: &str,
+    name: &str,
+    row: Option<&CliSetupFacts>,
+    recorded: &[&RecordEntry],
+    probe: &SetupProbe,
+) -> Option<CheckResult> {
+    let row = row?;
+    let old_rules: Vec<&str> = recorded
+        .iter()
+        .filter(|e| e.is_for_item(SetupItem::Allowlist) && e.kind == EntryKind::Deny)
+        .map(|e| e.value.as_str())
+        .filter(|v| {
+            facts::absolute_protection_checkout(v)
+                .is_some_and(|root| Path::new(root) != probe.main_checkout)
+        })
+        .collect();
+    let old_path = facts::absolute_protection_checkout(old_rules.first()?)?;
+    let target = probe.targets.get(identity).map_or_else(
+        || row.allowlist_target.to_string(),
+        |p| p.display().to_string(),
+    );
+    Some(
+        CheckResult::warn(
+            GROUP_CLIS,
+            name.to_string(),
+            format!(
+                "the applied allowlist is out of date — the main checkout moved: its \
+                 absolute-path helper protection names the old path {old_path}, so it does not guard the helpers \
+                 at {}",
+                probe.main_checkout.display()
+            ),
+            format!(
+                "run `git paw setup-cli {identity} --undo --yes` (the record names the old \
+                 path, so it only forgets it), then `git paw setup-cli {identity} --allowlist \
+                 --yes`, and delete the old-path rules ({}) from {target} by hand",
+                old_rules.join(", ")
+            ),
+        )
+        .with_id(format!("clis.setup-{}", crate::doctor::id_slug(identity))),
+    )
+}
+
+/// Reports an applied allowlist that lacks entries this version plans, or
+/// whose record holds entries it no longer plans.
+fn out_of_date_warning(
+    identity: &str,
+    name: &str,
+    missing: usize,
+    absolute_missing: bool,
+    withdrawn: usize,
+) -> CheckResult {
+    let mut reasons = Vec::new();
+    if missing > 0 {
+        reasons.push(format!(
+            "this version of git-paw would also write {missing} entr{}{}",
+            if missing == 1 { "y" } else { "ies" },
+            if absolute_missing {
+                ", the absolute-path helper protection among them"
+            } else {
+                ""
+            }
+        ));
+    }
+    if withdrawn > 0 {
+        reasons.push(format!(
+            "the record holds {withdrawn} entr{} this version no longer plans",
+            if withdrawn == 1 { "y" } else { "ies" }
+        ));
+    }
+    CheckResult::warn(
+        GROUP_CLIS,
+        name.to_string(),
+        format!(
+            "the applied allowlist is out of date — {}",
+            reasons.join("; ")
+        ),
+        format!(
+            "run `git paw setup-cli {identity} --undo --yes`, then \
+             `git paw setup-cli {identity} --allowlist --yes` to re-apply the current set"
+        ),
+    )
+    .with_id(format!("clis.setup-{}", crate::doctor::id_slug(identity)))
+}
+
+/// Reports an applied allowlist that lacks only the absolute-path protection
+/// for the current main checkout.
+fn missing_absolute_warning(identity: &str, name: &str, missing: &[&str]) -> CheckResult {
+    CheckResult::warn(
+        GROUP_CLIS,
+        name.to_string(),
+        format!(
+            "the applied allowlist is out of date — it lacks the absolute-path helper \
+             protection for this checkout ({})",
+            missing.join(", ")
+        ),
+        format!("run `git paw setup-cli {identity} --allowlist --yes` to add it"),
+    )
+    .with_id(format!("clis.setup-{}", crate::doctor::id_slug(identity)))
+}
+
+/// Reports a main checkout whose path cannot be named literally in a rule,
+/// so no absolute-path protection guards its helpers.
+fn inexpressible_checkout_warning(identity: &str, name: &str, probe: &SetupProbe) -> CheckResult {
+    CheckResult::warn(
+        GROUP_CLIS,
+        name.to_string(),
+        format!(
+            "the absolute-path helper protection cannot be expressed for the main checkout's \
+             path {}: it holds a character a permission rule reads as pattern syntax (one of \
+             * ? [ ] \\ ( )), so a worker reaching the main checkout's helpers by absolute \
+             path is not refused",
+            probe.main_checkout.display()
+        ),
+        format!(
+            "move the main checkout to a path without those characters, then run \
+             `git paw setup-cli {identity} --undo --yes` and \
+             `git paw setup-cli {identity} --allowlist --yes`"
+        ),
+    )
+    .with_id(format!("clis.setup-{}", crate::doctor::id_slug(identity)))
+}
+
 /// Reports an applied setup that no longer matches what this binary would
 /// write, or a granted helper that no longer matches the bundled copy.
 fn check_against_current_plan(
@@ -177,7 +312,10 @@ fn check_against_current_plan(
         let plan = [
             (row.allow_key_path, facts::planned_allow_entries()),
             (row.ask_key_path, facts::planned_ask_entries()),
-            (row.deny_key_path, facts::planned_deny_entries()),
+            (
+                row.deny_key_path,
+                facts::planned_deny_entries(&probe.main_checkout),
+            ),
         ];
 
         // Judged against the target file, not the record: apply skips a value
@@ -185,7 +323,7 @@ fn check_against_current_plan(
         // the user already had would otherwise read as missing forever — and
         // the remedy below could never clear it, because undo leaves that
         // entry in place and a re-apply skips it again.
-        let missing = plan
+        let missing_values: Vec<&String> = plan
             .iter()
             .flat_map(|(key_path, values)| values.iter().map(move |v| (*key_path, v)))
             .filter(|(key_path, value)| {
@@ -193,45 +331,42 @@ fn check_against_current_plan(
                     .as_ref()
                     .is_some_and(|root| value_at(root, key_path, value))
             })
-            .count();
+            .map(|(_, value)| value)
+            .collect();
+        let missing = missing_values.len();
+        let absolute = facts::absolute_protection_rules(&probe.main_checkout);
+        let missing_absolute: Vec<&str> = missing_values
+            .iter()
+            .filter(|v| absolute.contains(v))
+            .map(|v| v.as_str())
+            .collect();
 
         // The other direction: the record holds a grant this version has
         // withdrawn, so what is applied is equally out of date.
-        let wanted: Vec<String> = plan.into_iter().flat_map(|(_, values)| values).collect();
+        let wanted: Vec<&String> = plan.iter().flat_map(|(_, values)| values).collect();
         let withdrawn = applied
             .iter()
             .filter(|a| !wanted.iter().any(|w| w == *a))
             .count();
 
+        // Only the absolute-path rules are missing: a re-apply adds them,
+        // with nothing to undo first.
+        if withdrawn == 0 && missing > 0 && missing_absolute.len() == missing {
+            return Some(missing_absolute_warning(identity, name, &missing_absolute));
+        }
+
         if missing > 0 || withdrawn > 0 {
-            let mut reasons = Vec::new();
-            if missing > 0 {
-                reasons.push(format!(
-                    "this version of git-paw would also write {missing} entr{}",
-                    if missing == 1 { "y" } else { "ies" }
-                ));
-            }
-            if withdrawn > 0 {
-                reasons.push(format!(
-                    "the record holds {withdrawn} entr{} this version no longer plans",
-                    if withdrawn == 1 { "y" } else { "ies" }
-                ));
-            }
-            return Some(
-                CheckResult::warn(
-                    GROUP_CLIS,
-                    name.to_string(),
-                    format!(
-                        "the applied allowlist is out of date — {}",
-                        reasons.join("; ")
-                    ),
-                    format!(
-                        "run `git paw setup-cli {identity} --undo`, then \
-                     `git paw setup-cli {identity} --allowlist` to re-apply the current set"
-                    ),
-                )
-                .with_id(&setup_id),
-            );
+            return Some(out_of_date_warning(
+                identity,
+                name,
+                missing,
+                !missing_absolute.is_empty(),
+                withdrawn,
+            ));
+        }
+
+        if facts::absolute_protection_is_inexpressible(&probe.main_checkout) {
+            return Some(inexpressible_checkout_warning(identity, name, probe));
         }
     }
 
@@ -393,9 +528,9 @@ pub fn check_broad_grants(probe: &BroadGrantProbe) -> Vec<CheckResult> {
         ];
     };
 
+    // Only the allow list is inspected, so the deny rules cannot match.
     let mut ours = facts::planned_allow_entries();
     ours.extend(facts::planned_ask_entries());
-    ours.extend(facts::planned_deny_entries());
 
     let broad: Vec<String> = root
         .get("permissions")
@@ -1010,6 +1145,11 @@ mod tests {
     use crate::cli_setup::record::EntryKind;
     use crate::doctor::CheckStatus;
 
+    /// The main checkout the fixtures' target file lives in.
+    fn root() -> PathBuf {
+        PathBuf::from("/repo")
+    }
+
     fn target() -> PathBuf {
         PathBuf::from("/repo/.claude/settings.local.json")
     }
@@ -1045,7 +1185,7 @@ mod tests {
             entries.push(entry(&v, EntryKind::Ask, Some("permissions.ask")));
             ask.push(v);
         }
-        for v in facts::planned_deny_entries() {
+        for v in facts::planned_deny_entries(&root()) {
             entries.push(entry(&v, EntryKind::Deny, Some("permissions.deny")));
             deny.push(v);
         }
@@ -1059,6 +1199,7 @@ mod tests {
             files,
             targets: BTreeMap::from([("claude".to_string(), target())]),
             helpers: Vec::new(),
+            main_checkout: root(),
         }
     }
 
@@ -1130,6 +1271,95 @@ mod tests {
         let remedy = c.remedy.clone().unwrap_or_default();
         assert!(remedy.contains("--undo"), "{remedy}");
         assert!(remedy.contains("--allowlist"), "{remedy}");
+    }
+
+    /// Scenario: An allowlist without the absolute-path protection is out of
+    /// date — whether the rules are missing or name another checkout, and
+    /// the fix named is the `--allowlist --yes` re-run.
+    #[test]
+    fn an_allowlist_without_absolute_protection_is_out_of_date() {
+        let absolute = facts::absolute_protection_rules(&root());
+
+        // Applied before the absolute rules existed: neither recorded nor in
+        // the file.
+        let mut missing = applied_probe();
+        missing.entries.retain(|e| !absolute.contains(&e.value));
+        let content = missing.files.get(&target()).cloned().flatten().unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&content).unwrap();
+        file["permissions"]["deny"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| !absolute.iter().any(|a| v.as_str() == Some(a.as_str())));
+        missing.files.insert(target(), Some(file.to_string()));
+
+        // Applied at /repo, then the checkout moved: the rules name the old
+        // path.
+        let moved = SetupProbe {
+            main_checkout: PathBuf::from("/moved/repo"),
+            ..applied_probe()
+        };
+
+        // Only the absolute rules are missing: named, and added by a
+        // re-apply with no undo first.
+        let c = only(&check_cli_setup(&missing), "claude setup");
+        assert_eq!(c.status, CheckStatus::Warn, "{}", c.detail);
+        assert!(c.detail.contains("out of date"), "{}", c.detail);
+        assert!(
+            c.detail.contains("absolute-path helper protection"),
+            "{}",
+            c.detail
+        );
+        assert!(c.detail.contains(&absolute[0]), "{}", c.detail);
+        let remedy = c.remedy.unwrap_or_default();
+        assert_eq!(
+            remedy,
+            "run `git paw setup-cli claude --allowlist --yes` to add it"
+        );
+
+        // Moved: said so, the old path named, and the old rules left to the
+        // user, because undo cannot reach them.
+        let c = only(&check_cli_setup(&moved), "claude setup");
+        assert_eq!(c.status, CheckStatus::Warn, "{}", c.detail);
+        assert!(c.detail.contains("out of date"), "{}", c.detail);
+        assert!(c.detail.contains("main checkout moved"), "{}", c.detail);
+        assert!(c.detail.contains("old path /repo"), "{}", c.detail);
+        assert!(c.detail.contains("/moved/repo"), "{}", c.detail);
+        let remedy = c.remedy.unwrap_or_default();
+        assert!(
+            remedy.contains("git paw setup-cli claude --allowlist --yes"),
+            "{remedy}"
+        );
+        assert!(remedy.contains("by hand"), "{remedy}");
+        assert!(remedy.contains(&absolute[0]), "{remedy}");
+
+        // The current rules for this checkout: intact.
+        let c = only(&check_cli_setup(&applied_probe()), "claude setup");
+        assert_eq!(c.status, CheckStatus::Ok, "{}", c.detail);
+    }
+
+    /// A main checkout whose path holds rule syntax gets no absolute rules,
+    /// so nothing reads as missing — doctor still warns rather than report OK.
+    #[test]
+    fn a_checkout_path_with_rule_syntax_is_a_warning() {
+        let probe = SetupProbe {
+            main_checkout: PathBuf::from("/Users/me/proj[old]"),
+            ..applied_probe()
+        };
+        // The fixture's record holds the /repo rules; drop them so only the
+        // path itself is at issue.
+        let probe = SetupProbe {
+            entries: probe
+                .entries
+                .iter()
+                .filter(|e| facts::absolute_protection_checkout(&e.value).is_none())
+                .cloned()
+                .collect(),
+            ..probe
+        };
+        let c = only(&check_cli_setup(&probe), "claude setup");
+        assert_eq!(c.status, CheckStatus::Warn, "{}", c.detail);
+        assert!(c.detail.contains("cannot be expressed"), "{}", c.detail);
+        assert!(c.detail.contains("/Users/me/proj[old]"), "{}", c.detail);
     }
 
     /// `orchestrator-read-surface`'s documented upgrade path: a user who
@@ -1336,6 +1566,7 @@ mod tests {
             files: BTreeMap::from([(target(), Some(body.to_string()))]),
             targets: BTreeMap::from([("claude".to_string(), target())]),
             helpers: Vec::new(),
+            main_checkout: root(),
         };
 
         let c = only(&check_cli_setup(&probe), "claude setup");
@@ -2010,7 +2241,7 @@ mod tests {
                     "permissions": {
                         "allow": facts::planned_allow_entries(),
                         "ask": facts::planned_ask_entries(),
-                        "deny": facts::planned_deny_entries(),
+                        "deny": facts::planned_deny_entries(&root()),
                     }
                 })
                 .to_string(),

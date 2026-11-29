@@ -119,6 +119,39 @@ alone — it writes these in the same file and the same replacement:
 | `Edit(**/.git-paw/skills/**)` | deny | refuses the CLI's file-editing tools on any installed skill package — the granted helpers under its `scripts/` included — at any depth |
 | `Edit(**/.git-paw/scripts/**)` | deny | the same for any compatibility helper directory, because the copies still run |
 | `Edit(**/.git-paw/config.toml)` | ask | the helpers read this file (the broker address), so a change to it always prompts |
+| `Edit(//<main-checkout>/.git-paw/skills/**)` | deny | the same refusal for the main checkout's installed packages, named by absolute path |
+| `Edit(//<main-checkout>/.git-paw/scripts/**)` | deny | the same for the main checkout's compatibility helper directory |
+
+`<main-checkout>` is the main checkout's absolute path without its leading `/`
+(the CLI marks an absolute path with `//`), so a checkout at `/work/repo` gets
+`Edit(//work/repo/.git-paw/skills/**)`. The `**/` rules are resolved against
+each session's working directory, so they guard nothing outside a worker's own
+worktree — and the helpers the orchestrator runs live only in the main
+checkout. Without the absolute rules a worker in auto mode could rewrite them
+by absolute path with no prompt; with them, the Edit tool and a shell redirect
+against those files are refused (confirmed on Claude Code 2.1.332 with
+`--permission-mode auto`).
+
+The absolute rules name the checkout's **canonical** path, with every symbolic
+link resolved (on macOS, `/private/tmp/…` rather than `/tmp/…`); a session that
+reaches the helpers through a symlinked alias of that path may not match them.
+
+The absolute rules name the checkout where you ran `setup-cli`. If you move or
+rename the main checkout, `git paw doctor` reports that it moved and that the
+rules name the old path. Fix it from the new location:
+
+1. `git paw setup-cli claude --undo --yes` — the record names the old path, so
+   this only forgets it; it cannot remove the old-path rules.
+2. `git paw setup-cli claude --allowlist --yes` — adds the rules for the new
+   path.
+3. Delete the two old-path lines (`Edit(//<old-path>/.git-paw/skills/**)` and
+   `Edit(//<old-path>/.git-paw/scripts/**)`) from `.claude/settings.local.json`
+   by hand.
+
+A checkout path holding any of `* ? [ ] \ ( )` cannot be named in a rule:
+the CLI reads those as pattern syntax, or as the end of the rule. `setup-cli`
+then plans no absolute rules and prints a warning naming the path, and
+`git paw doctor` warns the same way; move the checkout to a path without them.
 
 The whole package directory is denied, not just its `scripts/`: nothing an
 agent should edit lives there. The fact gate confirmed both deny rules against

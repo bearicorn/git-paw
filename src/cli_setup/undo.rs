@@ -1244,6 +1244,23 @@ mod tests {
         assert!(removed_values(&p).is_empty(), "{:?}", removed_values(&p));
     }
 
+    // Scenario: Absolute-path protection is planned for the main checkout —
+    // recorded and removed by undo like every other protection entry, while
+    // a copy the user wrote themselves (never recorded) stays.
+    #[test]
+    fn undo_removes_the_absolute_protection_it_added_and_keeps_the_users_copy() {
+        let ours = "Edit(//repo/.git-paw/skills/**)";
+        let theirs = "Edit(//repo/.git-paw/scripts/**)";
+        let rec = record(vec![deny_entry(ours)]);
+        let snapshots = snaps(&format!(
+            r#"{{"permissions":{{"deny":["{ours}","{theirs}"]}}}}"#
+        ));
+        let p = plan_ok(&rec, &CLAUDE, &snapshots);
+        assert_eq!(removed_values(&p), [ours]);
+        assert!(p.retained.is_empty(), "{:?}", p.retained);
+        assert!(p.reported.is_empty(), "{:?}", p.reported);
+    }
+
     #[test]
     fn both_helper_path_shapes_are_recognised() {
         assert!(names_helper_script("Bash(.git-paw/scripts/broker.sh *)"));
