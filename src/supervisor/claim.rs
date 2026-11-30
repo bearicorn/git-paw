@@ -118,13 +118,15 @@ impl PaneClaim {
             scope.spawn(|| {
                 let tick = CLAIM_TTL / 4;
                 let step = Duration::from_millis(50);
-                let mut since = Duration::ZERO;
+                // Measured on the clock, not by counting steps: under load a
+                // 50 ms sleep can take far longer, and counted steps would let
+                // the claim age past its TTL while the work still runs.
+                let mut last = std::time::Instant::now();
                 while !done.load(Ordering::Relaxed) {
                     std::thread::sleep(step);
-                    since += step;
-                    if since >= tick {
+                    if last.elapsed() >= tick {
                         let _ = self.file.set_modified(std::time::SystemTime::now());
-                        since = Duration::ZERO;
+                        last = std::time::Instant::now();
                     }
                 }
             });
