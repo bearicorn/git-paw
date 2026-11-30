@@ -197,6 +197,15 @@ impl Fixture {
             .status()
             .expect("tmux");
         assert!(status.success(), "tmux new-session");
+        // tmux reads the pane's path from its shell, which may not have
+        // started yet; wait so tests see the surface at `cwd`.
+        assert!(
+            helpers::wait_until(std::time::Duration::from_secs(15), || {
+                self.pane_paths().iter().any(|p| Path::new(p) == cwd)
+            }),
+            "the terminal pane never reported {}",
+            cwd.display()
+        );
     }
 
     fn pane_paths(&self) -> Vec<String> {
