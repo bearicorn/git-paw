@@ -4,8 +4,10 @@
 # Runs every test and bench harness binary isolated from the caller's tmux
 # server: TMUX, TMUX_PANE and GIT_PAW_BROKER_URL removed, and TMUX_TMPDIR set
 # to a private directory. When the binary exits or the run is interrupted, the
-# tmux server in that directory is killed and the directory removed. Binaries
-# outside a `deps` directory (`cargo run`) run unchanged.
+# tmux server in that directory is killed and the directory removed. A harness
+# binary sits in `deps/` (Cargo before 1.100) or in `build/<pkg>/<hash>/out/`
+# (Cargo 1.100's build-dir layout); any other binary (`cargo run`) runs
+# unchanged.
 
 set -u
 
@@ -14,9 +16,16 @@ if [ $# -lt 1 ]; then
 	exit 2
 fi
 
-if [ "$(basename "$(dirname "$1")")" != deps ]; then
-	exec "$@"
-fi
+parent=$(dirname "$1")
+case "$(basename "$parent")" in
+deps) ;;
+out)
+	if [ "$(basename "$(dirname "$(dirname "$(dirname "$parent")")")")" != build ]; then
+		exec "$@"
+	fi
+	;;
+*) exec "$@" ;;
+esac
 
 # Same base as tests/helpers::socket_base(), so socket paths stay short
 # whatever TMPDIR or TMUX_TMPDIR the caller has.

@@ -44,6 +44,12 @@ impl Probe {
         Self::at("deps", body)
     }
 
+    /// A harness binary as Cargo 1.100's build-dir lays it out:
+    /// `<dir>/build/<pkg>/<hash>/out/probe`.
+    fn in_build_out(body: &str) -> Self {
+        Self::at("build/git-paw/0123abcd/out", body)
+    }
+
     /// A binary as `cargo run` lays it out, outside any `deps` directory.
     fn outside_deps(body: &str) -> Self {
         Self::at("debug", body)
@@ -54,7 +60,7 @@ impl Probe {
 
         let sandbox = TempDir::new().expect("create probe sandbox");
         let dir = sandbox.path().join(subdir);
-        std::fs::create_dir(&dir).expect("create probe dir");
+        std::fs::create_dir_all(&dir).expect("create probe dir");
         let out = sandbox.path().join("probe.out");
         let path = dir.join("probe");
         let script = format!("#!/bin/sh\nout='{}'\n{body}\n", out.display());
@@ -194,6 +200,23 @@ fn the_runner_strips_the_inherited_tmux_environment() {
     let dir = PathBuf::from(field(&seen, "TMUX_TMPDIR"));
     assert_runner_dir(&dir);
     assert!(!dir.exists(), "the run's directory is removed afterwards");
+}
+
+/// Spec: "A harness binary in Cargo's build-dir layout is isolated".
+#[test]
+fn the_runner_isolates_a_harness_binary_in_the_build_dir_layout() {
+    let probe =
+        Probe::in_build_out(r#"echo "TMUX=${TMUX-unset} TMUX_TMPDIR=$TMUX_TMPDIR" >"$out""#);
+
+    let out = run_in_pane("/tmp/tmux-0/default,1,0", &probe.path, &[])
+        .output()
+        .expect("run the runner");
+    assert!(out.status.success(), "{out:?}");
+
+    let seen = probe.output();
+    assert!(seen.starts_with("TMUX=unset "), "{seen}");
+    let dir = PathBuf::from(seen.trim().rsplit("TMUX_TMPDIR=").next().unwrap());
+    assert_runner_dir(&dir);
 }
 
 /// Spec: "A unit test's session lands on the private server".
