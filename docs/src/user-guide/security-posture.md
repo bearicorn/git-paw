@@ -156,9 +156,20 @@ worker runs there.
   from `accept-edits` (what `auto` launched before) to `auto`. A version-1 file
   that writes `"auto"` keeps `accept-edits`. To keep the old behaviour, set
   `[workers] approval = "accept-edits"`.
-- **It can fall back silently.** When the CLI's auto mode is unavailable to
-  your account or model, the CLI may fall back to another mode without saying
-  so. `git paw doctor` does not detect this, because it never invokes the CLI.
+- **Start and add check the mode a worker got.** When the CLI's auto mode is
+  unavailable to your account or model, the CLI can start in another mode
+  without saying so (Claude Code starts in manual mode). `git paw start` and
+  `git paw add` read each Claude worker's status line once it is ready: if it
+  shows another mode, start stops the session it created (add removes only the
+  agent it added) and fails with an `error:` line naming the worker, the mode
+  it got and the `[workers] approval` setting to change. The same check runs
+  when `git paw start` recovers a stopped session, so re-running start
+  unchanged fails the same way. Restarting a paused session does not stop it:
+  a worker not in auto mode keeps its held prompt and the restart warns. If no
+  mode shows within the launch's 20-second wait, shared by all its workers,
+  the command prints one `warning:` per worker and continues. Families that
+  declare no mode phrases are not checked, and `git paw doctor` still does not
+  probe, because it never invokes the CLI.
 - **git-paw still answers no prompt.** A prompt the CLI's auto mode leaves in
   place is escalated for a human decision like any other, and no keystroke is
   sent to the pane.

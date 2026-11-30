@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 
-use super::{CliFamily, DialogMarker, OperatorIsolation, SandboxMode, roster_entry};
+use super::{CliFamily, DialogMarker, ModeMarkers, OperatorIsolation, SandboxMode, roster_entry};
 use crate::config::{
     ApprovalLevel, CliPromptProfile, CompiledPromptProfile, CustomCli, SESSION_ID_PLACEHOLDER,
     default_compiled_prompt_profile, launch_command, merge_prompt_profile,
@@ -457,6 +457,14 @@ impl CliProfile {
     #[must_use]
     pub fn dialog_markers(&self) -> &'static [DialogMarker] {
         self.family.provider().dialog_markers()
+    }
+
+    /// The status-line phrases naming the permission mode this CLI started
+    /// in: its family's, never anything from configuration. `None` for a
+    /// family that declares none.
+    #[must_use]
+    pub fn mode_markers(&self) -> Option<&'static ModeMarkers> {
+        self.family.provider().mode_markers()
     }
 
     /// The boot-prompt settle delay: the override, else

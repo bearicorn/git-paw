@@ -55,6 +55,9 @@ pub(crate) struct WorkerRelaunch {
     /// relaunches when the resume exits (`session-state`, "A resume whose CLI
     /// exits falls back to a fresh launch once").
     pub(crate) fallback: Option<(String, Option<String>)>,
+    /// The approval level the worker relaunches at, which decides whether
+    /// the mode it starts in is checked.
+    pub(crate) approval: ApprovalLevel,
 }
 
 impl WorkerRelaunch {
@@ -132,6 +135,7 @@ fn cli_command_for_recovery<S: std::hash::BuildHasher>(
         resumed,
         assigned_id,
         fallback,
+        approval: worker.approval,
     })
 }
 
@@ -236,7 +240,9 @@ pub(crate) struct Recovered {
 /// # Errors
 ///
 /// Returns an error when tmux is missing, the recorded broker port is held by
-/// another repository, or the session cannot be rebuilt or saved.
+/// another repository, or the session cannot be rebuilt or saved. A worker
+/// relaunched at `auto` that started in another mode stops the session again
+/// and fails the recovery, as a fresh `git paw start` would.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn recover_session_detached(
     repo_root: &Path,
@@ -463,6 +469,10 @@ pub(crate) fn recover_session_detached(
         ),
         out,
     );
+    if let Some(e) = delivered.wrong_mode {
+        super::launch::stop_launched_session(&backend, &store, repo_root, &plan.name, out);
+        return Err(e);
+    }
     let resumes = relaunches
         .iter()
         .zip(&existing.worktrees)
@@ -500,6 +510,9 @@ pub(crate) struct RecoveryMessages {
     /// Whether the session is bare: a plain `git paw start` there only
     /// pre-fills a task-less worker's prompt for the human to finish.
     bare: bool,
+    /// How long delivery reads the workers' screens for the mode they
+    /// started in, across all of them at once.
+    mode_budget: std::time::Duration,
 }
 
 /// The launch prompt a worker relaunched fresh receives.
@@ -536,6 +549,7 @@ impl RecoveryMessages {
             specs: crate::specs::scan_specs(config, repo_root).unwrap_or_default(),
             clis: config.clis.clone(),
             bare: mode == SessionMode::Bare,
+            mode_budget: super::launch::mode_check_budget(),
         }
     }
 
@@ -594,6 +608,9 @@ impl RecoveryMessages {
 pub(crate) struct Delivered {
     /// Branches whose resume exited and were relaunched fresh.
     pub(crate) fell_back: Vec<String>,
+    /// Workers relaunched at `auto` that started in another mode, as the
+    /// error the launch fails with; they were sent nothing.
+    pub(crate) wrong_mode: Option<PawError>,
 }
 
 /// Gates each relaunched worker's pane and sends it its message: the resume
@@ -609,6 +626,7 @@ pub(crate) struct Delivered {
 /// delivered stays held in the session file (`session-state`, "Recovery
 /// messages reach only a ready pane"). Never fails: what could not be
 /// recorded is warned about.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn deliver_recovery_messages(
     backend: &dyn TerminalBackend,
     store: &SessionStore,
@@ -622,6 +640,7 @@ pub(crate) fn deliver_recovery_messages(
     let mut record = DeliveryRecord::default();
     let mut blocked: Vec<String> = Vec::new();
     let mut entry_points: Vec<PendingEntryPoint> = Vec::new();
+    let mut mode_check = super::launch::AutoModeCheck::with_budget(messages.mode_budget);
 
     for (entry, r) in entries.iter().zip(relaunches) {
         let launch = messages.launch_prompt(entry, &r.profile);
@@ -680,6 +699,16 @@ pub(crate) fn deliver_recovery_messages(
             }
             continue;
         }
+        // A worker at `auto` that started in another mode is sent nothing;
+        // its launch prompt stays held for the next start.
+        if !mode_check.check_cli(
+            backend, session, pane, &r.branch, &r.profile, r.approval, out,
+        ) {
+            if fresh {
+                keep_held(&mut record);
+            }
+            continue;
+        }
         let delay = r.profile.submit_delay_ms();
         if fresh && launch.prefill {
             let _ = backend.prefill_text(&backend.surface_at(session, pane), &launch.text);
@@ -720,6 +749,7 @@ pub(crate) fn deliver_recovery_messages(
 
     record.save(store, session, out);
     super::entry_points::submit_entry_points(backend, session, entry_points, out);
+    delivered.wrong_mode = mode_check.finish().err();
     delivered
 }
 
@@ -766,7 +796,8 @@ fn runs_a_bare_shell(
 /// # Errors
 ///
 /// When the config or session cannot be read, the agent is not in the
-/// session, or the relaunch command cannot be built or typed.
+/// session, the relaunch command cannot be built or typed, or the worker
+/// relaunched at `auto` started in another mode (it is sent nothing).
 pub(crate) fn relaunch_exited_worker(
     backend: &dyn TerminalBackend,
     repo_root: &Path,
@@ -857,7 +888,7 @@ fn relaunch_worker_in(
         .broker_port
         .zip(session.broker_bind.as_ref())
         .map(|(port, bind)| format!("http://{}:{port}", config::client_host(bind)));
-    deliver_recovery_messages(
+    let delivered = deliver_recovery_messages(
         backend,
         store,
         session_name,
@@ -866,7 +897,7 @@ fn relaunch_worker_in(
         &RecoveryMessages::from_config(config, repo_root, broker_url, session.mode),
         out,
     );
-    Ok(())
+    delivered.wrong_mode.map_or(Ok(()), Err)
 }
 
 /// What recovery's delivery changes in the session file.
@@ -1483,6 +1514,7 @@ mod tests {
             specs: Vec::new(),
             clis: HashMap::new(),
             bare,
+            mode_budget: std::time::Duration::ZERO,
         };
         let boot = crate::skills::build_boot_block("feat/x", url, &profile);
         let root = Path::new("/tmp/wt-feat-x");
@@ -1716,6 +1748,7 @@ mod tests {
             specs: Vec::new(),
             clis: HashMap::new(),
             bare: true,
+            mode_budget: std::time::Duration::ZERO,
         };
 
         deliver_recovery_messages(
@@ -1790,6 +1823,7 @@ mod tests {
             specs: Vec::new(),
             clis: HashMap::new(),
             bare: false,
+            mode_budget: std::time::Duration::ZERO,
         };
         let mut out = crate::commands::CaptureOutput::default();
 
@@ -1810,6 +1844,73 @@ mod tests {
                 .any(|w| w.contains("feat/x") && w.contains("bare shell")),
             "{:?}",
             out.warnings
+        );
+        let saved = crate::session::load_session_from(&session.session_name, store_dir.path())
+            .unwrap()
+            .unwrap();
+        assert!(
+            saved.worktrees[0]
+                .pending_boot_prompt
+                .as_deref()
+                .is_some_and(|p| p.contains("Your worktree root is")),
+            "{:?}",
+            saved.worktrees[0].pending_boot_prompt
+        );
+    }
+
+    /// `supervisor-launch`, "A worker launched at auto must start in auto
+    /// mode", through the recovery a re-run `git paw start` takes for a
+    /// stopped session: a worker relaunched at `auto` that came up in manual
+    /// mode is sent nothing, keeps its launch prompt held, and the delivery
+    /// reports the error the start fails with.
+    #[test]
+    fn a_recovered_worker_in_manual_mode_gets_nothing_and_fails_the_start() {
+        let worktree = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let (backend, store, session, _) = fake_recovered(
+            worktree.path(),
+            store_dir.path(),
+            None,
+            &[Some(
+                "? for shortcuts\n  ⏸ manual mode on (shift+tab to cycle)",
+            )],
+            "claude",
+        );
+        let relaunch = cli_command_for_recovery(
+            &session.worktrees[0],
+            ApprovalLevel::Auto,
+            &HashMap::new(),
+            &std::collections::BTreeMap::new(),
+            Path::new("/"),
+            &|_, _| None,
+            &mut LaunchWarnings::default(),
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .unwrap();
+        let messages = RecoveryMessages {
+            resume: Some("carry on".to_string()),
+            broker_url: None,
+            specs: Vec::new(),
+            clis: HashMap::new(),
+            bare: false,
+            mode_budget: std::time::Duration::ZERO,
+        };
+
+        let delivered = deliver_recovery_messages(
+            &backend,
+            &store,
+            &session.session_name,
+            &session.worktrees,
+            &[relaunch],
+            &messages,
+            &mut crate::commands::CaptureOutput::default(),
+        );
+
+        assert!(typed(&backend).is_empty(), "{:?}", typed(&backend));
+        let err = delivered.wrong_mode.expect("the start fails");
+        assert!(
+            err.to_string().contains("'feat/x' started in manual mode"),
+            "{err}"
         );
         let saved = crate::session::load_session_from(&session.session_name, store_dir.path())
             .unwrap()

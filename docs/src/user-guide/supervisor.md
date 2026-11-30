@@ -916,8 +916,9 @@ exactly as before, and git-paw sends no keystroke.
 
 Choose `auto` for a wave of routine implementation you would approve anyway.
 Choose `accept-edits` when you want to see every shell command before it runs,
-or when Claude's auto mode is not available to your account or model (it may
-then fall back to another mode without saying so). `auto` is the agent CLI's
+or when Claude's auto mode is not available to your account or model (Claude
+Code then starts in manual mode, and `git paw start` fails with an `error:`
+line naming the worker and the setting to change). `auto` is the agent CLI's
 judgement, not git-paw's, and it is not a sandbox: for confinement, use the
 [sandbox](sandbox.md). `git paw start --dry-run` prints each worker's level and
 flags.

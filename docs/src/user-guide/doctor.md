@@ -205,8 +205,9 @@ same resolution the launch builder uses, so it shows what the panes run.
   the row adds a note that `auto` launches the CLI's own auto mode.
 
 It is read-only and invokes no CLI, so it cannot tell whether the CLI's auto
-mode is actually available to your account or model; a CLI may fall back to
-another mode without saying so. In `--json` output it is the check named
+mode is actually available to your account or model; `git paw start` and
+`git paw add` check that instead, and fail when a Claude worker at `auto`
+starts in another mode. In `--json` output it is the check named
 `approval levels` (id `clis.approval-levels`), whose `detail` carries the same
 per-CLI rows.
 

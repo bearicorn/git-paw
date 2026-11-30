@@ -35,7 +35,7 @@ use super::helpers::{
     register_agents_with_host, start_broker_host, to_interactive_cli, warn_if_broker_is_exposed,
 };
 use super::launch::{
-    AttachContext, LaunchOutcome, LaunchWarnings, attach_agent, dry_run_launch_line,
+    AttachContext, AutoModeCheck, LaunchOutcome, LaunchWarnings, attach_agent, dry_run_launch_line,
     gate_pane_or_fail_on_dialog, submit_prompt_to_pane, write_repo_discovery_file,
 };
 use super::launch_guard::HalfLaunched;
@@ -1060,10 +1060,14 @@ pub fn supervisor(
     // launch risks accidentally accepting a follow-on permission prompt on
     // fast CLIs and is intentionally avoided.
     let mut pending_entry_points: Vec<PendingEntryPoint> = Vec::new();
+    // A worker launched at `auto` that started in another mode gets no
+    // prompt, and the session is stopped once every worker is checked.
+    let mut mode_check = AutoModeCheck::new();
     for (idx, prompt) in agent_prompts.iter().enumerate() {
         // Per-branch delay: a spec-driven session can resolve a distinct CLI
         // per branch (GP-10), and each CLI's configured settle delay differs.
-        let agent_cli = effective_worker(&branches[idx]).cli.clone();
+        let worker = effective_worker(&branches[idx]);
+        let agent_cli = worker.cli.clone();
         let agent_delay = resolve_submit_delay_ms(&agent_cli, &config.clis);
         let pane_idx = session_layout.agent_index(idx);
         gate_pane_or_fail_on_dialog(
@@ -1075,6 +1079,17 @@ pub fn supervisor(
             &config.clis,
         )
         .map_err(|e| e.during("pane attach"))?;
+        if !mode_check.check(
+            &backend,
+            &session_name,
+            pane_idx,
+            &branches[idx],
+            worker,
+            &config.clis,
+            out,
+        ) {
+            continue;
+        }
         submit_prompt_to_pane(&backend, &session_name, pane_idx, prompt, agent_delay);
         super::launch::record_conversation_marker(
             &session_name,
@@ -1093,6 +1108,14 @@ pub fn supervisor(
             });
         }
     }
+
+    mode_check.finish_start(
+        &backend,
+        &SessionStore::open()?,
+        repo_root,
+        &session_name,
+        out,
+    )?;
 
     // Every prompt is out; the declared workflow entry points follow as their
     // own composer lines, each once its pane goes idle. The second `Enter`

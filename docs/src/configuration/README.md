@@ -1283,9 +1283,18 @@ is `--yolo`.
 | `auto` | **The default.** The CLI's own automatic permission mode, in which the agent CLI — not git-paw — decides each action. For Claude, `--permission-mode auto` (Claude Code's auto mode). Wider than `accept-edits`, and **not a sandbox**. A family with no such mode launches no flags here; set `approval_args` for it |
 | `full-auto` | The CLI's no-prompt mode (agents run unattended); it belongs inside a [sandbox](../user-guide/sandbox.md) |
 
-If the CLI's auto mode is unavailable to your account or model, the CLI may
-fall back to another mode without saying so. `git paw doctor` does not detect
-this: it never invokes the CLI.
+If the CLI's auto mode is unavailable to your account or model, the CLI can
+start in another mode without saying so. For a Claude worker at `auto`,
+`git paw start` and `git paw add` read the mode on its status line once it is
+ready, and fail when it shows another mode: start stops the session it
+created, add removes only the agent it added, and the `error:` line names the
+worker, the mode it got and this setting. Set `approval = "accept-edits"` or
+`"manual"`, or enable auto mode for your account or model (check Claude
+Code's `disableAutoMode` setting), then re-run. Recovering a stopped session
+runs the same check; restarting a paused one keeps a wrong-mode worker's
+prompt held and warns. A screen that shows no mode within the launch's
+20-second wait, shared by all its workers, only warns. `git paw doctor` does not check this:
+it never invokes the CLI.
 
 **`auto` in a version-1 file.** In a file with no `version` (version 1),
 `"auto"` means what is now called `accept-edits`, so an explicit version-1

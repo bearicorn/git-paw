@@ -607,6 +607,296 @@ pub(crate) fn dialog_stuck_result(
     Ok(())
 }
 
+/// The permission mode a launched worker's ready screen shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchMode {
+    /// The CLI's auto mode.
+    Auto,
+    /// Another mode, by the name an error line reports.
+    Other(&'static str),
+    /// No mode phrase on the screen.
+    Unknown,
+}
+
+/// The launch's mode-check budget: `GIT_PAW_READINESS_TIMEOUT_MS` when set,
+/// else [`MODE_CHECK_BUDGET_MS`].
+pub(crate) fn mode_check_budget() -> std::time::Duration {
+    std::time::Duration::from_millis(
+        std::env::var("GIT_PAW_READINESS_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(MODE_CHECK_BUDGET_MS),
+    )
+}
+
+/// The mode `screen` shows. The status line sits at the bottom, so the
+/// last line naming a mode wins.
+pub(crate) fn classify_launch_mode(
+    screen: &str,
+    markers: &crate::agent_cli::ModeMarkers,
+) -> LaunchMode {
+    screen
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let line = line.to_lowercase();
+            if line.contains(markers.auto) {
+                return Some(LaunchMode::Auto);
+            }
+            markers
+                .others
+                .iter()
+                .find(|m| line.contains(m.phrase))
+                .map(|m| LaunchMode::Other(m.mode))
+        })
+        .unwrap_or(LaunchMode::Unknown)
+}
+
+/// Checks that each worker launched at `auto` actually started in its CLI's
+/// auto mode. A CLI can start in another mode without saying so when auto
+/// mode is unavailable to the account or model, and an unattended worker
+/// then waits on every command.
+///
+/// Feed it each worker once its pane passed the readiness gate, then call
+/// [`Self::finish`].
+pub(crate) struct AutoModeCheck {
+    /// When the launch's shared deadline started.
+    started: std::time::Instant,
+    /// How long after `started` the check keeps reading screens, across
+    /// every worker of the launch together.
+    budget: std::time::Duration,
+    fell_back: Vec<(String, &'static str)>,
+}
+
+/// How long one launch reads its workers' screens for a mode, across all of
+/// them at once. Long enough for a slow shell start-up and a first-run dialog
+/// the readiness gate answers; `GIT_PAW_READINESS_TIMEOUT_MS` replaces it, as
+/// it does the gate's own timeout.
+pub(crate) const MODE_CHECK_BUDGET_MS: u64 = 20_000;
+
+/// How often the check re-reads a screen that shows no mode yet.
+const MODE_CHECK_POLL_MS: u64 = 150;
+
+impl AutoModeCheck {
+    /// A check whose shared deadline starts now and lasts
+    /// [`mode_check_budget`].
+    pub(crate) fn new() -> Self {
+        Self::with_budget(mode_check_budget())
+    }
+
+    /// A check whose shared deadline starts now and lasts `budget`.
+    pub(crate) fn with_budget(budget: std::time::Duration) -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            budget,
+            fell_back: Vec::new(),
+        }
+    }
+
+    /// [`Self::check_cli`] for `worker`, its CLI resolved against `clis`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn check<S: std::hash::BuildHasher>(
+        &mut self,
+        backend: &dyn crate::terminal::TerminalBackend,
+        session_name: &SessionName,
+        pane_index: usize,
+        name: &str,
+        worker: &crate::worker::WorkerLaunch,
+        clis: &std::collections::HashMap<String, config::CustomCli, S>,
+        out: &mut dyn Output,
+    ) -> bool {
+        self.check_cli(
+            backend,
+            session_name,
+            pane_index,
+            name,
+            &CliProfile::resolve(&worker.cli, clis),
+            worker.approval,
+            out,
+        )
+    }
+
+    /// Reads the mode of the worker `name` in `pane_index`, until the
+    /// launch's shared deadline. Returns `false` when it started in another
+    /// mode, so the caller sends it nothing. A worker not at `auto`, or whose
+    /// CLI declares no mode phrases, is not checked; a screen showing no
+    /// mode by the deadline warns and passes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn check_cli(
+        &mut self,
+        backend: &dyn crate::terminal::TerminalBackend,
+        session_name: &SessionName,
+        pane_index: usize,
+        name: &str,
+        profile: &CliProfile,
+        approval: config::ApprovalLevel,
+        out: &mut dyn Output,
+    ) -> bool {
+        if approval != config::ApprovalLevel::Auto {
+            return true;
+        }
+        let Some(markers) = profile.mode_markers() else {
+            return true;
+        };
+        let surface = backend.surface_at(session_name, pane_index);
+        let poll = std::time::Duration::from_millis(MODE_CHECK_POLL_MS);
+        let mode = loop {
+            let screen = backend.capture_tail(&surface).unwrap_or_default();
+            let mode = classify_launch_mode(&screen, markers);
+            let left = self.budget.saturating_sub(self.started.elapsed());
+            if mode != LaunchMode::Unknown || left.is_zero() {
+                break mode;
+            }
+            std::thread::sleep(poll.min(left));
+        };
+        match mode {
+            LaunchMode::Auto => true,
+            LaunchMode::Other(got) => {
+                self.fell_back.push((name.to_string(), got));
+                false
+            }
+            LaunchMode::Unknown => {
+                out.warn(&format!(
+                    "warning: could not check that '{name}' started in auto mode: no mode \
+                     showed on its screen before the launch deadline"
+                ));
+                true
+            }
+        }
+    }
+
+    /// `Err` naming every worker that started in another mode, and the
+    /// settings that fix it.
+    pub(crate) fn finish(self) -> Result<(), PawError> {
+        if self.fell_back.is_empty() {
+            return Ok(());
+        }
+        let workers = self
+            .fell_back
+            .iter()
+            .map(|(name, mode)| format!("'{name}' started in {mode} mode"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(PawError::SessionError(format!(
+            "auto mode is unavailable: {workers} instead of auto mode, so every command \
+             would wait for approval. Set `[workers] approval = \"accept-edits\"` or \
+             `\"manual\"` (or the worker profile's `approval`), or enable auto mode for your \
+             account or model (check the `disableAutoMode` setting), then re-run."
+        )))
+    }
+
+    /// [`Self::finish`] for `git paw start`: on failure stops the session
+    /// the launch created.
+    pub(crate) fn finish_start(
+        self,
+        backend: &dyn crate::terminal::TerminalBackend,
+        store: &crate::session::store::SessionStore,
+        repo_root: &Path,
+        session_name: &SessionName,
+        out: &mut dyn Output,
+    ) -> Result<(), PawError> {
+        self.finish().inspect_err(|_| {
+            stop_launched_session(backend, store, repo_root, session_name, out);
+        })
+    }
+}
+
+/// Stops a session the failing launch created, as `git paw stop` would:
+/// closes it, drops its boot block from `AGENTS.md`, records it stopped and
+/// revokes any drive-loop binding. Best-effort: the launch is already failing.
+pub(crate) fn stop_launched_session(
+    backend: &dyn crate::terminal::TerminalBackend,
+    store: &crate::session::store::SessionStore,
+    repo_root: &Path,
+    session_name: &SessionName,
+    out: &mut dyn Output,
+) {
+    if let Err(e) = backend.close_session(session_name) {
+        out.warn(&format!(
+            "warning: could not stop session '{session_name}': {e}"
+        ));
+    }
+    let _ = crate::agents::remove_session_boot_block(repo_root);
+    if let Err(e) = store.update(session_name, |s| {
+        s.status = SessionStatus::Stopped;
+        Ok(())
+    }) {
+        out.warn(&format!(
+            "warning: could not record session '{session_name}' as stopped: {e}"
+        ));
+    }
+    crate::supervisor::loop_binding::revoke(repo_root);
+}
+
+/// The session broker a rolled-back agent is withdrawn from: its URL and
+/// the session's authority credential.
+pub(crate) struct AddedAgentBroker<'a> {
+    /// The broker's URL.
+    pub(crate) url: String,
+    /// The session's authority credential, if it has one.
+    pub(crate) authority: Option<&'a str>,
+}
+
+/// Removes the agent a failing `git paw add` added, leaving the session and
+/// its other agents running: withdraws its worktree from `broker`, closes
+/// the agent's surface, re-flows the grid to `grid` (the agents before the
+/// add) and drops its session entry. Its worktree is kept, so a re-run
+/// reuses it. Best-effort: the add is already failing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn remove_added_agent(
+    backend: &dyn crate::terminal::TerminalBackend,
+    store: &crate::session::store::SessionStore,
+    repo_root: &Path,
+    session_name: &SessionName,
+    branch: &str,
+    worktree_path: &Path,
+    grid: &crate::terminal::GridGeometry,
+    broker: Option<&AddedAgentBroker<'_>>,
+    out: &mut dyn Output,
+) {
+    if let Some(broker) = broker
+        && let Err(e) = crate::broker::client::BrokerClient::new(broker.url.clone())
+            .unwatch(worktree_path, broker.authority)
+    {
+        out.warn(&format!(
+            "warning: could not withdraw '{branch}' from the broker: {e}"
+        ));
+    }
+    match backend.surface_owned_by(session_name, worktree_path) {
+        Ok(Some(surface)) => {
+            if let Err(e) = backend.kill(&surface) {
+                out.warn(&format!("warning: could not close '{branch}': {e}"));
+            }
+        }
+        Ok(None) => {}
+        Err(e) => out.warn(&format!("warning: could not find '{branch}': {e}")),
+    }
+    if grid.agent_count > 0 {
+        let _ = backend.reflow_rows(session_name, grid);
+        let _ = backend.layout(session_name, grid);
+    }
+    if let Err(e) = store.update_then(
+        session_name,
+        |s| {
+            s.worktrees.retain(|w| w.branch != branch);
+            Ok(())
+        },
+        |saved| {
+            write_repo_discovery_file(
+                repo_root,
+                &saved.session_name,
+                &saved.worktrees,
+                grid.first_agent,
+                out,
+            );
+        },
+    ) {
+        out.warn(&format!(
+            "warning: could not drop '{branch}' from the session record: {e}"
+        ));
+    }
+}
+
 /// Records `started` as the `conversation_started` marker of each worker in
 /// `branches` that has a session id (`session-state`, "Worktree entry
 /// records whether its conversation started"), `Some(true)` once git-paw
@@ -1499,6 +1789,209 @@ mod tests {
                      worktree rule"
                 );
             }
+        }
+    }
+
+    // --- auto-mode check (`supervisor-launch`, "A worker launched at auto
+    // must start in auto mode") ---
+
+    const SESSION: &str = "paw-mode";
+    const MANUAL_SCREEN: &str = "> \n  ⏸ manual mode on (shift+tab to cycle)";
+
+    /// A session receipt for `SESSION` with one worktree per branch, saved
+    /// in `store`.
+    fn saved_session(store: &crate::session::store::SessionStore, branches: &[&str]) {
+        let worktrees: Vec<_> = branches
+            .iter()
+            .map(|b| {
+                serde_json::json!({
+                    "branch": b,
+                    "worktree_path": format!("/tmp/{b}"),
+                    "cli": "claude",
+                })
+            })
+            .collect();
+        let session = crate::session::wire::decode_value(serde_json::json!({
+            "session_name": SESSION,
+            "repo_path": "/tmp/mode-repo",
+            "project_name": "mode-repo",
+            "created_at": "2026-11-30T10:00:00Z",
+            "status": "active",
+            "worktrees": worktrees,
+        }))
+        .expect("a minimal session parses");
+        store.create(&session, |_| {}).expect("receipt saved");
+    }
+
+    fn recorded(store: &crate::session::store::SessionStore) -> Session {
+        session::load_session_from(
+            &SessionName::from_recorded(SESSION.to_string()),
+            store.dir(),
+        )
+        .expect("receipt reads")
+        .expect("receipt exists")
+    }
+
+    /// A check that reads each screen once instead of polling to the
+    /// launch deadline.
+    fn one_read_check() -> AutoModeCheck {
+        AutoModeCheck::with_budget(std::time::Duration::ZERO)
+    }
+
+    /// Runs the check for one worker in pane 0 showing `screen`, returning
+    /// whether it passed, the finished result and the captured output.
+    fn check_one(
+        fake: &crate::terminal::fake::FakeBackend,
+        worker: &crate::worker::WorkerLaunch,
+        screen: &str,
+    ) -> (bool, AutoModeCheck, crate::commands::CaptureOutput) {
+        let surface = fake.add_surface(SESSION, 0, None);
+        fake.script_screens(&surface, &[Some(screen)]);
+        let mut out = crate::commands::CaptureOutput::default();
+        let mut check = one_read_check();
+        let passed = check.check(
+            fake,
+            &SessionName::from_recorded(SESSION.to_string()),
+            0,
+            "feat/a",
+            worker,
+            &std::collections::HashMap::<String, config::CustomCli>::new(),
+            &mut out,
+        );
+        (passed, check, out)
+    }
+
+    #[test]
+    fn a_worker_that_falls_back_to_manual_fails_the_start() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = crate::session::store::SessionStore::in_dir(dir.path());
+        saved_session(&store, &["feat/a"]);
+        let fake = crate::terminal::fake::FakeBackend::new();
+        let worker = crate::worker::WorkerLaunch::plain("claude", config::ApprovalLevel::Auto);
+
+        let (passed, check, mut out) = check_one(&fake, &worker, MANUAL_SCREEN);
+        let result = check.finish_start(
+            &fake,
+            &store,
+            dir.path(),
+            &SessionName::from_recorded(SESSION.to_string()),
+            &mut out,
+        );
+
+        assert!(!passed, "a worker in manual mode gets no prompt");
+        let err = result.expect_err("start fails");
+        assert_eq!(err.exit_code(), crate::error::exit_code::ERROR);
+        let error = format!("error: {err}");
+        assert!(error.contains("'feat/a' started in manual mode"), "{error}");
+        assert!(error.contains("[workers] approval"), "{error}");
+        assert!(
+            fake.operations()
+                .contains(&crate::terminal::fake::Operation::CloseSession(
+                    SESSION.to_string()
+                )),
+            "the session the start created is closed"
+        );
+        assert_eq!(recorded(&store).status, SessionStatus::Stopped);
+    }
+
+    #[test]
+    fn a_worker_in_auto_mode_passes_the_check() {
+        let fake = crate::terminal::fake::FakeBackend::new();
+        let worker = crate::worker::WorkerLaunch::plain("claude", config::ApprovalLevel::Auto);
+
+        let (passed, check, out) =
+            check_one(&fake, &worker, "> \n  ⏵⏵ auto mode on (shift+tab to cycle)");
+
+        assert!(passed);
+        assert!(check.finish().is_ok());
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    }
+
+    #[test]
+    fn an_unreadable_mode_warns_and_continues() {
+        let fake = crate::terminal::fake::FakeBackend::new();
+        let worker = crate::worker::WorkerLaunch::plain("claude", config::ApprovalLevel::Auto);
+
+        let (passed, check, out) = check_one(&fake, &worker, "> \n  ? for shortcuts");
+
+        assert!(passed);
+        assert!(check.finish().is_ok());
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(
+            out.warnings[0]
+                .starts_with("warning: could not check that 'feat/a' started in auto mode"),
+            "{}",
+            out.warnings[0]
+        );
+    }
+
+    #[test]
+    fn only_a_worker_at_auto_whose_family_declares_markers_is_checked() {
+        for worker in [
+            crate::worker::WorkerLaunch::plain("claude", config::ApprovalLevel::AcceptEdits),
+            crate::worker::WorkerLaunch::plain("claude", config::ApprovalLevel::Manual),
+            crate::worker::WorkerLaunch::plain("codex", config::ApprovalLevel::Auto),
+        ] {
+            let fake = crate::terminal::fake::FakeBackend::new();
+
+            let (passed, check, out) = check_one(&fake, &worker, MANUAL_SCREEN);
+
+            assert!(passed, "{worker:?} passes unchecked");
+            assert!(check.finish().is_ok(), "{worker:?}");
+            assert!(out.warnings.is_empty(), "{worker:?}: {:?}", out.warnings);
+            assert!(
+                !fake
+                    .operations()
+                    .iter()
+                    .any(|op| matches!(op, crate::terminal::fake::Operation::CaptureTail(_))),
+                "{worker:?}: its screen is not read"
+            );
+        }
+    }
+
+    #[test]
+    fn workers_without_a_mode_share_one_launch_deadline() {
+        let budget = std::time::Duration::from_millis(300);
+        let fake = crate::terminal::fake::FakeBackend::new();
+        let session = SessionName::from_recorded(SESSION.to_string());
+        let worker = crate::worker::WorkerLaunch::plain("claude", config::ApprovalLevel::Auto);
+        let clis = std::collections::HashMap::<String, config::CustomCli>::new();
+        let mut out = crate::commands::CaptureOutput::default();
+        let mut check = AutoModeCheck::with_budget(budget);
+        let began = std::time::Instant::now();
+
+        for pane in 0..4 {
+            let surface = fake.add_surface(SESSION, pane, None);
+            fake.script_screens(&surface, &[Some("? for shortcuts")]);
+            assert!(check.check(&fake, &session, pane, "feat/a", &worker, &clis, &mut out));
+        }
+
+        let took = began.elapsed();
+        assert!(took >= budget, "{took:?}");
+        assert!(
+            took < budget * 2,
+            "four workers waited {took:?}, not one {budget:?}"
+        );
+        assert_eq!(out.warnings.len(), 4, "{:?}", out.warnings);
+    }
+
+    #[test]
+    fn the_status_line_names_the_mode_a_claude_worker_got() {
+        let markers = CliProfile::for_family(CliFamily::Claude)
+            .mode_markers()
+            .expect("Claude declares mode markers");
+        for (screen, mode) in [
+            ("⏵⏵ auto mode on (shift+tab to cycle)", LaunchMode::Auto),
+            ("⏸ manual mode on", LaunchMode::Other("manual")),
+            (
+                "⏵⏵ accept edits on (shift+tab to cycle)",
+                LaunchMode::Other("accept-edits"),
+            ),
+            ("⏸ plan mode on", LaunchMode::Other("plan")),
+            ("? for shortcuts", LaunchMode::Unknown),
+            ("", LaunchMode::Unknown),
+        ] {
+            assert_eq!(classify_launch_mode(screen, markers), mode, "{screen:?}");
         }
     }
 }

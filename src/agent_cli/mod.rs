@@ -262,6 +262,14 @@ pub trait CliProvider: Sync {
         DEFAULT_DIALOG_MARKERS
     }
 
+    /// The status-line phrases naming the permission mode a launched worker
+    /// got, or `None` when the family declares none — such a family's launch
+    /// mode is not checked. Fixed in code, like the dialogs, because the
+    /// check guards the approval level a worker runs at.
+    fn mode_markers(&self) -> Option<&'static ModeMarkers> {
+        None
+    }
+
     /// The session's token usage as the CLI reports it, or unknown with a
     /// reason naming the CLI when the family declares no usage source.
     fn usage(&self, query: &UsageQuery<'_>) -> UsageReport {
@@ -407,6 +415,45 @@ pub const DEFAULT_DIALOG_MARKERS: &[DialogMarker] = &[
     },
 ];
 
+/// The status-line phrases a family's ready screen shows for its permission
+/// mode: the one for its auto mode, and one per other mode it can start in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeMarkers {
+    /// The phrase shown when the CLI started in its auto mode.
+    pub auto: &'static str,
+    /// The phrases shown for every other mode, each with the mode's name.
+    pub others: &'static [ModeMarker],
+}
+
+/// One non-auto permission mode as a ready screen shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeMarker {
+    /// Case-insensitive substring of the status line.
+    pub phrase: &'static str,
+    /// The mode's name as an error line reports it, e.g. `manual`.
+    pub mode: &'static str,
+}
+
+/// Claude Code's status-line modes. `manual mode on` was observed on
+/// Claude Code 2.1.332 (2026-11-30) when auto mode was unavailable.
+const CLAUDE_MODE_MARKERS: ModeMarkers = ModeMarkers {
+    auto: "auto mode on",
+    others: &[
+        ModeMarker {
+            phrase: "manual mode on",
+            mode: "manual",
+        },
+        ModeMarker {
+            phrase: "accept edits on",
+            mode: "accept-edits",
+        },
+        ModeMarker {
+            phrase: "plan mode on",
+            mode: "plan",
+        },
+    ],
+};
+
 /// Claude Code. Approval rows verified against upstream 2026-07-15 and the
 /// live `--permission-mode` enumeration 2026-09-04; the `AcceptEdits` and
 /// `Auto` rows re-verified against that enumeration on Claude Code 2.1.328,
@@ -455,6 +502,9 @@ impl CliProvider for ClaudeProvider {
     }
     fn mcp_capable(&self) -> bool {
         true
+    }
+    fn mode_markers(&self) -> Option<&'static ModeMarkers> {
+        Some(&CLAUDE_MODE_MARKERS)
     }
     /// Verified against Claude Code 2.1.322 on 2026-11-12
     /// (`worker-operator-isolation` design D5): `--setting-sources

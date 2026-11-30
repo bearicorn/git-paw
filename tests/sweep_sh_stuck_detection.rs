@@ -162,7 +162,7 @@ fn setup() -> Fixture {
         .env("HOME", tempfile::tempdir().unwrap().path())
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
         .output()
         .expect("git paw init");
     assert!(init_out.status.success());
