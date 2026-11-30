@@ -536,9 +536,17 @@ Test: `tests/test_isolation_e2e.rs::a_probe_session_never_reaches_the_server_in_
 
 Test: `tests/test_isolation_e2e.rs::the_runner_passes_the_status_and_cleans_up`
 
+#### Scenario: A harness binary in Cargo's build-dir layout is isolated
+
+- **GIVEN** a probe harness binary at `build/<pkg>/<hash>/out/`, where Cargo 1.100 and later puts test binaries
+- **WHEN** the runner is given that binary with `TMUX` set
+- **THEN** the binary SHALL see `TMUX` unset and `TMUX_TMPDIR` naming a directory created for this run
+
+Test: `tests/test_isolation_e2e.rs::the_runner_isolates_a_harness_binary_in_the_build_dir_layout`
+
 #### Scenario: cargo run is not isolated
 
-- **GIVEN** a binary outside a `deps` directory, as `cargo run` builds it
+- **GIVEN** a binary outside a `deps` directory and outside a build-dir `out` directory, as `cargo run` builds it
 - **WHEN** the runner is given that binary with `TMUX` set
 - **THEN** the binary SHALL run with `TMUX` and `TMUX_TMPDIR` unchanged
 
