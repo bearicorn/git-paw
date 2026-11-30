@@ -33,9 +33,9 @@ use super::helpers::{
     warn_if_broker_is_exposed,
 };
 use super::launch::{
-    LaunchOutcome, LaunchWarnings, build_task_prompt, compose_launch_prompt, dry_run_launch_line,
-    gate_pane_or_fail_on_dialog, render_role_skill, submit_prompt_to_pane, worker_label,
-    write_repo_discovery_file, write_repo_discovery_file_with_agents,
+    AutoModeCheck, LaunchOutcome, LaunchWarnings, build_task_prompt, compose_launch_prompt,
+    dry_run_launch_line, gate_pane_or_fail_on_dialog, render_role_skill, submit_prompt_to_pane,
+    worker_label, write_repo_discovery_file, write_repo_discovery_file_with_agents,
 };
 use super::purge::created_branch_base;
 use super::recover::recover_session_detached;
@@ -599,15 +599,25 @@ pub fn start(
     // gate requirement applies uniformly to the start-time path): a pane still
     // showing an unanswered first-run trust/bypass dialog MUST NOT receive the
     // boot block on top of it, so the launch fails loudly instead.
-    if broker_config.enabled {
-        for (idx, (((branch, _), worker), profile)) in selection
-            .mappings
-            .iter()
-            .zip(&workers)
-            .zip(&profiles)
-            .enumerate()
-        {
-            let pane_idx = layout.agent_index(idx);
+    //
+    // Every worker launched at `auto` is checked for the mode it started in,
+    // with or without a broker; one that started in another mode gets no
+    // pre-fill, and the session is stopped once every worker is checked.
+    let mut mode_check = AutoModeCheck::new();
+    for (idx, (((branch, _), worker), profile)) in selection
+        .mappings
+        .iter()
+        .zip(&workers)
+        .zip(&profiles)
+        .enumerate()
+    {
+        let pane_idx = layout.agent_index(idx);
+        // Without a broker the gate still runs for a worker whose mode is
+        // checked: the mode shows only once the CLI is ready, past any
+        // first-run dialog.
+        let mode_checked =
+            worker.approval == config::ApprovalLevel::Auto && profile.mode_markers().is_some();
+        if broker_config.enabled || mode_checked {
             let cli_command = profile.launch_command(&worker.approval, LaunchSession::None);
             gate_pane_or_fail_on_dialog(
                 &backend,
@@ -617,16 +627,35 @@ pub fn start(
                 &cli_command,
                 &config.clis,
             )?;
-            let boot_block = crate::skills::build_boot_block(branch, &broker_config.url(), profile);
-            let prefill = compose_launch_prompt(
-                Some(&boot_block),
-                None,
-                state.worktrees[idx].worktree_path.as_path(),
-            );
-
-            let _ = backend.prefill_text(&backend.surface_at(&session_name, pane_idx), &prefill);
         }
+        if !mode_check.check(
+            &backend,
+            &session_name,
+            pane_idx,
+            branch,
+            worker,
+            &config.clis,
+            out,
+        ) || !broker_config.enabled
+        {
+            continue;
+        }
+        let boot_block = crate::skills::build_boot_block(branch, &broker_config.url(), profile);
+        let prefill = compose_launch_prompt(
+            Some(&boot_block),
+            None,
+            state.worktrees[idx].worktree_path.as_path(),
+        );
+
+        let _ = backend.prefill_text(&backend.surface_at(&session_name, pane_idx), &prefill);
     }
+    mode_check.finish_start(
+        &backend,
+        &SessionStore::open()?,
+        &state.repo_path,
+        &session_name,
+        out,
+    )?;
 
     // The caller attaches (or prints the hint when stdin is non-TTY).
     Ok(LaunchOutcome::Attach {
@@ -1198,7 +1227,10 @@ fn launch_spec_session(
     // each agent pane: this path now sends a real `Enter` (unlike the bare
     // pre-fill above), so a blind submit into a pane still showing an
     // unanswered first-run trust/bypass dialog could accidentally accept it.
+    // A worker launched at `auto` that started in another mode gets no
+    // prompt, and the session is stopped once every worker is checked.
     let mut pending_entry_points: Vec<PendingEntryPoint> = Vec::new();
+    let mut mode_check = AutoModeCheck::new();
     for (idx, ((branch, worker), profile)) in mappings.iter().zip(&profiles).enumerate() {
         let pane_idx = layout.agent_index(idx);
         let cli_command = profile.launch_command(&worker.approval, LaunchSession::None);
@@ -1210,6 +1242,17 @@ fn launch_spec_session(
             &cli_command,
             &config.clis,
         )?;
+        if !mode_check.check(
+            &backend,
+            &session_name,
+            pane_idx,
+            branch,
+            worker,
+            &config.clis,
+            out,
+        ) {
+            continue;
+        }
         let task_prompt = build_task_prompt(spec_by_branch.get(branch.as_str()).copied());
         let boot_block = broker_config
             .enabled
@@ -1231,6 +1274,14 @@ fn launch_spec_session(
             });
         }
     }
+
+    mode_check.finish_start(
+        &backend,
+        &SessionStore::open()?,
+        repo_root,
+        &session_name,
+        out,
+    )?;
 
     // Every prompt is out; now submit the workflow entry points declared by
     // the spec formats that have one, each once its own pane goes idle.
@@ -1795,6 +1846,7 @@ pub(crate) fn position_owned_by(
 ///
 /// Takes `&mut Session` because a submitted prompt is cleared from the
 /// session the caller then saves; a blocked pane's prompt stays on it.
+#[allow(clippy::too_many_lines)]
 fn submit_held_boot_prompts(
     backend: &dyn TerminalBackend,
     updated: &mut Session,
@@ -1824,6 +1876,7 @@ fn submit_held_boot_prompts(
     let mut pending_entry_points: Vec<PendingEntryPoint> = Vec::new();
     let mut warnings = LaunchWarnings::default();
     let repo_root = updated.repo_path.clone();
+    let mut mode_check = AutoModeCheck::new();
 
     for wt in &mut updated.worktrees {
         if wt.pending_boot_prompt.is_none() {
@@ -1875,6 +1928,24 @@ fn submit_held_boot_prompts(
             &cli_command,
             &config.clis,
         ) {
+            // A worker at `auto` that is not in auto mode would wait on every
+            // command, so its prompt stays held like a blocked pane's.
+            Ok(())
+                if !mode_check.check_cli(
+                    backend,
+                    &session_name,
+                    pane_idx,
+                    &wt.branch,
+                    &profile,
+                    worker.approval,
+                    out,
+                ) =>
+            {
+                blocked.push(format!(
+                    "  {} (pane {pane_idx}): not in auto mode",
+                    wt.branch
+                ));
+            }
             Ok(()) => {
                 if let Some(pending) = wt.pending_boot_prompt.take() {
                     let delay = profile.submit_delay_ms();
@@ -1916,14 +1987,20 @@ fn submit_held_boot_prompts(
 
     if !blocked.is_empty() {
         out.warn(&format!(
-            "warning: {} pane(s) were blocked on an unanswered first-run dialog or could \
-             not be found, so their held boot prompts were NOT submitted and stay held; \
+            "warning: {} pane(s) were blocked on an unanswered first-run dialog, were \
+             not in auto mode, or could not be found, so their held boot prompts were NOT submitted and stay held; \
              they are retried the next time the session is resumed from pause \
              (`git paw pause`, then `git paw start`):\n{}\n\
              The rest of the session has restarted.",
             blocked.len(),
             blocked.join("\n")
         ));
+    }
+
+    // The session already runs, so a worker in the wrong mode is reported,
+    // not torn down: its prompt stays held until it runs in auto mode.
+    if let Err(e) = mode_check.finish() {
+        out.warn(&format!("warning: {e}"));
     }
 
     // After the blocked report, so a user reading stderr sees what was held
@@ -2000,5 +2077,54 @@ mod tests {
                 "{scenario}"
             );
         }
+    }
+
+    /// A worker added to a paused session at `auto` gets its prompt only on
+    /// restart; if it is then not in auto mode, the prompt stays held and the
+    /// restart says why, so it never works in manual mode unattended.
+    #[test]
+    fn a_held_prompt_is_not_submitted_to_a_worker_not_in_auto_mode() {
+        let worktree = tempfile::tempdir().unwrap();
+        let mut session = crate::session::test_support::session();
+        session.session_name = crate::domain::SessionName::from_recorded("paw-held".to_string());
+        session.repo_path = std::path::PathBuf::from("/");
+        session.worktrees = vec![crate::session::WorktreeEntry {
+            branch: "feat/b".to_string(),
+            worktree_path: crate::domain::WorktreePath::new(worktree.path().to_path_buf()),
+            pending_boot_prompt: Some("do the task".to_string()),
+            ..crate::session::test_support::worktree_entry()
+        }];
+        let fake = crate::terminal::fake::FakeBackend::new();
+        let surface = fake.add_surface("paw-held", 0, Some(worktree.path()));
+        fake.script_screens(&surface, &[Some("? for shortcuts\n  ⏸ manual mode on")]);
+        let mut out = crate::commands::CaptureOutput::default();
+
+        super::submit_held_boot_prompts(
+            &fake,
+            &mut session,
+            &crate::config::PawConfig::default(),
+            &mut out,
+        );
+
+        assert!(
+            !fake.operations().iter().any(|op| matches!(
+                op,
+                crate::terminal::fake::Operation::SendText { .. }
+                    | crate::terminal::fake::Operation::SendKey { .. }
+            )),
+            "{:?}",
+            fake.operations()
+        );
+        assert_eq!(
+            session.worktrees[0].pending_boot_prompt.as_deref(),
+            Some("do the task")
+        );
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("'feat/b' started in manual mode")),
+            "{:?}",
+            out.warnings
+        );
     }
 }

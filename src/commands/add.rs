@@ -23,9 +23,9 @@ use super::helpers::{
     session_has_live_agents,
 };
 use super::launch::{
-    AttachContext, AttachedAgent, LaunchWarnings, attach_agent, dry_run_launch_command,
-    gate_pane_or_fail_on_dialog, runs_line, submit_prompt_to_pane, worker_label,
-    write_repo_discovery_file,
+    AddedAgentBroker, AttachContext, AttachedAgent, AutoModeCheck, LaunchWarnings, attach_agent,
+    dry_run_launch_command, gate_pane_or_fail_on_dialog, remove_added_agent, runs_line,
+    submit_prompt_to_pane, worker_label, write_repo_discovery_file,
 };
 use super::{CommandContext, Output};
 
@@ -654,6 +654,38 @@ fn attach_new_agent(
             &pane.launch_command,
             &config.clis,
         )?;
+        // An agent added at `auto` that started in another mode is removed
+        // again; the session and its other agents keep running.
+        let mut mode_check = AutoModeCheck::new();
+        mode_check.check(
+            &backend,
+            &updated.session_name,
+            new_pane_idx,
+            &branch,
+            &worker,
+            &config.clis,
+            out,
+        );
+        if let Err(e) = mode_check.finish() {
+            remove_added_agent(
+                &backend,
+                &SessionStore::open()?,
+                &repo_root,
+                &updated.session_name,
+                &branch,
+                new_worktree_path.as_path(),
+                &grid,
+                broker_config
+                    .enabled
+                    .then(|| AddedAgentBroker {
+                        url: broker_config.url(),
+                        authority: existing.broker_authority.as_deref(),
+                    })
+                    .as_ref(),
+                out,
+            );
+            return Err(e);
+        }
         let delay = agent_profile.submit_delay_ms();
         submit_prompt_to_pane(
             &backend,
@@ -840,5 +872,124 @@ mod tests {
             }
             assert_eq!(render_add_plan(&preview), expected, "paused: {paused}");
         }
+    }
+
+    /// A broker on a free loopback port that accepts the one request it
+    /// receives with `204` and hands back that request's text.
+    fn recording_broker() -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if request.ends_with(b"}") {
+                    break;
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (url, handle)
+    }
+
+    /// `supervisor-launch`, "A failed auto-mode check undoes only what the
+    /// command launched": the added agent is withdrawn from the broker, its
+    /// surface is closed and its entry dropped, while the session and the
+    /// agent already in it keep running.
+    #[test]
+    fn add_removes_only_an_agent_that_fell_back_to_manual() {
+        use crate::terminal::fake::{FakeBackend, Operation};
+
+        const SESSION: &str = "paw-add-mode";
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = SessionStore::in_dir(dir.path().join("sessions"));
+        let repo = dir.path().join("repo");
+        let (kept, added) = (repo.join("feat-a"), repo.join("feat-b"));
+        let worktree = |branch: &str, path: &std::path::Path| serde_json::json!({ "branch": branch, "worktree_path": path, "cli": "claude" });
+        let session = crate::session::wire::decode_value(serde_json::json!({
+            "session_name": SESSION,
+            "repo_path": repo,
+            "project_name": "repo",
+            "created_at": "2026-11-30T10:00:00Z",
+            "status": "active",
+            "worktrees": [worktree("feat/a", &kept), worktree("feat/b", &added)],
+        }))
+        .expect("a minimal session parses");
+        store.create(&session, |_| {}).expect("receipt saved");
+        let fake = FakeBackend::new();
+        let kept_surface = fake.add_surface(SESSION, 0, Some(&kept));
+        let added_surface = fake.add_surface(SESSION, 1, Some(&added));
+        fake.script_screens(&added_surface, &[Some("⏸ manual mode on")]);
+        let session_name = crate::domain::SessionName::from_recorded(SESSION.to_string());
+        let worker =
+            crate::worker::WorkerLaunch::plain("claude", crate::config::ApprovalLevel::Auto);
+        let mut out = crate::commands::CaptureOutput::default();
+        let (url, broker) = recording_broker();
+
+        let mut check = AutoModeCheck::new();
+        let passed = check.check(
+            &fake,
+            &session_name,
+            1,
+            "feat/b",
+            &worker,
+            &std::collections::HashMap::<String, crate::config::CustomCli>::new(),
+            &mut out,
+        );
+        let result = check.finish();
+        remove_added_agent(
+            &fake,
+            &store,
+            &repo,
+            &session_name,
+            "feat/b",
+            &added,
+            &GridGeometry {
+                first_agent: 0,
+                agent_count: 1,
+                ..Default::default()
+            },
+            Some(&AddedAgentBroker {
+                url,
+                authority: Some("secret"),
+            }),
+            &mut out,
+        );
+
+        assert!(!passed);
+        let err = result.expect_err("add fails");
+        assert_eq!(err.exit_code(), crate::error::exit_code::ERROR);
+        assert!(
+            err.to_string().contains("'feat/b' started in manual mode"),
+            "{err}"
+        );
+        let ops = fake.operations();
+        assert!(ops.contains(&Operation::Kill(added_surface)), "{ops:?}");
+        assert!(!ops.contains(&Operation::Kill(kept_surface)), "{ops:?}");
+        assert!(
+            !ops.iter()
+                .any(|op| matches!(op, Operation::CloseSession(_))),
+            "the session keeps running: {ops:?}"
+        );
+        let saved = crate::session::load_session_from(&session_name, store.dir())
+            .expect("receipt reads")
+            .expect("receipt exists");
+        let branches: Vec<_> = saved.worktrees.iter().map(|w| w.branch.as_str()).collect();
+        assert_eq!(branches, ["feat/a"]);
+        assert_eq!(saved.status, crate::session::SessionStatus::Active);
+        let request = broker.join().unwrap();
+        assert!(request.starts_with("DELETE /watch "), "{request}");
+        assert!(request.contains(&added.display().to_string()), "{request}");
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     }
 }
