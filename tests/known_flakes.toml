@@ -102,3 +102,21 @@ test = "tests/delegate_e2e.rs::an_orphaned_delegate_group_counts_until_its_deadl
 symptom = "the orphan group is not killed within the test's wait under parallel load; passes alone (3/3)"
 first_seen = "2026-12-01"
 tracking = "W7, v0.21.0 dogfood"
+
+[[flake]]
+test = "tests/add_remove_e2e.rs::add_no_rebase_on_a_dirty_worktree_prints_no_notice"
+symptom = "the fixture's `git paw start` fails with no error under parallel load on Rust 1.100; passes alone (3/3)"
+first_seen = "2026-12-01"
+tracking = "v0.21.0 CI, Rust 1.100"
+
+[[flake]]
+test = "tests/broker_host_e2e.rs::dashboard_starts_and_stops_cleanly_with_a_live_broker"
+symptom = "the broker host is not serving within the precondition wait under parallel load; passes alone (3/3)"
+first_seen = "2026-12-01"
+tracking = "v0.21.0 CI, Rust 1.100"
+
+[[flake]]
+test = "tests/sweep_sh_answer_advanced_main.rs::answer_publishes_an_agent_answer_to_the_recipient"
+symptom = "the sweep's answer publish misses the test's wait under parallel load; passes alone (3/3)"
+first_seen = "2026-12-01"
+tracking = "v0.21.0 CI, Rust 1.100"
