@@ -70,9 +70,9 @@ impl Sandbox {
                     .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
             }
             std::fs::write(repo.join("README.md"), "# test").expect("write README");
-            // The trailing `status` settles the index: git rewrites it on the
-            // first status after a commit, which would otherwise land inside a
-            // test's read-only window and read as doctor writing.
+            // Git rewrites .git/index on the first `status` after a commit.
+            // Run it here, so that rewrite never happens during a test's
+            // check that doctor writes nothing.
             for args in [
                 vec!["add", "."],
                 vec!["commit", "-m", "initial"],
