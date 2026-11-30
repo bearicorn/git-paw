@@ -70,7 +70,14 @@ impl Sandbox {
                     .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
             }
             std::fs::write(repo.join("README.md"), "# test").expect("write README");
-            for args in [vec!["add", "."], vec!["commit", "-m", "initial"]] {
+            // The trailing `status` settles the index: git rewrites it on the
+            // first status after a commit, which would otherwise land inside a
+            // test's read-only window and read as doctor writing.
+            for args in [
+                vec!["add", "."],
+                vec!["commit", "-m", "initial"],
+                vec!["status", "--porcelain"],
+            ] {
                 Command::new("git")
                     .current_dir(&repo)
                     .args(&args)
