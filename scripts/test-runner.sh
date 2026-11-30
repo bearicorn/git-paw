@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Cargo target runner (see .cargo/config.toml).
 #
 # Runs every test and bench harness binary isolated from the caller's tmux
@@ -8,6 +8,10 @@
 # binary sits in `deps/` (Cargo before 1.100) or in `build/<pkg>/<hash>/out/`
 # (Cargo 1.100's build-dir layout); any other binary (`cargo run`) runs
 # unchanged.
+#
+# bash, not sh: Debian's sh (dash) drops environment variables whose names
+# hold a "-", such as CARGO_BIN_EXE_git-paw, which tests need to find the
+# binary.
 
 set -u
 
