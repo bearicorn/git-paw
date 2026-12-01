@@ -142,9 +142,14 @@ cli = "codex"
 # [opsx]
 # role_gating = "warn"  # "warn" (default), "block", or "off"
 
-# Session logging
+# Session logging configuration. Each run is recorded under
+# .git-paw/logs/<session>-<started>/ (owner-only; may contain secrets).
 # [logging]
 # enabled = false
+# Set false to keep the manifest and broker events but skip terminal output.
+# capture_terminal = true
+# Keep only the newest N session records; unset keeps them all.
+# retain_sessions = 10
 
 # Agent coordination broker
 # [broker]
@@ -1007,9 +1012,11 @@ enabled = true
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `enabled` | `false` | Whether to capture pane output to log files |
+| `enabled` | `false` | Whether to write a session record for each run |
+| `capture_terminal` | `true` | Whether to capture each coding agent's terminal output into the record (`false` keeps the manifest and broker events) |
+| `retain_sessions` | unset | Keep only the newest N records, pruning older ones on each fresh launch; unset keeps them all. Must be at least 1 |
 
-When enabled, logs are written to `.git-paw/logs/<session>/` using `tmux pipe-pane`. See [Session Logging](../user-guide/session-logging.md) for details.
+When enabled, each run writes a session record to `.git-paw/logs/<session>-<started>/` (owner-only), capturing terminal output with `tmux pipe-pane`. See [Session Logging](../user-guide/session-logging.md) for the record layout and privacy notes.
 
 ## Broker
 

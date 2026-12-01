@@ -892,6 +892,7 @@ fn teardown(
         return Ok(());
     }
 
+    crate::commands::helpers::record_agent_detached(repo_root, existing, &entry.branch, out);
     let worktree_runtime = ctx.config_or_default(out).worktree_runtime();
     let fate = detach_worktree(repo_root, &entry, &worktree_runtime, Some(target), out);
     outcome.worktree_removed = !entry.worktree_path.as_path().exists();

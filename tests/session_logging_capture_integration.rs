@@ -2,7 +2,7 @@
 //!
 //! The capture side of session logging — deriving the per-branch log path,
 //! creating the session log directory, and attaching `tmux pipe-pane` — is
-//! unit-tested in `src/logging.rs` (path shape, sanitization, dir creation)
+//! unit-tested in `src/logging/` (path shape, sanitization, dir creation)
 //! and `src/tmux.rs` (the queued `pipe-pane` command shape). What was missing
 //! is a launch-time behavioural guard that a logging-enabled `git paw start`
 //! actually produces the per-branch log file on disk once a real tmux session
@@ -23,9 +23,9 @@
 //!   * HOME/XDG are pointed at a tempdir so session-state writes don't
 //!     pollute or collide with the real `~/.../git-paw/sessions/`.
 //!
-//! The assertion is a poll-until-exists on the real path
-//! `git_paw::logging::log_file_path` derives — never a fixed sleep as the
-//! gate.
+//! The assertion is a poll-until-exists on the capture path inside the
+//! per-run session record (`.git-paw/logs/<session>-<started>/`) — never a
+//! fixed sleep as the gate.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -141,6 +141,22 @@ fn parse_session_name(stdout: &str) -> String {
         .to_string()
 }
 
+/// The per-run session record a launch of `session_name` created under
+/// `repo`'s `.git-paw/logs/` — exactly one, created before the launch returns.
+fn launched_record(repo: &Path, session_name: &str) -> std::path::PathBuf {
+    let records: Vec<_> = git_paw::logging::list_records(repo)
+        .expect("logs directory is readable")
+        .into_iter()
+        .filter(|r| r.session_name == session_name && !r.legacy)
+        .collect();
+    assert_eq!(
+        records.len(),
+        1,
+        "one record for {session_name}: {records:?}"
+    );
+    repo.join(".git-paw/logs").join(&records[0].name)
+}
+
 /// Polls the filesystem until `path` exists or the timeout elapses. The gate
 /// is the existence check with a bounded total budget — the sleep only paces
 /// the poll loop, it is never the gate itself.
@@ -187,7 +203,7 @@ fn poll_pane_pipe(tmux_env: &TmuxTestEnv, target: &str, timeout: Duration) -> St
 /// Guards the session-logging capture contract end-to-end:
 ///   * "Create session log directory" — `.git-paw/logs/<session>/` exists;
 ///   * "Derive log file path per pane" — the per-branch file lands at the
-///     exact path `logging::log_file_path` derives, with `/` sanitized to
+///     capture path in the per-run session record, with `/` sanitized to
 ///     `--` (`spec/add-auth` → `spec--add-auth.log`);
 ///   * "Attach pipe-pane to capture output" — asserted directly via the
 ///     pane's `#{pane_pipe}` flag, and consequentially by the log file (which
@@ -239,23 +255,11 @@ fn logging_enabled_start_creates_per_branch_logs() {
 
     // Core guard: the per-branch log file appears at the exact path the
     // production derivation produces. `spec/<id>` sanitizes to `spec--<id>.log`.
+    let record = launched_record(tr.path(), &session_name);
     let branches = ["spec/add-auth", "spec/add-api"];
     for branch in branches {
-        let log_path = git_paw::logging::log_file_path(
-            tr.path(),
-            &git_paw::domain::SessionName::from_recorded(session_name.clone()),
-            branch,
-        );
-
-        // The path shape is load-bearing: session-scoped dir + `/`→`--` filename.
-        let sanitized = branch.replace('/', "--");
-        let expected_suffix = format!(".git-paw/logs/{session_name}/{sanitized}.log");
-        assert!(
-            log_path.ends_with(&expected_suffix)
-                || log_path.to_string_lossy().ends_with(&expected_suffix),
-            "derived log path {} should end with {expected_suffix}",
-            log_path.display()
-        );
+        // The record directory holds one `/`→`--` sanitized file per branch.
+        let log_path = record.join(format!("{}.log", branch.replace('/', "--")));
 
         if !poll_until_exists(&log_path, LOG_APPEAR_TIMEOUT) {
             kill(&tmux_env, &session_name);
@@ -267,12 +271,11 @@ fn logging_enabled_start_creates_per_branch_logs() {
         }
     }
 
-    // The session log directory exists (shared parent of the per-branch files).
-    let log_dir = tr.path().join(".git-paw/logs").join(&session_name);
-    assert!(
-        log_dir.is_dir(),
-        "session log directory should exist at {}",
-        log_dir.display()
+    // The record directory is owner-only.
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&record).unwrap().permissions())
+            & 0o777,
+        0o700
     );
 
     // Direct pipe-pane-attach proof: pane 0.0 (first worktree, no broker
@@ -347,20 +350,11 @@ fn logging_enabled_bare_start_creates_per_branch_logs() {
 
     // Per-branch log files appear at the exact derived paths; `feat/log-a`
     // sanitizes to `feat--log-a.log`, `plain-b` stays `plain-b.log`.
+    let record = launched_record(tr.path(), &session_name);
     let branches = ["feat/log-a", "plain-b"];
     for branch in branches {
-        let log_path = git_paw::logging::log_file_path(
-            tr.path(),
-            &git_paw::domain::SessionName::from_recorded(session_name.clone()),
-            branch,
-        );
-        let sanitized = branch.replace('/', "--");
-        let expected_suffix = format!(".git-paw/logs/{session_name}/{sanitized}.log");
-        assert!(
-            log_path.to_string_lossy().ends_with(&expected_suffix),
-            "derived log path {} should end with {expected_suffix}",
-            log_path.display()
-        );
+        // The record directory holds one `/`→`--` sanitized file per branch.
+        let log_path = record.join(format!("{}.log", branch.replace('/', "--")));
         if !poll_until_exists(&log_path, LOG_APPEAR_TIMEOUT) {
             kill(&tmux_env, &session_name);
             panic!(
@@ -371,11 +365,11 @@ fn logging_enabled_bare_start_creates_per_branch_logs() {
         }
     }
 
-    let log_dir = tr.path().join(".git-paw/logs").join(&session_name);
-    assert!(
-        log_dir.is_dir(),
-        "session log directory should exist at {}",
-        log_dir.display()
+    // The record directory is owner-only.
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&record).unwrap().permissions())
+            & 0o777,
+        0o700
     );
 
     // Direct pipe-pane-attach proof on the first agent pane (offset 0, no
@@ -392,4 +386,257 @@ fn logging_enabled_bare_start_creates_per_branch_logs() {
         pane_pipe, "1",
         "pipe-pane should be attached to bare-start pane {session_name}:0.0, got {pane_pipe:?}"
     );
+}
+
+/// Writes a bare logging config with the `echo` fake CLI and the given extra
+/// TOML appended (a `[broker]` section, `capture_terminal`, ...).
+fn write_bare_config_with(repo: &Path, logging_extra: &str, extra: &str) {
+    let paw_dir = repo.join(".git-paw");
+    std::fs::create_dir_all(&paw_dir).expect("create .git-paw");
+    let config = format!(
+        "default_cli = \"echo\"\n\n[logging]\nenabled = true\n{logging_extra}\n\
+         [clis.echo]\ncommand = \"echo\"\ndisplay_name = \"Echo\"\n{extra}"
+    );
+    std::fs::write(paw_dir.join("config.toml"), config).expect("write config");
+}
+
+/// Every pane of `session` (all windows) as `(target, pane_pipe)`.
+fn pane_pipes(tmux_env: &TmuxTestEnv, session: &str) -> Vec<(String, String)> {
+    let mut cmd = std::process::Command::new("tmux");
+    cmd.args([
+        "list-panes",
+        "-s",
+        "-t",
+        session,
+        "-F",
+        "#{window_index}.#{pane_index} #{pane_pipe}",
+    ]);
+    tmux_env.apply(&mut cmd);
+    let out = cmd.output().expect("tmux list-panes");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(t, p)| (t.to_string(), p.to_string()))
+        .collect()
+}
+
+/// Number of agent entries in the record's `manifest.json`.
+fn manifest_agents(record: &Path) -> usize {
+    let raw = std::fs::read_to_string(record.join("manifest.json")).expect("manifest written");
+    let manifest: serde_json::Value = serde_json::from_str(&raw).expect("manifest is JSON");
+    assert_eq!(manifest["version"], 1);
+    manifest["agents"].as_array().map_or(0, Vec::len)
+}
+
+fn mode(path: &Path) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(path).unwrap().permissions()) & 0o777
+}
+
+/// Runs `git paw <args>` in `repo` and returns `(success, stdout, stderr)`.
+fn paw(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv, args: &[&str]) -> (bool, String, String) {
+    let out = cmd_iso(home, tmux_env)
+        .current_dir(repo)
+        .args(args)
+        .timeout(Duration::from_secs(60))
+        .output()
+        .expect("run git-paw");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn kill_session(tmux_env: &TmuxTestEnv, name: &str) {
+    let mut cmd = std::process::Command::new("tmux");
+    cmd.args(["kill-session", "-t", name]);
+    tmux_env.apply(&mut cmd);
+    let _ = cmd.output();
+}
+
+/// Capture follows every coding-agent surface path into the run's record:
+///   * "Capture attached on hot-attach" — `git paw add` streams the new pane;
+///   * "Capture attached on recovery" — every recreated pane streams again and
+///     an existing capture keeps its content, with new output appended;
+///   * "Symlinked capture path is refused" — a planted link is skipped with a
+///     warning naming it, its target unchanged, the other agents captured;
+///   * "Recovery reuses the record" / "Recovery does not duplicate entries";
+///   * "No event record without the broker" and "Record files are owner-only".
+#[test]
+#[serial]
+fn capture_follows_hot_attach_and_recovery_into_the_same_record() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    let home = TempDir::new().expect("home tempdir");
+    let tmux_env = tmux_test_env();
+    write_bare_config_with(tr.path(), "", "");
+    commit_all(tr.path(), "add logging config");
+
+    let (ok, stdout, stderr) = paw(
+        tr.path(),
+        home.path(),
+        &tmux_env,
+        &["start", "--cli", "echo", "--branches", "feat/a,feat/b"],
+    );
+    assert!(ok, "start failed; stdout:\n{stdout}\nstderr:\n{stderr}");
+    let session = parse_session_name(&stdout);
+    let record = launched_record(tr.path(), &session);
+    let (a_log, b_log, c_log) = (
+        record.join("feat--a.log"),
+        record.join("feat--b.log"),
+        record.join("feat--c.log"),
+    );
+    assert_eq!(manifest_agents(&record), 2);
+    assert!(
+        !record.join("events.jsonl").exists(),
+        "no broker, no events"
+    );
+    for file in [record.join("manifest.json"), a_log.clone(), b_log.clone()] {
+        assert_eq!(mode(&file), 0o600, "{}", file.display());
+    }
+
+    // Hot-attach.
+    let (ok, add_out, add_err) = paw(
+        tr.path(),
+        home.path(),
+        &tmux_env,
+        &["add", "feat/c", "--cli", "echo"],
+    );
+    let added_pipe = poll_pane_pipe(&tmux_env, &format!("{session}:0.2"), Duration::from_secs(3));
+    if !ok || added_pipe != "1" {
+        kill_session(&tmux_env, &session);
+        panic!("add: ok={ok} pipe={added_pipe:?}\nstdout:\n{add_out}\nstderr:\n{add_err}");
+    }
+    assert!(poll_until_exists(&c_log, LOG_APPEAR_TIMEOUT));
+    assert_eq!(manifest_agents(&record), 3);
+
+    // Stop the terminal session out from under the saved one, then give
+    // feat/a's capture known content and plant a link at feat/b's.
+    kill_session(&tmux_env, &session);
+    std::fs::write(&a_log, "before-recovery\n").unwrap();
+    let outside = tr.path().join("outside.txt");
+    std::fs::write(&outside, "keep").unwrap();
+    std::fs::remove_file(&b_log).unwrap();
+    std::os::unix::fs::symlink(&outside, &b_log).unwrap();
+
+    let (_, rec_out, rec_err) = paw(tr.path(), home.path(), &tmux_env, &["start"]);
+    let pipes: Vec<String> = (0..3)
+        .map(|i| {
+            poll_pane_pipe(
+                &tmux_env,
+                &format!("{session}:0.{i}"),
+                Duration::from_secs(3),
+            )
+        })
+        .collect();
+    let deadline = Instant::now() + LOG_APPEAR_TIMEOUT;
+    let mut a_content = std::fs::read_to_string(&a_log).unwrap_or_default();
+    while a_content.len() <= "before-recovery\n".len() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        a_content = std::fs::read_to_string(&a_log).unwrap_or_default();
+    }
+    kill_session(&tmux_env, &session);
+
+    assert_eq!(
+        pipes,
+        ["1", "0", "1"],
+        "a and c captured, b refused; stdout:\n{rec_out}\nstderr:\n{rec_err}"
+    );
+    assert!(
+        rec_err.contains("feat--b.log"),
+        "warning names the link; stderr:\n{rec_err}"
+    );
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    assert!(
+        a_content.starts_with("before-recovery\n") && a_content.len() > 16,
+        "content preserved and appended: {a_content:?}"
+    );
+    assert_eq!(
+        launched_record(tr.path(), &session),
+        record,
+        "recovery reuses the record"
+    );
+    assert_eq!(manifest_agents(&record), 3, "recovery adds no entries");
+}
+
+/// "Non-agent surfaces are not captured", "Not attached when terminal
+/// capture is turned off" and "pipe-pane not attached when logging disabled":
+/// with the broker on, only coding-agent panes ever stream; with
+/// `capture_terminal = false` none do, yet the record and its manifest are
+/// still written; with logging disabled nothing is written under
+/// `.git-paw/logs/`.
+#[test]
+#[serial]
+fn only_coding_agent_panes_stream_and_only_when_capture_is_on() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    for (capture, expected_streams) in [("", 2), ("capture_terminal = false", 0), ("disabled", 0)] {
+        let tr = setup_test_repo();
+        let home = TempDir::new().expect("home tempdir");
+        let tmux_env = tmux_test_env();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("free port")
+            .port();
+        write_bare_config_with(
+            tr.path(),
+            capture,
+            &format!("\n[broker]\nenabled = true\nport = {port}\n"),
+        );
+        if capture == "disabled" {
+            let path = tr.path().join(".git-paw/config.toml");
+            let raw = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(
+                &path,
+                raw.replace("enabled = true\ndisabled", "enabled = false"),
+            )
+            .unwrap();
+        }
+        commit_all(tr.path(), "add logging config");
+
+        let (ok, stdout, stderr) = paw(
+            tr.path(),
+            home.path(),
+            &tmux_env,
+            &["start", "--cli", "echo", "--branches", "feat/a,feat/b"],
+        );
+        let session = if ok {
+            parse_session_name(&stdout)
+        } else {
+            String::new()
+        };
+        // Let any stream the launch started register on its pane.
+        if expected_streams > 0 {
+            let _ = poll_pane_pipe(&tmux_env, &format!("{session}:0.1"), Duration::from_secs(3));
+            let _ = poll_pane_pipe(&tmux_env, &format!("{session}:0.2"), Duration::from_secs(3));
+        }
+        let pipes = pane_pipes(&tmux_env, &session);
+        kill_session(&tmux_env, &session);
+        assert!(ok, "start failed; stdout:\n{stdout}\nstderr:\n{stderr}");
+
+        let streaming: Vec<_> = pipes.iter().filter(|(_, p)| p == "1").collect();
+        assert_eq!(
+            streaming.len(),
+            expected_streams,
+            "{capture:?}: panes {pipes:?}"
+        );
+        assert!(
+            pipes.len() > expected_streams,
+            "the session has non-agent surfaces too: {pipes:?}"
+        );
+        if capture == "disabled" {
+            assert!(!tr.path().join(".git-paw/logs").exists());
+            continue;
+        }
+        let record = launched_record(tr.path(), &session);
+        assert_eq!(manifest_agents(&record), 2, "{capture:?}");
+        if expected_streams == 0 {
+            assert!(!record.join("feat--a.log").exists());
+        }
+    }
 }

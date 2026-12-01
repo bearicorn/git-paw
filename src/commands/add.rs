@@ -565,6 +565,19 @@ fn attach_new_agent(
         ));
     }
 
+    // Capture the new agent's terminal into the session's record, the same
+    // record its launch named from the saved start time.
+    let record = crate::logging::SessionRecord::for_session(config.logging.as_ref(), &existing);
+    if let Some(record) = record.as_ref() {
+        super::helpers::attach_session_logging(
+            &backend,
+            &existing.session_name,
+            record,
+            &[(branch.as_str(), new_pane_idx)],
+            out,
+        )?;
+    }
+
     // 4.8 Append the branch/pane entry to the session JSON.
     // 4.9 When paused, hold the boot prompt for `resume` instead of submitting.
     if paused {
@@ -593,6 +606,20 @@ fn attach_new_agent(
             );
         },
     )?;
+
+    if let Some(record) = record.as_ref()
+        && let Some(added) = updated.worktrees.iter().rev().find(|w| w.branch == branch)
+        && let Err(e) = record.record_attach(
+            &updated,
+            added,
+            &super::helpers::head_commit,
+            std::time::SystemTime::now(),
+        )
+    {
+        out.warn(&format!(
+            "warning: session record manifest not updated: {e}"
+        ));
+    }
 
     // Register the new worktree as a live broker watch target so the watcher
     // surfaces the agent in `/status` from worktree activity, identical to a

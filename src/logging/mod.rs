@@ -1,9 +1,21 @@
 //! Session logging via tmux pipe-pane.
 //!
-//! Captures per-pane terminal output to `.git-paw/logs/<session>/<branch>.log`.
-//! Provides log directory management and session/log enumeration.
+//! Captures per-pane terminal output to `.git-paw/logs/<record>/<branch>.log`,
+//! where `<record>` is a per-run session record (see [`record`]).
+//! Provides log directory management and record/log enumeration.
+
+pub mod manifest;
+pub mod private;
+pub mod record;
+pub mod session_record;
 
 use std::path::{Path, PathBuf};
+
+pub use record::{
+    RecordInfo, list_records, parse_record_name, prune_records, record_dir, record_dir_name,
+    select_records_to_prune,
+};
+pub use session_record::SessionRecord;
 
 use crate::domain::{BranchName, SessionName};
 use crate::error::PawError;
@@ -59,33 +71,6 @@ pub fn ensure_log_dir(repo_root: &Path, session_id: &SessionName) -> Result<Path
 /// Returns the logs directory path (`.git-paw/logs/`) under the given repo root.
 pub fn logs_dir(repo_root: &Path) -> PathBuf {
     repo_root.join(".git-paw").join("logs")
-}
-
-/// List all session log directories under `.git-paw/logs/`.
-///
-/// Returns an empty list if the logs directory does not exist.
-pub fn list_log_sessions(repo_root: &Path) -> Result<Vec<String>, PawError> {
-    let logs_dir = repo_root.join(".git-paw").join("logs");
-    if !logs_dir.exists() {
-        return Ok(Vec::new());
-    }
-
-    let mut sessions = Vec::new();
-    let entries = std::fs::read_dir(&logs_dir)
-        .map_err(|e| PawError::SessionError(format!("failed to read logs directory: {e}")))?;
-
-    for entry in entries {
-        let entry = entry
-            .map_err(|e| PawError::SessionError(format!("failed to read directory entry: {e}")))?;
-        if entry.path().is_dir()
-            && let Some(name) = entry.file_name().to_str()
-        {
-            sessions.push(name.to_owned());
-        }
-    }
-
-    sessions.sort();
-    Ok(sessions)
 }
 
 /// List log files within a session directory, returning [`LogEntry`] items.
@@ -199,34 +184,6 @@ mod tests {
         .unwrap();
         assert_eq!(first, second);
         assert!(second.is_dir());
-    }
-
-    // -- list_log_sessions ----------------------------------------------------
-
-    #[test]
-    fn list_log_sessions_returns_sessions() {
-        let tmp = TempDir::new().unwrap();
-        std::fs::create_dir_all(tmp.path().join(".git-paw/logs/paw-myproject")).unwrap();
-        std::fs::create_dir_all(tmp.path().join(".git-paw/logs/paw-other")).unwrap();
-
-        let sessions = list_log_sessions(tmp.path()).unwrap();
-        assert_eq!(sessions, vec!["paw-myproject", "paw-other"]);
-    }
-
-    #[test]
-    fn list_log_sessions_returns_empty_when_no_sessions() {
-        let tmp = TempDir::new().unwrap();
-        std::fs::create_dir_all(tmp.path().join(".git-paw/logs")).unwrap();
-
-        let sessions = list_log_sessions(tmp.path()).unwrap();
-        assert!(sessions.is_empty());
-    }
-
-    #[test]
-    fn list_log_sessions_returns_empty_when_no_logs_dir() {
-        let tmp = TempDir::new().unwrap();
-        let sessions = list_log_sessions(tmp.path()).unwrap();
-        assert!(sessions.is_empty());
     }
 
     // -- list_logs_for_session ------------------------------------------------

@@ -96,21 +96,21 @@ pub fn strip_ansi(input: &str) -> String {
 /// Resolves which session to replay from.
 ///
 /// If `session_flag` is `Some`, validates it exists and returns it.
-/// Otherwise, returns the session with the most recent modification time.
+/// Otherwise, returns the newest session record (see [`logging::list_records`]).
 pub fn resolve_session(
     repo_root: &Path,
     session_flag: Option<&str>,
 ) -> Result<SessionName, PawError> {
-    let sessions = logging::list_log_sessions(repo_root)?;
+    let records = logging::list_records(repo_root)?;
 
-    if sessions.is_empty() {
+    if records.is_empty() {
         return Err(PawError::ReplayError(
             "No log sessions found. Session logging may not be enabled.".to_string(),
         ));
     }
 
     if let Some(name) = session_flag {
-        if sessions.contains(&name.to_string()) {
+        if records.iter().any(|r| r.name == name) {
             return Ok(SessionName::from_recorded(name.to_string()));
         }
         return Err(PawError::ReplayError(format!(
@@ -118,22 +118,8 @@ pub fn resolve_session(
         )));
     }
 
-    // Default to most recent by directory mtime
-    let logs_base = repo_root.join(".git-paw").join("logs");
-    let mut best: Option<(String, std::time::SystemTime)> = None;
-
-    for session in &sessions {
-        let path = logs_base.join(session.as_str());
-        if let Ok(meta) = fs::metadata(&path)
-            && let Ok(mtime) = meta.modified()
-            && best.as_ref().is_none_or(|(_, t)| mtime > *t)
-        {
-            best = Some((session.clone(), mtime));
-        }
-    }
-
-    best.map(|(name, _)| SessionName::from_recorded(name))
-        .ok_or_else(|| PawError::ReplayError("No accessible log sessions found.".to_string()))
+    // The enumeration lists the newest record first.
+    Ok(SessionName::from_recorded(records[0].name.clone()))
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +245,10 @@ pub fn display_list(
     repo_root: &Path,
     out: &mut dyn crate::commands::Output,
 ) -> Result<(), PawError> {
-    let sessions = logging::list_log_sessions(repo_root)?;
+    let sessions: Vec<String> = logging::list_records(repo_root)?
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
 
     if sessions.is_empty() {
         out.line("No log sessions found. Start a session with logging enabled to capture output.");

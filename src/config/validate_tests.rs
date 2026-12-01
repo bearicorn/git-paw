@@ -276,7 +276,10 @@ fn every_field() -> wire::ConfigFile {
             dir: s(),
             spec_type: s(),
         }),
-        logging: Some(wire::LoggingConfig { enabled: true }),
+        logging: Some(wire::LoggingConfig {
+            enabled: true,
+            ..Default::default()
+        }),
         dashboard: Some(wire::DashboardConfig {
             enabled: Some(true),
             show_message_log: true,

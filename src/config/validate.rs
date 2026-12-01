@@ -556,7 +556,14 @@ const ROOT: Node = Table(&[
         "specs",
         Table(&[("dir", Leaf), ("type", Leaf), ("wave", Leaf)]),
     ),
-    ("logging", Table(&[("enabled", Leaf)])),
+    (
+        "logging",
+        Table(&[
+            ("enabled", Leaf),
+            ("capture_terminal", Leaf),
+            ("retain_sessions", Leaf),
+        ]),
+    ),
     (
         "dashboard",
         Table(&[

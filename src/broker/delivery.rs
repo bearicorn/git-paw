@@ -858,12 +858,11 @@ pub fn agent_status_snapshot(state: &Arc<BrokerState>) -> Vec<AgentStatusEntry> 
 /// stop flag is set. Sleeps in small increments to enable prompt
 /// shutdown (exits within ~100ms of the stop signal).
 pub fn flush_loop(state: &Arc<BrokerState>, stop: &Arc<AtomicBool>) {
-    let log_path = match &state.log_path {
-        Some(p) => p.clone(),
-        None => return,
-    };
+    if state.log_path.is_none() && state.event_record.is_none() {
+        return;
+    }
 
-    let mut last_flushed_seq: u64 = 0;
+    let mut cursors = FlushCursors::default();
     let flush_interval = Duration::from_secs(5);
     let check_interval = Duration::from_millis(100);
 
@@ -872,33 +871,79 @@ pub fn flush_loop(state: &Arc<BrokerState>, stop: &Arc<AtomicBool>) {
         let mut elapsed = Duration::ZERO;
         while elapsed < flush_interval {
             if stop.load(Ordering::Acquire) {
-                flush_entries(state, &log_path, &mut last_flushed_seq);
+                flush_entries(state, &mut cursors);
                 return;
             }
             std::thread::sleep(check_interval);
             elapsed += check_interval;
         }
 
-        flush_entries(state, &log_path, &mut last_flushed_seq);
+        flush_entries(state, &mut cursors);
     }
 }
 
-/// Flushes log entries with `seq > last_flushed_seq` to the given path.
+/// How far each flush sink has written, and the event record's path once
+/// resolved.
+#[derive(Debug, Default)]
+struct FlushCursors {
+    /// Highest sequence number written to `broker.log`.
+    log: u64,
+    /// Highest sequence number written to the event record.
+    events: u64,
+    /// The event record's path, once [`BrokerState::event_record`] answered.
+    events_path: Option<std::path::PathBuf>,
+}
+
+/// Flushes new log entries to `broker.log` (as `Display` text) and to the
+/// event record (as `GET /log` entry JSON lines), both from one snapshot of
+/// the message log so the two never disagree about what was flushed.
 ///
-/// Updates `last_flushed_seq` to the highest flushed sequence number.
-/// Disk write failures are silently ignored (best-effort).
-fn flush_entries(state: &Arc<BrokerState>, log_path: &std::path::Path, last_flushed_seq: &mut u64) {
+/// Entries are kept for the event record until its path resolves. Disk
+/// write failures are silently ignored (best-effort).
+fn flush_entries(state: &Arc<BrokerState>, cursors: &mut FlushCursors) {
+    if cursors.events_path.is_none()
+        && let Some(record) = &state.event_record
+    {
+        cursors.events_path = record.resolve();
+    }
+    let log_path = state.log_path.as_deref();
+    let events_path = cursors.events_path.clone();
+
+    let since = match (log_path, &events_path) {
+        (Some(_), Some(_)) => cursors.log.min(cursors.events),
+        (Some(_), None) => cursors.log,
+        (None, Some(_)) => cursors.events,
+        (None, None) => return,
+    };
     let entries: Vec<(u64, SystemTime, BrokerMessage)> = {
         let inner = state.read();
         inner
             .message_log
             .iter()
-            .filter(|(seq, _, _)| *seq > *last_flushed_seq)
+            .filter(|(seq, _, _)| *seq > since)
             .cloned()
             .collect()
     };
 
-    if entries.is_empty() {
+    if let Some(log_path) = log_path {
+        write_log_lines(log_path, &entries, &mut cursors.log);
+    }
+    if let Some(events_path) = events_path {
+        write_event_lines(&events_path, &entries, &mut cursors.events);
+    }
+}
+
+/// Appends each entry past `cursor` to `broker.log` in `Display` form.
+fn write_log_lines(
+    log_path: &std::path::Path,
+    entries: &[(u64, SystemTime, BrokerMessage)],
+    cursor: &mut u64,
+) {
+    let fresh: Vec<_> = entries
+        .iter()
+        .filter(|(seq, _, _)| *seq > *cursor)
+        .collect();
+    if fresh.is_empty() {
         return;
     }
 
@@ -906,7 +951,7 @@ fn flush_entries(state: &Arc<BrokerState>, log_path: &std::path::Path, last_flus
         return; // Best-effort: silently ignore disk write failures
     };
 
-    for (seq, timestamp, msg) in &entries {
+    for (seq, timestamp, msg) in &fresh {
         let ts = timestamp
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or_else(|_| "0".to_string(), |d| d.as_secs().to_string());
@@ -915,9 +960,43 @@ fn flush_entries(state: &Arc<BrokerState>, log_path: &std::path::Path, last_flus
         let _ = file.write_all(line.as_bytes());
     }
 
-    if let Some((max_seq, _, _)) = entries.last() {
-        *last_flushed_seq = *max_seq;
+    if let Some((max_seq, _, _)) = fresh.last() {
+        *cursor = *max_seq;
     }
+}
+
+/// Appends each entry past `cursor` to the event record, one `GET /log`
+/// entry object per line, in a file created `0600` and never through a
+/// symbolic link.
+fn write_event_lines(
+    events_path: &std::path::Path,
+    entries: &[(u64, SystemTime, BrokerMessage)],
+    cursor: &mut u64,
+) {
+    let mut lines = String::new();
+    let mut last = None;
+    for (seq, timestamp, message) in entries.iter().filter(|(seq, _, _)| *seq > *cursor) {
+        let entry = crate::broker::wire::LogEntry {
+            seq: *seq,
+            timestamp_unix_secs: timestamp
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            message: message.clone(),
+        };
+        let Ok(json) = serde_json::to_string(&entry) else {
+            continue;
+        };
+        lines.push_str(&json);
+        lines.push('\n');
+        last = Some(*seq);
+    }
+    let Some(last) = last else {
+        return;
+    };
+    // Best-effort, like `broker.log`: a refused symbolic link or a failed
+    // write drops these lines rather than retrying them forever.
+    let _ = crate::logging::private::append_private(events_path, lines.as_bytes());
+    *cursor = last;
 }
 
 #[cfg(test)]
@@ -2315,15 +2394,15 @@ mod tests {
         publish_message(&state, &make_status("b", "working"));
         publish_message(&state, &make_artifact("a", "done", &[]));
 
-        let mut last_flushed = 0u64;
-        flush_entries(&state, &log_path, &mut last_flushed);
+        let mut cursors = FlushCursors::default();
+        flush_entries(&state, &mut cursors);
 
         let content = std::fs::read_to_string(&log_path).unwrap();
         let lines: Vec<&str> = content.lines().collect();
         assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with("[1]"));
         assert!(lines[2].starts_with("[3]"));
-        assert_eq!(last_flushed, 3);
+        assert_eq!(cursors.log, 3);
     }
 
     #[test]
@@ -2336,15 +2415,15 @@ mod tests {
         publish_message(&state, &make_status("b", "working"));
         publish_message(&state, &make_artifact("a", "done", &[]));
 
-        let mut last_flushed = 0u64;
-        flush_entries(&state, &log_path, &mut last_flushed);
-        assert_eq!(last_flushed, 3);
+        let mut cursors = FlushCursors::default();
+        flush_entries(&state, &mut cursors);
+        assert_eq!(cursors.log, 3);
 
         publish_message(&state, &make_artifact("b", "done", &[]));
         publish_message(&state, &make_artifact("a", "done", &[]));
 
-        flush_entries(&state, &log_path, &mut last_flushed);
-        assert_eq!(last_flushed, 5);
+        flush_entries(&state, &mut cursors);
+        assert_eq!(cursors.log, 5);
 
         let content = std::fs::read_to_string(&log_path).unwrap();
         assert_eq!(content.lines().count(), 5);
@@ -2400,13 +2479,145 @@ mod tests {
         publish_message(&state, &make_status("a", "working"));
         publish_message(&state, &make_artifact("a", "done", &[]));
 
-        let mut last_flushed = 0u64;
-        flush_entries(&state, &bad_path, &mut last_flushed);
+        let mut cursors = FlushCursors::default();
+        flush_entries(&state, &mut cursors);
 
         // In-memory state is unaffected
         let inner = state.read();
         assert_eq!(inner.message_log.len(), 2);
         assert!(inner.agents.contains_key("a"));
+    }
+
+    // === Event record (session record `events.jsonl`) ===
+
+    fn event_lines(path: &std::path::Path) -> Vec<crate::broker::wire::LogEntry> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("each line is a log entry"))
+            .collect()
+    }
+
+    #[test]
+    fn published_messages_are_recorded_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (log_path, events) = (
+            tmp.path().join("broker.log"),
+            tmp.path().join("events.jsonl"),
+        );
+        let published = [
+            make_status("a", "working"),
+            make_artifact("b", "done", &["src/x.rs"]),
+            make_status("a", "idle"),
+        ];
+
+        // The same messages flushed without an event record, for comparison.
+        let plain_log = tmp.path().join("plain.log");
+        let plain = Arc::new(BrokerState::new(Some(plain_log.clone())));
+        let recorded_events = events.clone();
+        let state = Arc::new(
+            BrokerState::new(Some(log_path.clone()))
+                .with_event_record(move || Some(recorded_events.clone())),
+        );
+        for message in &published {
+            publish_message(&state, message);
+            publish_message(&plain, message);
+        }
+        flush_entries(&state, &mut FlushCursors::default());
+        flush_entries(&plain, &mut FlushCursors::default());
+
+        let lines = event_lines(&events);
+        let seqs: Vec<u64> = lines.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [1, 2, 3]);
+        let messages: Vec<_> = lines.into_iter().map(|e| e.message).collect();
+        assert_eq!(messages, published);
+        // `broker.log` is exactly what it is without an event record, apart
+        // from the publish timestamps.
+        let strip_ts = |p: &std::path::Path| -> Vec<String> {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .lines()
+                .map(|l| {
+                    let mut parts = l.splitn(3, ' ');
+                    let seq = parts.next().unwrap_or_default();
+                    let _ts = parts.next();
+                    format!("{seq} {}", parts.next().unwrap_or_default())
+                })
+                .collect()
+        };
+        assert_eq!(strip_ts(&log_path), strip_ts(&plain_log));
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&events).unwrap().permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn entries_wait_until_the_event_record_resolves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let events = tmp.path().join("events.jsonl");
+        let ready = Arc::new(AtomicBool::new(false));
+        let (flag, path) = (Arc::clone(&ready), events.clone());
+        let state = Arc::new(
+            BrokerState::new(Some(tmp.path().join("broker.log")))
+                .with_event_record(move || flag.load(Ordering::Acquire).then(|| path.clone())),
+        );
+        let mut cursors = FlushCursors::default();
+
+        publish_message(&state, &make_status("a", "working"));
+        flush_entries(&state, &mut cursors);
+        assert!(!events.exists());
+
+        ready.store(true, Ordering::Release);
+        publish_message(&state, &make_status("a", "idle"));
+        flush_entries(&state, &mut cursors);
+        flush_entries(&state, &mut cursors);
+        let seqs: Vec<u64> = event_lines(&events).iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [1, 2]);
+    }
+
+    #[test]
+    fn a_broker_host_restart_appends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let events = tmp.path().join("events.jsonl");
+        let host = |events: &std::path::Path| {
+            let path = events.to_path_buf();
+            Arc::new(BrokerState::new(None).with_event_record(move || Some(path.clone())))
+        };
+
+        let first = host(&events);
+        publish_message(&first, &make_status("a", "working"));
+        publish_message(&first, &make_status("b", "working"));
+        flush_entries(&first, &mut FlushCursors::default());
+
+        // The restarted host numbers its messages from 1 again.
+        let second = host(&events);
+        publish_message(&second, &make_status("c", "working"));
+        flush_entries(&second, &mut FlushCursors::default());
+
+        let lines = event_lines(&events);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[2].message, make_status("c", "working"));
+    }
+
+    #[test]
+    fn shutdown_flushes_pending_entries_to_the_event_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let events = tmp.path().join("events.jsonl");
+        let config = BrokerConfig {
+            enabled: true,
+            #[allow(clippy::cast_possible_truncation)]
+            port: Some(19_500 + (std::process::id() as u16 % 100)),
+            bind: "127.0.0.1".to_string(),
+            ..Default::default()
+        };
+        let path = events.clone();
+        let state = BrokerState::new(None).with_event_record(move || Some(path.clone()));
+        if let Ok(handle) = start_broker(&config, state, Vec::new()) {
+            publish_message(&handle.state, &make_status("a", "working"));
+            drop(handle);
+            assert_eq!(event_lines(&events).len(), 1);
+        }
     }
 
     // === recent_messages function ===

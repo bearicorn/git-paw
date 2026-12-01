@@ -30,7 +30,7 @@ use super::entry_points::{PendingEntryPoint, submit_entry_points};
 use super::helpers::{
     agent_pane_offset, config_to_custom_defs, dashboard_command, launch_session,
     register_agents_with_host, session_has_live_agents, start_broker_host, to_interactive_cli,
-    warn_if_broker_is_exposed,
+    warn_if_broker_is_exposed, write_launch_record,
 };
 use super::launch::{
     AutoModeCheck, LaunchOutcome, LaunchWarnings, build_task_prompt, compose_launch_prompt,
@@ -512,7 +512,15 @@ pub fn start(
 
     // Open the session, attach session logging (no-op unless `[logging]
     // enabled`) at the layout's agent offset, and even the grid's columns.
-    launch_session(&backend, &plan, &layout, Some((&config, &repo_root)), out)?;
+    // The session record is named from the start time the receipt saves.
+    let created_at = SystemTime::now();
+    let record = crate::logging::SessionRecord::when_enabled(
+        config.logging.as_ref(),
+        &repo_root,
+        &session_name,
+        created_at,
+    );
+    launch_session(&backend, &plan, &layout, record.as_ref(), out)?;
 
     // Bring the broker host up in its detached service surface, wait for it
     // to answer as this repository's broker, and register every agent with
@@ -547,7 +555,7 @@ pub fn start(
         session_name: session_name.clone(),
         repo_path: repo_root,
         project_name: project,
-        created_at: SystemTime::now(),
+        created_at,
         status: SessionStatus::Active,
         worktrees: worktree_entries,
         broker_port: None,
@@ -582,6 +590,7 @@ pub fn start(
             out,
         );
     })?;
+    write_launch_record(record.as_ref(), &state, out);
 
     // Pre-fill the boot block for manual broker mode (without supervisor).
     // The argv shape is determined by `tmux::build_boot_inject_args` so the
@@ -1141,7 +1150,15 @@ fn launch_spec_session(
     // Open the session, attach session logging (no-op unless `[logging]
     // enabled`; agent indices shift by 1 when a dashboard occupies pane 0),
     // and even the grid's columns.
-    launch_session(&backend, &plan, &layout, Some((config, repo_root)), out)?;
+    // The session record is named from the start time the receipt saves.
+    let created_at = SystemTime::now();
+    let record = crate::logging::SessionRecord::when_enabled(
+        config.logging.as_ref(),
+        repo_root,
+        &session_name,
+        created_at,
+    );
+    launch_session(&backend, &plan, &layout, record.as_ref(), out)?;
 
     // Bring the broker host up in its detached service surface, wait for it
     // to answer as this repository's broker, and register every agent with
@@ -1176,7 +1193,7 @@ fn launch_spec_session(
         session_name: session_name.clone(),
         repo_path: repo_root.to_path_buf(),
         project_name: project.to_string(),
-        created_at: SystemTime::now(),
+        created_at,
         status: SessionStatus::Active,
         worktrees: worktree_entries,
         broker_port: None,
@@ -1212,6 +1229,7 @@ fn launch_spec_session(
             out,
         );
     })?;
+    write_launch_record(record.as_ref(), &state, out);
 
     // Inject and submit each agent's prompt: the broker boot block (when
     // enabled), the task prompt's prose naming its spec assignment, and the

@@ -90,3 +90,21 @@ test = "tests/sweep_sh_answer_advanced_main.rs::answer_publishes_an_agent_answer
 symptom = "the sweep's answer publish misses the test's wait under parallel load; passes alone (3/3)"
 first_seen = "2026-12-01"
 tracking = "v0.21.0 CI, Rust 1.100"
+
+[[flake]]
+test = "tests/broker_first_launch_e2e.rs::an_unattended_reattach_to_a_live_session_prints_broker_ready"
+symptom = "fails in the full parallel run; passes alone (3/3)"
+first_seen = "2026-12-02"
+tracking = "v0.22.0 dogfood, session-record-capture gate"
+
+[[flake]]
+test = "tests/broker_verdict_authority_e2e.rs::supervised_start_records_a_credential"
+symptom = "fails in the full parallel run; passes alone (3/3)"
+first_seen = "2026-12-02"
+tracking = "v0.22.0 dogfood, session-record-capture gate"
+
+[[flake]]
+test = "tests/cli_init_writes_sweep_script.rs::init_overwrites_existing_sweep_script"
+symptom = "fails in the full parallel run; passes alone (3/3)"
+first_seen = "2026-12-02"
+tracking = "v0.22.0 dogfood, session-record-capture gate"

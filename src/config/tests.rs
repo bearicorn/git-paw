@@ -766,17 +766,53 @@ fn parses_specs_section_with_populated_fields() {
     assert_eq!(specs.spec_type.as_deref(), Some("openspec"));
 }
 
-// --- Gap #2: Parse [logging] section with enabled ---
+// --- [logging] section: fields, defaults, rejected and ignored keys ---
 
 #[test]
-fn parses_logging_section_with_enabled() {
+fn logging_section_resolves_each_field() {
+    // (case, toml, expected (enabled, captures_terminal, retain_sessions); None = no section)
+    for (case, toml, expected) in [
+        (
+            "all fields",
+            "[logging]\nenabled = true\ncapture_terminal = false\nretain_sessions = 5\n",
+            Some((true, false, Some(5))),
+        ),
+        (
+            "only enabled",
+            "[logging]\nenabled = true\n",
+            Some((true, true, None)),
+        ),
+        (
+            "legacy log_dir key is ignored",
+            "[logging]\nenabled = true\nlog_dir = \".git-paw/logs\"\n",
+            Some((true, true, None)),
+        ),
+        ("no section", "default_cli = \"claude\"\n", None),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        write_file(&path, toml);
+
+        let config = load_config_file(&path).unwrap().unwrap().config;
+        let resolved = config.logging.map(|l| {
+            (
+                l.enabled,
+                l.captures_terminal(),
+                l.retain_sessions.map(std::num::NonZeroU32::get),
+            )
+        });
+        assert_eq!(resolved, expected, "{case}");
+    }
+}
+
+#[test]
+fn zero_retention_is_rejected_naming_the_field() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("config.toml");
-    write_file(&path, "[logging]\nenabled = true\n");
+    write_file(&path, "[logging]\nenabled = true\nretain_sessions = 0\n");
 
-    let config = load_config_file(&path).unwrap().unwrap().config;
-    let logging = config.logging.unwrap();
-    assert!(logging.enabled);
+    let err = load_config_file(&path).unwrap_err().to_string();
+    assert!(err.contains("retain_sessions"), "{err}");
 }
 
 // --- Gap #3: Round-trip with specs and logging populated ---
@@ -792,7 +828,11 @@ fn round_trip_with_specs_and_logging() {
             dir: Some("specs".into()),
             spec_type: Some("openspec".into()),
         }),
-        logging: Some(LoggingConfig { enabled: true }),
+        logging: Some(LoggingConfig {
+            enabled: true,
+            capture_terminal: Some(false),
+            retain_sessions: std::num::NonZeroU32::new(3),
+        }),
         ..Default::default()
     };
 

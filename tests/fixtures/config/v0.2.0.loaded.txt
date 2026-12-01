@@ -58,6 +58,8 @@ PawConfig {
     logging: Some(
         LoggingConfig {
             enabled: true,
+            capture_terminal: None,
+            retain_sessions: None,
         },
     ),
     dashboard: None,
