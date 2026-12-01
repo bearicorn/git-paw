@@ -194,6 +194,19 @@ The `msrv` CI job runs `cargo +1.96 check --all-targets --locked` on the
 toolchain named by `rust-version` in `Cargo.toml`. Raise the two together:
 `tests/ci_workflow_conventions.rs` fails when they differ.
 
+### CI jobs
+
+CI runs the test suite once per platform:
+
+| Job | Runner | Runs |
+|---|---|---|
+| `Coverage (Linux)` | `ubuntu-latest` | The whole suite under `cargo llvm-cov`, headless (`TERM=dumb`, `TMUX` unset), and fails below 80% line coverage. It is the only Linux test run, so it also catches the cold-start regressions `just smoke` looks for. |
+| `Test (macos-15)` | `macos-15`, the runner cargo-dist builds the macOS release on | `cargo test --workspace`. |
+| `Lint`, `MSRV`, `Security Audit` | `ubuntu-latest` | `cargo fmt --check` and clippy; `cargo check` on the MSRV; `cargo audit` and `cargo deny`. None of them runs the tests. |
+
+`tests/ci_workflow_conventions.rs` fails when a second Linux job runs the
+suite, or when the coverage job loses its headless settings.
+
 ### Cleaning up stale session files from a past regression
 
 If this convention regressed on your machine before the standing test
@@ -267,7 +280,7 @@ What each recipe does:
 | Recipe | Runs |
 |---|---|
 | `just smoke` | Host integration tests with `TMUX=""`. Refuses to start if any `paw-*` tmux session is live. |
-| `just smoke-container` | Same tests inside an `ubuntu:24.04` container that matches GitHub Actions' Linux runner. macOS dev boxes only. Requires `podman` or `docker`. |
+| `just smoke-container` | Same tests inside an `ubuntu:24.04` container that matches the Linux runner of the `Coverage (Linux)` CI job. macOS dev boxes only. Requires `podman` or `docker`. |
 | `just smoke-all` | `smoke` on Linux; `smoke` + `smoke-container` on macOS. |
 
 The first `just smoke-container` run builds the `git-paw-ci` image

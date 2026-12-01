@@ -6,9 +6,9 @@
 
 ## 2. CI
 
-- [ ] 2.1 Set `TERM=dumb` on the coverage job; remove `Test (ubuntu-latest)` from the test matrix and remove the `smoke-headless` job
-- [ ] 2.2 A test reads `.github/workflows/ci.yml` and checks one Linux test run with `TERM=dumb` and one macOS test run; covers "Headless Linux job runs the test suite with TERM=dumb", "macOS job runs cargo test" and "Linux runs the suite once"
-- [ ] 2.3 Update CONTRIBUTING's description of the CI jobs
+- [x] 2.1 Set `TERM=dumb` on the coverage job; remove `Test (ubuntu-latest)` from the test matrix and remove the `smoke-headless` job
+- [x] 2.2 A test reads `.github/workflows/ci.yml` and checks one Linux test run with `TERM=dumb` and one macOS test run; covers "Headless Linux job runs the test suite with TERM=dumb", "macOS job runs cargo test" and "Linux runs the suite once"
+- [x] 2.3 Update CONTRIBUTING's description of the CI jobs
 
 ## 3. Move tests (per the approved plan)
 
