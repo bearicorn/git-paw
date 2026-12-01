@@ -179,36 +179,3 @@ fn stop_kills_session() {
 // ---------------------------------------------------------------------------
 // 10.6 stop_never_prompts (stop does not prompt in any context)
 // ---------------------------------------------------------------------------
-
-#[test]
-#[serial]
-fn stop_never_prompts() {
-    if skip_if_no_tmux() {
-        return;
-    }
-
-    let (tmux_env, _tr, fake_home, repo, session_name, _sessions_dir) =
-        setup_active_session("notty");
-
-    let mut stop = cmd();
-    let out = tmux_env
-        .apply_assert(&mut stop)
-        .current_dir(&repo)
-        .env("HOME", fake_home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(10))
-        .args(["stop"])
-        .output()
-        .expect("run stop");
-
-    let alive_after = has_tmux_session(&tmux_env, &session_name);
-    kill_tmux_session(&tmux_env, &session_name);
-
-    assert!(
-        out.status.success(),
-        "stop should exit 0. stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!alive_after, "tmux should be killed");
-}

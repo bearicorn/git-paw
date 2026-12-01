@@ -13,12 +13,6 @@ first_seen = "2026-11-11"
 tracking = "v0.19.0 release review"
 
 [[flake]]
-test = "tests/agent_pane_liveness_e2e.rs::doctor_warns_that_the_agent_panes_exited_with_the_start_remedy"
-symptom = "doctor does not report the agent panes as exited; a login shell still starting can briefly show a non-shell command (likely a prompt's git call), read as a live agent"
-first_seen = "2026-11-13"
-tracking = "DV-18, v0.20.0 dogfood"
-
-[[flake]]
 test = "tests/session_lock_concurrency.rs::remove_preserves_a_pause_recorded_while_it_waits"
 symptom = "remove never took its lock within the test's wait under parallel load; passes alone"
 first_seen = "2026-11-18"
@@ -40,12 +34,6 @@ tracking = "W2-09, v0.21.0 dogfood"
 [[flake]]
 test = "tests/add_remove_e2e.rs::paused_add_holds_its_entry_point_and_the_restart_submits_both"
 symptom = "the probe log stays empty: the supervised start's prompt is not submitted in time under parallel load; passes alone"
-first_seen = "2026-11-19"
-tracking = "W3-11, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/broker_host_e2e.rs::bind_failure_exits_instead_of_looping"
-symptom = "the broker host has not exited within the test's wait under parallel load; passes alone"
 first_seen = "2026-11-19"
 tracking = "W3-11, v0.21.0 dogfood"
 
@@ -80,12 +68,6 @@ first_seen = "2026-11-26"
 tracking = "W6-05, v0.21.0 dogfood"
 
 [[flake]]
-test = "tests/unattended_drive_e2e.rs::unattended_reports_escalated_for_review_when_branch_unmerged"
-symptom = "the fixture's `git commit --allow-empty` in commit_ahead fails under parallel load; passes alone (3/3)"
-first_seen = "2026-11-30"
-tracking = "W7, v0.21.0 dogfood"
-
-[[flake]]
 test = "tests/unattended_drive_e2e.rs::unattended_reports_completed_when_branch_is_merged"
 symptom = "the fixture's `git commit --allow-empty` in commit_ahead fails under parallel load; passes alone (3/3)"
 first_seen = "2026-12-01"
@@ -96,18 +78,6 @@ test = "tests/delegate_e2e.rs::timeout_kills_the_process_group"
 symptom = "the child's pid file is not there when the test reads it under parallel load; passes alone (3/3)"
 first_seen = "2026-12-01"
 tracking = "W7, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/delegate_e2e.rs::an_orphaned_delegate_group_counts_until_its_deadline_then_is_killed"
-symptom = "the orphan group is not killed within the test's wait under parallel load; passes alone (3/3)"
-first_seen = "2026-12-01"
-tracking = "W7, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/add_remove_e2e.rs::add_no_rebase_on_a_dirty_worktree_prints_no_notice"
-symptom = "the fixture's `git paw start` fails with no error under parallel load on Rust 1.100; passes alone (3/3)"
-first_seen = "2026-12-01"
-tracking = "v0.21.0 CI, Rust 1.100"
 
 [[flake]]
 test = "tests/broker_host_e2e.rs::dashboard_starts_and_stops_cleanly_with_a_live_broker"

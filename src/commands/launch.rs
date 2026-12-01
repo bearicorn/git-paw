@@ -1054,6 +1054,23 @@ mod tests {
 
     /// Spec scenario "An unsandboxed full-auto launch warns once per launch
     /// through the sink".
+    /// The dashboard needs the broker: `--dashboard` without one is refused,
+    /// a config-enabled dashboard is dropped silently without one, and with
+    /// the broker either the flag or the config turns it on.
+    #[test]
+    fn a_launch_has_a_dashboard_only_with_the_broker() {
+        let config = |toml: &str| {
+            crate::config::wire::test_support::parse_config(toml).expect("parse config")
+        };
+        let plain = config("");
+        let enabled = config("[dashboard]\nenabled = true\n");
+        assert!(launch_has_dashboard(true, &plain, false).is_err());
+        assert!(!launch_has_dashboard(false, &enabled, false).unwrap());
+        assert!(!launch_has_dashboard(false, &plain, true).unwrap());
+        assert!(launch_has_dashboard(true, &plain, true).unwrap());
+        assert!(launch_has_dashboard(false, &enabled, true).unwrap());
+    }
+
     #[test]
     fn an_unsandboxed_full_auto_launch_warns_once_through_the_sink() {
         let out = captured_dry_run();

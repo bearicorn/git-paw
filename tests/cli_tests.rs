@@ -19,67 +19,6 @@ fn cmd() -> Command {
 // Help output
 // ---------------------------------------------------------------------------
 
-#[test]
-fn help_shows_all_subcommands() {
-    cmd().arg("--help").assert().success().stdout(
-        predicate::str::contains("start")
-            .and(predicate::str::contains("stop"))
-            .and(predicate::str::contains("purge"))
-            .and(predicate::str::contains("status"))
-            .and(predicate::str::contains("list-clis"))
-            .and(predicate::str::contains("add-cli"))
-            .and(predicate::str::contains("remove-cli"))
-            .and(predicate::str::contains("init"))
-            .and(predicate::str::contains("replay")),
-    );
-}
-
-#[test]
-fn help_contains_quick_start() {
-    cmd()
-        .arg("--help")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Quick Start"));
-}
-
-#[test]
-fn start_help_shows_flags() {
-    cmd().args(["start", "--help"]).assert().success().stdout(
-        predicate::str::contains("--cli")
-            .and(predicate::str::contains("--branches"))
-            .and(predicate::str::contains("--dry-run"))
-            .and(predicate::str::contains("--preset")),
-    );
-}
-
-// Task 1.4 (cli-parsing): `git paw start --help` surfaces `--unattended` and
-// describes it as running the wave to completion without human babysitting.
-#[test]
-fn start_help_shows_unattended_flag() {
-    cmd().args(["start", "--help"]).assert().success().stdout(
-        predicate::str::contains("--unattended").and(predicate::str::contains("babysitting")),
-    );
-}
-
-#[test]
-fn purge_help_shows_force_flag() {
-    cmd()
-        .args(["purge", "--help"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("--force"));
-}
-
-#[test]
-fn add_cli_help_shows_arguments() {
-    cmd().args(["add-cli", "--help"]).assert().success().stdout(
-        predicate::str::contains("--display-name")
-            .and(predicate::str::contains("<NAME>").or(predicate::str::contains("<name>")))
-            .and(predicate::str::contains("<COMMAND>").or(predicate::str::contains("<command>"))),
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Version
 // ---------------------------------------------------------------------------
@@ -482,24 +421,6 @@ fn test_purge_cancel_preserves_worktrees() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn setup_cli_help_documents_every_item_and_option() {
-    cmd()
-        .args(["setup-cli", "--help"])
-        .assert()
-        .success()
-        .stdout(
-            predicate::str::contains("--allowlist")
-                .and(predicate::str::contains("--trust"))
-                .and(predicate::str::contains("--hooks"))
-                .and(predicate::str::contains("--dry-run"))
-                .and(predicate::str::contains("--yes"))
-                .and(predicate::str::contains("--undo"))
-                // at least one example invocation
-                .and(predicate::str::contains("git paw setup-cli claude --allowlist")),
-        );
-}
-
-#[test]
 fn setup_cli_requires_an_item_flag_or_undo() {
     // clap's usage error exits 2 and names the group's members.
     cmd().args(["setup-cli", "claude"]).assert().code(2).stderr(
@@ -539,13 +460,4 @@ fn setup_cli_accepts_an_item_flag_together_with_undo() {
         !stderr.contains("required arguments were not provided"),
         "item flags narrow an undo: {stderr}"
     );
-}
-
-#[test]
-fn root_help_lists_setup_cli() {
-    cmd()
-        .arg("--help")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("setup-cli"));
 }

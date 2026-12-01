@@ -486,16 +486,7 @@ pub fn supervisor(
     // default_profile > default_cli > `[supervisor].cli` (kept so earlier
     // configs launch unchanged). Checked against the branches that need it
     // once they are known.
-    let agent_fallback = match &worker_flag {
-        Some(choice) => Some(choice.clone()),
-        None => crate::worker::configured_default(config)?,
-    }
-    .or_else(|| {
-        supervisor_cfg
-            .cli
-            .as_deref()
-            .map(crate::worker::WorkerChoice::cli)
-    });
+    let agent_fallback = agent_fallback(config, supervisor_cfg, worker_flag.as_ref())?;
 
     // Resolve branches. Precedence:
     //   1. `--branches` — explicit branch list wins.
@@ -1168,6 +1159,30 @@ pub fn supervisor(
 
     out.line(&format!("Attach with:  tmux attach -t {session_name}"));
     Ok(LaunchOutcome::Done)
+}
+
+/// The worker a supervised launch's coding agents fall back to: the
+/// `--profile` / `--cli` flag, else `default_profile`, else `default_cli`,
+/// else `[supervisor].cli` (kept so earlier configs launch unchanged). The
+/// orchestrator itself needs no CLI to launch.
+///
+/// # Errors
+/// Returns [`PawError`] when `default_profile` names no worker profile.
+pub(crate) fn agent_fallback(
+    config: &PawConfig,
+    supervisor_cfg: &SupervisorConfig,
+    worker_flag: Option<&crate::worker::WorkerChoice>,
+) -> Result<Option<crate::worker::WorkerChoice>, PawError> {
+    let configured = match worker_flag {
+        Some(choice) => Some(choice.clone()),
+        None => crate::worker::configured_default(config)?,
+    };
+    Ok(configured.or_else(|| {
+        supervisor_cfg
+            .cli
+            .as_deref()
+            .map(crate::worker::WorkerChoice::cli)
+    }))
 }
 
 /// Refuses to drive a session launched without supervisor mode
@@ -1876,10 +1891,11 @@ mod orchestrator_context_tests {
 }
 
 #[cfg(test)]
-mod session_broker_config_tests {
-    use super::session_broker_config;
+mod drive_session_tests {
+    use super::{BindMode, ensure_drivable, reattach_bind_mode, session_broker_config};
     use crate::config::BrokerConfig;
     use crate::session::Session;
+    use crate::session::SessionStatus;
 
     fn session(port: Option<u16>) -> Session {
         Session {
@@ -1914,6 +1930,61 @@ mod session_broker_config_tests {
         assert_eq!(bound.url(), "http://127.0.0.1:9307");
         assert!(bound.enabled);
         assert!(!session_broker_config(&session(None), &unpinned).enabled);
+    }
+
+    /// Scenarios "Launch does not require an orchestrator CLI" and "A
+    /// configured orchestrator CLI still serves as the agents' last
+    /// fallback": the flag, then the configured default, then
+    /// `[supervisor].cli`, else nothing.
+    #[test]
+    fn the_agents_fall_back_to_the_supervisor_cli_last() {
+        use crate::worker::WorkerChoice;
+        let fallback = |toml: &str, flag: Option<&str>| {
+            let config =
+                crate::config::wire::test_support::parse_config(toml).expect("parse config");
+            let supervisor = config.supervisor.clone().unwrap_or_default();
+            let flag = flag.map(WorkerChoice::cli);
+            super::agent_fallback(&config, &supervisor, flag.as_ref()).expect("fallback")
+        };
+        let sup = "[supervisor]\nenabled = true\ncli = \"echo\"\n";
+        assert_eq!(fallback(sup, None), Some(WorkerChoice::cli("echo")));
+        assert_eq!(fallback(sup, Some("cat")), Some(WorkerChoice::cli("cat")));
+        assert_eq!(
+            fallback(&format!("default_cli = \"vim\"\n{sup}"), None),
+            Some(WorkerChoice::cli("vim"))
+        );
+        assert_eq!(fallback("[supervisor]\nenabled = true\n", None), None);
+        assert_eq!(
+            fallback("[supervisor]\nenabled = true\n", Some("echo")),
+            Some(WorkerChoice::cli("echo")),
+            "--cli alone launches without an orchestrator CLI"
+        );
+    }
+
+    /// Only a supervised session can be driven unattended; a bare one is
+    /// refused with a pointer to `git paw attach`.
+    #[test]
+    fn a_bare_session_cannot_be_driven_unattended() {
+        let err = ensure_drivable(&session(None)).expect_err("a bare session is refused");
+        assert!(err.to_string().contains("git paw attach"), "{err}");
+        let supervised = Session {
+            mode: crate::session::SessionMode::Coordinated,
+            ..session(None)
+        };
+        assert!(ensure_drivable(&supervised).is_ok());
+    }
+
+    /// A stopped session's leftover drive-loop binding is superseded on
+    /// re-attach; a live one's is not.
+    #[test]
+    fn only_a_stopped_session_supersedes_a_leftover_loop() {
+        assert_eq!(
+            reattach_bind_mode(&SessionStatus::Stopped),
+            BindMode::Supersede
+        );
+        for status in [SessionStatus::Active, SessionStatus::Paused] {
+            assert_eq!(reattach_bind_mode(&status), BindMode::Fresh, "{status:?}");
+        }
     }
 }
 

@@ -122,7 +122,7 @@ struct DeadPanes {
     _repo: TempDir,
     repo_path: PathBuf,
     sessions_dir: PathBuf,
-    session_name: String,
+    _session_name: String,
 }
 
 impl DeadPanes {
@@ -155,7 +155,7 @@ impl DeadPanes {
             _repo: repo,
             repo_path,
             sessions_dir,
-            session_name: session_name.to_string(),
+            _session_name: session_name.to_string(),
         }
     }
 
@@ -386,70 +386,4 @@ fn a_paused_session_with_a_live_agent_is_not_reported_as_exited() {
     let mut teardown = StdCommand::new("tmux");
     tmux_env.apply(&mut teardown);
     let _ = teardown.args(["kill-session", "-t", session_name]).output();
-}
-
-/// Spec scenario "Session whose agent panes exited" (preflight-diagnostics).
-#[test]
-fn doctor_warns_that_the_agent_panes_exited_with_the_start_remedy() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-
-    let fixture = DeadPanes::set_up("paw-ds9-doctor-e2e-test");
-
-    let doctor_out = fixture.run(&["doctor", "--json"]);
-    let doctor_stdout = String::from_utf8_lossy(&doctor_out.stdout);
-    let document: serde_json::Value =
-        serde_json::from_str(&doctor_stdout).expect("doctor --json parses");
-    let checks = document["checks"].as_array().expect("checks array present");
-    let session_state = checks
-        .iter()
-        .find(|c| c["id"] == "session.agents-exited")
-        .expect("'session.agents-exited' check present");
-    assert_eq!(session_state["group"], "Session");
-    assert!(
-        checks
-            .iter()
-            .filter(|c| c["group"] == "Hygiene")
-            .all(|c| !c["detail"]
-                .as_str()
-                .unwrap_or_default()
-                .contains(&fixture.session_name)),
-        "Hygiene must not report the session, got:\n{doctor_stdout}"
-    );
-    assert_eq!(
-        checks
-            .iter()
-            .find(|c| c["id"] == "session.gone")
-            .map(|c| c["status"].clone()),
-        Some(serde_json::json!("ok")),
-        "the session is up, so it is not reported gone, got:\n{doctor_stdout}"
-    );
-    assert_eq!(
-        session_state["status"], "warn",
-        "doctor must flag the dead-paned session, got:\n{doctor_stdout}"
-    );
-    let detail = session_state["detail"].as_str().unwrap_or_default();
-    assert!(
-        detail.contains(&fixture.session_name),
-        "the detail must name the dead-paned session, got:\n{doctor_stdout}"
-    );
-    assert!(
-        detail.contains("agent panes exited"),
-        "the detail must say the agent panes exited, got:\n{doctor_stdout}"
-    );
-    assert!(
-        !detail.contains("gone"),
-        "the finding must not describe the tmux session as gone, got:\n{doctor_stdout}"
-    );
-    let remedy = session_state["remedy"].as_str().unwrap_or_default();
-    assert!(
-        remedy.contains("git paw start"),
-        "the remedy must be to run git paw start, got:\n{doctor_stdout}"
-    );
-    assert!(
-        !remedy.contains("purge --stale"),
-        "purge --stale does not purge this session, got:\n{doctor_stdout}"
-    );
 }

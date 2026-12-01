@@ -361,23 +361,6 @@ fn finish_from_inside_a_linked_worktree_changes_nothing() {
     assert_eq!(fx.snapshot(), before);
 }
 
-/// "Unknown branch is refused".
-#[test]
-fn an_unknown_branch_is_refused() {
-    let fx = Fixture::new();
-    let before = fx.snapshot();
-
-    let out = fx.finish(&["feat/ghost"]);
-
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text(&out.stderr).contains("feat/ghost"),
-        "{}",
-        text(&out.stderr)
-    );
-    assert_eq!(fx.snapshot(), before);
-}
-
 /// "Conflicting policy flags are rejected".
 #[test]
 fn both_policy_flags_are_a_usage_error() {
@@ -396,28 +379,6 @@ fn both_policy_flags_are_a_usage_error() {
 
 // --- 4.3 ---------------------------------------------------------------------
 
-/// "Dirty worktree is refused with the file list".
-#[test]
-fn a_dirty_worktree_is_refused_with_the_file_list() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    commit(&a.path, "src/foo.rs", "fn main() {}\n");
-    fx.receipt("stopped", &[&a], None);
-    fs::write(a.path.join("src/foo.rs"), "fn main() { todo!() }\n").expect("write");
-    let before = fx.snapshot();
-
-    let out = fx.finish(&["feat/x"]);
-
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text(&out.stderr).contains("src/foo.rs"),
-        "{}",
-        text(&out.stderr)
-    );
-    assert_eq!(fx.snapshot(), before);
-    assert!(a.path.exists());
-}
-
 /// "Only git-paw-managed files is clean".
 #[test]
 fn a_worktree_dirty_only_with_managed_files_is_clean() {
@@ -430,33 +391,6 @@ fn a_worktree_dirty_only_with_managed_files_is_clean() {
 
     assert_ok(&fx.finish(&["feat/x"]));
     assert_eq!(fx.tip("main"), tip);
-}
-
-/// "Detached worktree is refused".
-#[test]
-fn a_worktree_in_the_middle_of_a_rebase_is_refused() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    commit(&a.path, "README.md", "feat's readme\n");
-    advance_main(&fx, "README.md", "main's readme\n");
-    let rebase = Command::new("git")
-        .current_dir(&a.path)
-        .args(["rebase", "main"])
-        .output()
-        .expect("git rebase");
-    assert!(!rebase.status.success(), "the rebase stops on its conflict");
-    fx.receipt("stopped", &[&a], None);
-    let before = fx.snapshot();
-
-    let out = fx.finish(&["feat/x", "--merge-commit"]);
-
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text(&out.stderr).contains("is not on 'feat/x'"),
-        "{}",
-        text(&out.stderr)
-    );
-    assert_eq!(fx.snapshot(), before);
 }
 
 // --- 4.4 ---------------------------------------------------------------------
@@ -537,28 +471,6 @@ fn a_diverged_branch_is_refused_with_exit_3_and_nothing_torn_down() {
     assert_eq!(fx.snapshot(), before);
     assert!(a.path.exists());
     assert!(fx.pane_paths().iter().any(|p| Path::new(p) == a.path));
-}
-
-/// "Already-integrated branch only tears down".
-#[test]
-fn an_already_integrated_branch_only_tears_down() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    git(&fx.root(), &["merge", "-q", "--ff-only", "feat/x"]);
-    let main = fx.tip("main");
-
-    let out = fx.finish(&["feat/x"]);
-
-    assert_ok(&out);
-    assert_eq!(fx.tip("main"), main, "the target does not move");
-    assert!(
-        text(&out.stdout).contains("already integrated"),
-        "{}",
-        text(&out.stdout)
-    );
-    assert!(!a.path.exists());
-    assert!(fx.session_branches().is_empty());
 }
 
 // --- 4.6 ---------------------------------------------------------------------
@@ -706,19 +618,6 @@ fn an_agent_of_a_stopped_session_is_integrated_and_torn_down() {
 }
 
 // --- 4.8 ---------------------------------------------------------------------
-
-/// "Pre-existing branch is kept".
-#[test]
-fn a_pre_existing_branch_is_kept_after_its_worktree_is_removed() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", false);
-    fx.receipt("stopped", &[&a], None);
-
-    assert_ok(&fx.finish(&["feat/x"]));
-
-    assert!(!a.path.exists());
-    assert!(fx.branch_exists("feat/x"));
-}
 
 /// "Unmanaged worktree is left in place".
 #[test]

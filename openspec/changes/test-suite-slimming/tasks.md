@@ -1,8 +1,8 @@
 ## 1. Audit (read-only)
 
-- [ ] 1.1 List every test file under `tests/` that starts tmux or runs the binary, with its test count and wall time from one full run
-- [ ] 1.2 For each, record: keep (the command's normal-path end-to-end test), move to a unit test (name the pure function), move to a fake-backend integration test, or merge (name the target)
-- [ ] 1.3 Write the plan to `design.md` with the expected suite time and flake-register entries removed; maintainer approves before section 3
+- [x] 1.1 List every test file under `tests/` that starts tmux or runs the binary, with its test count and wall time from one full run
+- [x] 1.2 For each, record: keep (the command's normal-path end-to-end test), move to a unit test (name the pure function), move to a fake-backend integration test, or merge (name the target)
+- [x] 1.3 Write the plan to `design.md` with the expected suite time and flake-register entries removed; maintainer approves before section 3
 
 ## 2. CI
 

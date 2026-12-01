@@ -168,43 +168,6 @@ fn removing_the_last_pane_is_refused_and_changes_nothing() {
     }
 }
 
-/// Scenario "The last agent of a session with a dashboard can be removed".
-#[test]
-#[serial]
-fn the_last_agent_of_a_session_with_a_dashboard_is_removed() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let tr = setup_test_repo();
-    write_config(tr.path(), true);
-    let home = TempDir::new().unwrap();
-    let tmux_env = tmux_test_env();
-    let session = start_one_agent(tr.path(), home.path(), &tmux_env, &["--dashboard"]);
-    assert_eq!(
-        pane_count(&tmux_env, &session),
-        2,
-        "a dashboard pane and the agent's"
-    );
-
-    let out = paw(tr.path(), home.path(), &tmux_env, &["remove", "a"]);
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    let alive = session_alive(&tmux_env, &session);
-    let panes = pane_count(&tmux_env, &session);
-    let _ = tmux(&tmux_env, &["kill-session", "-t", &session]);
-
-    assert!(out.status.success(), "remove must proceed:\n{stderr}");
-    assert!(alive, "the session must stay live");
-    assert_eq!(panes, 1, "only the dashboard pane is left");
-    let saved: serde_json::Value =
-        serde_json::from_str(&receipt(home.path(), &session)).expect("parse receipt");
-    assert_eq!(
-        saved["worktrees"].as_array().map(Vec::len),
-        Some(0),
-        "the agent must leave the receipt: {saved}"
-    );
-}
-
 /// A live session whose grid window is gone (only its broker window left, as
 /// an earlier git-paw's `remove` could leave it) refuses `add` with an
 /// `error:` line instead of crashing.

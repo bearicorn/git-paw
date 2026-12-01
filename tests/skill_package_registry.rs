@@ -11,17 +11,11 @@ use std::process::Command as StdCommand;
 
 use assert_cmd::Command;
 use git_paw::skills::{
-    BundledPackage, ORCHESTRATOR_SKILL, PAW_COMMON_SCRIPT, ProvisionGate, Source, bundled_package,
-    bundled_packages, render_standardized, to_skill_md, validate_skill_dir,
+    BundledPackage, PAW_COMMON_SCRIPT, ProvisionGate, Source, bundled_package, bundled_packages,
+    validate_skill_dir,
 };
 use serial_test::serial;
 use tempfile::TempDir;
-
-/// Resolves `name` from the embedded defaults only (no override root), so a
-/// developer's own overrides never change what this test sees.
-fn resolve(name: &str) -> Result<git_paw::skills::SkillTemplate, git_paw::skills::SkillError> {
-    git_paw::skills::resolve_from(name, &git_paw::skills::SkillRoots::default())
-}
 
 /// The package tree's root.
 fn package_root() -> PathBuf {
@@ -428,87 +422,4 @@ fn a_content_requirement_on_a_pre_package_path_is_checked_against_the_package_fi
     // A `sweep.sh` subcommand requirement (e.g. `approve`) holds unchanged
     // against the package file.
     assert!(sweep.content.contains("cmd_approve()"));
-}
-
-// skill-packages / Scenario: Init writes the same files — re-pointed by
-// *Installation supersedes the packaging identity pin*: the compatibility
-// directory holds exactly the bundled helpers, byte-identical to the
-// registry, and each root SKILL.md equals a fresh render of its package with
-// the config `init` just wrote (not the pre-package output).
-#[test]
-#[serial]
-fn init_writes_the_same_files() {
-    let repo = TempDir::new().expect("repo");
-    let st = StdCommand::new("git")
-        .args(["init", "-q", "-b", "main"])
-        .current_dir(repo.path())
-        .status()
-        .expect("git init");
-    assert!(st.success());
-    let home = TempDir::new().expect("home");
-    Command::cargo_bin("git-paw")
-        .expect("binary")
-        .arg("init")
-        .current_dir(repo.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .assert()
-        .success();
-
-    let scripts_dir = repo.path().join(".git-paw/scripts");
-    let mut names: Vec<String> = fs::read_dir(&scripts_dir)
-        .expect("scripts dir")
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    // Init must keep writing exactly these files: the helpers and the
-    // directory's self-ignoring `.gitignore`.
-    assert_eq!(
-        names,
-        [
-            ".gitignore",
-            "_paw_common.sh",
-            "broker.sh",
-            "docs-fetch.sh",
-            "sweep.sh"
-        ]
-    );
-    assert_eq!(
-        fs::read_to_string(scripts_dir.join(".gitignore")).expect("read .gitignore"),
-        "*\n"
-    );
-    for (name, content) in git_paw::init::bundled_scripts() {
-        let path = scripts_dir.join(name);
-        assert_eq!(fs::read_to_string(&path).expect("read"), content, "{name}");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
-            assert_eq!(mode, 0o755, "{name} mode");
-        }
-    }
-
-    // Each exported SKILL.md is exactly the render of its embedded package,
-    // with the config `init` just wrote.
-    let config = git_paw::config::load_config_from(&home.path().join("absent.toml"), repo.path())
-        .expect("load config")
-        .config;
-    let backends: Vec<_> = git_paw::specs::resolved_spec_kind(&config)
-        .into_iter()
-        .collect();
-    let supervisor = config.supervisor.clone().unwrap_or_default();
-    for name in [ORCHESTRATOR_SKILL, "cli-setup"] {
-        let template = resolve(name).expect("resolve");
-        assert_eq!(template.source, Source::Embedded, "{name} is not shadowed");
-        let expected = if name == ORCHESTRATOR_SKILL {
-            render_standardized(&template, &supervisor.gate_commands(), &backends)
-        } else {
-            to_skill_md(&template)
-        };
-        let rel = format!(".git-paw/skills/{name}/SKILL.md");
-        let exported = fs::read_to_string(repo.path().join(&rel)).expect("exported skill");
-        assert_eq!(exported, expected, "{rel}");
-    }
 }

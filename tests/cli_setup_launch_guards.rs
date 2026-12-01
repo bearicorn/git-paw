@@ -129,46 +129,10 @@ fn record_path(repo: &Path) -> PathBuf {
     repo.join(".git/git-paw/cli-setup.json")
 }
 
-fn exclude_text(repo: &Path) -> String {
-    fs::read_to_string(repo.join(".git/info/exclude")).unwrap_or_default()
-}
-
 // ---------------------------------------------------------------------------
 // Scenario: No settings file is written at session start
 // Scenario: No vendor settings directory is created in a worktree
 // ---------------------------------------------------------------------------
-
-#[test]
-#[serial]
-fn starting_a_session_writes_no_settings_file_and_no_record() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux unavailable");
-        return;
-    }
-    let tmux_env = tmux_test_env();
-    let test_repo = setup_test_repo();
-    let repo = test_repo.path().to_path_buf();
-    let home = repo.parent().expect("sandbox").join("home");
-    fs::create_dir_all(&home).expect("create home");
-    write_supervisor_config(&repo);
-
-    let session = start_session(&repo, &home, &tmux_env, "feat/alpha");
-
-    let dirs = sandbox_vendor_dirs(&repo);
-    assert!(
-        dirs.is_empty(),
-        "a session start must create no vendor settings directory, found: {dirs:?}"
-    );
-    assert!(
-        !record_path(&repo).exists(),
-        "a session start must write no setup record"
-    );
-    assert!(
-        !exclude_text(&repo).contains(".claude"),
-        "a session start must add no exclusion entry for a settings file"
-    );
-    kill_session(&session, &tmux_env);
-}
 
 // ---------------------------------------------------------------------------
 // Scenario: Running at auto writes no settings (`approval-level-truth`)
@@ -224,40 +188,6 @@ fn starting_an_auto_claude_worker_writes_no_settings_file_and_no_record() {
 // ---------------------------------------------------------------------------
 // Scenario: Pre-existing settings files are left untouched
 // ---------------------------------------------------------------------------
-
-#[test]
-#[serial]
-fn a_settings_file_a_previous_version_wrote_is_left_byte_identical() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux unavailable");
-        return;
-    }
-    let tmux_env = tmux_test_env();
-    let test_repo = setup_test_repo();
-    let repo = test_repo.path().to_path_buf();
-    let home = repo.parent().expect("sandbox").join("home");
-    fs::create_dir_all(&home).expect("create home");
-    write_supervisor_config(&repo);
-
-    // Stand in for a file an older git-paw seeded: git-paw must neither
-    // rewrite nor delete it.
-    let settings = repo.join(".claude/settings.json");
-    fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir");
-    let original = b"{\n  \"allowedBashPrefixes\": [\"git status\"]\n}\n";
-    fs::write(&settings, original).expect("write settings");
-
-    let session = start_session(&repo, &home, &tmux_env, "feat/alpha");
-
-    assert!(settings.is_file(), "the file must not be deleted");
-    assert_eq!(
-        fs::read(&settings).expect("read settings"),
-        original,
-        "the file must be left byte-identical"
-    );
-    assert!(!record_path(&repo).exists(), "and no record is written");
-
-    kill_session(&session, &tmux_env);
-}
 
 // ---------------------------------------------------------------------------
 // Scenario: Earlier setup is not extended by a later launch

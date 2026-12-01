@@ -155,16 +155,3 @@ fn the_commented_tables_are_valid_toml_when_uncommented() {
         "spec_validate_command keeps the literal {{CHANGE_ID}} placeholder"
     );
 }
-
-#[test]
-fn init_is_idempotent_and_does_not_duplicate_the_commented_tables() {
-    let repo = setup_test_repo();
-    run_init(repo.path());
-    run_init(repo.path());
-    let content = std::fs::read_to_string(repo.path().join(".git-paw").join("config.toml"))
-        .expect("config.toml written");
-    for header in HEADERS {
-        let count = content.lines().filter(|l| *l == header).count();
-        assert_eq!(count, 1, "{header} appears {count} times in:\n{content}");
-    }
-}

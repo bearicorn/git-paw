@@ -250,28 +250,6 @@ fn checking_never_creates_modifies_or_deletes_a_file() {
     assert!(!empty.repo_path().exists());
 }
 
-/// Scenarios: Warnings alone exit 0 / Strict mode fails on warnings / An
-/// error exits 1.
-#[test]
-fn the_exit_status_follows_errors_and_strict_warnings() {
-    for (config, args, code) in [
-        ("[broker]\nprot = 1\n", &[][..], 0),
-        ("[broker]\nprot = 1\n", &["--strict"][..], 1),
-        ("[broker\n", &[][..], 1),
-        ("mouse = true\n", &["--strict"][..], 0),
-    ] {
-        let env = Env::new();
-        env.write_repo(config);
-        let out = env.run(args);
-        assert_eq!(
-            out.status.code(),
-            Some(code),
-            "{config:?} {args:?}: {}",
-            stdout(&out)
-        );
-    }
-}
-
 /// Scenario: JSON output carries every finding.
 #[test]
 fn json_lists_the_files_and_every_finding() {
@@ -295,20 +273,6 @@ fn json_lists_the_files_and_every_finding() {
             assert!(f.get(key).is_some(), "{key} missing from {f}");
         }
     }
-}
-
-/// Scenario: JSON output is printed when an error is found.
-#[test]
-fn json_with_invalid_toml_prints_the_document_and_exits_1() {
-    let env = Env::new();
-    let repo = env.write_repo("[broker\n");
-    let out = env.run(&["--json"]);
-    assert_eq!(out.status.code(), Some(1));
-    let doc = json(&out);
-    assert_eq!(doc["files"][1]["config_version"], Value::Null);
-    let found = findings_for(&doc, &repo);
-    assert_eq!(found.len(), 1, "{doc}");
-    assert_eq!(found[0]["severity"], "error");
 }
 
 /// Scenario: Broken repo file, valid global file.

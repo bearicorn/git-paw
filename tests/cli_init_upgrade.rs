@@ -79,58 +79,6 @@ fn tracked_helper_copies_are_reported_and_left_in_the_index() {
     assert!(tracked.contains("broker.sh"), "index changed:\n{tracked}");
 }
 
-#[test]
-#[serial]
-fn a_clean_repository_reports_no_tracked_files() {
-    let tmp = repo();
-    init(tmp.path());
-    let stdout = init(tmp.path());
-    assert!(!stdout.contains("git rm"), "stdout:\n{stdout}");
-}
-
-// core-init / Scenario: A second run is a no-op.
-#[test]
-#[serial]
-fn a_second_run_changes_nothing() {
-    let tmp = repo();
-    init(tmp.path());
-    let snapshot = || {
-        let mut files: Vec<(String, Vec<u8>)> = git(
-            tmp.path(),
-            &[
-                "ls-files",
-                "-z",
-                "--others",
-                "--cached",
-                "--",
-                ".gitignore",
-                ".git-paw",
-                "AGENTS.md",
-            ],
-        )
-        .split('\0')
-        .filter(|f| !f.is_empty())
-        .map(|f| {
-            (
-                f.to_string(),
-                std::fs::read(tmp.path().join(f)).unwrap_or_default(),
-            )
-        })
-        .collect();
-        files.sort();
-        files
-    };
-    let before = snapshot();
-
-    let stdout = init(tmp.path());
-
-    assert!(
-        stdout.contains("Already initialized. Nothing to do."),
-        "stdout:\n{stdout}"
-    );
-    assert_eq!(snapshot(), before);
-}
-
 /// Every file under `dir`, with its bytes, sorted by path.
 fn tree(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     let mut files = Vec::new();

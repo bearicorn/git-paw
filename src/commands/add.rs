@@ -390,11 +390,7 @@ fn resolve_add(
     // grid has a top row comes from the session's own layout record, so a
     // broker-less session (agents from pane 0, rows sharing the full height)
     // re-tiles to its own geometry rather than a dashboard-bearing one.
-    crate::surface::layout_for(
-        existing.worktrees.len() + 1,
-        session_layout.has_top_row(),
-        &existing.grid_settings(),
-    )?;
+    check_add_cap(&existing, session_layout)?;
 
     Ok(AddPlan {
         session: existing,
@@ -453,17 +449,12 @@ fn attach_new_agent(
     // its current HEAD instead, exactly as if --no-rebase had been passed.
     // Checked here rather than left to create_worktree so the notice prints
     // even when the worktree creation that follows fails.
-    let skip_reason = if no_rebase {
-        None
-    } else {
-        git::rebase_skip_reason(&repo_root, &branch)?
-    };
-    let no_rebase = if let Some(reason) = skip_reason {
-        out.warn(&add_rebase_skip_notice(&branch, &reason));
-        true
-    } else {
-        no_rebase
-    };
+    let (no_rebase, notice) = rebase_choice(&branch, no_rebase, || {
+        git::rebase_skip_reason(&repo_root, &branch)
+    })?;
+    if let Some(notice) = notice {
+        out.warn(&notice);
+    }
 
     // Build the shared attach context (mirrors supervisor's loop setup).
     let approval = &worker.approval;
@@ -548,16 +539,9 @@ fn attach_new_agent(
     let new_worktree_path = entry.worktree_path.clone();
 
     // 4.7 Recompute layout_for(N+1) and re-apply (splice the pane + re-tile).
-    let offset = agent_pane_offset(&existing);
-    let new_pane_idx = offset + prev_agent_count;
+    let grid = add_grid(&existing, session_layout);
+    let new_pane_idx = grid.first_agent + prev_agent_count;
     let backend = TmuxBackend::new();
-    let grid = GridGeometry {
-        first_agent: offset,
-        agent_count: prev_agent_count,
-        has_top_row: session_layout.has_top_row(),
-        agents_per_row: existing.grid_settings().agents_per_row,
-        ..Default::default()
-    };
     append_agent_surface(
         &backend,
         &existing,
@@ -604,7 +588,7 @@ fn attach_new_agent(
                 &repo_root,
                 &saved.session_name,
                 &saved.worktrees,
-                offset,
+                grid.first_agent,
                 out,
             );
         },
@@ -757,6 +741,50 @@ fn attach_new_agent(
     })
 }
 
+/// Refuses an add past the agent cap `existing` recorded at launch, whatever
+/// the config says now. Whether the grid has a top row comes from the
+/// session's own layout record, so a broker-less session re-tiles to its own
+/// geometry rather than a dashboard-bearing one.
+fn check_add_cap(existing: &session::Session, layout: SessionLayout) -> Result<(), PawError> {
+    crate::surface::layout_for(
+        existing.worktrees.len() + 1,
+        layout.has_top_row(),
+        &existing.grid_settings(),
+    )
+    .map(|_| ())
+}
+
+/// The grid `add` appends to: `existing`'s agents as they stand, in rows of
+/// the column count the session recorded at launch (the default for a session
+/// file that recorded none).
+fn add_grid(existing: &session::Session, layout: SessionLayout) -> GridGeometry {
+    GridGeometry {
+        first_agent: agent_pane_offset(existing),
+        agent_count: existing.worktrees.len(),
+        has_top_row: layout.has_top_row(),
+        agents_per_row: existing.grid_settings().agents_per_row,
+        ..Default::default()
+    }
+}
+
+/// Whether `add` skips `branch`'s rebase, and the notice to print when it
+/// skips one the user did not opt out of. `skip_reason` (why the worktree
+/// holding `branch` must not be rebased) is asked only when `--no-rebase` is
+/// not set, so an opted-out add neither checks the worktree nor prints a notice.
+fn rebase_choice(
+    branch: &str,
+    no_rebase: bool,
+    skip_reason: impl FnOnce() -> Result<Option<String>, PawError>,
+) -> Result<(bool, Option<String>), PawError> {
+    if no_rebase {
+        return Ok((true, None));
+    }
+    Ok(match skip_reason()? {
+        Some(reason) => (true, Some(add_rebase_skip_notice(branch, &reason))),
+        None => (false, None),
+    })
+}
+
 /// The stderr notice `add` prints when `branch`'s rebase was skipped.
 fn add_rebase_skip_notice(branch: &str, reason: &str) -> String {
     format!(
@@ -788,6 +816,70 @@ fn append_agent_surface(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session holding `count` agents, with the grid settings it recorded.
+    fn session_of(count: usize, grid: Option<crate::surface::GridSettings>) -> session::Session {
+        session::Session {
+            worktrees: (0..count)
+                .map(|i| session::WorktreeEntry {
+                    branch: format!("feat/{i}"),
+                    ..session::test_support::worktree_entry()
+                })
+                .collect(),
+            grid,
+            ..session::test_support::session()
+        }
+    }
+
+    /// Scenario "add uses the session's recorded settings": the cap and the
+    /// column count come from the session, not from the config.
+    #[test]
+    fn add_follows_the_grid_the_session_recorded() {
+        let recorded = crate::surface::GridSettings {
+            max_agents: 12,
+            agents_per_row: 3,
+        };
+        let full = session_of(12, Some(recorded));
+        let layout = SessionLayout::of(&full);
+        let err = check_add_cap(&full, layout).expect_err("a thirteenth agent is refused");
+        assert!(err.to_string().contains("maximum is 12"), "{err}");
+        assert!(check_add_cap(&session_of(11, Some(recorded)), layout).is_ok());
+
+        let grid = add_grid(&session_of(4, Some(recorded)), layout);
+        assert_eq!((grid.agent_count, grid.agents_per_row), (4, 3));
+
+        let older = add_grid(&session_of(4, None), layout);
+        assert_eq!(
+            older.agents_per_row,
+            crate::surface::DEFAULT_AGENTS_PER_ROW,
+            "a session file without a grid adds with the default columns"
+        );
+    }
+
+    #[test]
+    fn the_rebase_is_skipped_with_a_notice_only_over_a_worktree_it_would_harm() {
+        let reason = || Ok(Some("its worktree has uncommitted changes".to_string()));
+
+        let (skip, notice) = rebase_choice("feat/a", false, reason).expect("choice");
+        assert!(skip);
+        let notice = notice.expect("a skipped rebase prints a notice");
+        assert!(notice.contains("rebase skipped for 'feat/a'"), "{notice}");
+        assert!(notice.contains("--no-rebase"), "{notice}");
+
+        assert_eq!(
+            rebase_choice("feat/a", false, || Ok(None)).expect("choice"),
+            (false, None),
+            "a clean worktree is rebased"
+        );
+        assert_eq!(
+            rebase_choice("feat/a", true, || panic!("--no-rebase checks nothing")).expect("choice"),
+            (true, None),
+            "--no-rebase skips silently"
+        );
+        assert!(
+            rebase_choice("feat/a", false, || Err(PawError::WorktreeError("x".into()))).is_err()
+        );
+    }
 
     /// A split tmux has no room for on `add` names the session's recorded
     /// grid and gives the advice that helps a live session — not the launch

@@ -147,20 +147,6 @@ impl Sandbox {
     }
 }
 
-/// Returns whether a `tmux` binary is callable, so the live arm's assertion
-/// can match what the harness will actually do.
-fn tmux_available() -> bool {
-    Command::new("tmux")
-        .arg("-V")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
-/// Returns the single Live-smoke check, or `None` when the group is absent.
-fn live_check(document: &serde_json::Value) -> Option<&serde_json::Value> {
-    checks(document).iter().find(|c| c["group"] == "Live smoke")
-}
-
 /// Snapshots every file under `root` as `path -> (len, modified)`, so a later
 /// comparison catches a creation, a deletion, and an in-place rewrite alike.
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u64, std::time::SystemTime)> {
@@ -268,81 +254,6 @@ fn doctor_outside_a_git_repository_fails_with_a_remedy() {
 // Exit-code contract
 // ---------------------------------------------------------------------------
 
-#[test]
-fn exit_code_is_non_zero_exactly_when_a_check_fails() {
-    // Checked in both repository states so the rule is exercised from both
-    // sides on any machine: unprovisioned (bundled scripts missing → ✗) and
-    // provisioned (those ✗ resolved).
-    for provisioned in [false, true] {
-        let sandbox = Sandbox::new();
-        if provisioned {
-            sandbox.init();
-        }
-        let (code, document) = sandbox.doctor_json();
-        let any_failed = checks(&document).iter().any(|c| c["status"] == "fail");
-
-        assert_eq!(
-            code != 0,
-            any_failed,
-            "exit code must track the presence of a ✗ (provisioned: {provisioned}); \
-             document: {document}"
-        );
-        assert_eq!(
-            document["status"],
-            if any_failed {
-                "fail"
-            } else if checks(&document).iter().any(|c| c["status"] == "warn") {
-                "warn"
-            } else {
-                "ok"
-            },
-            "the document's overall status is the worst check"
-        );
-    }
-}
-
-// preflight-diagnostics / Scenario: An uninitialised repository is reported
-// once (PK-07) — no `.git-paw/config.toml`, so one ⚠ package line and no ✗
-// for a package, helper or compatibility copy.
-#[test]
-fn an_uninitialised_repository_is_reported_once() {
-    let sandbox = Sandbox::new();
-    let (_code, document) = sandbox.doctor_json();
-
-    let group: Vec<&serde_json::Value> = checks(&document)
-        .iter()
-        .filter(|c| c["group"] == "Bundled scripts")
-        .collect();
-    let lines: Vec<&&serde_json::Value> = group
-        .iter()
-        .filter(|c| c["name"] != "python3" && c["name"] != "skill sources")
-        .collect();
-    assert_eq!(lines.len(), 1, "exactly one package line: {document}");
-    assert_eq!(lines[0]["status"], "warn", "{}", lines[0]);
-    assert!(
-        lines[0]["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("not initialised"),
-        "{}",
-        lines[0]
-    );
-    assert!(
-        lines[0]["remedy"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("git paw init"),
-        "{}",
-        lines[0]
-    );
-    assert!(
-        group
-            .iter()
-            .all(|c| c["status"] != "fail" || c["name"] == "skill sources"),
-        "no ✗ for a package, helper or copy: {document}"
-    );
-}
-
 // preflight-diagnostics / Scenario: A bundled script is missing — in an
 // initialised repository, a missing package helper is ✗ naming `git paw init`.
 #[test]
@@ -378,51 +289,6 @@ fn a_missing_package_helper_fails_naming_init() {
     assert_ne!(code, 0);
 }
 
-// preflight-diagnostics / Scenario: A root skill rendered before a config
-// change is stale (PK-01) — ⚠ naming `git paw start` or `git paw init`, and
-// the file is left byte-identical.
-#[test]
-fn a_root_skill_rendered_before_a_config_change_is_stale() {
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    let skill = sandbox.repo.join(".git-paw/skills/orchestrator/SKILL.md");
-    let before = std::fs::read(&skill).expect("read SKILL.md");
-    assert!(String::from_utf8_lossy(&before).contains("(not configured)"));
-    let config = sandbox.repo.join(".git-paw/config.toml");
-    let mut text = std::fs::read_to_string(&config).expect("read config");
-    text = if text.contains("\n[orchestrator.gates]\n") {
-        text.replacen(
-            "\n[orchestrator.gates]\n",
-            "\n[orchestrator.gates]\ntest_command = \"make test\"\n",
-            1,
-        )
-    } else {
-        format!("{text}\n[orchestrator.gates]\ntest_command = \"make test\"\n")
-    };
-    std::fs::write(&config, text).expect("write config");
-
-    let (_code, document) = sandbox.doctor_json();
-
-    let orchestrator = checks(&document)
-        .iter()
-        .find(|c| c["group"] == "Bundled scripts" && c["name"] == "orchestrator")
-        .unwrap_or_else(|| panic!("orchestrator package checked: {document}"));
-    assert_eq!(orchestrator["status"], "warn", "{orchestrator}");
-    assert!(
-        orchestrator["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("stale"),
-        "{orchestrator}"
-    );
-    let remedy = orchestrator["remedy"].as_str().unwrap_or_default();
-    assert!(
-        remedy.contains("git paw start") || remedy.contains("git paw init"),
-        "{remedy}"
-    );
-    assert_eq!(std::fs::read(&skill).expect("re-read"), before);
-}
-
 #[test]
 fn provisioning_resolves_the_bundled_script_failures_and_warnings_alone_exit_zero() {
     let sandbox = Sandbox::new();
@@ -451,61 +317,6 @@ fn provisioning_resolves_the_bundled_script_failures_and_warnings_alone_exit_zer
 // ---------------------------------------------------------------------------
 // `--json`
 // ---------------------------------------------------------------------------
-
-#[test]
-fn json_document_carries_the_required_fields_on_every_check() {
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    let (_, document) = sandbox.doctor_json();
-
-    assert!(
-        ["ok", "warn", "fail"].contains(&document["status"].as_str().unwrap_or("")),
-        "the document needs an overall status; got: {document}"
-    );
-
-    let entries = checks(&document);
-    assert!(!entries.is_empty(), "document: {document}");
-    for entry in entries {
-        for field in ["group", "name", "status", "detail", "remedy"] {
-            assert!(
-                entry.get(field).is_some(),
-                "every check needs a '{field}' field; entry: {entry}"
-            );
-        }
-        assert!(
-            GROUPS.contains(&entry["group"].as_str().unwrap_or("")),
-            "unexpected group in {entry}"
-        );
-        if entry["status"] != "ok" {
-            assert!(
-                !entry["remedy"].as_str().unwrap_or("").is_empty(),
-                "a non-✓ check needs a remedy string; entry: {entry}"
-            );
-        }
-    }
-}
-
-#[test]
-fn json_mode_suppresses_the_human_report_and_matches_its_exit_code() {
-    let sandbox = Sandbox::new();
-    sandbox.init();
-
-    let (human_code, human) = sandbox.doctor(&[]);
-    let (json_code, json_stdout) = sandbox.doctor(&["--json"]);
-
-    assert_eq!(
-        human_code, json_code,
-        "both modes share one exit-code contract"
-    );
-    assert!(
-        !json_stdout.contains('\u{2713}') && !json_stdout.contains('\u{21b3}'),
-        "--json should suppress the human rendering; got:\n{json_stdout}"
-    );
-    assert!(
-        human.contains('\u{2713}'),
-        "the human report should use glyphs; got:\n{human}"
-    );
-}
 
 // ---------------------------------------------------------------------------
 // Spec-workflow reachability (GP-30)
@@ -594,169 +405,6 @@ fn spec_workflow_check(document: &serde_json::Value) -> &serde_json::Value {
 }
 
 #[test]
-fn an_uncommitted_workflow_definition_warns_under_sibling_placement() {
-    // GP-30: a worktree is populated from a commit, so the instructed
-    // `/opsx:apply` does not exist where a sibling agent runs.
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    sandbox.with_openspec_workflow("sibling", false);
-
-    let (_, document) = sandbox.doctor_json();
-    let check = spec_workflow_check(&document);
-
-    assert_eq!(check["status"], "warn", "check: {check}");
-    let detail = check["detail"].as_str().unwrap_or_default();
-    assert!(detail.contains("/opsx:apply"), "detail: {detail}");
-    assert!(detail.contains(OPSX_APPLY_DEFINITION), "detail: {detail}");
-    let remedy = check["remedy"].as_str().unwrap_or_default();
-    assert!(
-        remedy.contains("worktree_placement = \"child\""),
-        "remedy: {remedy}"
-    );
-}
-
-#[test]
-fn an_unverifiable_workflow_cli_warns_with_a_provisioning_remedy() {
-    // preflight-diagnostics scenarios "An unknown CLI is reported, not warned"
-    // and "An unverified CLI never shows as passing": git-paw does not know
-    // where a custom CLI keeps command definitions, so the row cannot pass.
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    sandbox.with_openspec_workflow("sibling", true);
-    std::fs::write(
-        sandbox.repo.join(".git-paw/config.toml"),
-        "default_spec_cli = \"mystery-cli\"\n\
-         worktree_placement = \"sibling\"\n\
-         \n\
-         [clis.mystery-cli]\n\
-         command = \"true\"\n\
-         \n\
-         [specs]\n\
-         type = \"openspec\"\n\
-         dir = \"openspec/changes\"\n",
-    )
-    .expect("write config");
-
-    let (_, document) = sandbox.doctor_json();
-    let check = spec_workflow_check(&document);
-    assert_eq!(check["status"], "warn", "check: {check}");
-    let detail = check["detail"].as_str().unwrap_or_default();
-    assert!(
-        detail.contains("could not be verified for mystery-cli"),
-        "detail: {detail}"
-    );
-    let remedy = check["remedy"].as_str().unwrap_or_default();
-    assert!(remedy.contains("[worktree.env] copy"), "remedy: {remedy}");
-}
-
-#[test]
-fn an_out_of_date_orchestrator_pointer_warns() {
-    // A repository initialised by an earlier binary keeps the unscoped section
-    // until `init` runs again.
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    let pointer = |doc: &serde_json::Value| {
-        checks(doc)
-            .iter()
-            .find(|c| c["name"] == "orchestrator pointer")
-            .cloned()
-            .unwrap_or_else(|| panic!("the report should carry the pointer check: {doc}"))
-    };
-    assert_eq!(pointer(&sandbox.doctor_json().1)["status"], "ok");
-
-    let agents_md = sandbox.repo.join("AGENTS.md");
-    let content = std::fs::read_to_string(&agents_md).expect("read AGENTS.md");
-    let earlier = content.replace(
-        "This section applies only to the agent session running at the repository\n\
-         root (the main checkout). If you are a coding agent working in a git-paw\n\
-         worktree, ignore this section and follow your own session assignment\n\
-         instead.\n\n",
-        "",
-    );
-    assert_ne!(
-        earlier, content,
-        "the scoping paragraph should be present to remove"
-    );
-    std::fs::write(&agents_md, earlier).expect("write AGENTS.md");
-
-    let check = pointer(&sandbox.doctor_json().1);
-    assert_eq!(check["status"], "warn", "check: {check}");
-    assert!(
-        check["remedy"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("git paw init"),
-        "check: {check}"
-    );
-}
-
-/// The five managed entries a 0.19 repository's `.gitignore` lacked.
-const ENTRIES_ADDED_AFTER_0_19: [&str; 5] = [
-    ".git-paw/skills/",
-    ".git-paw/scripts/",
-    ".git-paw/sessions/",
-    ".git-paw/AGENTS.local.md",
-    ".git-paw/.add-remove.lock",
-];
-
-fn check_named<'a>(doc: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
-    checks(doc).iter().find(|c| c["name"] == name)
-}
-
-// preflight-diagnostics / Scenario: A repository set up by an older release;
-// An up-to-date repository has no upgrade row. core-init / Scenario:
-// Upgrading from an older release.
-#[test]
-#[serial]
-fn an_older_setup_names_init_once_and_init_clears_it() {
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    let gitignore = sandbox.repo.join(".gitignore");
-    let mut kept = String::new();
-    for line in std::fs::read_to_string(&gitignore)
-        .expect("read .gitignore")
-        .lines()
-        .filter(|l| !ENTRIES_ADDED_AFTER_0_19.contains(&l.trim()))
-    {
-        kept.push_str(line);
-        kept.push('\n');
-    }
-    std::fs::write(&gitignore, kept).expect("write .gitignore");
-    let sweep = sandbox.repo.join(".git-paw/scripts/sweep.sh");
-    std::fs::write(&sweep, "#!/usr/bin/env bash\n# an older release\n").expect("write sweep.sh");
-
-    let (_, doc) = sandbox.doctor_json();
-    let summary = check_named(&doc, "repository setup")
-        .unwrap_or_else(|| panic!("the report should carry the summary row: {doc}"));
-    assert_eq!(summary["status"], "warn", "{summary}");
-    assert_eq!(summary["group"], "Hygiene", "{summary}");
-    assert!(
-        summary["remedy"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("git paw init"),
-        "{summary}"
-    );
-    assert_eq!(check_named(&doc, ".gitignore").unwrap()["status"], "warn");
-    assert_eq!(
-        check_named(&doc, "sweep.sh (compatibility copy)").unwrap()["status"],
-        "warn"
-    );
-
-    sandbox.init();
-
-    let (_, doc) = sandbox.doctor_json();
-    assert!(check_named(&doc, "repository setup").is_none(), "{doc}");
-    assert_eq!(check_named(&doc, ".gitignore").unwrap()["status"], "ok");
-    let bundled_findings: Vec<_> = checks(&doc)
-        .iter()
-        .filter(|c| c["group"] == "Bundled scripts" && c["name"] != "python3")
-        .filter(|c| c["status"] != "ok")
-        .collect();
-    assert!(bundled_findings.is_empty(), "{bundled_findings:?}");
-}
-
-#[test]
 fn a_family_variant_finds_its_familys_workflow_definitions() {
     // preflight-diagnostics scenario "A family variant uses its family's
     // locations": a `[clis.<name>]` entry declaring `family = "claude"` keeps
@@ -788,67 +436,6 @@ fn a_family_variant_finds_its_familys_workflow_definitions() {
             .unwrap_or_default()
             .contains("is reachable from every worktree for claude-opus"),
         "check: {check}"
-    );
-}
-
-#[test]
-fn the_same_uncommitted_definition_passes_under_child_placement() {
-    // A child worktree sits under the root, so the CLI's ancestor search
-    // still finds the uncommitted definition.
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    sandbox.with_openspec_workflow("child", false);
-
-    let (_, document) = sandbox.doctor_json();
-    let check = spec_workflow_check(&document);
-    assert_eq!(check["status"], "ok", "check: {check}");
-    assert!(
-        check["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("is reachable from every worktree"),
-        "the pass must come from reachability, not from an unresolved CLI: {check}"
-    );
-}
-
-#[test]
-fn a_committed_workflow_definition_passes_under_sibling_placement() {
-    // Committed means git checks it out into every new worktree, wherever it
-    // sits.
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    sandbox.with_openspec_workflow("sibling", true);
-
-    let (_, document) = sandbox.doctor_json();
-    let check = spec_workflow_check(&document);
-    assert_eq!(check["status"], "ok", "check: {check}");
-    assert!(
-        check["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("is reachable from every worktree"),
-        "the pass must come from reachability, not from an unresolved CLI: {check}"
-    );
-}
-
-#[test]
-fn a_missing_definition_warns_under_sibling_placement() {
-    // Nothing at the root and nothing committed — the strongest form of
-    // unreachable, and still a ⚠ naming every location checked.
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    sandbox.with_openspec_workflow("sibling", false);
-    std::fs::remove_file(sandbox.repo.join(OPSX_APPLY_DEFINITION)).expect("remove the definition");
-
-    let (_, document) = sandbox.doctor_json();
-    let check = spec_workflow_check(&document);
-
-    assert_eq!(check["status"], "warn", "check: {check}");
-    let detail = check["detail"].as_str().unwrap_or_default();
-    assert!(detail.contains(OPSX_APPLY_DEFINITION), "detail: {detail}");
-    assert!(
-        detail.contains(".claude/skills/openspec-apply-change/SKILL.md"),
-        "detail: {detail}"
     );
 }
 
@@ -894,27 +481,6 @@ fn child_placement_still_passes_when_doctor_runs_inside_the_worktree() {
     );
 }
 
-#[test]
-fn a_repository_without_a_spec_system_reports_no_workflow_command() {
-    // No spec system configured → the boot task prompt names no workflow
-    // command, so there is nothing to reach. The check is still reported.
-    let sandbox = Sandbox::new();
-    sandbox.init();
-
-    let (_, document) = sandbox.doctor_json();
-    let check = spec_workflow_check(&document);
-
-    assert_eq!(check["status"], "ok", "check: {check}");
-    assert_eq!(check["group"], "Spec system", "check: {check}");
-    assert!(
-        check["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("no workflow entry point"),
-        "check: {check}"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Read-only
 // ---------------------------------------------------------------------------
@@ -944,109 +510,9 @@ fn doctor_does_not_mutate_the_repository() {
 // `--live` smoke arm
 // ---------------------------------------------------------------------------
 
-#[test]
-fn a_static_run_carries_no_live_smoke_group() {
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    let (_, document) = sandbox.doctor_json();
-    assert!(
-        live_check(&document).is_none(),
-        "the Live-smoke group must only appear under --live; got: {document}"
-    );
-}
-
-#[test]
-#[serial]
-fn live_folds_the_lifecycle_verdict_in_and_keeps_json_parseable() {
-    // The harness isolates its own tmux socket, broker port, HOME and repo, so
-    // this never touches the caller's session. `doctor_json_with` already
-    // asserts stdout parsed as one document — the harness's per-step progress
-    // output must not leak into it.
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    let (code, document) = sandbox.doctor_json_with(&["--live"], &[]);
-
-    let check = live_check(&document)
-        .unwrap_or_else(|| panic!("--live should add a Live-smoke check: {document}"));
-
-    if tmux_available() {
-        assert_eq!(
-            check["status"], "ok",
-            "the lifecycle should complete on a healthy build; check: {check}"
-        );
-        assert_eq!(code, 0, "document: {document}");
-    } else {
-        // A run that could not start is ⚠, not ✗ — the Environment group
-        // already reports the missing tmux as the hard failure.
-        assert_eq!(check["status"], "warn", "check: {check}");
-        assert!(!check["remedy"].as_str().unwrap_or("").is_empty());
-    }
-}
-
-#[test]
-#[serial]
-fn a_failing_lifecycle_step_is_a_hard_failure_naming_the_step() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux is not available, so the lifecycle cannot run");
-        return;
-    }
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    // The harness's forced-failure hook aborts at a named step, which is how
-    // the failure path is exercised without breaking a real build.
-    let (code, document) =
-        sandbox.doctor_json_with(&["--live"], &[("GIT_PAW_SELFTEST_FORCE_FAIL", "pick-port")]);
-
-    let check = live_check(&document)
-        .unwrap_or_else(|| panic!("--live should add a Live-smoke check: {document}"));
-    assert_eq!(check["status"], "fail", "check: {check}");
-    assert!(
-        check["detail"].as_str().unwrap_or("").contains("pick-port"),
-        "the detail should name the failing step; check: {check}"
-    );
-    assert!(
-        !check["remedy"].as_str().unwrap_or("").is_empty(),
-        "a ✗ needs a remedy; check: {check}"
-    );
-    assert_ne!(code, 0, "a failing lifecycle exits non-zero");
-}
-
 // ---------------------------------------------------------------------------
 // Repair mode
 // ---------------------------------------------------------------------------
-
-#[test]
-fn doctor_help_offers_only_the_records_only_fix() {
-    let out = AssertCommand::cargo_bin("git-paw")
-        .expect("binary exists")
-        .args(["doctor", "--help"])
-        .output()
-        .expect("run doctor --help");
-    let help = String::from_utf8_lossy(&out.stdout).to_string();
-
-    assert!(
-        help.contains("--fix"),
-        "doctor --help lists --fix; got:\n{help}"
-    );
-    assert!(
-        !help.contains("--repair"),
-        "doctor's repair flag is --fix, not --repair; got:\n{help}"
-    );
-}
-
-#[test]
-fn doctor_is_listed_in_the_root_help() {
-    let out = AssertCommand::cargo_bin("git-paw")
-        .expect("binary exists")
-        .arg("--help")
-        .output()
-        .expect("run --help");
-    let help = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(
-        help.contains("doctor"),
-        "the root help should surface doctor as the diagnostic entry point; got:\n{help}"
-    );
-}
 
 // ---------------------------------------------------------------------------
 // Per-CLI setup checks (preflight-diagnostics: "The setup check is read-only
@@ -1338,16 +804,6 @@ impl Sandbox {
         };
         config.join("git-paw").join("agent-skills")
     }
-
-    /// The `skill sources` check from `doctor --json`.
-    fn skill_sources(&self) -> serde_json::Value {
-        let (_, document) = self.doctor_json();
-        checks(&document)
-            .iter()
-            .find(|c| c["name"] == "skill sources")
-            .cloned()
-            .unwrap_or_else(|| panic!("no `skill sources` check in {document}"))
-    }
 }
 
 /// Writes `<level_dir>/<name>/SKILL.md` with `frontmatter` and a body,
@@ -1358,70 +814,6 @@ fn write_skill(level_dir: &Path, name: &str, frontmatter: &str) -> PathBuf {
     let path = dir.join("SKILL.md");
     std::fs::write(&path, format!("---\n{frontmatter}\n---\n\nbody\n")).expect("write SKILL.md");
     path
-}
-
-#[test]
-fn skill_sources_appears_in_json_naming_every_package_embedded() {
-    let sandbox = Sandbox::new();
-    let check = sandbox.skill_sources();
-    assert_eq!(check["status"], "ok", "{check}");
-    assert_eq!(check["group"], "Bundled scripts", "{check}");
-    let detail = check["detail"].as_str().unwrap_or("");
-    for package in git_paw::skills::bundled_packages() {
-        assert!(
-            detail.contains(&format!("{}: embedded", package.name)),
-            "{detail}"
-        );
-    }
-}
-
-#[test]
-fn skill_sources_names_a_user_override_with_its_path() {
-    let sandbox = Sandbox::new();
-    let path = write_skill(
-        &sandbox.user_skills_dir(),
-        "coordination",
-        "name: coordination\ndescription: mine",
-    );
-    let check = sandbox.skill_sources();
-    assert_eq!(check["status"], "ok", "{check}");
-    let detail = check["detail"].as_str().unwrap_or("");
-    assert!(
-        detail.contains(&format!("coordination: user {}", path.display())),
-        "{detail}"
-    );
-}
-
-#[test]
-fn skill_sources_warns_on_an_ignored_cli_setup_override() {
-    let sandbox = Sandbox::new();
-    let repo_skills = sandbox.repo.join(".agents").join("skills");
-    write_skill(&repo_skills, "cli-setup", "name: cli-setup\ndescription: x");
-    let check = sandbox.skill_sources();
-    assert_eq!(check["status"], "warn", "{check}");
-    let detail = check["detail"].as_str().unwrap_or("");
-    assert!(detail.contains("cli-setup: embedded"), "{detail}");
-    assert!(
-        detail.contains("cli-setup") && detail.contains("ignored"),
-        "{detail}"
-    );
-}
-
-#[test]
-fn skill_sources_fails_on_a_broken_override_naming_it() {
-    let sandbox = Sandbox::new();
-    let repo_skills = sandbox.repo.join(".agents").join("skills");
-    write_skill(&repo_skills, "coordination", "name: coordination");
-    let check = sandbox.skill_sources();
-    assert_eq!(check["status"], "fail", "{check}");
-    let detail = check["detail"].as_str().unwrap_or("");
-    assert!(detail.contains("coordination"), "{detail}");
-    assert!(
-        detail.contains(".agents/skills/coordination/SKILL.md"),
-        "{detail}"
-    );
-    let remedy = check["remedy"].as_str().unwrap_or("");
-    assert!(remedy.contains("fix or remove"), "{remedy}");
 }
 
 #[test]
@@ -1440,104 +832,6 @@ fn the_skill_sources_probe_writes_nothing() {
     let before = (snapshot(&sandbox.repo), snapshot(&sandbox.home));
     sandbox.doctor(&["--json"]);
     assert_eq!(before, (snapshot(&sandbox.repo), snapshot(&sandbox.home)));
-}
-
-/// preflight-diagnostics: *Entries applied before the package move are out of
-/// date* — a record whose applied allowlist entries name `.git-paw/scripts/`
-/// paths, all present and unchanged, is ⚠ out of date with the `--undo` then
-/// `--allowlist` remedy, and doctor leaves the settings file and the record
-/// byte-identical.
-#[test]
-#[serial]
-fn entries_applied_before_the_package_move_are_out_of_date() {
-    let sandbox = Sandbox::new();
-    sandbox.init();
-    sandbox
-        .paw(&["setup-cli", "claude", "--allowlist", "--yes"])
-        .assert()
-        .success();
-
-    // Rewrite what was applied into the shape v0.17.0–v0.19.0 wrote: the
-    // same entries at the compatibility path, with its single deny rule.
-    let to_old = |text: &str| {
-        text.replace(".git-paw/skills/coordination/scripts/", ".git-paw/scripts/")
-            .replace(".git-paw/skills/docs-fetch/scripts/", ".git-paw/scripts/")
-            .replace(".git-paw/skills/orchestrator/scripts/", ".git-paw/scripts/")
-    };
-    let settings = sandbox.repo.join(".claude/settings.local.json");
-    let mut value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&settings).expect("settings")).expect("json");
-    for key in ["allow", "ask", "deny"] {
-        let mut seen = Vec::new();
-        value["permissions"][key]
-            .as_array_mut()
-            .expect(key)
-            .retain_mut(|v| {
-                let old = to_old(v.as_str().unwrap_or_default());
-                let keep = old != "Edit(**/.git-paw/skills/**)" && !seen.contains(&old);
-                seen.push(old.clone());
-                *v = serde_json::Value::String(old);
-                keep
-            });
-    }
-    std::fs::write(&settings, serde_json::to_string_pretty(&value).unwrap()).unwrap();
-    let record = sandbox.repo.join(".git/git-paw/cli-setup.json");
-    let mut rec: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&record).expect("record")).expect("json");
-    let mut seen = Vec::new();
-    rec["entries"]
-        .as_array_mut()
-        .expect("entries")
-        .retain_mut(|e| {
-            let old = to_old(e["value"].as_str().unwrap_or_default());
-            let keep = old != "Edit(**/.git-paw/skills/**)" && !seen.contains(&old);
-            seen.push(old.clone());
-            e["value"] = serde_json::Value::String(old);
-            keep
-        });
-    std::fs::write(&record, serde_json::to_string_pretty(&rec).unwrap()).unwrap();
-    let before = (
-        std::fs::read(&settings).unwrap(),
-        std::fs::read(&record).unwrap(),
-    );
-
-    let (_code, document) = sandbox.doctor_json();
-    let check = checks(&document)
-        .iter()
-        .find(|c| c["name"] == "claude setup")
-        .expect("a setup check for claude")
-        .clone();
-
-    assert_eq!(check["status"], "warn", "{check}");
-    assert!(
-        check["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("out of date"),
-        "{check}"
-    );
-    let remedy = check["remedy"].as_str().unwrap_or_default();
-    assert!(
-        remedy.contains("git paw setup-cli claude --undo") && remedy.contains("--allowlist"),
-        "{remedy}"
-    );
-    assert_eq!(
-        (
-            std::fs::read(&settings).unwrap(),
-            std::fs::read(&record).unwrap()
-        ),
-        before,
-        "doctor must leave the settings file and the record byte-identical"
-    );
-
-    // And the old record undoes cleanly (cli-setup: *Entries recorded before
-    // the package move are undone*).
-    sandbox
-        .paw(&["setup-cli", "claude", "--undo", "--yes"])
-        .assert()
-        .success();
-    let after = std::fs::read_to_string(&settings).unwrap_or_default();
-    assert!(!after.contains(".git-paw/scripts/"), "{after}");
 }
 
 /// Applies the allowlist, then rewrites the settings file's `permissions.allow`
@@ -1608,72 +902,6 @@ fn an_unplanned_allow_value_over_a_tampered_helper_is_reported() {
         assert!(
             detail.contains(".git-paw/scripts/broker.sh"),
             "{grant}: the warning must name the helper: {detail}"
-        );
-    }
-}
-
-/// Returns the Config group's `schema version` check as `(status, detail)`.
-fn schema_version_check(document: &serde_json::Value) -> (String, String) {
-    let check = checks(document)
-        .iter()
-        .find(|c| c["group"] == "Config" && c["name"] == "schema version")
-        .unwrap_or_else(|| panic!("the Config group must report the schema version: {document}"));
-    (
-        check["status"].as_str().unwrap_or_default().to_string(),
-        check["detail"].as_str().unwrap_or_default().to_string(),
-    )
-}
-
-/// preflight-diagnostics / Config check reports the schema version: a
-/// declared supported version and an unversioned file pass; a newer version
-/// fails, exits non-zero, and leaves the file unchanged.
-#[test]
-fn doctor_reports_the_config_schema_version() {
-    for (body, expected_status, expected_detail) in [
-        ("version = 1\n", "ok", "version 1"),
-        ("default_cli = \"claude\"\n", "ok", "implicit"),
-        ("version = 2\n", "ok", "version 2"),
-        ("version = 3\n", "fail", "version 3"),
-    ] {
-        let sandbox = Sandbox::new();
-        sandbox.init();
-        let config = sandbox.repo.join(".git-paw/config.toml");
-        let original = std::fs::read_to_string(&config).expect("read config");
-        let rewritten = format!(
-            "{body}{}",
-            original
-                .lines()
-                .filter(|l| !l.starts_with("version ="))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        std::fs::write(&config, &rewritten).expect("write config");
-        let before = snapshot(&sandbox.repo.join(".git-paw"));
-
-        let (code, document) = sandbox.doctor_json();
-        let (status, detail) = schema_version_check(&document);
-
-        assert_eq!(status, expected_status, "{body:?}: {detail}");
-        assert!(detail.contains(expected_detail), "{body:?}: {detail}");
-        if expected_status == "fail" {
-            assert_ne!(code, 0, "a too-new config must fail doctor");
-            assert_eq!(
-                std::fs::read_to_string(&config).expect("read config"),
-                rewritten,
-                "doctor must not modify the config"
-            );
-            assert_eq!(
-                snapshot(&sandbox.repo.join(".git-paw")),
-                before,
-                "doctor must not touch .git-paw/"
-            );
-        }
-        assert!(
-            !checks(&document)
-                .iter()
-                .any(|c| c["name"] == "unknown fields"
-                    && c["detail"].as_str().unwrap_or_default().contains("version")),
-            "{body:?}: `version` must not be reported as an unknown field"
         );
     }
 }

@@ -359,29 +359,6 @@ approval = "auto"
     );
 }
 
-/// The plan's agent commands carry `agent_approval`'s flags. Maps to
-/// supervisor-config scenario "Coding agents resolve from `agent_approval`".
-#[test]
-fn dry_run_agent_commands_resolve_from_agent_approval() {
-    let (stdout, _stderr) = dry_run_with_config(
-        r#"
-[supervisor]
-enabled = true
-cli = "claude"
-approval = "manual"
-agent_approval = "full-auto"
-"#,
-    );
-    let agent_line = stdout
-        .lines()
-        .find(|l| l.contains("feat/test"))
-        .expect("agent branch line in plan");
-    assert!(
-        agent_line.contains("claude --dangerously-skip-permissions"),
-        "agent command carries agent_approval's flag, got: {agent_line}"
-    );
-}
-
 /// Scenario "approval does not change any pane command": the planned pane
 /// commands are byte-identical with and without `[supervisor].approval`.
 #[test]

@@ -532,6 +532,7 @@ fn finish_branch<B: TerminalBackend>(
 
     teardown(
         env.ctx,
+        env.backend,
         env.existing.as_ref(),
         checkout,
         target,
@@ -846,6 +847,7 @@ fn announce(
 /// steps as `git paw remove`; any other worktree is left in place.
 fn teardown(
     ctx: &CommandContext,
+    backend: &dyn TerminalBackend,
     existing: Option<&Session>,
     checkout: Option<Checkout>,
     target: &str,
@@ -867,7 +869,7 @@ fn teardown(
     };
 
     let _lock = crate::lock::SessionLock::acquire(repo_root)?;
-    close_agent_surface(existing, &entry, out)?;
+    close_agent_surface(backend, existing, &entry, out)?;
 
     // The agent kept running until its surface closed, so it may have written
     // since the precondition check. Re-check now that nothing else writes, and

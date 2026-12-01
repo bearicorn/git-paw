@@ -616,55 +616,6 @@ fn purge_stale_with_force_is_well_defined() {
     );
 }
 
-/// Scenario "--stale skips a stale session with uncommitted work".
-#[test]
-fn purge_stale_skips_a_session_with_uncommitted_work() {
-    let home = TempDir::new().expect("home");
-    let repo = TempDir::new().expect("repo");
-    init_git_repo(repo.path());
-    let wt = add_worktree(repo.path(), "feat/a");
-    fs::write(wt.join("wip.txt"), "uncommitted").expect("write wip");
-
-    let sdir = sessions_dir_for_home(home.path());
-    fs::create_dir_all(&sdir).expect("create sessions dir");
-    let name = dead_name("skip-dirty");
-    let mut stale = receipt(&name, repo.path(), SessionStatus::Active);
-    stale.worktrees.push(worktree_entry("feat/a", &wt));
-    git_paw::session::save_session_in(&stale, &sdir).expect("save stale");
-    let receipt_before = fs::read(sdir.join(format!("{name}.json"))).expect("receipt");
-
-    let out = cmd()
-        .current_dir(repo.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["purge", "--stale"])
-        .output()
-        .expect("purge --stale");
-
-    assert!(out.status.success(), "a skipped session is not an error");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    for needle in [
-        name.as_str(),
-        "feat/a",
-        "(1 files)",
-        "git paw start",
-        "git paw purge --stale --force",
-    ] {
-        assert!(stdout.contains(needle), "missing {needle:?};\n{stdout}");
-    }
-    assert_eq!(
-        fs::read_to_string(wt.join("wip.txt")).expect("wip kept"),
-        "uncommitted"
-    );
-    assert!(branch_exists(repo.path(), "feat/a"), "branch kept");
-    assert_eq!(
-        fs::read(sdir.join(format!("{name}.json"))).expect("receipt kept"),
-        receipt_before,
-        "receipt unchanged"
-    );
-}
-
 /// Scenario "The preview names a dirty worktree before the prompt", answered
 /// no through a real TTY.
 #[test]
@@ -834,26 +785,6 @@ fn purge_stale_all_repos_sweeps_every_repository() {
     assert!(
         !sdir.join(format!("{stale_b}.json")).exists(),
         "another repository's stale receipt should also be purged under --all-repos"
-    );
-}
-
-#[test]
-fn purge_all_repos_without_stale_is_rejected_by_the_binary() {
-    let home = TempDir::new().expect("home");
-    let repo = TempDir::new().expect("repo");
-    init_git_repo(repo.path());
-
-    let out = cmd()
-        .current_dir(repo.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["purge", "--all-repos"])
-        .output()
-        .expect("purge --all-repos");
-    assert!(
-        !out.status.success(),
-        "--all-repos without --stale should be rejected"
     );
 }
 

@@ -102,17 +102,7 @@ fn detach_agent(
     let branch = branch.as_str();
     let repo_root = ctx.repo_root().to_path_buf();
 
-    // 5.2 Refuse `git paw remove supervisor` with a pointer to `git paw stop`.
-    // Wire identity: this names the CLI argument the user typed, not the role
-    // of a session surface.
-    if crate::surface::is_root_identity(branch) {
-        return Err(PawError::SessionError(
-            "refusing to remove the orchestrator (the repository-root session). To end the whole \
-             session, run `git paw stop` \
-             (or `git paw purge` to also remove worktrees)."
-                .to_string(),
-        ));
-    }
+    refuse_root_identity(branch)?;
 
     // 5.4 Take the advisory lock BEFORE reading the session, and hold it for
     // the mutate-the-session section, so a session change made by another
@@ -137,65 +127,20 @@ fn detach_agent(
         ));
     }
 
-    let Some(pos) = existing.worktrees.iter().position(|w| w.branch == branch) else {
-        let live: Vec<&str> = existing
-            .worktrees
-            .iter()
-            .map(|w| w.branch.as_str())
-            .collect();
-        return Err(PawError::SessionError(format!(
-            "branch '{branch}' is not an agent in session '{}'. Live agents: {}.",
-            existing.session_name,
-            if live.is_empty() {
-                "(none)".to_string()
-            } else {
-                live.join(", ")
-            }
-        )));
-    };
-    let target = existing.worktrees[pos].clone();
+    let target = existing.worktrees[locate_agent(&existing, branch)?].clone();
 
     refuse_closing_the_last_pane(&TmuxBackend::new(), &existing, &target)?;
 
     // 5.3 Uncommitted-work safety check (D7) — unless --force or --keep-worktree.
     if !force && !keep_worktree {
-        // A status that cannot be read counts as dirty: refusing is the
-        // direction that cannot lose work.
-        let dirty = git::uncommitted_files(target.worktree_path.as_path()).map_err(|e| {
-            PawError::SessionError(format!(
-                "could not check the worktree for '{branch}' for uncommitted changes: {}\n\n\
-                 Pass --force to remove it anyway (any changes will be lost), or \
-                 --keep-worktree to detach the pane and leave the worktree on disk.",
-                e.to_string().trim_end()
-            ))
-        })?;
-        // Filter out git-paw's own managed/injected files (the gitignored
-        // sidecar and any residual managed `AGENTS.md` block). Only genuine
-        // user work should block removal — a just-started worktree whose only
-        // dirt is git-paw's injection is treated as clean (see
-        // `agents::is_managed_path`). The refusal message lists only the
-        // residual user files, so the user is never told to commit git-paw's
-        // own bookkeeping.
-        let residual: Vec<String> = dirty
-            .into_iter()
-            .filter(|f| !agents::is_managed_path(target.worktree_path.as_path(), f))
-            .collect();
-        if !residual.is_empty() {
-            let list = residual
-                .iter()
-                .map(|f| format!("  {f}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Err(PawError::SessionError(format!(
-                "worktree for '{branch}' has uncommitted changes:\n{list}\n\n\
-                 Commit them first, or pass --force to remove anyway (the changes will be lost), \
-                 or --keep-worktree to detach the pane and leave the worktree on disk."
-            )));
-        }
+        refuse_uncommitted_work(
+            &target,
+            git::uncommitted_files(target.worktree_path.as_path()),
+        )?;
     }
 
     tmux::ensure_tmux_installed()?;
-    close_agent_surface(&existing, &target, out)?;
+    close_agent_surface(&TmuxBackend::new(), &existing, &target, out)?;
 
     // Before the worktree is touched, so its teardown is never published as
     // the departed agent's edits and its last files raise no conflict.
@@ -257,6 +202,82 @@ fn detach_agent(
     })
 }
 
+/// Refuses `git paw remove supervisor` with a pointer to `git paw stop`.
+/// `branch` is the CLI argument the user typed, not the role of a surface.
+fn refuse_root_identity(branch: &str) -> Result<(), PawError> {
+    if !crate::surface::is_root_identity(branch) {
+        return Ok(());
+    }
+    Err(PawError::SessionError(
+        "refusing to remove the orchestrator (the repository-root session). To end the whole \
+         session, run `git paw stop` \
+         (or `git paw purge` to also remove worktrees)."
+            .to_string(),
+    ))
+}
+
+/// The position of `branch` among `existing`'s agents, or an error that lists
+/// the live agents.
+fn locate_agent(existing: &Session, branch: &str) -> Result<usize, PawError> {
+    if let Some(pos) = existing.worktrees.iter().position(|w| w.branch == branch) {
+        return Ok(pos);
+    }
+    let live: Vec<&str> = existing
+        .worktrees
+        .iter()
+        .map(|w| w.branch.as_str())
+        .collect();
+    Err(PawError::SessionError(format!(
+        "branch '{branch}' is not an agent in session '{}'. Live agents: {}.",
+        existing.session_name,
+        if live.is_empty() {
+            "(none)".to_string()
+        } else {
+            live.join(", ")
+        }
+    )))
+}
+
+/// Refuses to remove `target` while its worktree holds user work, given the
+/// worktree's `status` (its uncommitted paths).
+///
+/// A status that cannot be read counts as dirty: refusing is the direction
+/// that cannot lose work. git-paw's own managed files (the sidecar, a managed
+/// `AGENTS.md` block, see [`agents::is_managed_path`]) are not user work, so a
+/// just-started worktree whose only dirt is git-paw's injection is clean, and
+/// the refusal lists only the user's files.
+fn refuse_uncommitted_work(
+    target: &WorktreeEntry,
+    status: Result<Vec<String>, PawError>,
+) -> Result<(), PawError> {
+    let branch = &target.branch;
+    let dirty = status.map_err(|e| {
+        PawError::SessionError(format!(
+            "could not check the worktree for '{branch}' for uncommitted changes: {}\n\n\
+             Pass --force to remove it anyway (any changes will be lost), or \
+             --keep-worktree to detach the pane and leave the worktree on disk.",
+            e.to_string().trim_end()
+        ))
+    })?;
+    let residual: Vec<String> = dirty
+        .into_iter()
+        .filter(|f| !agents::is_managed_path(target.worktree_path.as_path(), f))
+        .collect();
+    if residual.is_empty() {
+        return Ok(());
+    }
+    let list = residual
+        .iter()
+        .map(|f| format!("  {f}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(PawError::SessionError(format!(
+        "worktree for '{branch}' has uncommitted changes:\n{list}\n\n\
+         Commit them first, or pass --force to remove anyway (the changes will be lost), \
+         or --keep-worktree to detach the pane and leave the worktree on disk."
+    )))
+}
+
 /// Refuses, before anything changes, to remove `target` when its pane is the
 /// last one in `existing`'s live grid window. Closing it would close that
 /// window: tmux ends a session left with no window, and a session kept by
@@ -290,12 +311,12 @@ fn refuse_closing_the_last_pane(
 /// running, and re-flows the remaining agents. A session with no running
 /// terminal (stopped) has no surface to close: nothing happens.
 pub(crate) fn close_agent_surface(
+    backend: &dyn TerminalBackend,
     existing: &Session,
     target: &WorktreeEntry,
     out: &mut dyn Output,
 ) -> Result<(), PawError> {
     let offset = agent_pane_offset(existing);
-    let backend = TmuxBackend::new();
     let session_alive = backend
         .session_alive(&existing.session_name)
         .unwrap_or(false);
@@ -381,7 +402,7 @@ mod tests {
     use super::*;
     use crate::session::test_support::{session, worktree_entry};
     use crate::terminal::SessionLiveness;
-    use crate::terminal::fake::FakeBackend;
+    use crate::terminal::fake::{FakeBackend, Operation};
     use std::path::PathBuf;
 
     /// A live `paw-test` whose only agent is `feat/test`, with the panes
@@ -428,6 +449,126 @@ mod tests {
         existing.broker_port = Some(9300);
         backend.script_service("paw-test", crate::commands::helpers::BROKER_SERVICE, true);
         assert!(refuse_closing_the_last_pane(&backend, &existing, &target).is_err());
+    }
+
+    #[test]
+    fn removing_the_root_identity_is_refused_with_a_stop_hint() {
+        for name in ["orchestrator", "supervisor"] {
+            let err = refuse_root_identity(name).expect_err("the root identity is refused");
+            assert!(err.to_string().contains("git paw stop"), "{name}: {err}");
+        }
+        assert!(refuse_root_identity("feat/test").is_ok());
+    }
+
+    #[test]
+    fn an_unknown_branch_is_refused_listing_the_live_agents() {
+        let existing = Session {
+            worktrees: vec![worktree_entry()],
+            ..session()
+        };
+        assert_eq!(locate_agent(&existing, "feat/test").ok(), Some(0));
+
+        let message = locate_agent(&existing, "ghost")
+            .expect_err("a branch that is not an agent is refused")
+            .to_string();
+        assert!(message.contains("'ghost' is not an agent"), "{message}");
+        assert!(message.contains("Live agents: feat/test."), "{message}");
+
+        let empty = locate_agent(&session(), "ghost").expect_err("no agents");
+        assert!(
+            empty.to_string().contains("Live agents: (none)."),
+            "{empty}"
+        );
+    }
+
+    #[test]
+    fn uncommitted_work_is_refused_by_what_the_status_reports() {
+        let target = worktree_entry();
+        let files = |names: &[&str]| Ok(names.iter().map(ToString::to_string).collect());
+
+        assert!(refuse_uncommitted_work(&target, files(&[])).is_ok());
+        assert!(
+            refuse_uncommitted_work(
+                &target,
+                files(&[".git-paw/AGENTS.local.md", ".git-paw/tmp/x"])
+            )
+            .is_ok(),
+            "git-paw's own files are not user work"
+        );
+
+        let edit =
+            refuse_uncommitted_work(&target, files(&["src/foo.rs", ".git-paw/AGENTS.local.md"]))
+                .expect_err("a genuine edit is refused")
+                .to_string();
+        assert!(edit.contains("  src/foo.rs"), "{edit}");
+        assert!(!edit.contains("AGENTS.local.md"), "{edit}");
+        assert!(edit.contains("--keep-worktree"), "{edit}");
+
+        let unreadable = refuse_uncommitted_work(
+            &target,
+            Err(PawError::BranchError("not a gitfile".to_string())),
+        )
+        .expect_err("an unreadable status counts as dirty")
+        .to_string();
+        assert!(
+            unreadable.contains("could not check the worktree for 'feat/test'"),
+            "{unreadable}"
+        );
+        assert!(unreadable.contains("--force"), "{unreadable}");
+    }
+
+    #[test]
+    fn closing_an_agent_kills_its_surface_and_reflows_the_rest() {
+        let (backend, mut existing, target) = live_session(&[]);
+        let peer = WorktreeEntry {
+            branch: "feat/peer".to_string(),
+            worktree_path: crate::domain::WorktreePath::new(PathBuf::from("/repo-feat-peer")),
+            ..worktree_entry()
+        };
+        backend.add_surface("paw-test", 1, Some(peer.worktree_path.as_path()));
+        existing.worktrees.push(peer);
+        let surface = backend
+            .surface_owned_by(&existing.session_name, target.worktree_path.as_path())
+            .unwrap()
+            .expect("the target has a surface");
+
+        close_agent_surface(
+            &backend,
+            &existing,
+            &target,
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .expect("close");
+
+        let ops = backend.operations();
+        assert!(ops.contains(&Operation::Kill(surface)), "{ops:?}");
+        let reflowed = ops.iter().find_map(|op| match op {
+            Operation::ReflowRows { grid, .. } => Some(grid.agent_count),
+            _ => None,
+        });
+        assert_eq!(reflowed, Some(1), "{ops:?}");
+        assert!(ops.iter().all(|op| !op.is_keystroke()), "{ops:?}");
+    }
+
+    #[test]
+    fn closing_an_agent_of_a_stopped_session_touches_no_surface() {
+        let (backend, existing, target) = live_session(&[]);
+        backend.script_session("paw-test", false, SessionLiveness::Stale);
+        close_agent_surface(
+            &backend,
+            &existing,
+            &target,
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .expect("close");
+        assert!(
+            backend
+                .operations()
+                .iter()
+                .all(|op| !matches!(op, Operation::Kill(_) | Operation::ReflowRows { .. })),
+            "{:?}",
+            backend.operations()
+        );
     }
 
     #[test]

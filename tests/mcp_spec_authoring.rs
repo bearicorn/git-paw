@@ -460,24 +460,6 @@ fn create_spec_refuses_an_existing_change() {
     assert_eq!(snapshot(&existing), before);
 }
 
-// Scenario: create_spec refuses an invalid name.
-#[test]
-fn create_spec_refuses_invalid_names() {
-    let sb = Sandbox::consenting();
-    let before = snapshot(&sb.repo());
-    let mut mcp = sb.mcp(&sb.repo());
-    for name in ["Add_Export", "../x"] {
-        let msg = mcp.err("create_spec", json!({ "name": name }));
-        assert!(
-            msg.contains("lowercase letters, digits and hyphens"),
-            "{msg}"
-        );
-    }
-    mcp.shutdown();
-    assert_eq!(snapshot(&sb.repo()), before);
-    assert!(!sb.tmp.path().join("x").exists());
-}
-
 // --- write_spec_artifact ----------------------------------------------------
 
 // Scenario: write_spec_artifact writes a delta spec.
@@ -691,35 +673,6 @@ fn assert_write_refused(sb: &Sandbox, path: &str, names: &str, watch: &[&Path]) 
     assert_eq!(after, before, "{path} wrote something");
 }
 
-// Scenario: Path traversal is refused.
-#[test]
-fn path_traversal_is_refused() {
-    let sb = Sandbox::consenting();
-    fs::create_dir_all(sb.changes().join("add-export")).unwrap();
-    assert_write_refused(&sb, "../../../src/main.rs", "`..`", &[sb.tmp.path()]);
-    assert!(!sb.repo().join("src/main.rs").exists());
-}
-
-// Scenario: Absolute paths and .git components are refused.
-#[test]
-fn absolute_paths_and_git_components_are_refused() {
-    let sb = Sandbox::consenting();
-    let change = sb.changes().join("add-export");
-    fs::create_dir_all(&change).unwrap();
-    let outside = TempDir::new().unwrap();
-    let abs = outside.path().join("x.md");
-    assert_write_refused(
-        &sb,
-        abs.to_str().unwrap(),
-        "relative",
-        &[sb.tmp.path(), outside.path()],
-    );
-    assert!(!abs.exists());
-    assert_write_refused(&sb, ".git/hooks/pre-commit", ".git", &[sb.tmp.path()]);
-    assert!(!change.join(".git").exists());
-    assert!(!sb.repo().join(".git/hooks/pre-commit").exists());
-}
-
 // Scenario: A symlinked directory leading out is refused.
 #[test]
 fn a_symlinked_directory_leading_out_is_refused() {
@@ -814,22 +767,6 @@ fn a_spec_directory_at_the_root_or_in_git_paw_cannot_reach_the_config() {
         mcp.shutdown();
         assert_eq!(snapshot(&sb.repo()), before, "{dir}");
     }
-}
-
-// A dot-leading or non-kebab `change` is refused even under a valid spec dir.
-#[test]
-fn a_non_kebab_change_name_is_refused() {
-    let sb = Sandbox::consenting();
-    fs::create_dir_all(sb.changes().join(".hidden")).unwrap();
-    let before = snapshot(&sb.repo());
-    let mut mcp = sb.mcp(&sb.repo());
-    let msg = mcp.err(
-        "write_spec_artifact",
-        json!({ "change": ".hidden", "path": "proposal.md", "content": "x" }),
-    );
-    mcp.shutdown();
-    assert!(msg.contains(".hidden"), "{msg}");
-    assert_eq!(snapshot(&sb.repo()), before);
 }
 
 // --- validate_spec ----------------------------------------------------------

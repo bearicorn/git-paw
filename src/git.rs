@@ -5574,4 +5574,57 @@ mod commit_is_merged_into_tests {
             assert!(commit_is_merged_into(dir, "0123456789abcdef", "main").is_err());
         }
     }
+
+    /// Why `add` skips the rebase of a branch a worktree already holds, by
+    /// that worktree's status.
+    #[test]
+    fn a_held_branch_skips_its_rebase_only_over_user_work() {
+        use crate::command_runner::CommandOutput;
+        use crate::command_runner::test_support::FakeCommandRunner;
+
+        let reason = |listing: &'static str, status: Option<&'static str>| {
+            let runner = FakeCommandRunner::scripted(move |_, args| {
+                let (success, stdout, stderr) = if args.contains(&"worktree") {
+                    (true, listing, "")
+                } else if args.contains(&"status") {
+                    match status {
+                        Some(out) => (true, out, ""),
+                        None => (false, "", "fatal: not a git repository"),
+                    }
+                } else {
+                    // `rev-parse --git-dir`: a git dir with no rebase in progress.
+                    (true, "/nonexistent-git-dir", "")
+                };
+                Ok(CommandOutput {
+                    success,
+                    code: Some(i32::from(!success)),
+                    stdout: stdout.as_bytes().to_vec(),
+                    stderr: stderr.as_bytes().to_vec(),
+                })
+            });
+            rebase_skip_reason_with(&runner, Path::new("/repo"), "feat/a").expect("reason")
+        };
+        let held = "worktree /repo\nbranch refs/heads/main\n\nworktree /repo-a\nbranch refs/heads/feat/a\n";
+
+        let dirty = reason(held, Some(" M src/lib.rs\0")).expect("a modified file skips");
+        assert!(dirty.contains("uncommitted changes"), "{dirty}");
+        let unreadable = reason(held, None).expect("an unreadable status skips");
+        assert!(unreadable.contains("could not check"), "{unreadable}");
+        assert_eq!(
+            reason(held, Some("?? .git-paw/\0")),
+            None,
+            "managed files only"
+        );
+        assert_eq!(reason(held, Some("")), None, "a clean worktree rebases");
+        assert_eq!(
+            reason("worktree /repo\nbranch refs/heads/main\n", Some(" M x\0")),
+            None,
+            "a branch no worktree holds rebases in its new worktree"
+        );
+        assert_eq!(
+            reason("worktree /repo\nbranch refs/heads/feat/a\n", Some(" M x\0")),
+            None,
+            "the main checkout's branch is refused elsewhere"
+        );
+    }
 }
