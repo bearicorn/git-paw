@@ -2013,6 +2013,25 @@ mod tests {
     use super::{ExistingSessionAction, existing_session_action};
     use crate::session::SessionStatus;
 
+    /// Scenario "`max_agents` on an existing session is reported as not
+    /// applied": the notice names the flag's value and the recorded cap.
+    #[test]
+    fn a_max_agents_flag_on_an_existing_session_names_the_kept_cap() {
+        let session = crate::session::Session {
+            grid: Some(crate::surface::GridSettings {
+                max_agents: 12,
+                ..Default::default()
+            }),
+            ..crate::session::test_support::session()
+        };
+        let notice = super::max_agents_ignored_notice(&session, 30);
+        assert!(
+            notice.contains("--max-agents 30 was not applied"),
+            "{notice}"
+        );
+        assert!(notice.contains("launched with (12)"), "{notice}");
+    }
+
     // tmux-orchestration / *start never ignores launch selection on a session
     // with no agents*: each scenario's decision.
     #[test]

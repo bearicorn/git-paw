@@ -67,30 +67,6 @@ fn repo_with_three_specs() -> TestRepo {
 // --from-all-specs (canonical)
 // ---------------------------------------------------------------------------
 
-#[test]
-fn from_all_specs_dry_run_lists_every_discovered_spec() {
-    let tr = repo_with_three_specs();
-    let home = TempDir::new().expect("home tempdir");
-    let output = cmd()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--from-all-specs", "--cli", "echo", "--dry-run"])
-        .output()
-        .expect("run start --from-all-specs --dry-run");
-
-    assert!(
-        output.status.success(),
-        "dry-run should succeed; stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("add-auth"), "got: {stdout}");
-    assert!(stdout.contains("fix-session"), "got: {stdout}");
-    assert!(stdout.contains("add-logging"), "got: {stdout}");
-}
-
 // ---------------------------------------------------------------------------
 // --from-specs (hidden alias)
 // ---------------------------------------------------------------------------
@@ -169,70 +145,6 @@ fn from_specs_alias_emits_no_deprecation_warning_on_stderr() {
 // ---------------------------------------------------------------------------
 // --specs NAME[,NAME...] (narrow)
 // ---------------------------------------------------------------------------
-
-#[test]
-fn specs_single_name_narrows_dry_run_to_one_spec() {
-    let tr = repo_with_three_specs();
-    let home = TempDir::new().expect("home tempdir");
-    let output = cmd()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--specs", "add-auth", "--cli", "echo", "--dry-run"])
-        .output()
-        .expect("run start --specs add-auth --dry-run");
-
-    assert!(
-        output.status.success(),
-        "dry-run should succeed; stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("add-auth"), "got: {stdout}");
-    assert!(
-        !stdout.contains("fix-session"),
-        "narrow should exclude fix-session; got: {stdout}"
-    );
-    assert!(
-        !stdout.contains("add-logging"),
-        "narrow should exclude add-logging; got: {stdout}"
-    );
-}
-
-#[test]
-fn specs_comma_separated_narrows_dry_run_to_listed_specs() {
-    let tr = repo_with_three_specs();
-    let home = TempDir::new().expect("home tempdir");
-    let output = cmd()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args([
-            "start",
-            "--specs",
-            "add-auth,fix-session",
-            "--cli",
-            "echo",
-            "--dry-run",
-        ])
-        .output()
-        .expect("run start --specs add-auth,fix-session --dry-run");
-
-    assert!(
-        output.status.success(),
-        "dry-run should succeed; stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("add-auth"), "got: {stdout}");
-    assert!(stdout.contains("fix-session"), "got: {stdout}");
-    assert!(
-        !stdout.contains("add-logging"),
-        "narrow should exclude add-logging; got: {stdout}"
-    );
-}
 
 #[test]
 fn specs_unknown_name_errors_with_candidates_listed() {

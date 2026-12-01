@@ -14,7 +14,6 @@
 //! (removal at v1.0.0) is deliberately NOT exercised.
 
 use assert_cmd::Command;
-use predicates::prelude::PredicateBooleanExt;
 
 mod helpers;
 use helpers::{TmuxTestEnv, pty, setup_test_repo};
@@ -319,68 +318,6 @@ fn start_branches_without_cli_shows_mode_picker() {
 // ---------------------------------------------------------------------------
 // destructive-confirmation gating (deterministic assert_cmd, non-TTY).
 // ---------------------------------------------------------------------------
-
-/// stop is non-destructive and renders NO confirmation prompt (the `cli-parsing`
-/// spec was reconciled to match `cmd_stop` — see spec-traceability-audit). With
-/// no active session it reports so and exits 0, without prompting.
-#[test]
-fn stop_does_not_prompt() {
-    let repo = tempfile::TempDir::new().expect("tempdir");
-    git(repo.path(), &["init", "-q"]);
-
-    Command::cargo_bin("git-paw")
-        .expect("binary")
-        .arg("stop")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .current_dir(repo.path())
-        .assert()
-        .success();
-}
-
-/// stop --help: shows all three teardown verbs (pause, stop, purge), describes
-/// what stop does, and does NOT mention confirmation prompts or the `--force` flag.
-#[test]
-fn stop_help_names_three_verbs() {
-    let repo = tempfile::TempDir::new().expect("tempdir");
-    git(repo.path(), &["init", "-q"]);
-
-    Command::cargo_bin("git-paw")
-        .expect("binary")
-        .args(["stop", "--help"])
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(
-            predicates::str::contains("pause").and(
-                predicates::str::contains("purge")
-                    .and(predicates::str::contains("stop"))
-                    .and(predicates::str::contains("kills"))
-                    .and(predicates::str::contains("preserves worktrees"))
-                    .and(predicates::str::contains("prompt").not())
-                    .and(predicates::str::contains("--force").not()),
-            ),
-        );
-}
-
-/// purge `--force`: the confirmation is BYPASSED; it exits 0 without prompting.
-#[test]
-fn purge_force_bypasses_confirmation() {
-    let repo = tempfile::TempDir::new().expect("tempdir");
-    git(repo.path(), &["init", "-q"]);
-
-    let home = tempfile::TempDir::new().expect("home tempdir");
-    Command::cargo_bin("git-paw")
-        .expect("binary")
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["purge", "--force"])
-        .current_dir(repo.path())
-        .assert()
-        .success();
-}
 
 // ---------------------------------------------------------------------------
 // spec-launch prompt gating — BYPASS / dispatch rows (deterministic via

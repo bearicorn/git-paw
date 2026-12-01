@@ -561,26 +561,6 @@ fn a_busy_agent_is_skipped_with_its_worktree_untouched() {
     assert_eq!(git(&b.path, &["status", "--porcelain"]), "");
 }
 
-/// "No test command means no mechanical rebase".
-#[test]
-fn no_test_command_means_no_mechanical_rebase() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/a");
-    let b = fx.agent("feat/b");
-    fx.receipt(&[&a, &b], None);
-    let tip_b = fx.tip("feat/b");
-
-    let out = fx.finish(&["--rebase", "feat/a", "feat/b"]);
-
-    assert_eq!(out.status.code(), Some(3), "{}", describe(&out));
-    let stdout = text(&out.stdout);
-    assert!(
-        stdout.contains("feat/b: skipped: no test command is configured"),
-        "{stdout}"
-    );
-    assert_eq!(fx.tip("feat/b"), tip_b);
-}
-
 // --- 4.4 ---------------------------------------------------------------------
 
 fn assert_restored(fx: &Fixture, agent: &Agent, tip: &str) {

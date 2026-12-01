@@ -7,9 +7,8 @@
 //! supervisor session. Skips when tmux is unavailable.
 //!
 //! Coverage:
-//! - 6.1/6.2 applied-layout widths (live tmux): a 3-agent row renders equal
-//!   thirds (NOT 50/25/25); the top row is the full-width dashboard (broker on);
-//!   a 5-agent row is ~20% per pane.
+//! - 6.1/6.2 applied-layout widths are unit-tested over `agent_row_widths`
+//!   in `src/tmux/tests.rs`.
 //! - 6.3 pane-integrity on `add`: pane count == JSON-agent count (no dashboard
 //!   with the broker off)
 //!   and every agent's worktree→pane `pane_current_path` mapping
@@ -22,7 +21,6 @@
 //! launch-readiness gate falls back after its budget. `GIT_PAW_READINESS_TIMEOUT_MS`
 //! is set low so that fall-back is fast.
 
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command as StdCommand;
 use std::time::Duration;
@@ -60,23 +58,6 @@ fn write_supervisor_config(repo: &Path) {
         "default_cli = \"echo\"\n\n[supervisor]\nenabled = true\ncli = \"echo\"\n",
     )
     .expect("write config");
-}
-
-/// [`write_supervisor_config`] plus the broker on a free port. A version-1
-/// config that enables the broker keeps its dashboard pane.
-fn write_dashboard_config(repo: &Path) {
-    write_supervisor_config(repo);
-    let port = TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
-        .local_addr()
-        .expect("local addr")
-        .port();
-    let path = repo.join(".git-paw/config.toml");
-    let config = format!(
-        "{}\n[broker]\nenabled = true\nport = {port}\n",
-        std::fs::read_to_string(&path).expect("read config")
-    );
-    std::fs::write(&path, config).expect("write config");
 }
 
 /// Start a supervisor session with the given comma-separated branches and
@@ -167,83 +148,6 @@ fn canonical(p: &Path) -> String {
 }
 
 // --- 6.1 / 6.2 applied-layout widths -------------------------------------
-
-#[test]
-#[serial]
-fn three_agent_row_renders_equal_thirds_not_50_25_25() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let tr = setup_test_repo();
-    write_supervisor_config(tr.path());
-    let home = TempDir::new().unwrap();
-    let tmux_env = tmux_test_env();
-
-    let session = start_session(tr.path(), home.path(), &tmux_env, "a,b,c");
-    let widths = pane_widths(&tmux_env, &session);
-    kill(&tmux_env, &session);
-
-    // Broker off: no dashboard, so every pane (0, 1, 2) is an agent.
-    let agents: Vec<usize> = widths.iter().map(|(_, w)| *w).collect();
-    assert_eq!(agents.len(), 3, "expected 3 agent panes; got {widths:?}");
-    let max = *agents.iter().max().unwrap();
-    let min = *agents.iter().min().unwrap();
-    assert!(
-        max - min <= 2,
-        "the 3 agent panes must be equal width within tolerance; got {agents:?}"
-    );
-    // 50/25/25 would put one pane at ~2x the others. Equal thirds keeps the
-    // widest agent pane well under half the window.
-    assert!(
-        max < min * 2,
-        "row must NOT render as 50/25/25; got {agents:?}"
-    );
-}
-
-/// Scenarios "Row rebalance leaves the dashboard row full width" and "Full
-/// agent row stays at five equal-width columns": the dashboard spans the
-/// whole window and five agents each take ~20%. The broker is on, so the
-/// session has its dashboard at pane 0.
-#[test]
-#[serial]
-fn dashboard_row_spans_full_width_and_five_agent_row_is_one_fifth_each() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let tr = setup_test_repo();
-    write_dashboard_config(tr.path());
-    let home = TempDir::new().unwrap();
-    let tmux_env = tmux_test_env();
-
-    let session = start_session(tr.path(), home.path(), &tmux_env, "a,b,c,d,e");
-    let widths = pane_widths(&tmux_env, &session);
-    kill(&tmux_env, &session);
-
-    let width_of = |idx: usize| widths.iter().find(|(i, _)| *i == idx).map(|(_, w)| *w);
-    let dash = width_of(0).expect("dashboard pane");
-
-    let agents: Vec<usize> = widths
-        .iter()
-        .filter(|(i, _)| *i >= 1)
-        .map(|(_, w)| *w)
-        .collect();
-    assert_eq!(agents.len(), 5, "expected 5 agent panes; got {widths:?}");
-    let max = *agents.iter().max().unwrap();
-    let min = *agents.iter().min().unwrap();
-    assert!(
-        max - min <= 2,
-        "the 5 agent panes must each be ~20% (equal within tolerance); got {agents:?}"
-    );
-    // The full-width dashboard spans the agent row: five panes plus their
-    // four one-column separators.
-    let row: usize = agents.iter().sum::<usize>() + agents.len() - 1;
-    assert!(
-        dash.abs_diff(row) <= 1,
-        "the dashboard must span the full window width; dashboard={dash} agent row={row}"
-    );
-}
 
 // --- 6.3 pane-integrity on add -------------------------------------------
 

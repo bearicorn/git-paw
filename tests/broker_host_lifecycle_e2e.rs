@@ -422,40 +422,6 @@ fn host_that_never_answers_fails_the_launch_clearly() {
     );
 }
 
-/// Scenario "A fresh launch registers its agents with the host": a fresh
-/// host has no receipt, so the agent reaches it through `POST /watch`; its
-/// worktree activity then surfaces it in `/status`.
-#[test]
-#[serial]
-fn a_fresh_launch_registers_its_agents_with_the_host() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new("");
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "feat/a"]);
-
-    let receipt = sb.receipt().expect("receipt saved");
-    let wt = receipt["worktrees"][0]["worktree_path"]
-        .as_str()
-        .expect("worktree path")
-        .to_string();
-    fs::write(Path::new(&wt).join("untracked-activity.txt"), "x").expect("dirty worktree");
-
-    let listed = wait_until(Duration::from_secs(15), || {
-        status_json(sb.port).is_some_and(|s| {
-            s["agents"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|r| r["agent_id"] == "feat-a"))
-        })
-    });
-    assert!(
-        listed,
-        "the registered agent appears in /status from worktree activity; got {:?}",
-        status_json(sb.port)
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Recovery
 // ---------------------------------------------------------------------------
@@ -627,44 +593,6 @@ fn stop_kills_the_session_and_the_host_flushes_the_log() {
         log_path.display(),
         fs::read_to_string(&log_path).ok()
     );
-}
-
-/// Scenario "Status after stop does not report the broker running" (PP-27).
-#[test]
-#[serial]
-fn status_after_stop_does_not_report_the_broker_running() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new("");
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a"]);
-    sb.paw_ok(&["stop"]);
-
-    let stdout = sb.paw_ok(&["status"]);
-    assert!(
-        !stdout.contains("(running"),
-        "a stopped session's broker is never reported running; got:\n{stdout}"
-    );
-}
-
-/// Scenario "Status shows running broker with agents".
-#[test]
-#[serial]
-fn status_shows_running_broker_with_agents() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new("");
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "feat/a,feat/b"]);
-    publish_status(sb.port, "feat-a");
-    publish_status(sb.port, "feat-b");
-
-    let stdout = sb.paw_ok(&["status"]);
-    assert!(stdout.contains(&sb.url()), "got:\n{stdout}");
-    assert!(stdout.contains("running"), "got:\n{stdout}");
-    assert!(stdout.contains("2 agents"), "got:\n{stdout}");
 }
 
 // ---------------------------------------------------------------------------

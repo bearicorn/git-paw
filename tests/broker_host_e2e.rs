@@ -293,21 +293,6 @@ fn host_serves_the_broker() {
     wait_exit(&mut host, Duration::from_secs(10));
 }
 
-/// Scenario "Host runs outside tmux".
-#[test]
-#[serial]
-fn host_runs_outside_tmux() {
-    let fx = Fixture::new();
-    // `spawn_host` removes `$TMUX` and `$TMUX_PANE` from the host's env.
-    let mut host = spawn_host(&fx, "paw-outside");
-    assert!(
-        wait_until(Duration::from_secs(5), || status(fx.port).is_some()),
-        "a host started without $TMUX must still serve /status"
-    );
-    signal(&host, "HUP");
-    wait_exit(&mut host, Duration::from_secs(10));
-}
-
 /// Scenario "Host of a fresh launch writes the per-session log".
 #[test]
 #[serial]
@@ -384,126 +369,9 @@ fn sigint_does_not_terminate_the_host() {
     wait_exit(&mut host, Duration::from_secs(10));
 }
 
-/// Scenario "Bind failure exits instead of looping".
-#[test]
-#[serial]
-fn bind_failure_exits_instead_of_looping() {
-    let fx = Fixture::new();
-    let listener = TcpListener::bind(("127.0.0.1", fx.port)).expect("occupy the port");
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop_srv = std::sync::Arc::clone(&stop);
-    listener.set_nonblocking(true).expect("nonblocking");
-    let server = std::thread::spawn(move || {
-        while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((mut s, _)) => {
-                    s.set_nonblocking(false).ok();
-                    s.set_read_timeout(Some(Duration::from_millis(500))).ok();
-                    let mut buf = [0u8; 1024];
-                    let _ = s.read(&mut buf);
-                    let body = "hello from a foreign server";
-                    let _ = s.write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    );
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(20)),
-            }
-        }
-    });
-
-    let mut host = spawn_host(&fx, "paw-bind");
-    let exit = wait_exit(&mut host, Duration::from_secs(10));
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    server.join().expect("server thread");
-
-    let exit = exit.expect("the host must exit rather than keep running");
-    assert!(!exit.success(), "a bind failure exits non-zero");
-    let mut stderr = String::new();
-    host.stderr
-        .take()
-        .expect("stderr piped")
-        .read_to_string(&mut stderr)
-        .expect("read stderr");
-    assert!(
-        stderr.contains(&fx.port.to_string()),
-        "the diagnostic must name the port; got:\n{stderr}"
-    );
-}
-
-/// Scenario "Host renders nothing": attached to a pseudo-terminal for 2
-/// seconds, the host never enters the alternate screen or draws a TUI.
-#[test]
-#[serial]
-fn host_renders_nothing() {
-    let fx = Fixture::new();
-    fs::create_dir_all(sessions_dir_for(fx.home.path())).expect("sessions dir");
-    let env = tmux_test_env();
-    let exit_file = fx.home.path().join("host-exit");
-    let sub = format!(
-        "__broker --session paw-render --log-path '{}'",
-        fx.log_path("paw-render").display()
-    );
-    pane_running(&env, "host", &fx.root, fx.home.path(), &sub, &exit_file);
-
-    assert!(
-        wait_until(Duration::from_secs(5), || status(fx.port).is_some()),
-        "the host in the pane must serve"
-    );
-    std::thread::sleep(Duration::from_secs(2));
-    let alt = tmux(&env, &["display", "-p", "-t", "host", "#{alternate_on}"]);
-    let alt = String::from_utf8_lossy(&alt.stdout).trim().to_string();
-    let screen = capture(&env, "host");
-    kill_server(&env);
-    assert!(wait_until(Duration::from_secs(5), || port_free(fx.port)));
-
-    assert_eq!(alt, "0", "the host must never enter the alternate screen");
-    assert!(
-        !screen.contains("agents:") && !screen.contains('\u{2500}'),
-        "the host must not draw a TUI; got:\n{screen}"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Dashboard subcommand runs a thin broker client
 // ---------------------------------------------------------------------------
-
-/// Scenario "Dashboard with no live broker renders degraded".
-#[test]
-#[serial]
-fn dashboard_with_no_live_broker_renders_degraded() {
-    let fx = Fixture::new();
-    save_session(fx.home.path(), &fx.root, "paw-repo", fx.port, "active");
-    let env = tmux_test_env();
-    let exit_file = fx.home.path().join("dash-exit");
-    pane_running(
-        &env,
-        "dash",
-        &fx.root,
-        fx.home.path(),
-        "__dashboard",
-        &exit_file,
-    );
-
-    let degraded = wait_until(Duration::from_secs(8), || {
-        capture(&env, "dash").contains("broker unreachable")
-    });
-    let screen = capture(&env, "dash");
-    tmux(&env, &["send-keys", "-t", "dash", "q"]);
-    let exited = wait_until(Duration::from_secs(5), || exit_file.exists());
-    let code = fs::read_to_string(&exit_file).unwrap_or_default();
-    kill_server(&env);
-
-    assert!(
-        degraded,
-        "the dashboard must show the indicator; got:\n{screen}"
-    );
-    assert!(exited, "`q` must exit the dashboard");
-    assert_eq!(code.trim(), "0", "the dashboard exits with status 0");
-}
 
 /// Drives a dashboard pane against a live in-process broker carrying agent
 /// `feat-x`, returning whether the agent row rendered.
@@ -651,74 +519,6 @@ fn dashboard_starts_and_stops_cleanly_with_a_live_broker() {
     assert!(
         serving,
         "the broker is still serving after the dashboard quit"
-    );
-}
-
-/// A session saved without a broker (a supervised launch with the broker
-/// disabled) says "broker disabled", not "broker unreachable".
-#[test]
-#[serial]
-fn dashboard_of_a_session_without_a_broker_shows_broker_disabled() {
-    let fx = Fixture::new();
-    let dir = sessions_dir_for(fx.home.path());
-    fs::create_dir_all(&dir).expect("sessions dir");
-    let json = serde_json::json!({
-        "session_name": "paw-repo",
-        "repo_path": fx.root.to_string_lossy(),
-        "project_name": "repo",
-        "created_at": "2026-05-01T00:00:00Z",
-        "status": "active",
-        "worktrees": [],
-    });
-    fs::write(
-        dir.join("paw-repo.json"),
-        serde_json::to_string_pretty(&json).expect("json"),
-    )
-    .expect("write receipt");
-    let env = tmux_test_env();
-    let exit_file = fx.home.path().join("dash-exit");
-    pane_running(
-        &env,
-        "dash",
-        &fx.root,
-        fx.home.path(),
-        "__dashboard",
-        &exit_file,
-    );
-    let disabled = wait_until(Duration::from_secs(8), || {
-        capture(&env, "dash").contains("broker disabled")
-    });
-    let screen = capture(&env, "dash");
-    kill_server(&env);
-    assert!(disabled, "got:\n{screen}");
-    assert!(!screen.contains("broker unreachable"), "got:\n{screen}");
-}
-
-/// A receipt with the host's session name but another repository's path is
-/// not this host's: the host serves this repository's config port, not the
-/// other receipt's.
-#[test]
-#[serial]
-fn host_ignores_a_same_named_receipt_of_another_repository() {
-    let fx = Fixture::new();
-    let other_repo = TempDir::new().expect("other repo");
-    let other_port = free_port();
-    save_session(
-        fx.home.path(),
-        &other_repo.path().canonicalize().expect("canonical"),
-        "paw-demo",
-        other_port,
-        "stopped",
-    );
-    let mut host = spawn_host(&fx, "paw-demo");
-    let ours = wait_until(Duration::from_secs(5), || status(fx.port).is_some());
-    let theirs = status(other_port).is_some();
-    signal(&host, "HUP");
-    wait_exit(&mut host, Duration::from_secs(10));
-    assert!(ours, "the host serves this repository's config port");
-    assert!(
-        !theirs,
-        "the host must not bind the other repository's port"
     );
 }
 

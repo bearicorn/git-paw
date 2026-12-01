@@ -3369,4 +3369,14 @@ mod tests {
             .to_string();
         assert!(sub.contains("git paw delegate --list"), "{sub}");
     }
+
+    /// Scenario "Zero is rejected": `--max-agents 0` is a usage error naming
+    /// the flag.
+    #[test]
+    fn a_zero_max_agents_flag_is_a_usage_error() {
+        let err = Cli::try_parse_from(["git-paw", "start", "--branches", "a", "--max-agents", "0"])
+            .expect_err("zero agents is refused");
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("--max-agents"), "{err}");
+    }
 }

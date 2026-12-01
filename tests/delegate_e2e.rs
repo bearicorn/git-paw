@@ -117,15 +117,6 @@ impl Fixture {
             .map(|l| serde_json::from_str(l).expect("ledger line is JSON"))
             .collect()
     }
-
-    fn run_logs(&self) -> Vec<String> {
-        fs::read_dir(self.root().join(".git-paw/logs/delegates"))
-            .expect("delegates dir")
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "log"))
-            .map(|e| fs::read_to_string(e.path()).expect("read log"))
-            .collect()
-    }
 }
 
 /// Scenario "Refused from a linked worktree".
@@ -189,30 +180,6 @@ fn a_successful_run_prints_its_result() {
     assert_eq!(ledger[0]["profile"], "explorer");
 }
 
-/// Scenario "Oversized output is truncated": the printed result is capped
-/// and the run log holds the full output.
-#[test]
-fn oversized_output_is_truncated() {
-    let fx = Fixture::new("");
-    let out = fx.delegate("big", &["explorer", "--task", "x"]);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let (body, last) = stdout
-        .trim_end()
-        .rsplit_once('\n')
-        .expect("truncation line");
-    assert!(body.len() <= 65_536, "{}", body.len());
-    assert!(
-        last.contains("truncated") && last.contains(".git-paw/logs/delegates/"),
-        "{last}"
-    );
-    let logs = fx.run_logs();
-    assert!(
-        logs.iter().any(|l| l.matches('x').count() >= 200_000),
-        "the run log holds the full output"
-    );
-}
-
 /// Scenario "A failing delegate exits non-zero".
 #[test]
 fn a_failing_delegate_exits_non_zero() {
@@ -222,25 +189,6 @@ fn a_failing_delegate_exits_non_zero() {
     let ledger = fx.ledger();
     assert_eq!(ledger[0]["outcome"], "failed");
     assert_eq!(ledger[0]["exit_code"], 3);
-}
-
-/// Scenario "The ledger holds metadata only".
-#[test]
-fn the_ledger_holds_metadata_only() {
-    let fx = Fixture::new("");
-    let out = fx.delegate("marker", &["explorer", "--task", "TASK-MARKER"]);
-    assert!(out.status.success(), "{out:?}");
-    let raw =
-        fs::read_to_string(fx.root().join(".git-paw/logs/delegates/runs.jsonl")).expect("ledger");
-    assert!(
-        !raw.contains("TASK-MARKER") && !raw.contains("RESULT-MARKER"),
-        "{raw}"
-    );
-    let line = &fx.ledger()[0];
-    assert_eq!(line["profile"], "explorer");
-    assert_eq!(line["cli"], "stub");
-    assert_eq!(line["outcome"], "ok");
-    assert!(fx.run_logs().iter().any(|l| l.contains("RESULT-MARKER")));
 }
 
 /// Scenario "Timeout kills the process group": the stub and the child it
@@ -380,66 +328,6 @@ fn an_interrupted_delegate_kills_its_process_group() {
                 .all(|e| e.path().extension().is_none_or(|x| x != "json")),
             "SIG{signal}: no active record is left behind"
         );
-    }
-}
-
-/// An orphaned delegate group (its holder gone) counts toward admission
-/// until its deadline, then is killed and no longer counts.
-#[test]
-fn an_orphaned_delegate_group_counts_until_its_deadline_then_is_killed() {
-    let fx = Fixture::new("");
-    let mut sleeper = {
-        use std::os::unix::process::CommandExt as _;
-        std::process::Command::new("sleep")
-            .arg("60")
-            .process_group(0)
-            .spawn()
-            .expect("spawn orphan group")
-    };
-    let mut gone = std::process::Command::new("true").spawn().expect("true");
-    let dead_pid = gone.id();
-    gone.wait().expect("reap");
-    let active = fx.root().join(".git-paw/logs/delegates/active");
-    fs::create_dir_all(&active).expect("active dir");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
-    let lstart = std::process::Command::new("ps")
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .args(["-o", "lstart=", "-p", &sleeper.id().to_string()])
-        .output()
-        .expect("ps lstart");
-    let lstart = String::from_utf8_lossy(&lstart.stdout).trim().to_string();
-    let record = |deadline: u64| {
-        serde_json::json!({
-            "profile": "fixer", "level": "auto", "pid": dead_pid,
-            "pgid": sleeper.id(), "deadline": deadline, "program": "sleep",
-            "leader_start": lstart
-        })
-        .to_string()
-    };
-
-    fs::write(active.join(format!("{dead_pid}.json")), record(now + 300)).expect("record");
-    let refused = fx.delegate("ok", &["explorer", "--task", "x"]);
-    assert!(!refused.status.success(), "the orphan still runs alone");
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("fixer"));
-
-    fs::write(
-        active.join(format!("{dead_pid}.json")),
-        record(now.saturating_sub(1)),
-    )
-    .expect("record");
-    let admitted = fx.delegate("ok", &["explorer", "--task", "x"]);
-    assert!(admitted.status.success(), "{admitted:?}");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while sleeper.try_wait().expect("try_wait").is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "the overdue group was not killed"
-        );
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

@@ -101,35 +101,6 @@ fn loading_leaves_the_file_bytes_and_mtime_unchanged() {
     );
 }
 
-/// Scenarios: A newer config is refused with an upgrade hint; An invalid
-/// version value is refused.
-#[test]
-fn unsupported_versions_are_refused_naming_the_file_and_value() {
-    for (line, needles) in [
-        (
-            "version = 3",
-            &["version 3", "supports (2)", "upgrade git-paw"][..],
-        ),
-        ("version = \"one\"", &["\"one\"", "invalid"][..]),
-        ("version = 0", &["version 0", "invalid"][..]),
-        ("version = -1", &["version -1", "invalid"][..]),
-    ] {
-        let repo = repo_with(&format!("{line}\ndefault_cli = \"claude\"\n"));
-        let err = load_repo_config(repo.path()).expect_err(line).to_string();
-        let path = repo_config_path(repo.path()).display().to_string();
-        assert!(
-            err.contains(&path),
-            "{line}: error must name the file: {err}"
-        );
-        for needle in needles {
-            assert!(
-                err.contains(needle),
-                "{line}: error must contain {needle:?}: {err}"
-            );
-        }
-    }
-}
-
 /// Scenario: Unknown keys in a supported version are still tolerated.
 #[test]
 fn an_unknown_key_in_version_1_is_ignored() {

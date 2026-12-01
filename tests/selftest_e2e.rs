@@ -54,261 +54,34 @@ fn parse_session_name(stdout: &str) -> Option<String> {
     Some(line[start..end].to_string())
 }
 
-// --- 4.1 healthy build: exit 0 + pass indication ---
-
-#[test]
-#[serial]
-fn selftest_passes_and_exits_zero_on_healthy_build() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let tr = setup_test_repo();
-
-    let out = cmd()
-        .current_dir(tr.path())
-        .arg("selftest")
-        .timeout(Duration::from_secs(90))
-        .output()
-        .expect("run selftest");
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-
-    assert!(
-        out.status.success(),
-        "selftest should exit 0 on a healthy build; stdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stdout.contains("selftest passed"),
-        "stdout should report a pass; stdout:\n{stdout}"
-    );
-}
-
-/// The harness sweeps and then removes its namespace root wholesale, so that
-/// root must never be `.git-paw/tmp/` itself: a drive loop's binding lives
-/// there, and removing it revokes the binding, ending a running unattended
-/// wave with `session-torn-down` on its next tick. `git paw doctor --live`
-/// runs this same harness against a repository that may well have a wave in
-/// flight — the diagnostic must not stop what it is diagnosing.
+/// One healthy run checks everything a passing selftest promises (tasks
+/// 4.1–4.4 and the stripped-environment scenario): it exits 0 and reports a
+/// pass, the roster grows on add and shrinks on remove, the session boots on
+/// its private socket and never the default one, the throwaway repo under
+/// `.git-paw/tmp/selftest/` is removed, a live drive-loop binding beside it
+/// is left alone, and a bogus inherited `TMUX` / `TMUX_PANE` does not reach
+/// the harness's children (the run would fail if it did).
 ///
-/// Anything else sharing that directory (the per-pane approval claims) is
-/// protected by the same property.
+/// The forced-failure path is unit-tested in `src/selftest.rs`
+/// (`maybe_force_fail_triggers_only_for_the_named_step`,
+/// `step_failure_message_names_the_step`).
 #[test]
 #[serial]
-fn selftest_leaves_a_live_drive_loop_binding_intact() {
+fn a_healthy_selftest_passes_on_its_own_socket_and_cleans_up() {
     if !tmux_available() {
         eprintln!("skipping: tmux not available");
         return;
     }
     let tr = setup_test_repo();
+    let tmp_dir = tr.path().join(".git-paw").join("tmp").join("selftest");
 
-    // Stand in for a running loop's lease. Written directly rather than by
-    // starting a wave: the assertion is about the harness's reach on disk, so
-    // a real session would add cost without adding evidence.
+    // Stand in for a running loop's lease: the harness removes its own
+    // namespace, never `.git-paw/tmp/` itself, where the binding lives.
     let binding = git_paw::supervisor::loop_binding::binding_path(tr.path());
+    let lease = "{\"held\":\"by a running loop\"}";
     std::fs::create_dir_all(binding.parent().expect("binding has a parent"))
         .expect("create .git-paw/tmp");
-    std::fs::write(&binding, "{\"held\":\"by a running loop\"}").expect("stage a binding");
-
-    let out = cmd()
-        .current_dir(tr.path())
-        .arg("selftest")
-        .timeout(Duration::from_secs(90))
-        .output()
-        .expect("run selftest");
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-
-    assert!(
-        binding.exists(),
-        "selftest must not remove a live drive-loop binding; stdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&binding).expect("read the binding back"),
-        "{\"held\":\"by a running loop\"}",
-        "selftest must not rewrite a live drive-loop binding either"
-    );
-}
-
-// --- 4.2 session lands on the private socket, never the default socket ---
-
-#[test]
-#[serial]
-fn selftest_session_lands_on_private_socket_not_default() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let tr = setup_test_repo();
-
-    let out = cmd()
-        .current_dir(tr.path())
-        .arg("selftest")
-        .timeout(Duration::from_secs(90))
-        .output()
-        .expect("run selftest");
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(
-        out.status.success(),
-        "selftest should pass; stdout:\n{stdout}"
-    );
-
-    // The harness fails the `start` step unless the session is live on its
-    // private socket, then prints this line — so its presence is the evidence
-    // the session booted on the private socket (not the default one).
-    assert!(
-        stdout.contains("booted on its private tmux socket"),
-        "stdout should confirm private-socket placement; stdout:\n{stdout}"
-    );
-
-    // And the session must never have appeared on the user's default socket.
-    let session = parse_session_name(&stdout).expect("session name in stdout");
-    let default_sessions = default_socket_sessions();
-    assert!(
-        !default_sessions.contains(&session),
-        "selftest session '{session}' must NOT appear on the default tmux socket; \
-         default socket sessions:\n{default_sessions}"
-    );
-}
-
-// --- 4.3 dummy CLI + throwaway repo under .git-paw/tmp/selftest/ removed afterward ---
-
-#[test]
-#[serial]
-fn selftest_throwaway_repo_lives_under_git_paw_tmp_and_is_removed() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let tr = setup_test_repo();
-    // The harness owns `.git-paw/tmp/selftest/`, not `.git-paw/tmp/` itself:
-    // that directory also holds a running wave's drive-loop binding and the
-    // per-pane approval claims, which a selftest must leave alone.
-    let tmp_dir = tr.path().join(".git-paw").join("tmp").join("selftest");
-
-    let out = cmd()
-        .current_dir(tr.path())
-        .arg("selftest")
-        .timeout(Duration::from_secs(90))
-        .output()
-        .expect("run selftest");
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-
-    // A healthy pass requires the throwaway session to have booted with the
-    // dummy CLI and no real AI CLI — the test environment has no claude/codex/
-    // gemini on PATH, so a passing run proves the lifecycle needs no LLM.
-    assert!(
-        out.status.success(),
-        "selftest should pass; stdout:\n{stdout}"
-    );
-
-    // The harness namespaces its throwaway repo under .git-paw/tmp/selftest/ and removes
-    // that directory after the run completes.
-    assert!(
-        !tmp_dir.exists(),
-        "the throwaway .git-paw/tmp/selftest/ dir should be removed after the run; \
-         it still exists at {}",
-        tmp_dir.display()
-    );
-}
-
-// --- 4.4 roster grows on add, shrinks on remove ---
-
-#[test]
-#[serial]
-fn selftest_observes_roster_grow_on_add_and_shrink_on_remove() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let tr = setup_test_repo();
-
-    let out = cmd()
-        .current_dir(tr.path())
-        .arg("selftest")
-        .timeout(Duration::from_secs(90))
-        .output()
-        .expect("run selftest");
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(
-        out.status.success(),
-        "selftest should pass; stdout:\n{stdout}"
-    );
-
-    // The roster grows on add (both agents present) ...
-    assert!(
-        stdout.contains("roster after add: selftest-a, selftest-b"),
-        "roster should include both agents after add; stdout:\n{stdout}"
-    );
-    // ... and shrinks on remove (only the original agent remains).
-    assert!(
-        stdout.contains("roster after remove: selftest-a"),
-        "roster should hold only the original agent after remove; stdout:\n{stdout}"
-    );
-    assert!(
-        !stdout.contains("roster after remove: selftest-a, selftest-b"),
-        "the removed agent must be gone from the roster; stdout:\n{stdout}"
-    );
-}
-
-// --- 4.5 forced failure: non-zero exit + named step, cleanup still runs ---
-
-#[test]
-#[serial]
-fn selftest_forced_failure_exits_nonzero_and_names_step() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let tr = setup_test_repo();
-    // The harness owns `.git-paw/tmp/selftest/`, not `.git-paw/tmp/` itself:
-    // that directory also holds a running wave's drive-loop binding and the
-    // per-pane approval claims, which a selftest must leave alone.
-    let tmp_dir = tr.path().join(".git-paw").join("tmp").join("selftest");
-
-    // Inject a forced failure at a real lifecycle step: start and add run for
-    // real, then the post-add roster check is forced to fail.
-    let out = cmd()
-        .current_dir(tr.path())
-        .arg("selftest")
-        .env("GIT_PAW_SELFTEST_FORCE_FAIL", "roster-after-add")
-        .timeout(Duration::from_secs(90))
-        .output()
-        .expect("run selftest");
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-
-    assert!(
-        !out.status.success(),
-        "selftest must exit non-zero when a lifecycle step fails; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("roster-after-add"),
-        "stderr must name the failing step; stderr:\n{stderr}"
-    );
-    // Cleanup runs on the failure path too.
-    assert!(
-        !tmp_dir.exists(),
-        "the throwaway .git-paw/tmp/selftest/ dir should be removed even on the failure path; \
-         it still exists at {}",
-        tmp_dir.display()
-    );
-}
-
-// --- scenario: TMUX / TMUX_PANE stripped from child env ---
-
-/// `git paw selftest` is invoked with bogus `TMUX` / `TMUX_PANE` set (as if run
-/// from inside an existing tmux session). The harness must strip them from its
-/// child processes; otherwise the spawned tmux would try to reach the bogus
-/// parent server and the lifecycle would fail. A passing run is the evidence
-/// the variables were stripped.
-#[test]
-#[serial]
-fn selftest_strips_tmux_env_from_children() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let tr = setup_test_repo();
+    std::fs::write(&binding, lease).expect("stage a binding");
 
     let out = cmd()
         .current_dir(tr.path())
@@ -323,8 +96,35 @@ fn selftest_strips_tmux_env_from_children() {
 
     assert!(
         out.status.success(),
-        "selftest must pass even when launched with bogus TMUX/TMUX_PANE set, \
-         proving it strips them from its children; stdout:\n{stdout}\nstderr:\n{stderr}"
+        "selftest should exit 0 on a healthy build; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("selftest passed"), "{stdout}");
+    assert!(
+        stdout.contains("roster after add: selftest-a, selftest-b"),
+        "both agents after add; stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("roster after remove: selftest-a")
+            && !stdout.contains("roster after remove: selftest-a, selftest-b"),
+        "only the original agent after remove; stdout:\n{stdout}"
+    );
+
+    let session = parse_session_name(&stdout).expect("private-socket line names the session");
+    let default_sessions = default_socket_sessions();
+    assert!(
+        !default_sessions.contains(&session),
+        "'{session}' must not appear on the default socket:\n{default_sessions}"
+    );
+
+    assert!(
+        !tmp_dir.exists(),
+        "the throwaway {} should be removed after the run",
+        tmp_dir.display()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&binding).ok().as_deref(),
+        Some(lease),
+        "selftest must neither remove nor rewrite a live drive-loop binding"
     );
 }
 

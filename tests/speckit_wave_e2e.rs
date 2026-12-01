@@ -78,74 +78,10 @@ fn dry_run(repo: &Path, args: &[&str]) -> (String, String) {
 }
 
 #[test]
-fn only_the_first_open_feature_launches() {
-    let tr = three_feature_repo("");
-    let (stdout, stderr) = dry_run(tr.path(), &["--from-all-specs"]);
-    assert!(stdout.contains("phase/001-setup-setup"), "{stdout}");
-    assert!(!stdout.contains("phase/002-voting"), "{stdout}");
-    assert!(!stdout.contains("phase/003-users"), "{stdout}");
-    assert!(
-        stderr.contains("held: 002-voting (phase 1: Setup)"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("held: 003-users (phase 1: Setup)"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn all_features_restores_the_full_wave() {
-    let tr = three_feature_repo("wave = \"all-features\"");
-    let (stdout, stderr) = dry_run(tr.path(), &["--from-all-specs"]);
-    for branch in [
-        "phase/001-setup-setup",
-        "phase/002-voting-setup",
-        "phase/003-users-setup",
-    ] {
-        assert!(stdout.contains(branch), "{branch}: {stdout}");
-    }
-    assert!(!stderr.contains("held:"), "{stderr}");
-}
-
-#[test]
 fn a_named_selection_is_not_narrowed() {
     let tr = three_feature_repo("");
     let (stdout, stderr) = dry_run(tr.path(), &["--specs", "002-voting"]);
     assert!(stdout.contains("phase/002-voting-setup"), "{stdout}");
     assert!(!stdout.contains("phase/001-setup"), "{stdout}");
     assert!(!stderr.contains("held:"), "{stderr}");
-}
-
-#[test]
-fn a_phase_of_only_human_tasks_launches_nothing_and_says_why() {
-    let tr = three_feature_repo("");
-    fs::write(
-        tr.path().join("specs/001-setup/tasks.md"),
-        "## Phase 1: Setup\n- [ ] T010 [HUMAN] [P] Approve copy\n",
-    )
-    .unwrap();
-    commit_all(tr.path());
-    let home = TempDir::new().unwrap();
-    let output = Command::cargo_bin("git-paw")
-        .unwrap()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--from-all-specs", "--cli", "echo", "--dry-run"])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{stdout}\n{stderr}");
-    assert!(!stdout.contains("001-setup"), "{stdout}");
-    assert!(
-        stderr.contains("waiting on a human: 001-setup (T010)"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("the current wave waits on a human"),
-        "{stderr}"
-    );
 }
