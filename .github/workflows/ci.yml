@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-latest]
+        os: [macos-15]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -90,23 +90,21 @@ jobs:
         with:
           shared-key: std
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install tmux (Ubuntu)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y tmux
-      - name: Install tmux (macOS)
-        if: runner.os == 'macOS'
+      - name: Install tmux
         run: brew install tmux
       - name: Run tests
-        run: cargo test
+        run: cargo test --workspace
 
-  # Coverage runs once, on Linux, with the instrumented build profile. The
-  # coverage percentage is OS-independent for this Unix-only tool, so measuring
-  # it on both runners was pure duplicated instrumentation cost. Kept in its own
-  # `cov` cache so the instrumented artifacts never churn the standard-profile
-  # `std` cache used by lint/test/smoke.
+  # The only Linux test run: coverage, with the instrumented build profile.
+  # It runs headless (TERM=dumb, TMUX unset) so a `tmux new-session` call site
+  # that needs a TTY fails here before shipping. Kept in its own `cov` cache so
+  # the instrumented artifacts never churn the standard-profile `std` cache
+  # used by lint/test.
   coverage:
     name: Coverage (Linux)
     runs-on: ubuntu-latest
+    env:
+      TERM: dumb
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -122,6 +120,7 @@ jobs:
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Run tests with coverage
         run: |
+          unset TMUX
           cargo llvm-cov --no-report
           # A process killed while writing its profile at exit (a test tearing
           # down a session or a timed-out child) leaves a truncated .profraw,
@@ -143,30 +142,6 @@ jobs:
               sys.exit(1)
           print(f'Coverage {pct:.1f}% meets 80% threshold')
           "
-
-  # Cold-start parity smoke: matches the local `just smoke` environment.
-  # Forces a non-TTY, non-tmux baseline so missing `-x`/`-y` on a new
-  # `tmux new-session` call site fails here BEFORE shipping to users.
-  # See openspec/changes/cold-start-ci-parity for context.
-  smoke-headless:
-    name: Cold-start smoke (headless Linux)
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    env:
-      TERM: dumb
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: std
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install tmux
-        run: sudo apt-get update && sudo apt-get install -y tmux
-      - name: Run integration tests cold (no inherited TMUX)
-        run: |
-          unset TMUX
-          cargo test --tests
 
   audit:
     name: Security Audit

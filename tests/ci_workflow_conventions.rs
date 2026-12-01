@@ -258,3 +258,175 @@ fn no_test_or_source_reads_the_live_session_opt_out() {
         "{OPT_OUT_VAR} is still named in {offenders:?}"
     );
 }
+
+/// One job of `ci.yml`, read as text: its id and its body lines.
+struct Job<'a> {
+    id: &'a str,
+    lines: Vec<&'a str>,
+}
+
+/// The jobs under `jobs:` in a workflow, in file order.
+fn jobs(ci: &str) -> Vec<Job<'_>> {
+    let mut jobs: Vec<Job> = Vec::new();
+    for line in ci.lines().skip_while(|l| l.trim_end() != "jobs:").skip(1) {
+        let is_header = line.starts_with("  ")
+            && !line.starts_with("   ")
+            && !line.trim_start().starts_with('#')
+            && line.trim_end().ends_with(':');
+        if is_header {
+            jobs.push(Job {
+                id: line.trim().trim_end_matches(':'),
+                lines: Vec::new(),
+            });
+        } else if let Some(job) = jobs.last_mut() {
+            job.lines.push(line);
+        }
+    }
+    jobs
+}
+
+impl Job<'_> {
+    /// The runner images this job runs on, expanding a `matrix.os` list.
+    fn runners(&self) -> Vec<String> {
+        let value = |key: &str| {
+            self.lines
+                .iter()
+                .find_map(|l| l.trim().strip_prefix(key).map(str::trim))
+        };
+        match value("runs-on:") {
+            Some(r) if r.contains("matrix.os") => value("os:")
+                .unwrap_or_default()
+                .trim_matches(['[', ']'])
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            Some(r) => vec![r.to_string()],
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether a job-level `if:` limits this job to the main branch, so it
+    /// never runs against a pushed feature branch.
+    fn main_only(&self) -> bool {
+        self.lines
+            .iter()
+            .skip_while(|l| !l.starts_with("    if:"))
+            .take_while(|l| l.starts_with("    if:") || l.starts_with("      "))
+            .any(|l| l.contains("refs/heads/main"))
+    }
+
+    /// The index of the first line that runs the test suite (`cargo test` or
+    /// a `cargo llvm-cov` run, not its `report`), if any.
+    fn suite_line(&self) -> Option<usize> {
+        self.lines.iter().position(|l| {
+            let cmd = l.trim().trim_start_matches("run:").trim();
+            cmd.starts_with("cargo test")
+                || (cmd.starts_with("cargo llvm-cov") && !cmd.contains(" report"))
+        })
+    }
+
+    /// Whether the job sets `TERM=dumb` and unsets `TMUX` before its suite run.
+    fn headless(&self) -> bool {
+        let Some(suite) = self.suite_line() else {
+            return false;
+        };
+        let before = &self.lines[..suite];
+        self.lines.iter().any(|l| l.trim() == "TERM: dumb")
+            && before.iter().any(|l| l.trim() == "unset TMUX")
+    }
+}
+
+/// Every way `ci` breaks the one-run-per-platform rule (`core-ci-hygiene`,
+/// "CI matrix expansion").
+fn ci_matrix_problems(ci: &str) -> Vec<String> {
+    let suite_jobs: Vec<Job> = jobs(ci)
+        .into_iter()
+        .filter(|j| !j.main_only() && j.suite_line().is_some())
+        .collect();
+    let on = |os: &str| -> Vec<&Job> {
+        suite_jobs
+            .iter()
+            .filter(|j| j.runners().iter().any(|r| r.starts_with(os)))
+            .collect()
+    };
+    let mut problems = Vec::new();
+
+    let linux = on("ubuntu");
+    let linux_ids: Vec<&str> = linux.iter().map(|j| j.id).collect();
+    if linux_ids != ["coverage"] {
+        problems.push(format!(
+            "exactly one Linux job, `coverage`, must run the suite; found {linux_ids:?}"
+        ));
+    }
+    for job in &linux {
+        if !job.headless() {
+            problems.push(format!(
+                "Linux job `{}` must run the suite with TERM=dumb and TMUX unset",
+                job.id
+            ));
+        }
+    }
+
+    let macos_runs_workspace = on("macos").iter().any(|j| {
+        j.lines
+            .iter()
+            .any(|l| l.trim().trim_start_matches("run:").trim() == "cargo test --workspace")
+    });
+    if !macos_runs_workspace {
+        problems.push("no macOS job runs `cargo test --workspace`".to_string());
+    }
+    problems
+}
+
+/// Spec: "Headless Linux job runs the test suite with TERM=dumb", "macOS job
+/// runs cargo test" and "Linux runs the suite once".
+#[test]
+fn ci_runs_the_suite_once_on_headless_linux_and_once_on_macos() {
+    let coverage = "  coverage:\n    runs-on: ubuntu-latest\n    env:\n      TERM: dumb\n    \
+                    steps:\n      - run: |\n          unset TMUX\n          cargo llvm-cov --no-report\n";
+    let macos = "  test:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        \
+                 os: [macos-15]\n    steps:\n      - name: Run tests\n        run: cargo test --workspace\n";
+    let docs = "  build-docs:\n    if: >-\n      github.ref == 'refs/heads/main'\n    \
+                runs-on: ubuntu-latest\n    steps:\n      - run: cargo llvm-cov --no-report\n";
+    let good = format!("jobs:\n{coverage}\n{macos}\n{docs}");
+    assert!(
+        ci_matrix_problems(&good).is_empty(),
+        "{:?}",
+        ci_matrix_problems(&good)
+    );
+
+    let second_linux = good.replace("[macos-15]", "[macos-15, ubuntu-latest]");
+    assert!(
+        ci_matrix_problems(&second_linux)
+            .iter()
+            .any(|p| p.contains("exactly one Linux job")),
+        "a second Linux suite run fails"
+    );
+    let not_headless = good.replace("      TERM: dumb\n", "");
+    assert!(
+        ci_matrix_problems(&not_headless)
+            .iter()
+            .any(|p| p.contains("TERM=dumb")),
+        "a coverage job without TERM=dumb fails"
+    );
+    let tmux_kept = good.replace("          unset TMUX\n", "");
+    assert!(
+        ci_matrix_problems(&tmux_kept)
+            .iter()
+            .any(|p| p.contains("TMUX unset")),
+        "a coverage job that keeps TMUX fails"
+    );
+    let no_macos = format!("jobs:\n{coverage}\n{docs}");
+    assert!(
+        ci_matrix_problems(&no_macos)
+            .iter()
+            .any(|p| p.contains("macOS")),
+        "a workflow without a macOS run fails"
+    );
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
+    let problems = ci_matrix_problems(&ci);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
