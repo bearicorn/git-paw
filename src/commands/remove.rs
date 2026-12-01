@@ -161,6 +161,10 @@ fn detach_agent(
         }
     }
 
+    // The agent's end in its session record: the branch tip before any
+    // teardown can delete the branch.
+    super::helpers::record_agent_detached(&repo_root, &existing, branch, out);
+
     // 5.7 Delegate to detach_worktree for removal, unless --keep-worktree. The
     // helper runs the consumer's `on_remove` hook before deleting the directory;
     // `--keep-worktree` skips both, since the worktree — and so whatever the

@@ -105,6 +105,28 @@ fn resolve_authority(
     Ok(saved.broker_authority.clone())
 }
 
+/// The event record path resolver the host gives its broker: the record's
+/// `events.jsonl` of the session saved as `session_name`, once that session
+/// is saved. `None` — no event record — when `[logging]` is disabled.
+fn event_record_resolver(
+    logging: Option<&config::LoggingConfig>,
+    session_name: &SessionName,
+    repo_root: &Path,
+    dir: &Path,
+) -> Option<impl Fn() -> Option<PathBuf> + Send + Sync + 'static> {
+    let logging = logging.filter(|l| l.enabled)?.clone();
+    let (session_name, repo_root, dir) = (
+        session_name.clone(),
+        repo_root.to_path_buf(),
+        dir.to_path_buf(),
+    );
+    Some(move || {
+        let saved = saved_session_for(&session_name, &repo_root, &dir).ok()??;
+        crate::logging::SessionRecord::for_session(Some(&logging), &saved)
+            .map(|record| record.events_path())
+    })
+}
+
 /// The watch targets of a saved session: one per worktree entry.
 fn watch_targets_of(session: Option<&Session>) -> Vec<broker::WatchTarget> {
     session
@@ -218,6 +240,14 @@ pub fn cmd_broker_host(
         .with_verify_on_commit_nudge(verify_on_commit_nudge)
         .with_seeded_cli(crate::surface::ROOT_AGENT_ID, &supervisor_cli)
         .with_authority(authority);
+    if let Some(resolve) = event_record_resolver(
+        config.logging.as_ref(),
+        session_name,
+        &repo_root,
+        &sessions_dir,
+    ) {
+        broker_state = broker_state.with_event_record(resolve);
+    }
 
     // The opsx role-gating context, scoped to the OpenSpec engine. The roster
     // maps each known coding worktree plus the supervisor's repo root; an
@@ -667,6 +697,46 @@ mod tests {
         assert!(
             !md.contains("forward-conflict-intra-spec"),
             "with no receipt there is no mapping, so nothing may classify intra-spec; got:\n{md}"
+        );
+    }
+
+    /// The host's event record follows `[logging]`: none when it is disabled,
+    /// and with it enabled, the saved session's record `events.jsonl` once
+    /// the session is saved (a fresh launch saves it after the host starts).
+    #[test]
+    fn event_record_path_comes_from_the_saved_session_when_logging_is_on() {
+        let dir = TempDir::new().expect("tempdir");
+        let repo = TempDir::new().expect("repo");
+        let name = crate::domain::SessionName::from_recorded("paw-repo".to_string());
+        let on = config::LoggingConfig {
+            enabled: true,
+            ..Default::default()
+        };
+
+        assert!(event_record_resolver(None, &name, repo.path(), dir.path()).is_none());
+        assert!(
+            event_record_resolver(
+                Some(&config::LoggingConfig::default()),
+                &name,
+                repo.path(),
+                dir.path()
+            )
+            .is_none()
+        );
+
+        let resolve =
+            event_record_resolver(Some(&on), &name, repo.path(), dir.path()).expect("logging on");
+        assert_eq!(resolve(), None, "no saved session yet");
+
+        let mut receipt = receipt_with(&[("feat/x", None)]);
+        receipt.repo_path = repo.path().to_path_buf();
+        session::save_session_in(&receipt, dir.path()).expect("save");
+        assert_eq!(
+            resolve(),
+            Some(
+                repo.path()
+                    .join(".git-paw/logs/paw-repo-19700101T000000Z/events.jsonl")
+            )
         );
     }
 

@@ -228,6 +228,24 @@ struct RunningWatcher {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// Resolves the broker's event record path; see
+/// [`BrokerState::with_event_record`].
+pub struct EventRecordPath(Box<dyn Fn() -> Option<PathBuf> + Send + Sync>);
+
+impl EventRecordPath {
+    /// The event record path, when it can be resolved yet.
+    #[must_use]
+    pub fn resolve(&self) -> Option<PathBuf> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for EventRecordPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EventRecordPath(..)")
+    }
+}
+
 /// Shared broker state.
 ///
 /// Wraps [`BrokerStateInner`] in an `RwLock` for concurrent read access.
@@ -242,6 +260,10 @@ pub struct BrokerState {
     next_seq: AtomicU64,
     /// Optional path for periodic log flush to disk.
     pub log_path: Option<PathBuf>,
+    /// Where the flush loop also appends each log entry as a JSON line (the
+    /// session record's `events.jsonl`); `None` writes no event record. Set
+    /// with [`BrokerState::with_event_record`].
+    pub event_record: Option<EventRecordPath>,
     /// Canonical root of the repository this broker serves, plumbed from the
     /// launch path via [`BrokerState::with_repo_root`]. Reported on `GET
     /// /status` as `repo_root` so the stale-broker probe can tell this
@@ -372,6 +394,7 @@ impl BrokerState {
             }),
             next_seq: AtomicU64::new(0),
             log_path,
+            event_record: None,
             repo_root: None,
             started_at: Instant::now(),
             learnings: None,
@@ -416,6 +439,21 @@ impl BrokerState {
             }
             _ => false,
         }
+    }
+
+    /// Also appends every message-log entry to the event record at the path
+    /// `resolve` answers, on the same flush pass as `log_path`. `resolve` is
+    /// asked at each flush until it answers a path — a fresh launch saves the
+    /// session that names the record only after its broker host starts — and
+    /// entries wait in the message log until then. Call before
+    /// [`start_broker`].
+    #[must_use]
+    pub fn with_event_record(
+        mut self,
+        resolve: impl Fn() -> Option<PathBuf> + Send + Sync + 'static,
+    ) -> Self {
+        self.event_record = Some(EventRecordPath(Box::new(resolve)));
+        self
     }
 
     /// Declares the repository this broker serves. Call before
@@ -817,7 +855,8 @@ pub struct BrokerHandle {
     pub url: String,
     /// Flag to signal the flush thread to exit.
     stop_flag: Arc<AtomicBool>,
-    /// Flush thread join handle (present only when `log_path` is `Some`).
+    /// Flush thread join handle (present only when `log_path` or
+    /// `event_record` is set).
     flush_thread: Option<JoinHandle<()>>,
     /// Periodic flush thread for the learnings aggregator (present only
     /// when `state.learnings.is_some()`).
@@ -1294,8 +1333,8 @@ pub fn start_broker_with(
         ProbeResult::NoListener => {}
     }
 
-    // Spawn flush thread if log_path is configured.
-    let flush_thread = if state.log_path.is_some() {
+    // Spawn flush thread if a log path or an event record is configured.
+    let flush_thread = if state.log_path.is_some() || state.event_record.is_some() {
         let s = Arc::clone(&state);
         let f = Arc::clone(&stop_flag);
         Some(std::thread::spawn(move || {

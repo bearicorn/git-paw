@@ -827,6 +827,9 @@ pub(crate) fn teardown(
     }
     kill_tmux(session.session_name.as_str())?;
 
+    // The record outlives the purge: end it while every branch still exists.
+    super::helpers::record_session_ended(repo_root, session, out);
+
     // Per-worktree teardown (`on_remove` hook + worktree-remove + branch
     // cleanup), delegated to the shared `detach_worktree` helper so `remove`
     // performs the exact same per-worktree removal `purge` does (design D6, task

@@ -393,9 +393,23 @@ pub(crate) fn recover_session_detached(
     // current config's.
     warn_if_broker_is_exposed(&recovery_broker_config, out);
 
-    // Rebuild the session and even each agent row's width, as a fresh start
-    // does (design D4). Recovery attaches no session logging.
-    launch_session(&backend, &plan, &layout, None, out)?;
+    // Rebuild the session, capture every recreated agent into the session's
+    // existing record (its name comes from the saved start time, so recovery
+    // appends to the captures of the run it recovers), and even each agent
+    // row's width, as a fresh start does (design D4). Recovery never prunes.
+    let record = crate::logging::SessionRecord::for_session(config.logging.as_ref(), &updated);
+    launch_session(&backend, &plan, &layout, record.as_ref(), out)?;
+    if let Some(record) = record.as_ref()
+        && let Err(e) = record.ensure_manifest(
+            &updated,
+            &super::helpers::head_commit,
+            std::time::SystemTime::now(),
+        )
+    {
+        out.warn(&format!(
+            "warning: session record manifest not written: {e}"
+        ));
+    }
 
     // Recreate the broker host in its service surface, with the session name
     // and the re-stamped log path; it seeds its watch targets and agent ->

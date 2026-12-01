@@ -11,22 +11,46 @@ Add the `[logging]` section to your `.git-paw/config.toml` (or global config):
 enabled = true
 ```
 
-When enabled, git-paw uses `tmux pipe-pane` to capture each coding-agent pane's output to a log file when it launches a fresh session — a plain `git paw start`, a spec-driven launch, or a coordinated session. The dashboard pane is not logged, and neither are panes attached later with `git paw add` or the panes of a session recovered by `git paw start` after `git paw stop`.
+When enabled, every run of a session gets its own **session record**: a directory that holds each coding agent's terminal output, a manifest of the run, and (with the broker on) the broker's messages. Terminal output is captured with `tmux pipe-pane` on every path that starts a coding agent — a plain `git paw start`, a spec-driven launch, a coordinated session, `git paw add`, and recovery by `git paw start` after `git paw stop`. The dashboard and the broker host are never captured.
+
+### Options
+
+```toml
+[logging]
+enabled = true
+capture_terminal = true   # false keeps the manifest and broker events, skips terminal output
+retain_sessions = 10      # keep only the newest 10 records; unset keeps them all
+```
+
+`capture_terminal` and `retain_sessions` take effect only when `enabled = true`. `retain_sessions = 0` is rejected.
 
 ## Log Storage
 
-Logs are stored under `.git-paw/logs/` organized by session:
+Each run's record is a directory under `.git-paw/logs/` named `<session>-<started>`, where `<started>` is the session's start time in UTC (`YYYYMMDDTHHMMSSZ`):
 
 ```
 .git-paw/logs/
-  paw-my-project/
+  paw-my-project-20261018T091500Z/
+    manifest.json
+    events.jsonl
     feat--add-auth.log
     fix--pagination.log
 ```
 
-Branch names are sanitized for filenames — `/` becomes `--` (e.g., `feat/add-auth` becomes `feat--add-auth.log`).
+- **`<branch>.log`** — the agent's raw terminal output. Branch names are sanitized for filenames: `/` becomes `--` (`feat/add-auth` → `feat--add-auth.log`).
+- **`manifest.json`** — the run's session name, repository and start time, and one entry per agent: branch, CLI, the CLI's own session id (when it has one), worktree, the commit the worktree was on when the agent started, and when it was attached. `git paw remove` adds the agent's end time and final branch commit; `git paw purge` ends the record.
+- **`events.jsonl`** — written only when the broker is enabled: every broker message, one JSON object per line (`seq`, `timestamp_unix_secs`, `message`), the same shape `GET /log` returns. It is appended every few seconds and when the broker stops.
 
-The `git paw init` command automatically adds `.git-paw/logs/` to `.gitignore` so logs are never committed.
+Recovering a session (`git paw start` after `git paw stop`) and `git paw add` reuse the run's record, so captures continue where they left off. A fresh launch after `git paw purge` starts a new record; `purge` never deletes records. Directories named only after the session (`.git-paw/logs/<session>/`) come from earlier releases; they stay listable and are never rewritten or pruned.
+
+## Privacy
+
+Session records can contain secrets: terminal output, the prompts sent to agents, command output and file contents an agent printed. git-paw handles them as follows:
+
+- **Local only.** git-paw writes records only under `.git-paw/logs/` and never transmits a session record anywhere.
+- **Owner-only.** Record directories are created with mode `0700` and every record file with mode `0600`. git-paw refuses to write a record file through a symbolic link: the file is skipped with a warning and the link and its target are left alone.
+- **Gitignored.** `git paw init` adds `.git-paw/logs/` to `.gitignore`, so records are never committed.
+- **Bounded.** Set `retain_sessions = N` to delete the oldest records beyond the newest `N` on each fresh launch (the count is printed). Set `capture_terminal = false` to keep the manifest and broker events but skip terminal output entirely. Delete `.git-paw/logs/` at any time to remove every record.
 
 ## Replaying Logs
 
@@ -38,7 +62,7 @@ Use `git paw replay` to view captured logs.
 git paw replay --list
 ```
 
-Shows all sessions and their logged branches.
+Shows all session records (newest first) and their logged branches.
 
 ### Replay a branch
 
@@ -61,10 +85,10 @@ Preserves ANSI colors and pipes through `less -R` for scrollable colored output.
 ### Replay from a specific session
 
 ```bash
-git paw replay feat/add-auth --session paw-my-project
+git paw replay feat/add-auth --session paw-my-project-20261018T091500Z
 ```
 
-By default, the most recent session is used. Use `--session` to specify an older one.
+By default, the most recent record is used. Use `--session` with a record name from `--list` to pick an older one.
 
 ### Flags
 

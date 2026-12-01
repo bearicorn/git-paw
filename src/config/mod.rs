@@ -176,6 +176,21 @@ impl OpsxConfig {
 pub struct LoggingConfig {
     /// Whether session logging is enabled.
     pub enabled: bool,
+    /// Whether each coding agent's terminal output is captured into the
+    /// session record. `None` means on; read through
+    /// [`LoggingConfig::captures_terminal`].
+    pub capture_terminal: Option<bool>,
+    /// How many session records to keep under `.git-paw/logs/`; a fresh
+    /// launch prunes the oldest beyond it. `None` keeps every record.
+    pub retain_sessions: Option<std::num::NonZeroU32>,
+}
+
+impl LoggingConfig {
+    /// Whether terminal capture is on, defaulting to `true` when unset.
+    #[must_use]
+    pub fn captures_terminal(&self) -> bool {
+        self.capture_terminal.unwrap_or(true)
+    }
 }
 
 /// Placement of agent worktrees relative to the repository.
@@ -1615,9 +1630,14 @@ worktree_placement = "child"
 # rest as held; "all-features" takes the current phase of every feature.
 # wave = "feature"
 
-# Session logging configuration.
+# Session logging configuration. Each run is recorded under
+# .git-paw/logs/<session>-<started>/ (owner-only; may contain secrets).
 # [logging]
 # enabled = false
+# Set false to keep the manifest and broker events but skip terminal output.
+# capture_terminal = true
+# Keep only the newest N session records; unset keeps them all.
+# retain_sessions = 10
 
 # HTTP broker for agent coordination.
 # [broker]

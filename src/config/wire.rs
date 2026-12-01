@@ -57,6 +57,7 @@ shared!(
     u32,
     u64,
     usize,
+    std::num::NonZeroU32,
     PathBuf,
     ApprovalLevel,
     ApprovalLevelPreset,
@@ -435,9 +436,13 @@ mirror!(SpecsConfig <=> super::SpecsConfig { dir, spec_type, wave } default);
 pub struct LoggingConfig {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retain_sessions: Option<std::num::NonZeroU32>,
 }
 
-mirror!(LoggingConfig <=> super::LoggingConfig { enabled } default);
+mirror!(LoggingConfig <=> super::LoggingConfig { enabled, capture_terminal, retain_sessions } default);
 
 /// `[dashboard]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

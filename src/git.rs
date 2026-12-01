@@ -1228,6 +1228,38 @@ pub fn branch_tip(repo_root: &Path, branch: &str) -> Result<String, PawError> {
     branch_tip_with(&RealCommandRunner, repo_root, branch)
 }
 
+/// The full commit SHA `rev` resolves to in `worktree` — `HEAD` there is that
+/// worktree's checked-out commit.
+///
+/// # Errors
+/// Returns [`PawError::WorktreeError`] if `git rev-parse` cannot be spawned
+/// or exits non-zero (an unknown revision).
+pub(crate) fn rev_parse_with(
+    runner: &dyn CommandRunner,
+    worktree: &Path,
+    rev: &str,
+) -> Result<String, PawError> {
+    let cwd = worktree.to_string_lossy();
+    let output = runner
+        .run("git", &["-C", &cwd, "rev-parse", "--verify", rev])
+        .map_err(|e| PawError::WorktreeError(format!("failed to run git rev-parse: {e}")))?;
+    if output.code != Some(0) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(PawError::WorktreeError(format!(
+            "git rev-parse --verify {rev} failed: {stderr}"
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// [`rev_parse_with`] against [`RealCommandRunner`].
+///
+/// # Errors
+/// Propagates the errors of [`rev_parse_with`].
+pub fn rev_parse(worktree: &Path, rev: &str) -> Result<String, PawError> {
+    rev_parse_with(&RealCommandRunner, worktree, rev)
+}
+
 /// Resolves the absolute worktree directory path for `branch` under the
 /// given `placement`.
 ///
@@ -4585,6 +4617,21 @@ mod tests {
             });
             let err =
                 super::super::branch_tip_with(&fake, Path::new("/repo"), "feat/gone").unwrap_err();
+            assert!(matches!(err, PawError::WorktreeError(_)));
+        }
+
+        #[test]
+        fn rev_parse_resolves_a_revision_in_the_given_worktree() {
+            let fake = FakeCommandRunner::scripted(|_, args| match args {
+                ["-C", "/wt", "rev-parse", "--verify", "HEAD"] => Ok(ok_with("abc123\n")),
+                _ => Ok(fail_with(128, "fatal: Needed a single revision")),
+            });
+            assert_eq!(
+                super::super::rev_parse_with(&fake, Path::new("/wt"), "HEAD").unwrap(),
+                "abc123"
+            );
+            let err =
+                super::super::rev_parse_with(&fake, Path::new("/elsewhere"), "HEAD").unwrap_err();
             assert!(matches!(err, PawError::WorktreeError(_)));
         }
 

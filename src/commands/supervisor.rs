@@ -957,24 +957,20 @@ pub fn supervisor(
     // coding agents start at the layout's first agent index — and even the
     // grid's columns. With the broker the session is already open, and the
     // grid is filled with exactly the splits opening it at once would make.
+    // The session record is named from the start time the receipt saves.
+    let created_at = SystemTime::now();
+    let record = crate::logging::SessionRecord::when_enabled(
+        config.logging.as_ref(),
+        repo_root,
+        &session_name,
+        created_at,
+    );
     if broker_config.enabled {
-        fill_session_grid(
-            &backend,
-            &plan,
-            &session_layout,
-            Some((config, repo_root)),
-            out,
-        )
-        .map_err(|e| e.during("pane attach"))?;
+        fill_session_grid(&backend, &plan, &session_layout, record.as_ref(), out)
+            .map_err(|e| e.during("pane attach"))?;
     } else {
-        launch_session(
-            &backend,
-            &plan,
-            &session_layout,
-            Some((config, repo_root)),
-            out,
-        )
-        .map_err(|e| e.during("pane attach"))?;
+        launch_session(&backend, &plan, &session_layout, record.as_ref(), out)
+            .map_err(|e| e.during("pane attach"))?;
         half_launched = Some(HalfLaunched::arm(&backend, &session_name));
     }
     let agent_commands: Vec<String> = plan
@@ -988,7 +984,7 @@ pub fn supervisor(
         session_name: session_name.clone(),
         repo_path: repo_root.to_path_buf(),
         project_name: project.clone(),
-        created_at: SystemTime::now(),
+        created_at,
         status: SessionStatus::Active,
         worktrees: worktree_entries,
         broker_port: None,
@@ -1028,6 +1024,7 @@ pub fn supervisor(
             })
         })
         .map_err(|e| e.during("receipt write"))?;
+    super::helpers::write_launch_record(record.as_ref(), &state, out);
     // The receipt names the session now: `git paw stop` can end it.
     if let Some(guard) = half_launched {
         guard.disarm();

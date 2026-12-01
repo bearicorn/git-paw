@@ -36,42 +36,123 @@ pub(crate) fn agent_pane_offset(session: &Session) -> usize {
     session.agent_pane_offset()
 }
 
-/// Streams each coding-agent surface's output to its session log so the
-/// session-logging capture contract (spec `session-logging` → "Attach
-/// pipe-pane to capture output": *when logging is enabled and a pane is
-/// created*) is honoured on every launch path — bare `start`, `--from-specs`,
-/// and supervisor. A no-op when `[logging]` is disabled.
+/// Streams each coding-agent surface's output into its capture file in
+/// `record`, on every path that creates a coding-agent surface — every launch
+/// mode, `git paw add` and recovery. Creates the record directory first, so a
+/// record with terminal capture off still gets its directory.
 ///
-/// Must be called after the session is opened
-/// ([`TerminalBackend::open_session`](crate::terminal::TerminalBackend::open_session)),
-/// so the surfaces exist. `first_agent` is the layout position of the first
-/// coding agent (see [`agent_pane_offset`]); branch `i` is the surface at
-/// `first_agent + i`.
+/// `surfaces` pairs each agent's branch with its layout position (see
+/// [`agent_pane_offset`]). Each capture file is created `0600` before its
+/// stream starts, so the stream appends to an owner-only file; a capture path
+/// that is a symbolic link is skipped with a warning, leaving the link and its
+/// target untouched, and the other agents are still captured.
+///
+/// Must be called after the surfaces exist.
+///
+/// # Errors
+/// Returns [`PawError`] when an output stream cannot be started.
 pub(crate) fn attach_session_logging(
     backend: &dyn crate::terminal::TerminalBackend,
     session_name: &SessionName,
-    config: &PawConfig,
-    repo_root: &std::path::Path,
-    branches: &[&str],
-    first_agent: usize,
+    record: &crate::logging::SessionRecord,
+    surfaces: &[(&str, usize)],
+    out: &mut dyn Output,
 ) -> Result<(), PawError> {
-    if !config.logging.as_ref().is_some_and(|l| l.enabled) {
+    if let Err(e) = record.create() {
+        out.warn(&format!("warning: session record not written: {e}"));
         return Ok(());
     }
-    crate::logging::ensure_log_dir(repo_root, session_name)?;
-    for (i, branch) in branches.iter().enumerate() {
-        let log_path = crate::logging::log_file_path(repo_root, session_name, branch);
-        backend.stream_to(
-            &backend.surface_at(session_name, first_agent + i),
-            &log_path,
-        )?;
+    if !record.capture_terminal {
+        return Ok(());
+    }
+    for &(branch, position) in surfaces {
+        let capture = record.capture_path(branch);
+        let created = crate::logging::private::create_private_file(&capture)
+            .and_then(|w| crate::logging::session_record::require_written(w, &capture));
+        if let Err(e) = created {
+            out.warn(&format!("warning: not capturing '{branch}': {e}"));
+            continue;
+        }
+        backend.stream_to(&backend.surface_at(session_name, position), &capture)?;
     }
     Ok(())
 }
 
+/// A worktree's checked-out commit, or `None` when git cannot read it.
+pub(crate) fn head_commit(worktree: &std::path::Path) -> Option<String> {
+    crate::git::rev_parse(worktree, "HEAD").ok()
+}
+
+/// Writes a fresh launch's session record manifest once its session is
+/// saved, then prunes the oldest records beyond `[logging] retain_sessions`.
+/// A no-op without a record; a write that fails only warns.
+pub(crate) fn write_launch_record(
+    record: Option<&crate::logging::SessionRecord>,
+    session: &Session,
+    out: &mut dyn Output,
+) {
+    let Some(record) = record else {
+        return;
+    };
+    if let Err(e) =
+        record.write_launch_manifest(session, &head_commit, std::time::SystemTime::now())
+    {
+        out.warn(&format!(
+            "warning: session record manifest not written: {e}"
+        ));
+    }
+    match record.prune_older() {
+        Ok(0) => {}
+        Ok(n) => out.warn(&format!(
+            "Pruned {n} old session record(s) from .git-paw/logs/ ([logging] retain_sessions)."
+        )),
+        Err(e) => out.warn(&format!("warning: old session records not pruned: {e}")),
+    }
+}
+
+/// Records `branch`'s agent as detached in `session`'s record, with the
+/// branch's current tip as its end commit. Call before the branch can be
+/// deleted. A no-op for a session without a record; a failed write warns.
+pub(crate) fn record_agent_detached(
+    repo_root: &std::path::Path,
+    session: &Session,
+    branch: &str,
+    out: &mut dyn Output,
+) {
+    let Some(record) = crate::logging::SessionRecord::existing(session) else {
+        return;
+    };
+    let end_commit = crate::git::branch_tip(repo_root, branch).ok();
+    if let Err(e) = record.record_detach(session, branch, end_commit, std::time::SystemTime::now())
+    {
+        out.warn(&format!(
+            "warning: session record manifest not updated: {e}"
+        ));
+    }
+}
+
+/// Ends `session`'s record: every attached agent is detached with its
+/// branch's current tip, and the record gets its end time. Call before any
+/// branch is deleted. A no-op for a session without a record.
+pub(crate) fn record_session_ended(
+    repo_root: &std::path::Path,
+    session: &Session,
+    out: &mut dyn Output,
+) {
+    let Some(record) = crate::logging::SessionRecord::existing(session) else {
+        return;
+    };
+    let tip = |branch: &str| crate::git::branch_tip(repo_root, branch).ok();
+    if let Err(e) = record.record_end(session, &tip, std::time::SystemTime::now()) {
+        out.warn(&format!(
+            "warning: session record manifest not updated: {e}"
+        ));
+    }
+}
+
 /// Opens a launch's session through the terminal port: every surface in
-/// `plan`, then (when `logging` carries the config and repository root) each
-/// coding-agent surface's log stream, then the agent grid's even column
+/// `plan`, then (when `record` is set) each coding-agent surface's capture
+/// stream, then the agent grid's even column
 /// widths — the order every launch path issued before the port existed.
 ///
 /// A failed width rebalance only warns: the session is up and usable, just
@@ -86,13 +167,13 @@ pub(crate) fn launch_session(
     backend: &dyn crate::terminal::TerminalBackend,
     plan: &crate::terminal::SessionPlan,
     layout: &crate::surface::SessionLayout,
-    logging: Option<(&PawConfig, &std::path::Path)>,
+    record: Option<&crate::logging::SessionRecord>,
     out: &mut dyn Output,
 ) -> Result<(), PawError> {
     // The backend tears down a session it half-built, and never one it did
     // not create.
     backend.open_session(plan)?;
-    finish_session_grid(backend, plan, layout, logging, out)
+    finish_session_grid(backend, plan, layout, record, out)
 }
 
 /// Fills the agent grid of a coordinated session opened earlier from `plan`
@@ -107,14 +188,14 @@ pub(crate) fn fill_session_grid(
     backend: &dyn crate::terminal::TerminalBackend,
     plan: &crate::terminal::SessionPlan,
     layout: &crate::surface::SessionLayout,
-    logging: Option<(&PawConfig, &std::path::Path)>,
+    record: Option<&crate::logging::SessionRecord>,
     out: &mut dyn Output,
 ) -> Result<(), PawError> {
     if let Err(e) = backend.fill_grid(plan) {
         let _ = backend.close_session(&plan.name);
         return Err(e);
     }
-    finish_session_grid(backend, plan, layout, logging, out)
+    finish_session_grid(backend, plan, layout, record, out)
 }
 
 /// The tail every launch shares once its grid exists: each coding-agent
@@ -123,19 +204,18 @@ fn finish_session_grid(
     backend: &dyn crate::terminal::TerminalBackend,
     plan: &crate::terminal::SessionPlan,
     layout: &crate::surface::SessionLayout,
-    logging: Option<(&PawConfig, &std::path::Path)>,
+    record: Option<&crate::logging::SessionRecord>,
     out: &mut dyn Output,
 ) -> Result<(), PawError> {
-    if let Some((config, repo_root)) = logging {
-        let branches: Vec<&str> = plan.surfaces.iter().map(|s| s.label.as_str()).collect();
-        if let Err(e) = attach_session_logging(
-            backend,
-            &plan.name,
-            config,
-            repo_root,
-            &branches,
-            layout.first_agent_index(),
-        ) {
+    if let Some(record) = record {
+        let first = layout.first_agent_index();
+        let surfaces: Vec<(&str, usize)> = plan
+            .surfaces
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.label.as_str(), first + i))
+            .collect();
+        if let Err(e) = attach_session_logging(backend, &plan.name, record, &surfaces, out) {
             // The session is this launch's own: it opened above.
             let _ = backend.close_session(&plan.name);
             return Err(e);
@@ -886,19 +966,26 @@ mod tests {
             grid: crate::surface::GridSettings::default(),
             ..crate::terminal::test_support::session_plan()
         };
-        let mut config = PawConfig::default();
-        config.logging = Some(crate::config::LoggingConfig { enabled: true });
         let layout = SessionLayout::planned(SessionMode::Bare, true, true);
+        let session = crate::domain::SessionName::from_recorded("paw-proj".to_string());
+        let record = crate::logging::SessionRecord {
+            dir: crate::logging::record_dir(repo.path(), &session, std::time::UNIX_EPOCH),
+            capture_terminal: true,
+            retain_sessions: None,
+        };
+        // A symbolic link planted at feat/c's capture path, pointing outside.
+        let outside = repo.path().join("outside.txt");
+        std::fs::write(&outside, "keep").unwrap();
+        std::fs::create_dir_all(&record.dir).unwrap();
+        std::os::unix::fs::symlink(&outside, record.capture_path("feat/c")).unwrap();
+        let plan = SessionPlan {
+            surfaces: vec![spec("a"), spec("b"), spec("c")],
+            ..plan
+        };
 
         let fake = FakeBackend::new();
-        launch_session(
-            &fake,
-            &plan,
-            &layout,
-            Some((&config, repo.path())),
-            &mut crate::commands::CaptureOutput::default(),
-        )
-        .unwrap();
+        let mut out = crate::commands::CaptureOutput::default();
+        launch_session(&fake, &plan, &layout, Some(&record), &mut out).unwrap();
 
         let streamed: Vec<_> = fake
             .operations()
@@ -908,36 +995,145 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let log = |branch: &str| {
-            crate::logging::log_file_path(
-                repo.path(),
-                &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
-                branch,
-            )
-        };
         assert_eq!(
             streamed,
             vec![
-                (
-                    fake.surface_at(
-                        &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
-                        1
-                    ),
-                    log("feat/a")
-                ),
-                (
-                    fake.surface_at(
-                        &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
-                        2
-                    ),
-                    log("feat/b")
-                ),
+                (fake.surface_at(&session, 1), record.capture_path("feat/a")),
+                (fake.surface_at(&session, 2), record.capture_path("feat/b")),
             ]
         );
         assert!(
             matches!(fake.operations().last(), Some(Operation::Layout { .. })),
             "the grid is evened after the streams start"
         );
+        // Each capture file exists owner-only before its stream starts; the
+        // symlinked one is skipped with a warning and its target unchanged.
+        for branch in ["feat/a", "feat/b"] {
+            let mode = std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(record.capture_path(branch))
+                    .unwrap()
+                    .permissions(),
+            );
+            assert_eq!(mode & 0o777, 0o600, "{branch}");
+        }
+        assert!(
+            out.warnings.iter().any(|w| w.contains("feat--c.log")),
+            "{:?}",
+            out.warnings
+        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    }
+
+    /// `capture_terminal = false` still creates the record, but starts no
+    /// output stream.
+    #[test]
+    fn launch_session_without_terminal_capture_streams_nothing() {
+        use crate::session::SessionMode;
+        use crate::surface::SessionLayout;
+        use crate::terminal::fake::{FakeBackend, Operation};
+        use crate::terminal::{SessionPlan, SurfaceSpec};
+
+        let repo = tempfile::TempDir::new().unwrap();
+        let plan = SessionPlan {
+            name: crate::domain::SessionName::from_recorded("paw-proj".to_string()),
+            surfaces: vec![SurfaceSpec {
+                label: "feat/a".to_string(),
+                owner: repo.path().to_path_buf(),
+                launch_command: "claude".to_string(),
+                ..Default::default()
+            }],
+            ..crate::terminal::test_support::session_plan()
+        };
+        let record = crate::logging::SessionRecord {
+            dir: repo.path().join(".git-paw/logs/paw-proj-19700101T000000Z"),
+            capture_terminal: false,
+            retain_sessions: None,
+        };
+        let fake = FakeBackend::new();
+        launch_session(
+            &fake,
+            &plan,
+            &SessionLayout::planned(SessionMode::Bare, false, false),
+            Some(&record),
+            &mut crate::commands::CaptureOutput::default(),
+        )
+        .unwrap();
+
+        assert!(
+            !fake
+                .operations()
+                .iter()
+                .any(|op| matches!(op, Operation::StreamTo { .. }))
+        );
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&record.dir).unwrap().permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// A fresh launch prunes the oldest per-run records beyond
+    /// `retain_sessions` and reports the count; unset retention and recovery
+    /// never prune.
+    #[test]
+    fn only_a_fresh_launch_prunes_records_beyond_retention() {
+        let keep = std::num::NonZeroU32::new;
+        // (case, retain, fresh launch?, records left, pruned notice)
+        for (case, retain, fresh, left, notice) in [
+            (
+                "oldest records are pruned",
+                keep(2),
+                true,
+                2,
+                Some("Pruned 2 "),
+            ),
+            ("unset retention keeps everything", None, true, 4, None),
+            ("recovery never prunes", keep(1), false, 4, None),
+        ] {
+            let repo = tempfile::TempDir::new().unwrap();
+            let logs = repo.path().join(".git-paw/logs");
+            for day in 15..18 {
+                std::fs::create_dir_all(logs.join(format!("paw-x-202610{day}T000000Z"))).unwrap();
+            }
+            let session = Session {
+                session_name: SessionName::from_recorded("paw-x".to_string()),
+                repo_path: repo.path().to_path_buf(),
+                created_at: "2026-10-18T09:15:00Z"
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .unwrap()
+                    .into(),
+                ..crate::session::test_support::session()
+            };
+            let record = crate::logging::SessionRecord::for_session(
+                Some(&crate::config::LoggingConfig {
+                    enabled: true,
+                    capture_terminal: None,
+                    retain_sessions: retain,
+                }),
+                &session,
+            )
+            .unwrap();
+            record.create().unwrap();
+
+            let mut out = crate::commands::CaptureOutput::default();
+            if fresh {
+                write_launch_record(Some(&record), &session, &mut out);
+            } else {
+                record
+                    .ensure_manifest(&session, &head_commit, std::time::SystemTime::now())
+                    .unwrap();
+            }
+
+            let records = crate::logging::list_records(repo.path()).unwrap();
+            assert_eq!(records.len(), left, "{case}");
+            assert_eq!(records[0].name, "paw-x-20261018T091500Z", "{case}");
+            let reported = out.warnings.iter().find(|w| w.starts_with("Pruned"));
+            assert_eq!(
+                reported.map(|w| w.starts_with(notice.unwrap_or("Pruned"))),
+                notice.map(|_| true),
+                "{case}: {:?}",
+                out.warnings
+            );
+        }
     }
 
     /// broker-runtime "A failed start persists no credential", the launcher
