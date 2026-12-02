@@ -157,6 +157,45 @@ Five entries stay: `unattended_drive_e2e.rs::unattended_reports_completed_when_b
 (Keep; its fixture should commit before launch, then it follows the register's rule), the two
 `tests/helpers/mod.rs` reaper entries and the two `src/broker/watcher.rs` entries (not in scope).
 
+## Outcome of section 3
+
+Against `feat/v0.22.0-specs`, `tests/` holds 236 fewer test functions (1,759 to 1,523), `src/`
+23 more unit tests, and the moves delete about 11,100 lines of test code. Measured file times
+(single runs, machine under load) include `add_remove_e2e.rs` 482 s to about 290 s,
+`configurable_grid_e2e.rs` 238 s to 108 s, `unattended_drive_e2e.rs` 204 s to about 120 s,
+`sweep_sh_live_gate_parity.rs` 77 s to 11 s and `selftest_e2e.rs` 49 s to 11 s. 4.1 records the
+full-suite figure.
+
+Where the batches differ from the per-test appendix:
+
+- Fake verdicts that need `start`, `launch_spec_session`, `restart_from_pause_detached` or
+  `recover_session_detached` stay end-to-end (see "Start and recover tests stay end-to-end").
+  Their pure decisions moved: `recovery_broker_config` and `restamped_broker_log_path`
+  (src/commands/recover.rs), `select_stale` (src/commands/purge.rs), `agent_fallback`
+  (src/commands/supervisor.rs), `refuse_root_identity` / `locate_agent` /
+  `refuse_uncommitted_work` (src/commands/remove.rs), `rebase_choice` / `check_add_cap` /
+  `add_grid` (src/commands/add.rs), plus unit tests over existing functions.
+- Where several end-to-end tests ran the same launch, they were folded into one launch with the
+  union of their assertions rather than moved (NO_COLOR, approval flags, CLI identity, stale
+  recovery, verdict-authority confinement and branch-guard feedback).
+- Unit and Merge verdicts on tests that start no tmux and run the binary once (about 0.5 s each:
+  most of `json_output_contract.rs`, `e2e_tests.rs`, `doctor_e2e.rs`, `cli_init_*`, `finish_*`
+  outside the plan rows) were left where moving them would need a new seam for no time saved.
+- Script tests that ran `git paw init` only to install a helper install it from the bundled
+  registry instead. `sweep_sh_conflict_ack.rs` keeps the real binary for `__authority`, so the
+  real credential path stays covered.
+- `attended_no_approver_e2e.rs` is deleted: it slept 20 s to show a deleted thread sends
+  nothing. `broker_host_e2e.rs`'s dashboard test is deleted as a duplicate of
+  `dashboard_opt_in_e2e.rs`'s live-broker test; its exit-status check is not carried over.
+
+Flake register: 11 of the 14 planned entries left. Still registered:
+`add_remove_e2e.rs::paused_add_holds_its_entry_point_and_the_restart_submits_both` (a
+restart-from-pause test, so it stays end-to-end), `session_lock_concurrency.rs::remove_preserves_a_pause_recorded_while_it_waits`
+(its wait budget is now 30 s, but 1 of 10 loaded runs still failed), and
+`delegate_e2e.rs::timeout_kills_the_process_group` (process-group handling needs real processes).
+Removed entries record their ten-run evidence in their commits; those runs put two or three test
+binaries in parallel, not the full suite.
+
 ## Risks / Trade-offs
 
 - [A moved test stops covering code only the real binary reaches, and coverage drops] → each

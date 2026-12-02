@@ -8,6 +8,8 @@
 //! Mirrors `sweep_sh_session_discovery` for the agent-side helper
 //! (`agent-broker-helper` / "Helper discovers the broker URL from config").
 
+#[path = "helpers/packages.rs"]
+mod packages;
 #[path = "helpers/script_cmd.rs"]
 mod script_cmd;
 
@@ -21,13 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use assert_cmd::Command;
 use serial_test::serial;
 use tempfile::TempDir;
-
-fn cmd() -> Command {
-    Command::cargo_bin("git-paw").expect("binary exists")
-}
 
 fn init_git_repo(dir: &std::path::Path) {
     let st = StdCommand::new("git")
@@ -105,16 +102,7 @@ fn broker_sh_targets_configured_broker_port() {
     init_git_repo(tmp.path());
 
     // git paw init installs broker.sh.
-    let init_out = cmd()
-        .current_dir(tmp.path())
-        .arg("init")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(10))
-        .output()
-        .expect("git paw init");
-    assert!(init_out.status.success());
+    packages::install_helper("broker.sh", &tmp.path().join(".git-paw/scripts"));
 
     // Spawn the broker stub on a free port and rewrite config.toml so the
     // script discovers the port we control (non-default).

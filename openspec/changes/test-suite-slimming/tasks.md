@@ -12,10 +12,10 @@
 
 ## 3. Move tests (per the approved plan)
 
-- [ ] 3.1 Extract the decision logic each moved test exercises into pure functions where it is not already, with unit tests
-- [ ] 3.2 Add a fake terminal backend and a fake clock for integration tests, if the audit shows enough tests need them
+- [x] 3.1 Extract the decision logic each moved test exercises into pure functions where it is not already, with unit tests
+- [x] 3.2 Add a fake terminal backend and a fake clock for integration tests, if the audit shows enough tests need them
 - [ ] 3.3 Move or delete tests in batches by command; coverage stays at or above 80% after each batch
-- [ ] 3.4 Remove each moved test's `tests/known_flakes.toml` entry
+- [x] 3.4 Remove each moved test's `tests/known_flakes.toml` entry
 
 ## 4. Verify
 

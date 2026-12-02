@@ -5,6 +5,8 @@
 //! the script's `status` subcommand renders the agent ids reported by the
 //! stub. (task 3.9)
 
+#[path = "helpers/packages.rs"]
+mod packages;
 #[path = "helpers/script_cmd.rs"]
 mod script_cmd;
 
@@ -17,13 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use assert_cmd::Command;
 use serial_test::serial;
 use tempfile::TempDir;
-
-fn cmd() -> Command {
-    Command::cargo_bin("git-paw").expect("binary exists")
-}
 
 fn init_git_repo(dir: &std::path::Path) {
     let st = StdCommand::new("git")
@@ -94,17 +91,10 @@ fn sweep_sh_discovers_session_name_and_broker_port() {
     let tmp = TempDir::new().expect("tempdir");
     init_git_repo(tmp.path());
 
-    // git paw init installs sweep.sh.
-    let init_out = cmd()
-        .current_dir(tmp.path())
-        .arg("init")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(10))
-        .output()
-        .expect("git paw init");
-    assert!(init_out.status.success());
+    packages::install_helper(
+        "sweep.sh",
+        &tmp.path().join(".git-paw/skills/orchestrator/scripts"),
+    );
 
     // Seed a per-repo discovery file with a non-default session name, in the
     // shape `write_repo_discovery_file` produces: a `session_name` plus an
@@ -182,16 +172,10 @@ fn sweep_sh_run_inside_an_agents_worktree_finds_the_session() {
     let repo = tmp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    let init_out = cmd()
-        .current_dir(&repo)
-        .arg("init")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(10))
-        .output()
-        .expect("git paw init");
-    assert!(init_out.status.success());
+    packages::install_helper(
+        "sweep.sh",
+        &repo.join(".git-paw/skills/orchestrator/scripts"),
+    );
 
     let worktree = tmp.path().join("wt-feat-x");
     let st = StdCommand::new("git")

@@ -9,6 +9,10 @@
 //! session boot block from the repository's `AGENTS.md`), and
 //! `git paw purge --force` would delete its SIBLINGS' worktrees and branches.
 //!
+//! This file keeps the `stop` case end to end; the lookup itself, which
+//! `status` and `purge --force` share, is unit-tested in `src/session.rs`
+//! (`exact_lookup_does_not_resolve_a_worktree_to_its_owning_repository`).
+//!
 //! `git paw mcp`'s read-only session view deliberately DOES resolve the owner
 //! (`session::find_session_for_repo_or_owner`) — covered by
 //! `tests/mcp_worktree_session_lookup.rs`; these tests pin that the widening
@@ -110,14 +114,6 @@ fn agent_worktrees(repo: &Path, session: &str) -> Vec<PathBuf> {
     file.agents.into_iter().map(|a| a.worktree_path).collect()
 }
 
-fn branch_exists(repo: &Path, branch: &str) -> bool {
-    StdCommand::new("git")
-        .current_dir(repo)
-        .args(["rev-parse", "--verify", &format!("refs/heads/{branch}")])
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 /// Launches a bare two-agent session and returns `(repo, session_name,
 /// worktrees)`.
 fn launch(
@@ -196,108 +192,5 @@ fn stop_inside_an_agent_worktree_does_not_stop_the_parent_session() {
         stdout.contains("No active session"),
         "stop should report that this worktree has no session of its own; \
          stdout:\n{stdout}"
-    );
-}
-
-/// `git paw purge --force` from inside an agent worktree must NOT delete the
-/// session's sibling worktrees or branches.
-#[test]
-#[serial]
-fn purge_force_inside_an_agent_worktree_does_not_purge_the_parent_session() {
-    if skip_if_no_tmux() {
-        return;
-    }
-    let tr = setup_test_repo();
-    let tmux_env = tmux_test_env();
-    let project = unique_project_name("purge");
-    let repo = rename_repo_basename(&tr, &project);
-    write_config(&repo);
-    let home = TempDir::new().expect("home tempdir");
-
-    let (session_name, worktrees) = launch(&tmux_env, &repo, home.path(), &project);
-    let sibling = worktrees[1].clone();
-
-    let mut purge = cmd();
-    tmux_env.apply_assert(&mut purge);
-    let out = purge
-        .current_dir(&worktrees[0])
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["purge", "--force"])
-        .timeout(Duration::from_secs(30))
-        .output()
-        .expect("run purge --force from the worktree");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-
-    let sibling_exists = sibling.exists();
-    let alpha = branch_exists(&repo, "feat/alpha");
-    let beta = branch_exists(&repo, "feat/beta");
-    let alive = session_alive(&tmux_env, &session_name);
-    kill_session(&tmux_env, &session_name);
-
-    assert!(
-        sibling_exists,
-        "purge --force inside an agent worktree must not delete a SIBLING \
-         agent's worktree ({}); stdout:\n{stdout}",
-        sibling.display()
-    );
-    assert!(
-        alpha && beta,
-        "purge --force inside an agent worktree must not delete the session's \
-         branches (feat/alpha present: {alpha}, feat/beta present: {beta}); \
-         stdout:\n{stdout}"
-    );
-    assert!(
-        alive,
-        "purge --force inside an agent worktree must not kill the parent \
-         session; stdout:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("No session to purge"),
-        "purge should report that this worktree has no session of its own; \
-         stdout:\n{stdout}"
-    );
-}
-
-/// `git paw status` is the mutation-free sibling of the two commands above and
-/// uses the same EXACT lookup, so it must not surface the parent session from
-/// inside an agent worktree either. (The complementary half — that
-/// `git paw mcp`'s read-only view DOES resolve the owner, so an agent's MCP
-/// server still finds the broker — is covered by
-/// `tests/mcp_worktree_session_lookup.rs`.)
-#[test]
-#[serial]
-fn status_inside_an_agent_worktree_does_not_show_the_parent_session() {
-    if skip_if_no_tmux() {
-        return;
-    }
-    let tr = setup_test_repo();
-    let tmux_env = tmux_test_env();
-    let project = unique_project_name("mcp");
-    let repo = rename_repo_basename(&tr, &project);
-    write_config(&repo);
-    let home = TempDir::new().expect("home tempdir");
-
-    let (session_name, worktrees) = launch(&tmux_env, &repo, home.path(), &project);
-
-    let mut status = cmd();
-    tmux_env.apply_assert(&mut status);
-    let out = status
-        .current_dir(&worktrees[0])
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["status"])
-        .timeout(Duration::from_secs(30))
-        .output()
-        .expect("run status from the worktree");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    kill_session(&tmux_env, &session_name);
-
-    assert!(
-        !stdout.contains(&session_name),
-        "the exact lookup must not surface the parent session from inside an \
-         agent worktree; stdout:\n{stdout}"
     );
 }

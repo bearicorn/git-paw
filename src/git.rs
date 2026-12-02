@@ -5715,6 +5715,7 @@ mod commit_is_merged_into_tests {
                     code: Some(i32::from(!success)),
                     stdout: stdout.as_bytes().to_vec(),
                     stderr: stderr.as_bytes().to_vec(),
+                    ..CommandOutput::default()
                 })
             });
             rebase_skip_reason_with(&runner, Path::new("/repo"), "feat/a").expect("reason")
