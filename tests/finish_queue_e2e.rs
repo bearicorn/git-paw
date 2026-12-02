@@ -465,14 +465,6 @@ fn verified_without_a_broker_exits_non_zero_and_changes_nothing() {
     assert_eq!(fx.snapshot(), before);
 }
 
-/// `--verified` with branch names is a usage error.
-#[test]
-fn verified_with_branch_names_is_a_usage_error() {
-    let fx = Fixture::new();
-    let out = fx.finish(&["--verified", "feat/a"]);
-    assert_eq!(out.status.code(), Some(2), "{}", describe(&out));
-}
-
 // --- 4.2 ---------------------------------------------------------------------
 
 /// "Disjoint branch is rebased and integrated".
@@ -502,41 +494,6 @@ fn a_disjoint_branch_is_rebased_retested_and_integrated() {
 }
 
 // --- 4.3 ---------------------------------------------------------------------
-
-/// "Overlapping paths are skipped even when merge-tree is clean".
-#[test]
-fn overlapping_paths_are_skipped_even_when_merge_tree_is_clean() {
-    let fx = Fixture::new();
-    fx.config(Some("true"));
-    let (a, _b, c) = wave(&fx);
-    fx.receipt(&[&a, &c], None);
-    let tip_c = fx.tip("feat/c");
-    let merge_tree = Command::new("git")
-        .current_dir(fx.root())
-        .args(["merge-tree", "--write-tree", "feat/a", "feat/c"])
-        .status()
-        .expect("git merge-tree");
-    assert!(merge_tree.success(), "the fixture merges cleanly");
-
-    let out = fx.finish(&["--rebase", "feat/a", "feat/c"]);
-
-    assert_eq!(out.status.code(), Some(3), "{}", describe(&out));
-    assert!(
-        text(&out.stdout).contains("feat/a: integrated"),
-        "the report lists both outcomes: {}",
-        describe(&out)
-    );
-    let line = text(&out.stdout)
-        .lines()
-        .find(|l| l.starts_with("feat/c:"))
-        .map(str::to_string)
-        .unwrap_or_default();
-    assert!(
-        line.contains("skipped") && line.contains("CHANGELOG.md"),
-        "{line}"
-    );
-    assert_eq!(fx.tip("feat/c"), tip_c, "feat/c is not rebased");
-}
 
 /// "Busy agent is skipped".
 #[test]

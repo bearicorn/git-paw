@@ -4652,6 +4652,38 @@ fn headless_args_empty_override_is_rejected_naming_the_key() {
     );
 }
 
+/// Scenarios "approval does not change any pane command" and "Coding agents
+/// resolve from `agent_approval`": a worker's level is `agent_approval`
+/// whatever `[supervisor] approval` says, and a config setting `approval`
+/// loads with no warning beyond its deprecation line.
+#[test]
+fn workers_resolve_from_agent_approval_never_from_approval() {
+    for (toml, expected) in [
+        (
+            "[supervisor]\napproval = \"full-auto\"\nagent_approval = \"auto\"\n",
+            ApprovalLevel::AcceptEdits,
+        ),
+        (
+            "[supervisor]\napproval = \"manual\"\nagent_approval = \"full-auto\"\n",
+            ApprovalLevel::FullAuto,
+        ),
+    ] {
+        let config: PawConfig = crate::config::wire::test_support::parse_config(toml).unwrap();
+        assert_eq!(
+            config.supervisor.unwrap().worker_approval(),
+            expected,
+            "{toml}"
+        );
+        // The version-1 spelling earns its deprecation lines; no other
+        // warning may mention approval.
+        let other: Vec<String> = warnings_for(toml)
+            .into_iter()
+            .filter(|l| l.contains("approval") && !l.contains("is deprecated since"))
+            .collect();
+        assert_eq!(other, Vec::<String>::new(), "{toml}");
+    }
+}
+
 /// `approval` wins when set; otherwise the orchestrator inherits
 /// `agent_approval`.
 #[test]

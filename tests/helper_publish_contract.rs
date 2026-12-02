@@ -257,83 +257,66 @@ fn intent_with_an_explicit_ttl_sends_that_ttl() {
     drop(handle);
 }
 
-/// Spec scenario "A rejected publish is not silent", for `broker.sh`: the
-/// broker rejects an invalid `agent_id` with `400`, so the helper must exit
-/// non-zero and surface the broker's reason.
+/// Spec scenario "A rejected publish is not silent": the broker rejects an
+/// invalid `agent_id` (`a` is neither `supervisor` nor a `<prefix>-<name>`
+/// slug) with `400`, so each helper verb must exit non-zero, surface the
+/// broker's reason and print no delivered line. `conflict-ack` publishes
+/// twice in a loop, so an unguarded publish there would still claim the pair
+/// acknowledged.
 #[test]
 #[serial]
-fn broker_sh_publish_rejected_by_the_broker_exits_non_zero() {
+fn a_publish_rejected_by_the_broker_exits_non_zero() {
     let repo = TempDir::new().expect("repo");
     init_git_repo(repo.path());
-    let (broker_sh, _) = install_helpers(repo.path());
+    let (broker_sh, sweep_sh) = install_helpers(repo.path());
     let (handle, port) = spawn_broker();
     write_broker_config(repo.path(), port);
 
-    // `a` is not a valid broker agent id (`supervisor`, or a
-    // `<prefix>-<name>` / `<prefix>/<name>` slug).
-    let out = run(
-        &broker_sh,
-        repo.path(),
-        &["--agent", "a", "status", "booting"],
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "a publish the broker rejected must not exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("agent_id"),
-        "the broker's error must reach stderr; stderr:\n{stderr}"
-    );
-
-    drop(handle);
-}
-
-/// Spec scenario "A rejected publish is not silent", for `sweep.sh`: the
-/// `feedback-gate` verb addresses the message at the target agent, so an
-/// invalid target id is rejected by the broker and must not be reported as
-/// delivered.
-#[test]
-#[serial]
-fn sweep_sh_publish_rejected_by_the_broker_exits_non_zero() {
-    let repo = TempDir::new().expect("repo");
-    init_git_repo(repo.path());
-    let (_, sweep_sh) = install_helpers(repo.path());
-    let (handle, port) = spawn_broker();
-    write_broker_config(repo.path(), port);
-
-    let out = run(
-        &sweep_sh,
-        repo.path(),
-        &["feedback-gate", "a", "testing", "a test failed"],
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "a publish the broker rejected must not exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        !stdout.contains("feedback (testing)"),
-        "a rejected publish must not print the delivered line; stdout:\n{stdout}"
-    );
-    assert!(
-        stderr.contains("agent_id"),
-        "the broker's error must reach stderr; stderr:\n{stderr}"
-    );
+    for (script, args, success_line) in [
+        (&broker_sh, &["--agent", "a", "status", "booting"][..], None),
+        (
+            &sweep_sh,
+            &["feedback-gate", "a", "testing", "a test failed"][..],
+            Some("feedback (testing)"),
+        ),
+        (
+            &sweep_sh,
+            &["conflict-ack", "a", "feat-y", "src/a.rs"][..],
+            Some("conflict-ack:"),
+        ),
+    ] {
+        let out = run(script, repo.path(), args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{args:?}: a rejected publish must not exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("agent_id"),
+            "{args:?}: the broker's error must reach stderr; stderr:\n{stderr}"
+        );
+        if let Some(line) = success_line {
+            assert!(
+                !stdout.contains(line),
+                "{args:?}: a rejected publish must not print its success line; stdout:\n{stdout}"
+            );
+        }
+    }
 
     drop(handle);
 }
 
 /// A publish with NO broker listening at all is equally loud: the helper
 /// reports the failure and exits non-zero rather than claiming success.
+/// `conflict-ack` stops at the FIRST failed publish rather than reporting the
+/// pair as acknowledged.
 #[test]
 #[serial]
 fn publish_with_no_broker_listening_exits_non_zero() {
     let repo = TempDir::new().expect("repo");
     init_git_repo(repo.path());
-    let (broker_sh, _) = install_helpers(repo.path());
+    let (broker_sh, sweep_sh) = install_helpers(repo.path());
     // A port nothing is listening on: bind it, read the number, drop it.
     write_broker_config(repo.path(), pick_broker_port());
 
@@ -351,6 +334,31 @@ fn publish_with_no_broker_listening_exits_non_zero() {
     assert!(
         stderr.contains("broker.sh"),
         "the failure must be reported by the helper on stderr; stderr:\n{stderr}"
+    );
+
+    let out = run(
+        &sweep_sh,
+        repo.path(),
+        &["conflict-ack", "feat-x", "feat-y", "src/a.rs"],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "conflict-ack with no broker must not exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("sweep.sh"),
+        "the helper must report the failure on stderr; stderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("conflict-ack:"),
+        "no success line may be printed; stdout:\n{stdout}"
+    );
+    assert_eq!(
+        stderr.matches("no response from the broker").count(),
+        1,
+        "it must stop at the first failed publish, not attempt both; stderr:\n{stderr}"
     );
 }
 
@@ -727,81 +735,6 @@ fn learn_rejects_numbers_whose_canonical_form_would_not_match() {
     );
 
     drop(handle);
-}
-
-/// `conflict-ack` publishes TWICE — one `agent.feedback` per agent in the
-/// pair — inside a loop. An unguarded publish there printed the broker's
-/// error twice, then the `conflict-ack:` success line, and exited 0: the
-/// supervisor would record the pair as acknowledged while neither agent had
-/// been told, so the conflict keeps re-escalating. Both publishes are
-/// guarded, so a rejecting broker is reported and nothing claims success.
-#[test]
-#[serial]
-fn conflict_ack_rejected_by_the_broker_exits_non_zero() {
-    let repo = TempDir::new().expect("repo");
-    init_git_repo(repo.path());
-    let (_, sweep_sh) = install_helpers(repo.path());
-    let (handle, port) = spawn_broker();
-    write_broker_config(repo.path(), port);
-
-    // `a` is not a valid broker agent id, so the broker answers 400.
-    let out = run(
-        &sweep_sh,
-        repo.path(),
-        &["conflict-ack", "a", "feat-y", "src/a.rs"],
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "a rejected conflict-ack must not exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("agent_id"),
-        "the broker's error must reach stderr; stderr:\n{stderr}"
-    );
-    assert!(
-        !stdout.contains("conflict-ack:"),
-        "a rejected conflict-ack must not print its success line; stdout:\n{stdout}"
-    );
-
-    drop(handle);
-}
-
-/// The same, with no broker listening at all: `conflict-ack` must stop at the
-/// FIRST failed publish rather than reporting the pair as acknowledged.
-#[test]
-#[serial]
-fn conflict_ack_with_no_broker_listening_exits_non_zero() {
-    let repo = TempDir::new().expect("repo");
-    init_git_repo(repo.path());
-    let (_, sweep_sh) = install_helpers(repo.path());
-    write_broker_config(repo.path(), pick_broker_port());
-
-    let out = run(
-        &sweep_sh,
-        repo.path(),
-        &["conflict-ack", "feat-x", "feat-y", "src/a.rs"],
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "conflict-ack with no broker must not exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("sweep.sh"),
-        "the helper must report the failure on stderr; stderr:\n{stderr}"
-    );
-    assert!(
-        !stdout.contains("conflict-ack:"),
-        "no success line may be printed; stdout:\n{stdout}"
-    );
-    assert_eq!(
-        stderr.matches("no response from the broker").count(),
-        1,
-        "it must stop at the first failed publish, not attempt both; stderr:\n{stderr}"
-    );
 }
 
 /// A negative zero is the subtle member of the rejected-number family: JSON's

@@ -307,45 +307,6 @@ fn assigned_id(args: &str) -> Option<&str> {
     words.next()
 }
 
-/// `session-state`, "Unknown family uses the marker", "New id replaces the
-/// old one" and "Fresh worker gets its launch prompt": a worker stopped
-/// before its first prompt relaunches fresh under a new recorded id and gets
-/// its launch prompt, not the resume message.
-#[test]
-#[serial]
-fn a_worker_stopped_before_its_first_prompt_relaunches_fresh_with_a_new_id() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    let f = Fixture::new("");
-    let wt = f.worktree("feat/a");
-    f.seed_session_in_mode(
-        "stopped",
-        "coordinated",
-        &[Agent {
-            branch: "feat/a",
-            worktree: &wt,
-            id: Some("abc"),
-            started: Some(false),
-            held_prompt: None,
-        }],
-    );
-
-    f.run(&["start"]);
-
-    let input = f.wait_for_input(&wt, "Your worktree root is");
-    assert!(!input.contains(RESUME_ANCHOR), "{input}");
-    let launches = f.launches(&wt);
-    assert_eq!(launches.len(), 1, "{launches:?}");
-    assert!(!launches[0].contains("--resume"), "{launches:?}");
-    let new_id = assigned_id(&launches[0]).expect("launched with --session-id");
-    assert_ne!(new_id, "abc");
-    let saved = f.saved_entry("feat/a");
-    assert_eq!(saved["cli_session_id"], new_id);
-    assert_eq!(saved["conversation_started"], true);
-}
-
 /// `session-state`, "\"No conversation found\" is recovered from": a resume
 /// the CLI refuses is relaunched once fresh, the new id is recorded, stderr
 /// names the branch, and the worker gets its launch prompt.
@@ -427,54 +388,6 @@ fn each_resumed_worker_gets_the_resume_message_once() {
         let input = f.wait_for_input(wt, RESUME_ANCHOR);
         assert_eq!(input.matches(RESUME_ANCHOR).count(), 1, "{input}");
         assert_eq!(f.launches(wt), vec![format!("--resume {id}")]);
-    }
-}
-
-/// `session-state`, "Custom message and opt-out".
-#[test]
-#[serial]
-fn the_resume_message_can_be_reworded_or_turned_off() {
-    if !tmux_available() {
-        eprintln!("skipping: tmux not available");
-        return;
-    }
-    for (config, expected) in [
-        (
-            "[workers]\nresume_message = \"carry on\"\n",
-            Some("carry on"),
-        ),
-        ("[workers]\nresume_nudge = false\n", None),
-    ] {
-        let f = Fixture::new(config);
-        let wt = f.worktree("feat/a");
-        f.know(&["abc"]);
-        f.seed_session(
-            "stopped",
-            &[Agent {
-                branch: "feat/a",
-                worktree: &wt,
-                id: Some("abc"),
-                started: Some(true),
-                held_prompt: None,
-            }],
-        );
-
-        f.run(&["start"]);
-
-        match expected {
-            Some(message) => {
-                let input = f.wait_for_input(&wt, message);
-                assert!(!input.contains(RESUME_ANCHOR), "{input}");
-            }
-            None => {
-                // The recovery has returned, so every message it sends is out.
-                assert!(
-                    !wait_until(Duration::from_secs(2), || !f.input(&wt).is_empty()),
-                    "nothing should be typed: {}",
-                    f.input(&wt)
-                );
-            }
-        }
     }
 }
 

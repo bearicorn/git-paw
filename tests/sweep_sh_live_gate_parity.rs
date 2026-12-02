@@ -370,16 +370,31 @@ fn one_source_is_read_by_both_consumers() {
 /// every shared fixture, and that verdict matches the expectation.
 #[test]
 fn rust_gate_and_sweep_helper_agree_on_shared_fixtures() {
-    let repo = TempDir::new().expect("repo");
-    init_git_repo(repo.path());
-    let sweep = install_sweep(repo.path());
-
     let profile = git_paw::agent_cli::CliProfile::resolve("claude", &HashMap::new())
         .compiled_prompt_profile()
         .expect("the embedded profile compiles");
-    for (name, capture, expected_live) in fixtures() {
-        let rust_live = is_live_prompt(&capture, &profile);
-        let sweep_live = sweep_sees_live(repo.path(), &sweep, &capture);
+    // Each fixture runs sweep.sh in its own repository, so the fixtures (one
+    // shell run each, which is what costs the time) can run side by side.
+    let verdicts: Vec<(&str, bool, bool, bool)> = std::thread::scope(|scope| {
+        let runs: Vec<_> = fixtures()
+            .into_iter()
+            .map(|(name, capture, expected_live)| {
+                let profile = &profile;
+                scope.spawn(move || {
+                    let repo = TempDir::new().expect("repo");
+                    init_git_repo(repo.path());
+                    let sweep = install_sweep(repo.path());
+                    let rust_live = is_live_prompt(&capture, profile);
+                    let sweep_live = sweep_sees_live(repo.path(), &sweep, &capture);
+                    (name, expected_live, rust_live, sweep_live)
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("fixture thread"))
+            .collect()
+    });
+    for (name, expected_live, rust_live, sweep_live) in verdicts {
         assert_eq!(
             rust_live, expected_live,
             "Rust gate disagrees with expectation on fixture: {name}"

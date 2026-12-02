@@ -561,8 +561,10 @@ fn remove_preserves_a_pause_recorded_while_it_waits() {
         .expect("spawn remove");
 
     // Once `remove` holds the add/remove lock it has read the session (the
-    // read follows the lock at once) and is heading for the barrier.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // read follows the lock at once) and is heading for the barrier. The
+    // budget covers the binary's start-up on a loaded machine; the loop exits
+    // as soon as the lock is taken.
+    let deadline = Instant::now() + Duration::from_secs(30);
     while git_paw::lock::SessionLock::acquire(&fixture.repo_path()).is_ok() {
         assert!(Instant::now() < deadline, "remove never took its lock");
         std::thread::yield_now();

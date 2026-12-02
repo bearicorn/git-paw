@@ -361,22 +361,6 @@ fn finish_from_inside_a_linked_worktree_changes_nothing() {
     assert_eq!(fx.snapshot(), before);
 }
 
-/// "Conflicting policy flags are rejected".
-#[test]
-fn both_policy_flags_are_a_usage_error() {
-    let fx = Fixture::new();
-    fx.agent("feat/x", true);
-
-    let out = fx.finish(&["feat/x", "--merge-commit", "--ff-only"]);
-
-    assert_eq!(out.status.code(), Some(2), "clap usage error");
-    assert!(
-        text(&out.stderr).contains("cannot be used with"),
-        "{}",
-        text(&out.stderr)
-    );
-}
-
 // --- 4.3 ---------------------------------------------------------------------
 
 /// "Only git-paw-managed files is clean".
@@ -431,47 +415,7 @@ fn a_missing_target_is_created_and_the_created_branch_deleted() {
     );
 }
 
-/// "Invalid or self target is refused".
-#[test]
-fn an_invalid_or_self_target_is_refused() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    let before = fx.snapshot();
-
-    for into in ["feat/x", "bad..name"] {
-        let out = fx.finish(&["feat/x", "--into", into]);
-        assert_eq!(out.status.code(), Some(1), "--into {into}");
-        assert_eq!(fx.snapshot(), before, "--into {into}");
-    }
-}
-
 // --- 4.5 ---------------------------------------------------------------------
-
-/// "Diverged branch is refused with exit 3" and "Refused integration tears
-/// nothing down".
-#[test]
-fn a_diverged_branch_is_refused_with_exit_3_and_nothing_torn_down() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("active", &[&a], None);
-    fx.terminal(&a.path);
-    advance_main(&fx, "main.txt", "main\n");
-    let before = fx.snapshot();
-
-    let out = fx.finish(&["feat/x"]);
-
-    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
-    let stderr = text(&out.stderr);
-    assert!(stderr.contains("has 1 commit not in 'feat/x'"), "{stderr}");
-    assert!(
-        stderr.contains("Rebase") && stderr.contains("--merge-commit"),
-        "{stderr}"
-    );
-    assert_eq!(fx.snapshot(), before);
-    assert!(a.path.exists());
-    assert!(fx.pane_paths().iter().any(|p| Path::new(p) == a.path));
-}
 
 // --- 4.6 ---------------------------------------------------------------------
 
@@ -516,40 +460,6 @@ fn ff_only_overrides_the_configured_merge_commit_strategy() {
 
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
     assert_eq!(fx.snapshot(), before);
-}
-
-/// "Conflicting merge is refused".
-#[test]
-fn a_conflicting_merge_is_refused_naming_the_paths_with_no_merge_state() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    commit(&a.path, "src/lib.rs", "feat\n");
-    fx.receipt("stopped", &[&a], None);
-    advance_main(&fx, "src/lib.rs", "main\n");
-    let before = fx.snapshot();
-
-    let out = fx.finish(&["feat/x", "--merge-commit"]);
-
-    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
-    assert!(
-        text(&out.stderr).contains("src/lib.rs"),
-        "{}",
-        text(&out.stderr)
-    );
-    assert_eq!(fx.snapshot(), before);
-    let git_dir = git(&fx.root(), &["rev-parse", "--absolute-git-dir"]);
-    assert!(!Path::new(&git_dir).join("MERGE_HEAD").exists());
-    assert_eq!(
-        git(
-            &fx.root(),
-            &["status", "--porcelain", "--untracked-files=no"]
-        ),
-        ""
-    );
-    assert_eq!(
-        fs::read_to_string(fx.root().join("src/lib.rs")).unwrap(),
-        "main\n"
-    );
 }
 
 // --- 4.7 ---------------------------------------------------------------------

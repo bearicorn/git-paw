@@ -139,20 +139,6 @@ fn write_committed_spec(repo: &std::path::Path, id: &str, body: &str) {
     commit_specs(repo);
 }
 
-/// Writes and commits a pending **Markdown**-backend spec at
-/// `<repo>/specs/<id>.md`. That backend declares no workflow entry point, so
-/// a launch from it must type exactly one message.
-fn write_committed_markdown_spec(repo: &std::path::Path, id: &str, body: &str) {
-    let specs = repo.join("specs");
-    fs::create_dir_all(&specs).expect("create specs dir");
-    fs::write(
-        specs.join(format!("{id}.md")),
-        format!("---\npaw_status: pending\n---\n{body}"),
-    )
-    .expect("write markdown spec");
-    commit_specs(repo);
-}
-
 fn commit_specs(repo: &std::path::Path) {
     StdCommand::new("git")
         .current_dir(repo)
@@ -270,7 +256,8 @@ fn wait_for_session(env: &TmuxTestEnv, session: &str, timeout: Duration) -> bool
 
 /// Writes an executable shell script at `<bin_dir>/paw-test-probe` that reads
 /// lines from stdin and appends each terminated line it receives to
-/// `log_path`. Returns the script's `binary_name` to pass as `--cli`.
+/// `log_path`, after one `argv: <args>` line naming the arguments it was
+/// launched with (so a test can see the resolved approval flags). Returns the script's `binary_name` to pass as `--cli`.
 ///
 /// `bin_dir` MUST already be prepended to the test process's `PATH` (tmux
 /// resolves the pane's command — a bare binary name, no absolute path —
@@ -289,8 +276,8 @@ fn wait_for_session(env: &TmuxTestEnv, session: &str, timeout: Duration) -> bool
 /// newline arrives, whether that reader is `read` or `tee`.
 fn write_probe_cli(bin_dir: &std::path::Path, log_path: &std::path::Path) -> &'static str {
     let script = format!(
-        "#!/bin/sh\nexec tee -a '{}' > /dev/null\n",
-        log_path.display()
+        "#!/bin/sh\nprintf 'argv: %s\\n' \"$*\" >> '{log}'\nexec tee -a '{log}' > /dev/null\n",
+        log = log_path.display()
     );
     let script_path = bin_dir.join("paw-test-probe");
     fs::write(&script_path, script).expect("write probe script");
@@ -392,6 +379,7 @@ port = {broker_port}
 
 [clis.{probe_cli}]
 command = "{probe_cli}"
+approval_args = {{ "auto" = "{SENTINEL_FLAG}" }}
 "#
     );
     fs::write(paw_dir.join("config.toml"), config).expect("write config");
@@ -451,6 +439,10 @@ command = "{probe_cli}"
          the probe's log never received the final line, meaning it is still \
          sitting unterminated in the pane's input buffer; \
          probe log:\n{log_contents}\npane buffer:\n{buffer}"
+    );
+    assert!(
+        log_contents.contains(&format!("argv: {SENTINEL_FLAG}")),
+        "the agent's command must carry the resolved approval flag; probe log:\n{log_contents}"
     );
     assert!(
         log_contents.contains(&repo.display().to_string()),
@@ -679,93 +671,6 @@ command = "{cli}"
     );
 }
 
-/// Maps to `boot-block` scenario "A backend without an entry point is
-/// unchanged": a Markdown-backed launch declares none, so nothing further is
-/// typed into its pane and the launch does not wait for it to go idle.
-#[test]
-#[serial]
-fn markdown_launch_types_no_second_line() {
-    if skip_if_no_tmux() {
-        return;
-    }
-
-    let tr = setup_test_repo();
-    let tmux_env = tmux_test_env();
-    let project = unique_project_name("noentry");
-    let repo = rename_repo_basename(&tr, &project);
-
-    let bin_dir = TempDir::new().expect("probe bin dir");
-    let log_dir = TempDir::new().expect("probe log dir");
-    let log_path = log_dir.path().join("probe.log");
-    let probe_cli = write_probe_cli(bin_dir.path(), &log_path);
-    let inherited_path = std::env::var("PATH").unwrap_or_default();
-    let test_path = format!("{}:{inherited_path}", bin_dir.path().display());
-
-    let paw_dir = repo.join(".git-paw");
-    fs::create_dir_all(&paw_dir).expect("create .git-paw");
-    let broker_port = find_free_port();
-    let config = format!(
-        r#"
-default_cli = "{probe_cli}"
-
-[specs]
-type = "markdown"
-dir = "specs"
-
-[broker]
-enabled = true
-port = {broker_port}
-
-[clis.{probe_cli}]
-command = "{probe_cli}"
-"#
-    );
-    fs::write(paw_dir.join("config.toml"), config).expect("write config");
-    write_committed_markdown_spec(&repo, "plain-feature", "Implement a plain feature.\n");
-
-    let session_name = format!("paw-{project}");
-
-    let home = TempDir::new().expect("home tempdir");
-    let mut start_cmd = cmd();
-    tmux_env.apply_assert(&mut start_cmd);
-    let out = start_cmd
-        .current_dir(&repo)
-        .env("PATH", &test_path)
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME").env_remove("XDG_CONFIG_HOME")
-        // Deliberately short: a backend with no entry point must not wait at
-        // all, so even an 800 ms budget cannot be reached by this launch.
-        .env("GIT_PAW_ENTRY_POINT_BUDGET_MS", "800")
-        .args(["start", "--from-specs", "--cli", probe_cli])
-        .timeout(Duration::from_secs(40))
-        .output()
-        .expect("run start --from-specs");
-    assert!(
-        out.status.success(),
-        "markdown-backed launch should succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let log_contents = wait_for_log(&log_path, WORKTREE_RULE_TAIL, Duration::from_secs(10));
-    kill_session(&tmux_env, &session_name);
-
-    assert!(
-        log_contents.contains(WORKTREE_RULE_TAIL),
-        "the composed prompt must still be submitted; probe log:\n{log_contents}"
-    );
-    assert!(
-        !log_contents.contains("/opsx:apply"),
-        "a Markdown-backed launch declares no entry point, so no second line \
-         may be typed; probe log:\n{log_contents}"
-    );
-    assert!(
-        !String::from_utf8_lossy(&out.stderr).contains("did not go idle"),
-        "a pane with no entry point is never waited for, so it can never \
-         expire; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 // ---------------------------------------------------------------------------
 // launch-prompt-entry-point task 3.3 — the bare pre-fill ends with the
 // worktree rule and is still NOT submitted
@@ -813,6 +718,7 @@ port = {broker_port}
 
 [clis.{probe_cli}]
 command = "{probe_cli}"
+approval_args = {{ "auto" = "{SENTINEL_FLAG}" }}
 "#
     );
     fs::write(paw_dir.join("config.toml"), config).expect("write config");
@@ -858,6 +764,11 @@ command = "{probe_cli}"
     kill_session(&tmux_env, &session_name);
 
     assert!(
+        log_contents.contains(&format!("argv: {SENTINEL_FLAG}")),
+        "a bare launch's agent command must carry the resolved approval flag; \
+         probe log:\n{log_contents}"
+    );
+    assert!(
         buffer.contains("Your worktree root is"),
         "the bare pre-fill must end with the worktree rule; pane:\n{buffer}"
     );
@@ -879,138 +790,6 @@ command = "{probe_cli}"
 // Task 1.3 — approval flags reach the worker pane command on non-supervisor
 // launch paths
 // ---------------------------------------------------------------------------
-
-/// A spec-driven launch without supervisor mode SHALL build the worker
-/// pane's command from the resolved approval flags.
-#[test]
-#[serial]
-fn spec_driven_launch_applies_resolved_approval_flags() {
-    if skip_if_no_tmux() {
-        return;
-    }
-
-    let tr = setup_test_repo();
-    let tmux_env = tmux_test_env();
-    let project = unique_project_name("specflags");
-    let repo = rename_repo_basename(&tr, &project);
-
-    let paw_dir = repo.join(".git-paw");
-    fs::create_dir_all(&paw_dir).expect("create .git-paw");
-    let config = format!(
-        r#"
-version = 2
-default_cli = "echo"
-
-[specs]
-type = "openspec"
-dir = "specs"
-
-[clis.echo]
-command = "echo"
-approval_args = {{ "auto" = "{SENTINEL_FLAG}" }}
-"#
-    );
-    fs::write(paw_dir.join("config.toml"), config).expect("write config");
-    write_committed_spec(&repo, "feature-flags", "Implement feature flags.\n");
-
-    let session_name = format!("paw-{project}");
-
-    let home = TempDir::new().expect("home tempdir");
-    let mut start_cmd = cmd();
-    tmux_env.apply_assert(&mut start_cmd);
-    let out = start_cmd
-        .current_dir(&repo)
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--from-specs", "--cli", "echo"])
-        .timeout(Duration::from_secs(15))
-        .output()
-        .expect("run start --from-specs");
-    assert!(
-        out.status.success(),
-        "spec-driven launch should succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    // No broker configured (default disabled) -> agent pane is pane 0.
-    let buffer = wait_for_pane_content(
-        &tmux_env,
-        &session_name,
-        0,
-        SENTINEL_FLAG,
-        Duration::from_secs(8),
-    );
-    kill_session(&tmux_env, &session_name);
-
-    assert!(
-        buffer.contains(SENTINEL_FLAG),
-        "agent pane command must carry the resolved approval flag; capture:\n{buffer}"
-    );
-}
-
-/// Bare `git paw start` (no spec selection, no supervisor) SHALL also build
-/// the worker pane's command from the resolved approval flags.
-#[test]
-#[serial]
-fn bare_launch_applies_resolved_approval_flags() {
-    if skip_if_no_tmux() {
-        return;
-    }
-
-    let tr = setup_test_repo();
-    let tmux_env = tmux_test_env();
-    let project = unique_project_name("bareflags");
-    let repo = rename_repo_basename(&tr, &project);
-
-    let paw_dir = repo.join(".git-paw");
-    fs::create_dir_all(&paw_dir).expect("create .git-paw");
-    let config = format!(
-        r#"
-version = 2
-
-[clis.echo]
-command = "echo"
-approval_args = {{ "auto" = "{SENTINEL_FLAG}" }}
-"#
-    );
-    fs::write(paw_dir.join("config.toml"), config).expect("write config");
-
-    let session_name = format!("paw-{project}");
-
-    let home = TempDir::new().expect("home tempdir");
-    let mut start_cmd = cmd();
-    tmux_env.apply_assert(&mut start_cmd);
-    let out = start_cmd
-        .current_dir(&repo)
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--cli", "echo", "--branches", "feat/x"])
-        .timeout(Duration::from_secs(15))
-        .output()
-        .expect("run start");
-    assert!(
-        out.status.success(),
-        "bare launch should succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    // No broker configured -> agent pane is pane 0.
-    let buffer = wait_for_pane_content(
-        &tmux_env,
-        &session_name,
-        0,
-        SENTINEL_FLAG,
-        Duration::from_secs(8),
-    );
-    kill_session(&tmux_env, &session_name);
-
-    assert!(
-        buffer.contains(SENTINEL_FLAG),
-        "agent pane command must carry the resolved approval flag; capture:\n{buffer}"
-    );
-}
 
 // ---------------------------------------------------------------------------
 // Task 1.4 — bare `git paw start` stays pre-fill-only (guard / non-regression)

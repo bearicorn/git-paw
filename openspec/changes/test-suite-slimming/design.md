@@ -75,6 +75,22 @@ Alternative considered: a process-wide backend override (an environment variable
 the binary reads. Rejected: it keeps the tests spawning the binary and reaches production code
 paths only tests use.
 
+### Start and recover tests stay end-to-end
+
+`start`, `launch_spec_session`, `restart_from_pause_detached` and `recover_session_detached` cannot
+yet run in-process over `FakeBackend`, for two reasons. They read and write the session store and
+the global config under `HOME` (`crate::dirs`), so a test could not run in parallel with others
+without a passed-in sessions and config directory. They also wait for the broker host to answer
+over HTTP before they go on, and no probe can be swapped for a test one. About 78 Fake verdicts
+need one of these paths (about 420 s today, mostly in `start_spec_launch_parity_integration.rs`,
+`broker_first_launch_e2e.rs`, `broker_verdict_authority_e2e.rs` and
+`worker_resume_recovery_e2e.rs`). Those tests stay end-to-end. Each batch moves only their pure
+decisions into unit tests and merges end-to-end tests that cover the same path.
+
+Follow-up work, outside this change, adds the two seams: a sessions and config directory passed
+into these entry points, and a broker-readiness probe the caller can replace. The remaining
+start/recover Fake verdicts move once those seams exist.
+
 ### Helper-script tests stop installing through the binary
 
 Script tests run `git paw init` only to get the helper scripts into a temp repo, and put the
@@ -105,12 +121,13 @@ per-test `git paw init`) + Leave share, plus a small cost for the new unit and f
 | Part | Now (s) | Expected (s) |
 |---|--:|--:|
 | Unit tests in the crate (+ moved tests) | 145 | ~175 |
-| In-scope `tests/` files | 2,893 | ~465 (Keep ~176, Script ~250, Leave ~38) |
+| In-scope `tests/` files | 2,893 | ~885 (Keep ~176, start/recover Fake ~420, Script ~250, Leave ~38) |
 | Other `tests/` files | 368 | 368 |
-| **Total, binaries one after another** | **3,407 (57 min)** | **~1,010 (17 min)** |
+| **Total, binaries one after another** | **3,407 (57 min)** | **~1,430 (24 min)** |
 
-The Keep share is proportional, so it understates the fixed per-test cost of a real tmux session;
-4.1 records the measured figure.
+The start/recover Fake share stays end-to-end (see "Start and recover tests stay end-to-end"),
+less what merges remove. The Keep share is proportional, so it understates the fixed per-test cost
+of a real tmux session; 4.1 records the measured figure.
 
 ### Flake register
 

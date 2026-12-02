@@ -3379,4 +3379,24 @@ mod tests {
         assert_eq!(err.exit_code(), 2);
         assert!(err.to_string().contains("--max-agents"), "{err}");
     }
+
+    /// `finish` refuses both policy flags together, and `--verified` with
+    /// branch names, as usage errors (exit 2).
+    #[test]
+    fn conflicting_finish_flags_are_usage_errors() {
+        for (args, named) in [
+            (
+                &["git-paw", "finish", "feat/x", "--merge-commit", "--ff-only"][..],
+                "--ff-only",
+            ),
+            (
+                &["git-paw", "finish", "--verified", "feat/a"][..],
+                "--verified",
+            ),
+        ] {
+            let err = Cli::try_parse_from(args).expect_err("conflicting flags are refused");
+            assert_eq!(err.exit_code(), 2, "{args:?}");
+            assert!(err.to_string().contains(named), "{args:?}: {err}");
+        }
+    }
 }

@@ -12,6 +12,8 @@
 //! - "A missing argument publishes nothing"
 //! - "Neither verb is granted by setup-cli"
 
+#[path = "helpers/packages.rs"]
+mod packages;
 #[path = "helpers/script_cmd.rs"]
 mod script_cmd;
 
@@ -24,15 +26,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use assert_cmd::Command;
 use git_paw::broker::messages::BrokerMessage;
 use git_paw::cli_setup::facts::{SWEEP_GRANTED, SWEEP_NEVER_GRANTED, planned_allow_entries};
 use serial_test::serial;
 use tempfile::TempDir;
-
-fn cmd() -> Command {
-    Command::cargo_bin("git-paw").expect("binary exists")
-}
 
 fn init_git_repo(dir: &std::path::Path) {
     for args in [
@@ -125,16 +122,7 @@ struct Fixture {
 fn setup() -> Fixture {
     let tmp = TempDir::new().expect("tempdir");
     init_git_repo(tmp.path());
-    let init_out = cmd()
-        .current_dir(tmp.path())
-        .arg("init")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(10))
-        .output()
-        .expect("git paw init");
-    assert!(init_out.status.success());
+    let sweep = packages::install_helper("sweep.sh", &tmp.path().join(".git-paw/scripts"));
 
     let (port, bodies, stop) = spawn_publish_recorder();
     fs::write(
@@ -143,7 +131,6 @@ fn setup() -> Fixture {
     )
     .expect("write config");
 
-    let sweep = tmp.path().join(".git-paw/scripts/sweep.sh");
     let root = tmp.path().to_path_buf();
     Fixture {
         _tmp: tmp,

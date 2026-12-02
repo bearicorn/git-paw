@@ -7,12 +7,6 @@
 # See CONTRIBUTING.md, "Known flaky tests". Checked by tests/flake_register.rs.
 
 [[flake]]
-test = "tests/e2e_supervisor_stop.rs::stop_revokes_the_drive_loop_binding"
-symptom = "the unattended drive loop's binding file does not appear within the 60 s wait under parallel load"
-first_seen = "2026-11-11"
-tracking = "v0.19.0 release review"
-
-[[flake]]
 test = "tests/session_lock_concurrency.rs::remove_preserves_a_pause_recorded_while_it_waits"
 symptom = "remove never took its lock within the test's wait under parallel load; passes alone"
 first_seen = "2026-11-18"
@@ -30,7 +24,6 @@ symptom = "another test binary's reaper pass acts on the fixture's shared socket
 first_seen = "2026-11-18"
 tracking = "W2-09, v0.21.0 dogfood"
 
-
 [[flake]]
 test = "tests/add_remove_e2e.rs::paused_add_holds_its_entry_point_and_the_restart_submits_both"
 symptom = "the probe log stays empty: the supervised start's prompt is not submitted in time under parallel load; passes alone"
@@ -44,28 +37,10 @@ first_seen = "2026-11-20"
 tracking = "W4-05, v0.21.0 dogfood"
 
 [[flake]]
-test = "tests/sweep_sh_conflict_ack.rs::conflict_ack_publishes_a_tagged_feedback_to_both_agents"
-symptom = "fails in the full parallel run; passes alone (3/3)"
-first_seen = "2026-11-24"
-tracking = "W5, v0.21.0 dogfood"
-
-[[flake]]
 test = "src/broker/watcher.rs::watch_worktree_burst_republishes_working_once"
 symptom = "the watcher's burst republish misses the test's wait under parallel load; passes alone"
 first_seen = "2026-11-24"
 tracking = "W5, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/sweep_sh_stuck_detection.rs::permission_prompt_with_stale_heartbeat_publishes_stuck"
-symptom = "the fixture's `git paw init` or the publish wait exceeds its budget under load (failed at the setup assert or the publish assert); passes alone most runs"
-first_seen = "2026-11-25"
-tracking = "W5, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/sweep_sh_stuck_detection.rs::each_shape_dedups_per_agent_and_shape"
-symptom = "the fixture's `git paw init` exceeds its 10 s budget, or the first publish misses its 2 s timeout so nothing is deduped, under load; a fresh binary's first run here took 18 s; passes alone most runs"
-first_seen = "2026-11-26"
-tracking = "W6-05, v0.21.0 dogfood"
 
 [[flake]]
 test = "tests/unattended_drive_e2e.rs::unattended_reports_completed_when_branch_is_merged"
@@ -78,18 +53,6 @@ test = "tests/delegate_e2e.rs::timeout_kills_the_process_group"
 symptom = "the child's pid file is not there when the test reads it under parallel load; passes alone (3/3)"
 first_seen = "2026-12-01"
 tracking = "W7, v0.21.0 dogfood"
-
-[[flake]]
-test = "tests/broker_host_e2e.rs::dashboard_starts_and_stops_cleanly_with_a_live_broker"
-symptom = "the broker host is not serving within the precondition wait under parallel load; passes alone (3/3)"
-first_seen = "2026-12-01"
-tracking = "v0.21.0 CI, Rust 1.100"
-
-[[flake]]
-test = "tests/sweep_sh_answer_advanced_main.rs::answer_publishes_an_agent_answer_to_the_recipient"
-symptom = "the sweep's answer publish misses the test's wait under parallel load; passes alone (3/3)"
-first_seen = "2026-12-01"
-tracking = "v0.21.0 CI, Rust 1.100"
 
 [[flake]]
 test = "tests/broker_first_launch_e2e.rs::an_unattended_reattach_to_a_live_session_prints_broker_ready"
@@ -108,3 +71,9 @@ test = "tests/cli_init_writes_sweep_script.rs::init_overwrites_existing_sweep_sc
 symptom = "fails in the full parallel run; passes alone (3/3)"
 first_seen = "2026-12-02"
 tracking = "v0.22.0 dogfood, session-record-capture gate"
+
+[[flake]]
+test = "tests/pause_e2e.rs::pause_detaches_and_stops_broker"
+symptom = "the simulated session's pane never runs its expected command within the shared pane wait under machine load (2 of 5 full runs of the file); passes alone"
+first_seen = "2026-12-02"
+tracking = "v0.22.0, test-suite-slimming"
