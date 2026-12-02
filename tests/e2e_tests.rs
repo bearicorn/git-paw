@@ -489,6 +489,35 @@ fn from_specs_empty_specs_dir_prints_no_pending() {
 // Replay
 // ---------------------------------------------------------------------------
 
+#[test]
+fn replay_list_with_no_logs_shows_message() {
+    let tr = setup_test_repo();
+
+    cmd()
+        .current_dir(tr.path())
+        .args(["replay", "--list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No session records"));
+}
+
+#[test]
+fn replay_nonexistent_branch_shows_error() {
+    let tr = setup_test_repo();
+
+    // A legacy record with one capture, so a record is selected.
+    let log_dir = tr.path().join(".git-paw/logs/paw-test");
+    fs::create_dir_all(&log_dir).expect("create log dir");
+    fs::write(log_dir.join("main.log"), "some log content").expect("write log");
+
+    cmd()
+        .current_dir(tr.path())
+        .args(["replay", "nonexistent-branch", "--raw"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("nonexistent-branch"));
+}
+
 // ---------------------------------------------------------------------------
 // Tmux-dependent
 // ---------------------------------------------------------------------------
@@ -671,35 +700,6 @@ fn attach_fails_for_nonexistent_session() {
     let result = attach("paw-e2e-attach-nonexistent-xyz");
     assert!(result.is_err(), "attach to nonexistent session should fail");
 }
-
-// ---------------------------------------------------------------------------
-// Replay — ANSI stripping
-// ---------------------------------------------------------------------------
-
-#[test]
-fn replay_strips_ansi_from_log() {
-    let tr = setup_test_repo();
-
-    // Create a log file with ANSI escape codes
-    let log_dir = tr.path().join(".git-paw/logs/paw-test");
-    fs::create_dir_all(&log_dir).expect("create log dir");
-    fs::write(log_dir.join("main.log"), "\x1b[31mred\x1b[0m plain").expect("write log with ANSI");
-
-    cmd()
-        .current_dir(tr.path())
-        .args(["replay", "main", "--session", "paw-test"])
-        .assert()
-        .success()
-        .stdout(
-            predicate::str::contains("red plain")
-                .and(predicate::str::contains("\x1b[31m").not())
-                .and(predicate::str::contains("\x1b[0m").not()),
-        );
-}
-
-// ---------------------------------------------------------------------------
-// Replay — list shows sessions and branches
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // From-specs — markdown format dry run

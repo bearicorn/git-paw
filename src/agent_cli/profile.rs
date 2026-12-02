@@ -529,7 +529,7 @@ impl CliProfile {
 
     /// The CLI config dir the entry relocates to: the parent of an absolute
     /// `settings_path`, `~/` expanded.
-    fn config_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn config_dir(&self) -> Option<PathBuf> {
         self.entry
             .as_ref()
             .and_then(|e| e.settings_path.as_deref())

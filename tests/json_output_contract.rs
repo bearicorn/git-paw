@@ -29,6 +29,7 @@ const ROSTER: &[&str] = &[
     "list-clis",
     "config check",
     "finish",
+    "replay",
 ];
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -949,4 +950,91 @@ fn finish_json_carries_the_golden_keys_on_success_and_refusal() {
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty(), "stdout: {}", text(&out.stdout));
     }
+}
+
+// ---------------------------------------------------------------------------
+// replay
+// ---------------------------------------------------------------------------
+
+/// Spec `cli-machine-output`, scenario "Both replay documents carry the
+/// schema version", with the golden key sets of both documents.
+#[test]
+fn both_replay_documents_carry_the_schema_version() {
+    let repo = setup_test_repo();
+    let home = TempDir::new().expect("home");
+    let record = repo.path().join(".git-paw/logs/paw-x-20261018T100000Z");
+    fs::create_dir_all(&record).expect("record dir");
+    fs::write(
+        record.join("manifest.json"),
+        r#"{"version":1,"session":"paw-x","repo_path":"/repo","started_at":"2026-10-18T10:00:00Z","agents":[{"agent_id":"feat-a","branch":"feat/a","cli":"codex","worktree_path":"/wt","start_commit":"","attached_at":"2026-10-18T10:00:01Z"}]}"#,
+    )
+    .expect("manifest");
+
+    let out = run(repo.path(), home.path(), None, &["replay", "--json"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let doc = document(&out);
+    assert_keys(
+        &doc,
+        &[
+            ("schema_version", Ty::Int),
+            ("record", Ty::Str),
+            ("session", Ty::Str),
+            ("started_at", Ty::Str),
+            ("entries", Ty::Arr),
+            ("notes", Ty::Arr),
+        ],
+    );
+    let entries = doc["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 2, "{doc}");
+    for entry in entries {
+        assert_keys(
+            entry,
+            &[
+                ("at", Ty::Str),
+                ("agent", Ty::StrOrNull),
+                ("source", Ty::Str),
+                ("kind", Ty::Str),
+                ("summary", Ty::Str),
+                ("repeat", Ty::Int),
+            ],
+        );
+    }
+
+    let out = run(
+        repo.path(),
+        home.path(),
+        None,
+        &["replay", "--list", "--json"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let doc = document(&out);
+    assert_keys(&doc, &[("schema_version", Ty::Int), ("records", Ty::Arr)]);
+    let listed = &doc["records"][0];
+    assert_keys(
+        listed,
+        &[
+            ("name", Ty::Str),
+            ("session", Ty::Str),
+            ("started_at", Ty::Str),
+            ("legacy", Ty::Bool),
+            ("sources", Ty::Obj),
+            ("agents", Ty::Arr),
+        ],
+    );
+    assert_keys(
+        &listed["sources"],
+        &[
+            ("manifest", Ty::Bool),
+            ("events", Ty::Bool),
+            ("terminal_capture", Ty::Bool),
+        ],
+    );
+    assert_keys(
+        &listed["agents"][0],
+        &[
+            ("agent_id", Ty::Str),
+            ("branch", Ty::Str),
+            ("cli", Ty::StrOrNull),
+        ],
+    );
 }

@@ -393,3 +393,148 @@ pub struct ConfigCheckFile {
     /// file is absent or unparseable.
     pub config_version: Option<u32>,
 }
+
+// ---------------------------------------------------------------------------
+// replay
+// ---------------------------------------------------------------------------
+
+/// `git paw replay --json`: a session record's timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimelineDoc {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// The session record's directory name.
+    pub record: String,
+    /// The session name.
+    pub session: String,
+    /// When the session started (RFC 3339, UTC).
+    pub started_at: String,
+    /// The entries, oldest first.
+    pub entries: Vec<TimelineEntryDoc>,
+    /// Why some source contributed nothing.
+    pub notes: Vec<String>,
+}
+
+/// One `entries` entry of [`TimelineDoc`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimelineEntryDoc {
+    /// When it happened (RFC 3339, UTC).
+    pub at: String,
+    /// The agent id; `null` for a session-level entry.
+    pub agent: Option<String>,
+    /// `session`, `broker`, `commit` or `transcript`.
+    pub source: &'static str,
+    /// The entry kind (`started`, `status`, `commit`, `prompt`, ...).
+    pub kind: String,
+    /// The sanitized one-line summary.
+    pub summary: String,
+    /// How many identical status heartbeats the entry stands for.
+    pub repeat: usize,
+}
+
+fn rfc3339(at: &chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+}
+
+impl From<&crate::replay::Timeline> for TimelineDoc {
+    fn from(timeline: &crate::replay::Timeline) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            record: timeline.record.clone(),
+            session: timeline.session.clone(),
+            started_at: rfc3339(&timeline.started_at),
+            entries: timeline
+                .entries
+                .iter()
+                .map(|e| TimelineEntryDoc {
+                    at: rfc3339(&e.at),
+                    agent: e.agent.clone(),
+                    source: e.source.as_str(),
+                    kind: e.kind.clone(),
+                    summary: e.summary.clone(),
+                    repeat: e.repeat,
+                })
+                .collect(),
+            notes: timeline.notes.clone(),
+        }
+    }
+}
+
+/// `git paw replay --list --json`: the session records, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReplayListDoc {
+    /// Always [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// The records, newest first.
+    pub records: Vec<ReplayRecordDoc>,
+}
+
+/// One `records` entry of [`ReplayListDoc`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReplayRecordDoc {
+    /// The record's directory name.
+    pub name: String,
+    /// The session name.
+    pub session: String,
+    /// When the run started (RFC 3339, UTC).
+    pub started_at: String,
+    /// Whether the record predates per-run records.
+    pub legacy: bool,
+    /// Which sources the record holds.
+    pub sources: ReplaySourcesDoc,
+    /// The record's agents.
+    pub agents: Vec<ReplayAgentDoc>,
+}
+
+/// The `sources` of a [`ReplayRecordDoc`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ReplaySourcesDoc {
+    /// A manifest.
+    pub manifest: bool,
+    /// A broker event record.
+    pub events: bool,
+    /// At least one terminal capture.
+    pub terminal_capture: bool,
+}
+
+/// One `agents` entry of a [`ReplayRecordDoc`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReplayAgentDoc {
+    /// The agent id.
+    pub agent_id: String,
+    /// The branch.
+    pub branch: String,
+    /// The CLI; `null` for a legacy record.
+    pub cli: Option<String>,
+}
+
+impl From<&[crate::replay::RecordListing]> for ReplayListDoc {
+    fn from(records: &[crate::replay::RecordListing]) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            records: records
+                .iter()
+                .map(|r| ReplayRecordDoc {
+                    name: r.name.clone(),
+                    session: r.session.clone(),
+                    started_at: rfc3339(&r.started_at),
+                    legacy: r.legacy,
+                    sources: ReplaySourcesDoc {
+                        manifest: r.sources.manifest,
+                        events: r.sources.events,
+                        terminal_capture: r.sources.terminal_capture,
+                    },
+                    agents: r
+                        .agents
+                        .iter()
+                        .map(|a| ReplayAgentDoc {
+                            agent_id: a.agent_id.clone(),
+                            branch: a.branch.clone(),
+                            cli: a.cli.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}

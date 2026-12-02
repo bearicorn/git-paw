@@ -1104,7 +1104,7 @@ readiness_markers = ["{MARKER}"]
     );
 
     assert!(
-        wait_for_session(&tmux_env, &session_name, Duration::from_secs(5)),
+        wait_for_session(&tmux_env, &session_name, helpers::LAUNCH_TIMEOUT),
         "tmux session must be created promptly"
     );
 

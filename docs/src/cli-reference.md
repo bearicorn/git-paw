@@ -26,7 +26,7 @@ Commands:
   setup-cli    Apply git-paw's setup items to one AI CLI's own settings
   init         Initialize .git-paw/ directory and configuration
   delegate     Run a delegate profile once, headless, at the repository root
-  replay       View captured session logs
+  replay       Show what each agent did in a session, and when
   approvals    Report the permission prompts a session escalated for a human decision
   mcp          Run a Model Context Protocol (MCP) server over stdio
   doctor       Diagnose the environment, configuration, and repository state
@@ -1009,38 +1009,77 @@ git paw setup-cli claude --undo --yes
 
 ## `git paw replay`
 
-Replay captured session logs. Requires [logging](user-guide/session-logging.md) to be enabled.
+Show what each agent did in a session, and when: a timeline built from the
+session record that [session logging](user-guide/session-logging.md) writes.
 
 ```
-Usage: git-paw replay [OPTIONS] [BRANCH]
+Usage: git-paw replay [OPTIONS] [AGENT]
 
 Arguments:
-  [BRANCH]  Branch to replay
+  [AGENT]  Agent to show (branch, agent id or capture-file name); all agents when omitted
 
 Options:
-      --list               List available log sessions and branches
-      --color              Display with colors via less -R
-      --session <SESSION>  Session to replay from (defaults to most recent)
-  -h, --help               Print help
+      --list               List the session records, newest first
+      --session <SESSION>  Session record, or session name for its latest record (defaults to most recent)
+      --json               Print the timeline or the --list listing as JSON
+      --raw                Write the agent's captured terminal output unmodified (escape sequences included)
+  -h, --help               Print help (see more with '--help')
 ```
 
-The branch argument matches either the original branch name or its log
-filename (`/` becomes `--`), so `feat/add-auth` and `feat--add-auth` select
-the same log. An unmatched name errors with the list of available branches.
+The timeline starts with a header naming the record and its start time, then
+prints one line per entry: its local time, its agent id (or `session`), its
+kind, and a one-line summary. Entries come from four sources, oldest first:
+
+- **session**: the session starting and ending, agents attaching and detaching
+  (`started`, `ended`, `attached`, `detached`);
+- **broker**: every coordination message, labelled by type (`status`,
+  `artifact`, `question`, ...). A run of identical status heartbeats from one
+  agent collapses into one line ending `(xN)`;
+- **commit**: each commit an agent made after it attached, as short SHA and
+  subject, timed by author date. It is read from git, so it survives `finish`
+  and `purge`;
+- **transcript**: the agent CLI's own transcript, read in place (Claude Code
+  today): each prompt's and assistant message's first line, and each tool call's
+  name and target. Tool results are never shown.
+
+Text from agents, commits and transcripts is stripped of escape and control
+sequences. A source that contributed nothing (a CLI with no transcript, a
+transcript the CLI deleted, a branch that no longer resolves) gets a note on
+stderr.
+
+`<agent>` matches a recorded agent's branch name, its agent id, or its
+capture-file name (`/` becomes `--`), so `feat/add-auth`, `feat-add-auth` and
+`feat--add-auth` select the same agent; a partial name does not match. With
+`<agent>`, only that agent's entries and the session's own are shown.
+
+`--session` takes a record name (`paw-my-project-20261018T100000Z`) or a
+session name, which selects that session's newest record.
+
+`--raw` writes the agent's captured terminal output exactly as recorded, escape
+sequences included, so it can drive your terminal. It replaces `--color`,
+which is removed: `git paw replay <agent> --raw | less -R` shows what
+`--color` showed. A legacy record (from before per-run records, with no
+manifest) has no timeline, but `--raw` still reads its captures.
 
 **Examples:**
 ```bash
-# List all logged sessions and branches
-git paw replay --list
+# The latest session, every agent
+git paw replay
 
-# Replay a branch (stripped of ANSI codes)
+# One agent
 git paw replay feat/add-auth
 
-# Replay with colors
-git paw replay feat/add-auth --color
+# List the session records
+git paw replay --list
 
-# Replay from a specific session
-git paw replay feat/add-auth --session paw-my-project
+# The latest record of a named session
+git paw replay --session paw-my-project
+
+# The timeline as JSON
+git paw replay --json
+
+# The raw terminal capture, in colour
+git paw replay feat/add-auth --raw | less -R
 ```
 
 ## `git paw approvals`
@@ -1401,7 +1440,7 @@ incompatible change bumps `schema_version`. Consumers must ignore keys they do
 not recognise.
 
 The `--json` roster is `status`, `doctor`, `approvals`, `add`, `remove`,
-`list-clis`, `config check`, and `finish`.
+`list-clis`, `config check`, `finish`, and `replay`.
 
 ### `git paw status --json`
 
@@ -1534,6 +1573,46 @@ message of the error that stopped the queue. A refusal (exit 3) still prints
 the document, with that branch's `outcome` `refused`; an error (exit 1) prints
 it when at least one branch was processed; every other failure leaves stdout
 empty.
+
+### `git paw replay --json`
+
+```json
+{"schema_version": 1, "record": "paw-my-project-20261018T100000Z",
+ "session": "paw-my-project", "started_at": "2026-10-18T10:00:00Z",
+ "entries": [
+  {"at": "2026-10-18T10:00:00Z", "agent": null, "source": "session",
+   "kind": "started", "summary": "session paw-my-project started", "repeat": 1},
+  {"at": "2026-10-18T10:00:02Z", "agent": "feat-x", "source": "broker",
+   "kind": "status", "summary": "working", "repeat": 3},
+  {"at": "2026-10-18T10:00:03.112Z", "agent": "feat-x", "source": "transcript",
+   "kind": "tool", "summary": "Bash: cargo test", "repeat": 1},
+  {"at": "2026-10-18T10:00:07Z", "agent": "feat-x", "source": "commit",
+   "kind": "commit", "summary": "4f1c2a9 add login form", "repeat": 1}],
+ "notes": ["feat/y: CLI 'codex' has no transcript source"]}
+```
+
+The same timeline as the text output, entry for entry. `at` and `started_at`
+are RFC 3339 in UTC. `agent` is the agent id, `null` for a session-level entry.
+`source` is `session`, `broker`, `commit` or `transcript`; `kind` is the entry's
+label (`started`, `ended`, `attached`, `detached`, a broker message type such as
+`status`, `commit`, `prompt`, `message` or `tool`). `summary` is sanitized as in
+text mode. `repeat` is how many identical status heartbeats the entry stands
+for. `notes` says why a source contributed nothing; in JSON mode notes appear
+only here, never on stderr. `--raw` cannot be combined with `--json`.
+
+### `git paw replay --list --json`
+
+```json
+{"schema_version": 1,
+ "records": [{"name": "paw-my-project-20261018T100000Z", "session": "paw-my-project",
+   "started_at": "2026-10-18T10:00:00Z", "legacy": false,
+   "sources": {"manifest": true, "events": true, "terminal_capture": true},
+   "agents": [{"agent_id": "feat-x", "branch": "feat/x", "cli": "claude"}]}]}
+```
+
+`records` lists the session records newest first; with none it is `[]`. A
+`legacy` record has no manifest: its `agents` come from its capture files and
+their `cli` is `null`.
 
 ## Deprecations
 

@@ -20,6 +20,7 @@ pub mod messages;
 pub mod origin;
 pub mod publish;
 pub mod server;
+pub mod summary;
 pub mod watcher;
 pub mod wire;
 

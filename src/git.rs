@@ -2676,6 +2676,74 @@ pub(crate) fn no_assume_unchanged_with(
     Ok(())
 }
 
+/// One commit read by [`commits_in_range`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSummary {
+    /// The full commit id.
+    pub sha: String,
+    /// The abbreviated commit id.
+    pub short_sha: String,
+    /// The author date, strict ISO 8601 (`%aI`).
+    pub author_date: String,
+    /// The subject line.
+    pub subject: String,
+}
+
+/// The commits reachable from `to` but not from `from`, oldest first
+/// (`git log --reverse from..to`).
+///
+/// # Errors
+/// Returns [`PawError::BranchError`] when git cannot run or either end does
+/// not resolve.
+pub fn commits_in_range(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    from: &str,
+    to: &str,
+) -> Result<Vec<CommitSummary>, PawError> {
+    let cwd = repo_root.to_string_lossy();
+    let range = format!("{from}..{to}");
+    let output = runner
+        .run(
+            "git",
+            &[
+                "-C",
+                &cwd,
+                "log",
+                "--reverse",
+                "--format=%H%x1f%h%x1f%aI%x1f%s",
+                // A recorded ref is data: it must never parse as an option.
+                "--end-of-options",
+                &range,
+            ],
+        )
+        .map_err(|e| PawError::BranchError(format!("failed to run git log: {e}")))?;
+    if !output.success {
+        return Err(PawError::BranchError(format!(
+            "git log {range} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(parse_commit_log(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Parses `%H%x1f%h%x1f%aI%x1f%s` lines. The unit separator never occurs in
+/// the first three fields, so the subject keeps any text it holds.
+fn parse_commit_log(stdout: &str) -> Vec<CommitSummary> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\u{1f}');
+            Some(CommitSummary {
+                sha: fields.next()?.to_owned(),
+                short_sha: fields.next()?.to_owned(),
+                author_date: fields.next()?.to_owned(),
+                subject: fields.next().unwrap_or_default().to_owned(),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -5673,5 +5741,49 @@ mod commit_is_merged_into_tests {
             None,
             "the main checkout's branch is refused elsewhere"
         );
+    }
+}
+
+#[cfg(test)]
+mod commit_range_tests {
+    use std::path::Path;
+
+    use super::{CommitSummary, commits_in_range};
+    use crate::command_runner::test_support::FakeCommandRunner;
+
+    #[test]
+    fn commit_log_lines_are_parsed_and_the_range_is_never_an_option() {
+        let runner = FakeCommandRunner::succeeding(
+            "aaaa\u{1f}aa\u{1f}2026-10-18T10:00:00+02:00\u{1f}first\n\
+             bbbb\u{1f}bb\u{1f}2026-10-18T11:00:00Z\u{1f}sub\u{1f}ject: with separators\n",
+        );
+        let commits = commits_in_range(&runner, Path::new("/repo"), "s", "feat/a").unwrap();
+        assert_eq!(
+            commits,
+            [
+                CommitSummary {
+                    sha: "aaaa".into(),
+                    short_sha: "aa".into(),
+                    author_date: "2026-10-18T10:00:00+02:00".into(),
+                    subject: "first".into(),
+                },
+                CommitSummary {
+                    sha: "bbbb".into(),
+                    short_sha: "bb".into(),
+                    author_date: "2026-10-18T11:00:00Z".into(),
+                    subject: "sub\u{1f}ject: with separators".into(),
+                },
+            ]
+        );
+        let (_, args) = &runner.calls()[0];
+        let range_at = args.iter().position(|a| a == "s..feat/a").unwrap();
+        assert_eq!(args[range_at - 1], "--end-of-options");
+    }
+
+    #[test]
+    fn an_unresolvable_ref_is_an_error() {
+        let runner = FakeCommandRunner::failing("fatal: ambiguous argument 'gone'");
+        let err = commits_in_range(&runner, Path::new("/repo"), "s", "gone").unwrap_err();
+        assert!(err.to_string().contains("ambiguous argument"), "{err}");
     }
 }
