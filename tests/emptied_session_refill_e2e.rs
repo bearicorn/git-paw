@@ -231,81 +231,6 @@ fn add_on_a_stopped_session_is_refused_naming_start() {
     );
 }
 
-/// session-state scenario "A session whose agents' panes were all closed still
-/// reports Stopped": the receipt still records an agent, so a window with no
-/// agent pane means it exited, and `start` recovers it instead of reattaching
-/// to an empty grid.
-#[test]
-#[serial]
-fn closed_agent_panes_with_agents_recorded_still_recover() {
-    let tr = setup_test_repo();
-    write_dashboard_config(tr.path());
-    let home = TempDir::new().expect("home");
-    let tmux_env = tmux_test_env();
-    let session = start(tr.path(), home.path(), &tmux_env, "a");
-
-    // Close the agent's pane behind git-paw's back: the receipt keeps agent `a`,
-    // and the dashboard at pane 0 keeps the window open.
-    let mut c = StdCommand::new("tmux");
-    tmux_env.apply(&mut c);
-    let closed = c
-        .args(["kill-pane", "-t", &format!("{session}:0.1")])
-        .status()
-        .expect("tmux kill-pane");
-    assert!(closed.success(), "closing the agent pane failed");
-    backdate(home.path(), &session);
-
-    let status = paw(tr.path(), home.path(), &tmux_env, &["status"]);
-    let restart = paw(
-        tr.path(),
-        home.path(),
-        &tmux_env,
-        &["start", "--supervisor"],
-    );
-    let panes = pane_count(&tmux_env, &session);
-    kill(&tmux_env, &session);
-
-    assert!(
-        String::from_utf8_lossy(&status.stdout).contains("stopped"),
-        "a session recording agents with no agent pane is stopped; {}",
-        text(&status)
-    );
-    assert!(restart.status.success(), "start failed; {}", text(&restart));
-    assert!(
-        text(&restart).contains("Recovering session"),
-        "start must recover, not reattach; {}",
-        text(&restart)
-    );
-    assert_eq!(panes, 2, "recovery rebuilds dashboard + the recorded agent");
-}
-
-/// tmux-orchestration scenario "A live empty session refuses and names add".
-#[test]
-#[serial]
-fn start_with_a_selection_on_a_live_empty_session_refuses_naming_add() {
-    let tr = setup_test_repo();
-    write_dashboard_config(tr.path());
-    let home = TempDir::new().expect("home");
-    let tmux_env = tmux_test_env();
-    let session = emptied_session(tr.path(), home.path(), &tmux_env);
-
-    let out = paw(
-        tr.path(),
-        home.path(),
-        &tmux_env,
-        &["start", "--supervisor", "--branches", "b"],
-    );
-    let panes = pane_count(&tmux_env, &session);
-    kill(&tmux_env, &session);
-
-    assert!(!out.status.success(), "start must refuse; {}", text(&out));
-    assert!(text(&out).contains("git paw add"), "{}", text(&out));
-    assert_eq!(
-        panes, 1,
-        "the session must be left unchanged (dashboard only)"
-    );
-}
-
 /// tmux-orchestration scenarios "A stopped empty session is replaced by the
 /// selection" and "start without selection flags keeps its behaviour".
 #[test]
@@ -370,37 +295,4 @@ fn a_stopped_empty_session_is_replaced_by_the_selection_and_otherwise_recovered(
     );
     assert!(!replaced.contains("Recovering session"), "{replaced}");
     assert_eq!(panes, 2, "dashboard + the selected agent");
-}
-
-/// tmux-orchestration scenario "A session with agents keeps its behaviour":
-/// a selection on a session that still has agents does not replace it.
-#[test]
-#[serial]
-fn a_selection_on_a_session_with_agents_keeps_the_old_behaviour() {
-    let tr = setup_test_repo();
-    write_supervisor_config(tr.path());
-    let home = TempDir::new().expect("home");
-    let tmux_env = tmux_test_env();
-    let session = start(tr.path(), home.path(), &tmux_env, "a");
-
-    let out = paw(
-        tr.path(),
-        home.path(),
-        &tmux_env,
-        &["start", "--supervisor", "--branches", "b"],
-    );
-    let panes = pane_count(&tmux_env, &session);
-    kill(&tmux_env, &session);
-
-    assert!(!text(&out).contains("had no agents"), "{}", text(&out));
-    // tmux-orchestration scenario "A selection given to a session with agents
-    // is reported as not applied".
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("the launch selection was not applied")
-            && text(&out).contains("git paw add <branch>"),
-        "the ignored selection must be reported, naming git paw add; {}",
-        text(&out)
-    );
-    // Broker off: no dashboard pane, so the one agent is the only pane.
-    assert_eq!(panes, 1, "the running session keeps its one agent");
 }

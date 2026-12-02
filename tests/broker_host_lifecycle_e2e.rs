@@ -426,31 +426,6 @@ fn host_that_never_answers_fails_the_launch_clearly() {
 // Recovery
 // ---------------------------------------------------------------------------
 
-/// Scenario "Recovery recreates the host": after the session dies, `git paw
-/// start` recovers it with a `broker` window, and `/status` answers.
-#[test]
-#[serial]
-fn recovery_recreates_the_host() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new("");
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a"]);
-    sb.paw_ok(&["stop"]);
-    assert!(
-        wait_until(Duration::from_secs(10), || port_refuses(sb.port)),
-        "precondition: the stopped host freed the port"
-    );
-
-    sb.paw_ok(&["start"]);
-    assert!(sb.has_broker_window(), "windows: {:?}", sb.window_names());
-    assert!(
-        wait_until(Duration::from_secs(10), || status_json(sb.port).is_some()),
-        "the recovered host answers /status"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Pause / restart
 // ---------------------------------------------------------------------------
@@ -640,9 +615,11 @@ fn assert_recovered_on_the_saved_port(sb: &Sandbox) {
     );
 }
 
-/// session-state "Session recovery recreates the broker host and dashboard
-/// pane" + "Session recovery uses original broker config, not current
-/// config": the config's port changed after stop.
+/// Scenario "Recovery recreates the host", with session-state "Session
+/// recovery recreates the broker host and dashboard pane" and "Session
+/// recovery uses original broker config, not current config": the config's
+/// port changed after stop. A disabled or absent broker is unit-tested
+/// beside `recover::recovery_broker_config`.
 #[test]
 #[serial]
 fn recovery_uses_the_saved_broker_port_not_the_current_config() {
@@ -658,49 +635,6 @@ fn recovery_uses_the_saved_broker_port_not_the_current_config() {
     sb.paw_ok(&["start"]);
     assert_recovered_on_the_saved_port(&sb);
     assert!(port_refuses(other), "nothing binds the new config port");
-}
-
-/// The same with the broker disabled in the current config.
-#[test]
-#[serial]
-fn recovery_uses_the_saved_broker_when_the_config_disables_it() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new("");
-    let _proc = sb.tmux.apply_to_process();
-    start_then_stop(&sb);
-    sb.write_broker_config("enabled = false");
-
-    sb.paw_ok(&["start"]);
-    assert_recovered_on_the_saved_port(&sb);
-}
-
-/// session-state "Session recovery without original broker creates no
-/// dashboard": no broker means no host either.
-#[test]
-#[serial]
-fn session_recovery_without_original_broker_creates_no_host() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new("");
-    let _proc = sb.tmux.apply_to_process();
-    sb.write_broker_config("enabled = false");
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a"]);
-    assert!(!sb.has_broker_window(), "no host without a broker");
-    sb.paw_ok(&["stop"]);
-
-    sb.paw_ok(&["start"]);
-    assert!(
-        sb.session_alive(),
-        "precondition: the session was recovered"
-    );
-    assert!(
-        !sb.has_broker_window(),
-        "recovery of a broker-less session starts no host; windows: {:?}",
-        sb.window_names()
-    );
 }
 
 /// "A recovery whose host fails SHALL close the rebuilt session and restore

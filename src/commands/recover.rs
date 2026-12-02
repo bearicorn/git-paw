@@ -288,20 +288,7 @@ pub(crate) fn recover_session_detached(
     // agents will actually be handed, not the configured one — checking the
     // wrong port would let the clash `start` refuses up front slip
     // through here.
-    let recovery_broker_config = match (existing.broker_port, existing.broker_bind.as_ref()) {
-        (Some(port), Some(bind)) => config::BrokerConfig {
-            enabled: true,
-            port: Some(port),
-            bind: bind.clone(),
-            ..config.broker.clone()
-        },
-        // No saved broker fields: the rebuilt panes get no broker URL at all,
-        // so there is nothing to clash over.
-        _ => config::BrokerConfig {
-            enabled: false,
-            ..config.broker.clone()
-        },
-    };
+    let recovery_broker_config = recovery_broker_config(existing, &config.broker);
     broker::ensure_port_free_for_repo(&recovery_broker_config, repo_root)?;
 
     // Tear down any stale tmux session of this name before rebuilding so the
@@ -373,9 +360,7 @@ pub(crate) fn recover_session_detached(
     // Re-stamp the broker log path. A session saved by a git-paw that used a
     // single shared `broker.log` would otherwise have the dashboard write the
     // per-session name while purge deleted the old one, orphaning a log.
-    if updated.broker_port.is_some() {
-        updated.broker_log_path = Some(session::broker_log_path(&updated.session_name)?);
-    }
+    updated.broker_log_path = restamped_broker_log_path(&updated)?;
     // Save BEFORE the broker host starts: the host seeds its agents from the
     // saved receipt, and the dashboard resolves the broker URL from it.
     let store = SessionStore::open()?;
@@ -503,6 +488,39 @@ pub(crate) fn recover_session_detached(
         session_name: plan.name,
         resumes,
     })
+}
+
+/// The broker log path a recovered session records: the per-session name
+/// when it has a broker, whatever name an earlier git-paw saved (a single
+/// shared `broker.log` would otherwise leave the dashboard writing one file
+/// and purge deleting another); none without a broker.
+fn restamped_broker_log_path(session: &Session) -> Result<Option<std::path::PathBuf>, PawError> {
+    session
+        .broker_port
+        .map(|_| session::broker_log_path(&session.session_name))
+        .transpose()
+}
+
+/// The broker a recovery rebuilds: the SAVED port and bind when the session
+/// recorded a broker, whatever the current config says (it may have changed
+/// port or disabled the broker since); otherwise none, since the rebuilt
+/// panes get no broker URL and there is nothing to serve or clash over.
+pub(crate) fn recovery_broker_config(
+    existing: &Session,
+    current: &config::BrokerConfig,
+) -> config::BrokerConfig {
+    match (existing.broker_port, existing.broker_bind.as_ref()) {
+        (Some(port), Some(bind)) => config::BrokerConfig {
+            enabled: true,
+            port: Some(port),
+            bind: bind.clone(),
+            ..current.clone()
+        },
+        _ => config::BrokerConfig {
+            enabled: false,
+            ..current.clone()
+        },
+    }
 }
 
 /// The bundled message a resumed worker receives (`[workers] resume_message`
@@ -1395,6 +1413,90 @@ mod tests {
     /// `session-state`, "Recovery decides from the CLI's answer, then the
     /// marker": every probe answer against every marker, for a CLI with both
     /// templates, one with only a resume template, and one with neither.
+    /// Recovery re-stamps a shared broker log name onto the per-session one,
+    /// and a session without a broker gets no log path.
+    #[test]
+    fn recovery_re_stamps_the_broker_log_path_only_with_a_broker() {
+        let legacy = Session {
+            broker_port: Some(9200),
+            broker_log_path: Some(PathBuf::from("/old/broker.log")),
+            ..crate::session::test_support::session()
+        };
+        assert_eq!(
+            restamped_broker_log_path(&legacy).unwrap(),
+            Some(session::broker_log_path(&legacy.session_name).unwrap())
+        );
+        let no_broker = Session {
+            broker_port: None,
+            broker_log_path: None,
+            ..crate::session::test_support::session()
+        };
+        assert_eq!(restamped_broker_log_path(&no_broker).unwrap(), None);
+    }
+
+    /// session-state "Session recovery uses original broker config, not
+    /// current config" and "Session recovery without original broker creates
+    /// no dashboard": the saved broker wins over a changed or disabled config,
+    /// and a session saved without one recovers without one.
+    #[test]
+    fn recovery_rebuilds_the_saved_broker_whatever_the_config_says() {
+        let saved = Session {
+            broker_port: Some(9200),
+            broker_bind: Some("127.0.0.1".to_string()),
+            ..crate::session::test_support::session()
+        };
+        let unsaved = Session {
+            broker_port: None,
+            broker_bind: None,
+            ..crate::session::test_support::session()
+        };
+        for current in [
+            config::BrokerConfig {
+                enabled: true,
+                port: Some(9300),
+                ..Default::default()
+            },
+            config::BrokerConfig {
+                enabled: false,
+                ..Default::default()
+            },
+        ] {
+            let rebuilt = recovery_broker_config(&saved, &current);
+            assert!(rebuilt.enabled, "{current:?}");
+            assert_eq!(rebuilt.port, Some(9200), "{current:?}");
+            assert_eq!(rebuilt.url(), "http://127.0.0.1:9200", "{current:?}");
+            assert!(
+                !recovery_broker_config(&unsaved, &current).enabled,
+                "{current:?}"
+            );
+        }
+    }
+
+    /// `session-state`, "Custom message and opt-out": a resumed worker gets
+    /// the bundled message, `[workers] resume_message` in its place, or none
+    /// with `resume_nudge = false`.
+    #[test]
+    fn the_resume_message_follows_the_config() {
+        let bundled = RESUME_NUDGE.trim_end().to_string();
+        for (toml, expected) in [
+            ("", Some(bundled.as_str())),
+            (
+                "[workers]\nresume_message = \"carry on\"\n",
+                Some("carry on"),
+            ),
+            ("[workers]\nresume_nudge = false\n", None),
+        ] {
+            let config = crate::config::wire::test_support::parse_config(toml).expect("config");
+            let messages = RecoveryMessages::from_config(
+                &config,
+                Path::new("/nonexistent"),
+                None,
+                SessionMode::Coordinated,
+            );
+            assert_eq!(messages.resume.as_deref(), expected, "{toml:?}");
+        }
+    }
+
     #[test]
     fn the_resume_decision_follows_the_probe_then_the_marker() {
         use ResumeDecision::{FreshAssign, FreshNone, Resume as R};

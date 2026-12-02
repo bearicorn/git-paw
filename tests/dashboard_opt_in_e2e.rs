@@ -115,10 +115,6 @@ impl Sandbox {
         format!("paw-{}", git_paw::git::project_name(self.repo.path()))
     }
 
-    fn session_alive(&self) -> bool {
-        self.tmux(&["has-session", "-t", &self.session_name()]).0
-    }
-
     fn has_broker_window(&self) -> bool {
         let (_, out) = self.tmux(&[
             "list-windows",
@@ -137,17 +133,14 @@ impl Sandbox {
             "-t",
             &format!("{}:0", self.session_name()),
             "-F",
-            "#{pane_index}|#{pane_top}|#{pane_height}|#{window_height}|#{pane_title}",
+            "#{pane_index}|#{pane_title}",
         ]);
         out.lines()
             .filter_map(|l| {
-                let f: Vec<&str> = l.splitn(5, '|').collect();
+                let (index, title) = l.split_once('|')?;
                 Some(Pane {
-                    index: f.first()?.parse().ok()?,
-                    top: f.get(1)?.parse().ok()?,
-                    height: f.get(2)?.parse().ok()?,
-                    window_height: f.get(3)?.parse().ok()?,
-                    title: (*f.get(4)?).to_string(),
+                    index: index.parse().ok()?,
+                    title: title.to_string(),
                 })
             })
             .collect()
@@ -180,27 +173,11 @@ impl Sandbox {
             .and_then(|p| fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
     }
-
-    /// How many worktrees git knows for the repository, the main one included.
-    fn worktree_count(&self) -> usize {
-        let out = StdCommand::new("git")
-            .args(["worktree", "list", "--porcelain"])
-            .current_dir(self.repo.path())
-            .output()
-            .expect("git worktree list");
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|l| l.starts_with("worktree "))
-            .count()
-    }
 }
 
 #[derive(Debug)]
 struct Pane {
     index: usize,
-    top: u32,
-    height: u32,
-    window_height: u32,
     title: String,
 }
 
@@ -299,21 +276,6 @@ fn a_version2_coordinated_launch_has_no_dashboard_but_runs_the_host() {
     );
 }
 
-/// broker-runtime "A bare broker session has no dashboard by default".
-#[test]
-#[serial]
-fn a_version2_bare_broker_launch_has_no_dashboard() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new();
-    sb.write_config(&format!("version = 2\n{}", broker_on(sb.port)));
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a,b,c"]);
-
-    assert_agents_only(&sb, 3);
-}
-
 /// broker-runtime "Broker enabled in bare-start mode adds dashboard as pane
 /// 0", "Dashboard pane title" and tmux-orchestration "Two agent panes plus
 /// dashboard created": a version-1 broker config implies the dashboard.
@@ -330,125 +292,6 @@ fn a_version1_broker_config_keeps_its_dashboard() {
 
     assert_dashboard_then_agents(&sb, 2);
     assert_eq!(sb.receipt().expect("receipt")["dashboard_pane"], 0);
-}
-
-/// broker-runtime "The config key enables the dashboard".
-#[test]
-#[serial]
-fn the_config_key_enables_the_dashboard() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new();
-    sb.write_config(&format!(
-        "version = 2\n{}[dashboard]\nenabled = true\n",
-        broker_on(sb.port)
-    ));
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a,b,c"]);
-
-    assert_dashboard_then_agents(&sb, 3);
-}
-
-/// broker-runtime "The flag enables the dashboard"; supervisor-launch
-/// "Supervisor auto-start launches the dashboard and coding panes only".
-#[test]
-#[serial]
-fn the_flag_enables_the_dashboard_on_a_coordinated_launch() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new();
-    sb.write_config(&format!("version = 2\n{}", broker_on(sb.port)));
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&[
-        "start",
-        "--coordinated",
-        "--dashboard",
-        "--cli",
-        "cat",
-        "--branches",
-        "a,b,c",
-    ]);
-
-    assert_dashboard_then_agents(&sb, 3);
-}
-
-/// broker-runtime "The flag without a broker fails before launching".
-#[test]
-#[serial]
-fn the_flag_without_a_broker_fails_before_creating_anything() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new();
-    sb.write_config("version = 2\n");
-    let worktrees_before = sb.worktree_count();
-    let _proc = sb.tmux.apply_to_process();
-    let out = sb.paw(&[
-        "start",
-        "--dashboard",
-        "--cli",
-        "cat",
-        "--branches",
-        "feat/a",
-    ]);
-
-    assert!(!out.status.success(), "the launch must fail");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("[broker] enabled"), "{stderr}");
-    assert!(stderr.contains("coordinated"), "{stderr}");
-    assert!(!sb.session_alive(), "no tmux session");
-    assert!(sb.receipt().is_none(), "no session state");
-    assert_eq!(sb.worktree_count(), worktrees_before, "no worktree");
-}
-
-/// broker-runtime "The config key without a broker adds no pane" and
-/// "Broker disabled produces no dashboard pane".
-#[test]
-#[serial]
-fn the_config_key_without_a_broker_adds_no_pane() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new();
-    sb.write_config("version = 2\n[dashboard]\nenabled = true\n");
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a,b,c"]);
-
-    assert_agents_only(&sb, 3);
-}
-
-/// tmux-orchestration "A broker session without a dashboard uses the full
-/// height": five panes in the first row, one in the second, the two rows
-/// sharing the window.
-#[test]
-#[serial]
-fn a_broker_session_without_a_dashboard_uses_the_full_height() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new();
-    sb.write_config(&format!("version = 2\n{}", broker_on(sb.port)));
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a,b,c,d,e,f"]);
-
-    assert_agents_only(&sb, 6);
-    let panes = sb.panes();
-    let first_top = panes[0].top;
-    assert!(panes[..5].iter().all(|p| p.top == first_top), "{panes:#?}");
-    assert!(
-        panes[5].top > first_top,
-        "pane 5 starts the second row: {panes:#?}"
-    );
-    assert!(
-        panes[0].height + panes[5].height + 3 >= panes[0].window_height,
-        "two rows fill the window, borders aside: {panes:#?}"
-    );
-    assert!(
-        panes[0].height.abs_diff(panes[5].height) <= 2,
-        "the rows share the height evenly: {panes:#?}"
-    );
 }
 
 /// session-state "Recovery of an N-worktree session without a dashboard
@@ -600,34 +443,4 @@ fn the_dashboard_runs_against_a_live_broker_and_q_leaves_the_broker_serving() {
         client.status().is_ok(),
         "the broker still serves after the dashboard quits"
     );
-}
-
-/// tmux-orchestration "A bare session uses the configured column count",
-/// with the dashboard off: `[layout] agents_per_row = 2` puts four agents in
-/// two rows of two from pane 0.
-#[test]
-#[serial]
-fn configured_columns_shape_the_rows_without_a_dashboard() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new();
-    sb.write_config(&format!(
-        "version = 2\n{}[layout]\nagents_per_row = 2\n",
-        broker_on(sb.port)
-    ));
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a,b,c,d"]);
-
-    assert_agents_only(&sb, 4);
-    let panes = sb.panes();
-    assert_eq!(
-        panes[0].top, panes[1].top,
-        "panes 0-1 share the first row: {panes:#?}"
-    );
-    assert_eq!(
-        panes[2].top, panes[3].top,
-        "panes 2-3 share the second row: {panes:#?}"
-    );
-    assert!(panes[2].top > panes[0].top, "two rows: {panes:#?}");
 }

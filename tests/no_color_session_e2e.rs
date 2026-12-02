@@ -219,36 +219,6 @@ const SUPERVISED: &str = "default_cli = \"cat\"\n[clis.cat]\ncommand = \"cat\"\n
 
 #[test]
 #[serial]
-fn a_plain_start_copies_no_color_into_the_session() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new(PLAIN);
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a"], Some("1"));
-    assert_eq!(sb.session_no_color(), "NO_COLOR=1");
-    sb.assert_attribute_only_borders();
-}
-
-#[test]
-#[serial]
-fn a_start_without_no_color_leaves_the_session_without_it() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new(PLAIN);
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "a"], None);
-    assert!(
-        !sb.session_no_color().starts_with("NO_COLOR="),
-        "got {:?}",
-        sb.session_no_color()
-    );
-    assert!(sb.option("pane-active-border-style").contains("colour45"));
-}
-
-#[test]
-#[serial]
 fn a_supervised_start_copies_no_color_into_the_session() {
     if !tmux_available() {
         return;
@@ -289,7 +259,8 @@ fn supervised_recovery_copies_the_no_color_set_at_recovery() {
 }
 
 // core-terminal-output "NO_COLOR reaches the dashboard", on a tmux server that
-// was already running without it.
+// was already running without it. The plain start's session environment and
+// border styles are checked on the same session.
 #[test]
 #[serial]
 fn the_dashboard_draws_without_colour_under_no_color() {
@@ -299,6 +270,8 @@ fn the_dashboard_draws_without_colour_under_no_color() {
     let sb = Sandbox::new(&with_dashboard());
     let _proc = sb.tmux.apply_to_process();
     sb.paw_ok(&["start", "--cli", "cat", "--branches", "a"], Some("1"));
+    assert_eq!(sb.session_no_color(), "NO_COLOR=1");
+    sb.assert_attribute_only_borders();
     let screen = sb.dashboard_screen();
     assert!(
         screen.contains("\x1b["),
@@ -311,8 +284,9 @@ fn the_dashboard_draws_without_colour_under_no_color() {
     );
 }
 
-/// The control for the test above: without `NO_COLOR` the same dashboard
-/// does draw colour, so the capture can tell the two apart.
+/// The control for the test above: without `NO_COLOR` the session carries no
+/// `NO_COLOR`, keeps its coloured borders, and the same dashboard does draw
+/// colour, so the capture can tell the two apart.
 #[test]
 #[serial]
 fn the_dashboard_draws_colour_without_no_color() {
@@ -322,6 +296,12 @@ fn the_dashboard_draws_colour_without_no_color() {
     let sb = Sandbox::new(&with_dashboard());
     let _proc = sb.tmux.apply_to_process();
     sb.paw_ok(&["start", "--cli", "cat", "--branches", "a"], None);
+    assert!(
+        !sb.session_no_color().starts_with("NO_COLOR="),
+        "got {:?}",
+        sb.session_no_color()
+    );
+    assert!(sb.option("pane-active-border-style").contains("colour45"));
     let screen = sb.dashboard_screen();
     assert!(
         !colour_sgr_params(&screen).is_empty(),

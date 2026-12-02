@@ -2050,6 +2050,34 @@ mod tests {
         assert!(notice.contains("launched with (12)"), "{notice}");
     }
 
+    /// tmux-orchestration "A live empty session refuses and names add" and
+    /// "A selection given to a session with agents is reported as not
+    /// applied": both messages point at `git paw add`.
+    #[test]
+    fn a_live_empty_session_with_a_selection_is_refused_naming_add() {
+        let existing = crate::session::Session {
+            worktrees: Vec::new(),
+            ..crate::session::test_support::session()
+        };
+        let mut out = crate::commands::CaptureOutput::default();
+        let err = super::handle_existing_session(
+            std::path::Path::new("/nonexistent"),
+            &existing,
+            &SessionStatus::Active,
+            true,
+            None,
+            &mut out,
+        )
+        .expect_err("a live empty session refuses a selection");
+        assert!(err.to_string().contains("git paw add"), "{err}");
+        let ignored = super::selection_ignored_notice(&existing.session_name);
+        assert!(
+            ignored.contains("the launch selection was not applied")
+                && ignored.contains("git paw add <branch>"),
+            "{ignored}"
+        );
+    }
+
     // tmux-orchestration / *start never ignores launch selection on a session
     // with no agents*: each scenario's decision.
     #[test]
@@ -2114,6 +2142,96 @@ mod tests {
                 "{scenario}"
             );
         }
+    }
+
+    /// A paused session holding `feat/b`'s boot prompt (and entry point) for
+    /// the restart, with `feat/b`'s worktree at `worktree`.
+    fn held_session(worktree: &std::path::Path) -> crate::session::Session {
+        let mut session = crate::session::test_support::session();
+        session.session_name = crate::domain::SessionName::from_recorded("paw-held".to_string());
+        session.repo_path = std::path::PathBuf::from("/");
+        session.worktrees = vec![crate::session::WorktreeEntry {
+            branch: "feat/b".to_string(),
+            worktree_path: crate::domain::WorktreePath::new(worktree.to_path_buf()),
+            pending_boot_prompt: Some("do the task".to_string()),
+            pending_entry_point: Some("/opsx:apply b".to_string()),
+            ..crate::session::test_support::worktree_entry()
+        }];
+        session
+    }
+
+    fn typed_anything(fake: &crate::terminal::fake::FakeBackend) -> bool {
+        fake.operations().iter().any(|op| {
+            matches!(
+                op,
+                crate::terminal::fake::Operation::SendText { .. }
+                    | crate::terminal::fake::Operation::SendKey { .. }
+            )
+        })
+    }
+
+    /// A restart does not submit a held prompt on top of a first-run dialog:
+    /// it names the agent and its condition, and keeps the prompt for the
+    /// next resume from pause.
+    #[test]
+    fn a_held_prompt_stays_held_over_a_first_run_dialog() {
+        let worktree = tempfile::tempdir().unwrap();
+        let mut session = held_session(worktree.path());
+        let fake = crate::terminal::fake::FakeBackend::new();
+        let surface = fake.add_surface("paw-held", 0, Some(worktree.path()));
+        fake.script_screens(&surface, &[Some("Bypass Permissions mode\n")]);
+        let mut out = crate::commands::CaptureOutput::default();
+
+        super::submit_held_boot_prompts(
+            &fake,
+            &mut session,
+            &crate::config::PawConfig::default(),
+            &mut out,
+        );
+
+        assert!(!typed_anything(&fake), "{:?}", fake.operations());
+        assert_eq!(
+            session.worktrees[0].pending_boot_prompt.as_deref(),
+            Some("do the task")
+        );
+        let warnings = out.warnings.join("\n");
+        assert!(warnings.contains("acceptance dialog"), "{warnings}");
+        assert!(warnings.contains("feat/b"), "{warnings}");
+        assert!(
+            warnings.contains("stay held") && warnings.contains("resumed from pause"),
+            "{warnings}"
+        );
+    }
+
+    /// A held agent whose pane is gone is reported, types into no other pane,
+    /// and keeps both its prompt and its entry point held together.
+    #[test]
+    fn a_held_prompt_and_entry_point_stay_held_when_the_pane_is_gone() {
+        let worktree = tempfile::tempdir().unwrap();
+        let foreign = tempfile::tempdir().unwrap();
+        let mut session = held_session(worktree.path());
+        let fake = crate::terminal::fake::FakeBackend::new();
+        fake.add_surface("paw-held", 0, Some(foreign.path()));
+        let mut out = crate::commands::CaptureOutput::default();
+
+        super::submit_held_boot_prompts(
+            &fake,
+            &mut session,
+            &crate::config::PawConfig::default(),
+            &mut out,
+        );
+
+        assert!(!typed_anything(&fake), "{:?}", fake.operations());
+        assert_eq!(
+            session.worktrees[0].pending_boot_prompt.as_deref(),
+            Some("do the task")
+        );
+        assert_eq!(
+            session.worktrees[0].pending_entry_point.as_deref(),
+            Some("/opsx:apply b")
+        );
+        let warnings = out.warnings.join("\n");
+        assert!(warnings.contains("pane not found"), "{warnings}");
     }
 
     /// A worker added to a paused session at `auto` gets its prompt only on

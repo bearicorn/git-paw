@@ -15,6 +15,8 @@
 //!
 //! Maps to openspec/changes/auto-approve-scope-v0-6-x/specs/stuck-prompt-detection/spec.md
 
+#[path = "helpers/packages.rs"]
+mod packages;
 #[path = "helpers/script_cmd.rs"]
 mod script_cmd;
 
@@ -27,13 +29,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use assert_cmd::Command;
 use serial_test::serial;
 use tempfile::TempDir;
-
-fn cmd() -> Command {
-    Command::cargo_bin("git-paw").expect("binary exists")
-}
 
 /// Directory holding the freshly built binary, prepended to `stuck-eval`'s
 /// child `PATH` so `git paw __prompt-profile` (sourced by sweep.sh via
@@ -156,16 +153,7 @@ struct Fixture {
 fn setup() -> Fixture {
     let tmp = TempDir::new().expect("tempdir");
     init_git_repo(tmp.path());
-    let init_out = cmd()
-        .current_dir(tmp.path())
-        .arg("init")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(60))
-        .output()
-        .expect("git paw init");
-    assert!(init_out.status.success());
+    let sweep = packages::install_helper("sweep.sh", &tmp.path().join(".git-paw/scripts"));
 
     let (port, bodies, stop) = spawn_publish_recorder();
     fs::write(
@@ -174,7 +162,6 @@ fn setup() -> Fixture {
     )
     .expect("write config");
 
-    let sweep = tmp.path().join(".git-paw/scripts/sweep.sh");
     let root = tmp.path().to_path_buf();
     Fixture {
         _tmp: tmp,

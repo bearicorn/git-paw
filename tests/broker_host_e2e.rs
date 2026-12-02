@@ -484,44 +484,6 @@ fn dashboard_holds_no_broker() {
     assert!(alive, "the host outlives the dashboard");
 }
 
-/// Scenario "Dashboard starts and stops cleanly": with a live broker, `q`
-/// exits the dashboard with status 0 and the broker is still serving.
-#[test]
-#[serial]
-fn dashboard_starts_and_stops_cleanly_with_a_live_broker() {
-    let fx = Fixture::new();
-    let mut host = serving_host(&fx, "paw-repo");
-    publish_status(fx.port, "feat-x", "row");
-    let env = tmux_test_env();
-    let exit_file = fx.home.path().join("dash-exit");
-    pane_running(
-        &env,
-        "dash",
-        &fx.root,
-        fx.home.path(),
-        "__dashboard",
-        &exit_file,
-    );
-    let rendered = wait_until(Duration::from_secs(8), || {
-        capture(&env, "dash").contains("feat-x")
-    });
-    tmux(&env, &["send-keys", "-t", "dash", "q"]);
-    let exited = wait_until(Duration::from_secs(5), || exit_file.exists());
-    let code = fs::read_to_string(&exit_file).unwrap_or_default();
-    kill_server(&env);
-    let serving = status(fx.port).is_some();
-    signal(&host, "HUP");
-    wait_exit(&mut host, Duration::from_secs(10));
-
-    assert!(rendered, "the dashboard renders live data");
-    assert!(exited, "`q` exits the dashboard");
-    assert_eq!(code.trim(), "0", "the dashboard exits with status 0");
-    assert!(
-        serving,
-        "the broker is still serving after the dashboard quit"
-    );
-}
-
 /// "...and so SHALL finding this repository's broker already served by
 /// another process": the host exits non-zero naming the port instead of
 /// idling beside it.

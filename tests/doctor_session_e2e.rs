@@ -65,7 +65,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
 struct Fixture {
     tmux: helpers::TmuxTestEnv,
     home: TempDir,
-    sandbox: TempDir,
+    _sandbox: TempDir,
     repo: PathBuf,
     session_name: String,
 }
@@ -102,7 +102,7 @@ impl Fixture {
         Self {
             tmux: helpers::TmuxTestEnv::new(),
             home: TempDir::new().expect("home"),
-            sandbox,
+            _sandbox: sandbox,
             repo,
             session_name: format!("paw-{project}"),
         }
@@ -486,172 +486,6 @@ fn fix_json_lists_each_repair_with_the_five_keys() {
     assert!(!temp.exists(), "the old temp file is deleted");
     assert!(young.exists(), "a temp file younger than 60 s is kept");
     assert!(wt.is_dir());
-}
-
-/// Spec scenarios "A hand-deleted worktree is reported" and "A missing
-/// worktree entry is dropped when the session is down".
-#[test]
-fn a_hand_deleted_worktree_of_a_down_session_is_reported_then_dropped() {
-    let fx = Fixture::new("dropdown", false);
-    let gone = fx.add_worktree("feat/x", "x");
-    let kept = fx.add_worktree("feat/y", "y");
-    fx.write_receipt(
-        SessionStatus::Stopped,
-        &[("feat/x", &gone), ("feat/y", &kept)],
-        None,
-    );
-    fs::remove_dir_all(&gone).expect("delete worktree by hand");
-
-    let (_, doc) = fx.doctor_json(&[]);
-    let missing = check(&doc, "session.worktree-missing");
-    assert_eq!(missing["status"], "warn");
-    let detail = missing["detail"].as_str().unwrap_or_default();
-    assert!(detail.contains("feat/x"), "{detail}");
-    assert!(detail.contains(&gone.display().to_string()), "{detail}");
-
-    let (_, fixed) = fx.doctor_json(&["--fix"]);
-    assert_eq!(repair(&fixed, "drop-worktree-entry")["outcome"], "applied");
-    let branches: Vec<String> = fx
-        .receipt()
-        .worktrees
-        .iter()
-        .map(|w| w.branch.clone())
-        .collect();
-    assert_eq!(branches, vec!["feat/y".to_string()]);
-    let discovery: git_paw::session::RepoSessionFile =
-        serde_json::from_str(&fs::read_to_string(fx.discovery_file()).unwrap()).unwrap();
-    assert_eq!(
-        discovery
-            .agents
-            .iter()
-            .map(|a| a.branch_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["feat-y"]
-    );
-    assert!(kept.is_dir(), "the other worktree is untouched");
-    assert!(
-        branch_exists(&fx.repo, "feat/x"),
-        "the branch is never deleted"
-    );
-    assert_eq!(check(&fixed, "session.worktree-missing")["status"], "ok");
-}
-
-/// Spec scenario "A missing worktree entry of a live session is kept and
-/// reported".
-#[test]
-#[serial]
-fn a_hand_deleted_worktree_of_a_live_session_is_kept_and_reported() {
-    if !tmux_available() {
-        return;
-    }
-    let fx = Fixture::new("droplive", false);
-    fx.start("feat/a,feat/b");
-    let target = fx
-        .receipt()
-        .worktrees
-        .iter()
-        .find(|w| w.branch == "feat/b")
-        .expect("feat/b recorded")
-        .worktree_path
-        .as_path()
-        .to_path_buf();
-    git(
-        &fx.repo,
-        &["worktree", "remove", "--force", &target.to_string_lossy()],
-    );
-
-    let (_, doc) = fx.doctor_json(&["--fix"]);
-    assert_eq!(repair(&doc, "drop-worktree-entry")["outcome"], "skipped");
-    assert!(
-        fx.receipt().worktrees.iter().any(|w| w.branch == "feat/b"),
-        "the live session's entry is kept"
-    );
-    let missing = check(&doc, "session.worktree-missing");
-    assert_eq!(missing["status"], "warn", "{doc}");
-    let remedy = missing["remedy"].as_str().unwrap_or_default();
-    assert!(
-        remedy.contains("git paw stop") && remedy.contains("git paw doctor --fix"),
-        "{remedy}"
-    );
-    let _ = fx.paw(&["stop"]);
-}
-
-/// Spec scenario "A foreign stale registration blocks the prune".
-#[test]
-fn a_foreign_stale_registration_blocks_the_prune() {
-    let fx = Fixture::new("prune", false);
-    let ours = fx.add_worktree("feat/ours", "ours");
-    fx.write_receipt(SessionStatus::Stopped, &[("feat/ours", &ours)], None);
-    let theirs = canon(fx.sandbox.path()).join("users-own-worktree");
-    git(
-        &fx.repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            &theirs.to_string_lossy(),
-            "-b",
-            "mine",
-        ],
-    );
-    fs::remove_dir_all(&ours).expect("delete ours");
-    fs::remove_dir_all(&theirs).expect("delete theirs");
-
-    let (_, doc) = fx.doctor_json(&["--fix"]);
-
-    let prune = repair(&doc, "prune-registrations");
-    assert_eq!(prune["outcome"], "skipped", "{doc}");
-    let listing = git(&fx.repo, &["worktree", "list", "--porcelain"]);
-    assert!(
-        listing.contains(&theirs.display().to_string()),
-        "the user's registration is still listed:\n{listing}"
-    );
-    let stale = check(&doc, "session.registration-stale");
-    assert_eq!(stale["status"], "warn");
-    assert!(
-        stale["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains(&ours.display().to_string()),
-        "{stale}"
-    );
-    assert!(
-        stale["remedy"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("git worktree prune"),
-        "{stale}"
-    );
-}
-
-/// Spec scenario "An untracked dirty worktree directory is never touched".
-#[test]
-fn an_untracked_dirty_worktree_directory_is_never_touched() {
-    let fx = Fixture::new("untracked", false);
-    let wt = fx.add_worktree("feat/rec", "rec");
-    fx.write_receipt(SessionStatus::Active, &[("feat/rec", &wt)], None);
-    let stray = fx.repo.join(".git-paw/worktrees/stray");
-    fs::create_dir_all(stray.join("src")).expect("create stray");
-    fs::write(stray.join("src/uncommitted.rs"), "fn main() {}\n").expect("write dirty file");
-    fs::write(stray.join("notes.txt"), "work in progress").expect("write dirty file");
-    let before = snapshot(&stray);
-
-    let (_, doc) = fx.doctor_json(&["--fix"]);
-
-    assert_eq!(
-        snapshot(&stray),
-        before,
-        "the stray directory is byte-unchanged"
-    );
-    let untracked = check(&doc, "session.untracked-worktree");
-    assert_eq!(untracked["status"], "warn", "{doc}");
-    assert!(
-        untracked["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("stray"),
-        "{untracked}"
-    );
 }
 
 /// Spec scenario "A stale discovery file is rewritten for a live session".

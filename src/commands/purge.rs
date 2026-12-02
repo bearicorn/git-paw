@@ -307,6 +307,24 @@ pub(crate) fn discard_session(
     Ok(())
 }
 
+/// The sessions `purge --stale` acts on: those whose receipt and `liveness`
+/// make them stale, limited to `repo_root`'s sessions when one is given
+/// (`None` sweeps every repository).
+fn select_stale(
+    sessions: Vec<session::Session>,
+    repo_root: Option<&Path>,
+    liveness: impl Fn(&session::Session) -> tmux::SessionLiveness,
+) -> Vec<session::Session> {
+    sessions
+        .into_iter()
+        .filter(|s| {
+            repo_root.is_none_or(|root| session::session_belongs_to_repo(s, root))
+                && session::DisplayStatus::from_receipt(&s.status, liveness(s))
+                    == session::DisplayStatus::Stale
+        })
+        .collect()
+}
+
 /// Purges only stale sessions (receipt claims active but the tmux session is
 /// gone), scoped to `opts.repo_root` when set, else to every repository on
 /// the machine. Live sessions are always left untouched.
@@ -334,19 +352,9 @@ pub fn purge_stale(
     let all = session::load_all_sessions_in(&sessions_dir)?;
 
     let PurgeStaleOptions { repo_root, force } = opts;
-    let stale: Vec<session::Session> = all
-        .into_iter()
-        .filter(|s| {
-            if let Some(root) = &repo_root
-                && !session::session_belongs_to_repo(s, root)
-            {
-                return false;
-            }
-            let liveness = tmux::session_liveness(s.session_name.as_str());
-            session::DisplayStatus::from_receipt(&s.status, liveness)
-                == session::DisplayStatus::Stale
-        })
-        .collect();
+    let stale = select_stale(all, repo_root.as_deref(), |s| {
+        tmux::session_liveness(s.session_name.as_str())
+    });
 
     let mut outcome = PurgeStaleOutcome::default();
     if stale.is_empty() {
@@ -963,6 +971,49 @@ mod tests {
     use std::process::Command as StdCommand;
     use std::time::UNIX_EPOCH;
     use tempfile::TempDir;
+
+    /// `purge --stale`'s selection: only an active receipt whose session is
+    /// gone is stale; a live session never is, in this repository or another;
+    /// the default scope is this repository, `--all-repos` every repository.
+    #[test]
+    fn purge_stale_selects_only_gone_sessions_in_scope() {
+        use crate::terminal::SessionLiveness::{Alive, Stale};
+        let here = Path::new("/repos/here");
+        let there = Path::new("/repos/there");
+        let session = |name: &str, repo: &Path, status: SessionStatus| crate::session::Session {
+            session_name: crate::domain::SessionName::from_recorded(name.to_string()),
+            repo_path: repo.to_path_buf(),
+            status,
+            ..crate::session::test_support::session()
+        };
+        let sessions = || {
+            vec![
+                session("here-gone", here, SessionStatus::Active),
+                session("here-live", here, SessionStatus::Active),
+                session("here-stopped", here, SessionStatus::Stopped),
+                session("there-gone", there, SessionStatus::Active),
+                session("there-live", there, SessionStatus::Active),
+            ]
+        };
+        let liveness = |s: &crate::session::Session| {
+            if s.session_name.as_str().ends_with("-live") {
+                Alive
+            } else {
+                Stale
+            }
+        };
+        for (scope, expected) in [
+            (Some(here), vec!["here-gone"]),
+            (None, vec!["here-gone", "there-gone"]),
+        ] {
+            let names: Vec<String> = select_stale(sessions(), scope, liveness)
+                .iter()
+                .map(|s| s.session_name.to_string())
+                .collect();
+            assert_eq!(names, expected, "scope {scope:?}");
+        }
+        assert!(select_stale(Vec::new(), Some(here), liveness).is_empty());
+    }
 
     // --- purge UX ---
 

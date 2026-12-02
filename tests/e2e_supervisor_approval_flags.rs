@@ -1,24 +1,14 @@
-//! E2E observable: `[supervisor].approval` shapes no pane command — no pane
-//! runs an orchestrator — while coding-agent panes keep resolving their flags
-//! from `agent_approval`; and supervised recovery rebuilds the dashboard plus
-//! the agents, whatever layout the stopped session was saved with.
-//!
-//! Maps to supervisor-config scenarios `approval does not change any pane
-//! command`, `Coding agents resolve from agent_approval` and `Pre-relocation
-//! config with approval still loads`, and to session-state scenarios
-//! `Recovery of a pre-relocation session rebuilds the new layout` and
-//! supervisor-launch `Supervised recovery applies the same fallback`.
-//!
-//! Pane tests use an input-sink stub CLI, not a shell: a shell would parse the
-//! injected boot block as commands. The sentinel flag comes in via
-//! `approval_args`.
+//! E2E: supervised recovery rebuilds the dashboard plus the agents, whatever
+//! layout the stopped session was saved with (session-state "Recovery of a
+//! pre-relocation session rebuilds the new layout", supervisor-launch
+//! "Supervised recovery applies the same fallback"). How workers resolve
+//! their approval level is unit-tested in `src/config/tests.rs`.
 //!
 //! Skips if tmux is unavailable.
 
 use std::fs;
 use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -26,16 +16,6 @@ use tempfile::TempDir;
 
 mod helpers;
 use helpers::*;
-
-/// Sentinel flag mapped to `full-auto` via the sink's `[clis]` override;
-/// unique enough that it can only appear in a pane through a full-auto command.
-const SENTINEL_FLAG: &str = "--paw-full-auto-sentinel";
-
-/// The input-sink stub's binary name and `[clis]` key.
-const SINK_CLI: &str = "paw-approval-sink";
-
-/// Line prefix the sink prints, with its arguments, once it is running.
-const SINK_MARKER: &str = "PAW_APPROVAL_SINK";
 
 fn cmd() -> Command {
     Command::cargo_bin("git-paw").expect("binary exists")
@@ -69,33 +49,6 @@ fn rename_repo_basename(tr: &TestRepo, new_basename: &str) -> std::path::PathBuf
     renamed
 }
 
-/// Captures `pane` of `session` repeatedly until `needle` appears or the
-/// timeout elapses. Returns the final capture (which may lack the needle —
-/// callers assert).
-fn capture_pane_until(env: &TmuxTestEnv, session: &str, pane: usize, needle: &str) -> String {
-    let target = format!("{session}:0.{pane}");
-    // Polls, so a long deadline costs nothing when the pane is quick; a
-    // parallel suite can take tens of seconds to boot two agent CLIs.
-    let deadline = Instant::now() + LAUNCH_TIMEOUT;
-    let mut buffer = String::new();
-    while Instant::now() < deadline {
-        let mut capture_cmd = StdCommand::new("tmux");
-        env.apply(&mut capture_cmd);
-        if let Ok(out) = capture_cmd
-            .args(["capture-pane", "-t", &target, "-p", "-S", "-2000"])
-            .output()
-            && out.status.success()
-        {
-            buffer = String::from_utf8_lossy(&out.stdout).to_string();
-            if buffer.contains(needle) {
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    buffer
-}
-
 fn kill_session(env: &TmuxTestEnv, name: &str) {
     let mut kill_cmd = StdCommand::new("tmux");
     env.apply(&mut kill_cmd);
@@ -120,179 +73,6 @@ fn pane_roles(env: &TmuxTestEnv, session: &str) -> Vec<String> {
         .lines()
         .map(ToString::to_string)
         .collect()
-}
-
-/// Launches `git paw start --coordinated --branches a,b` with `config` and
-/// returns `(session name, stdout, stderr)`; the caller kills the session.
-fn launch(tr: &TestRepo, env: &TmuxTestEnv, config: &str) -> (Option<String>, String, String) {
-    let paw_dir = tr.path().join(".git-paw");
-    fs::create_dir_all(&paw_dir).expect("create .git-paw");
-    fs::write(paw_dir.join("config.toml"), config).expect("write config");
-
-    // The sink lives in the test's sandbox, so it outlives the launch.
-    let sink_dir = tr
-        .path()
-        .parent()
-        .expect("repo has parent")
-        .join("sink-bin");
-    fs::create_dir_all(&sink_dir).expect("create sink bin dir");
-    write_input_sink_cli(&sink_dir, SINK_CLI, SINK_MARKER);
-    let path_env = format!(
-        "{}:{}",
-        sink_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-
-    let home = TempDir::new().expect("home tempdir");
-    let mut start = cmd();
-    env.apply_assert(&mut start);
-    let out = start
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env("PATH", &path_env)
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--coordinated", "--branches", "a,b"])
-        .timeout(LAUNCH_TIMEOUT)
-        .output()
-        .expect("run start");
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(
-        out.status.success(),
-        "supervisor start failed ({}); stdout:\n{stdout}\nstderr:\n{stderr}",
-        describe_exit(out.status)
-    );
-    let session = stdout
-        .lines()
-        .find(|l| l.contains("tmux attach -t"))
-        .and_then(|l| l.split_whitespace().last())
-        .map(ToString::to_string);
-    (session, stdout, stderr)
-}
-
-/// Scenario "approval does not change any pane command": `approval =
-/// "full-auto"` with `agent_approval = "auto"` puts the full-auto flag on no
-/// pane — the dashboard and both agents launch without it.
-#[test]
-#[serial]
-fn approval_changes_no_pane_command() {
-    if skip_if_no_tmux() {
-        return;
-    }
-    let tr = setup_test_repo();
-    let tmux_env = tmux_test_env();
-    let _proc_env = tmux_env.apply_to_process();
-
-    let (session, _stdout, _stderr) = launch(
-        &tr,
-        &tmux_env,
-        &format!(
-            r#"
-[supervisor]
-enabled = true
-cli = "{SINK_CLI}"
-approval = "full-auto"
-agent_approval = "auto"
-
-[clis.{SINK_CLI}]
-command = "{SINK_CLI}"
-approval_args = {{ "full-auto" = "{SENTINEL_FLAG}" }}
-"#
-        ),
-    );
-    let session = session.expect("session name in stdout");
-
-    // Wait for both agents' sinks to render, then inspect every pane. No
-    // broker, so no dashboard: the agents are panes 0 and 1.
-    let captures: Vec<String> = (0..2)
-        .map(|pane| capture_pane_until(&tmux_env, &session, pane, SINK_MARKER))
-        .collect();
-    kill_session(&tmux_env, &session);
-
-    for (pane, capture) in captures.iter().enumerate() {
-        assert!(
-            !capture.contains(SENTINEL_FLAG),
-            "pane {pane} must not carry the orchestrator's full-auto flag; capture:\n{capture}"
-        );
-    }
-}
-
-/// Scenario "Coding agents resolve from `agent_approval`": `agent_approval =
-/// "full-auto"` reaches both agent panes even with `approval = "manual"`.
-#[test]
-#[serial]
-fn coding_agents_resolve_flags_from_agent_approval() {
-    if skip_if_no_tmux() {
-        return;
-    }
-    let tr = setup_test_repo();
-    let tmux_env = tmux_test_env();
-    let _proc_env = tmux_env.apply_to_process();
-
-    let (session, _stdout, _stderr) = launch(
-        &tr,
-        &tmux_env,
-        &format!(
-            r#"
-[supervisor]
-enabled = true
-cli = "{SINK_CLI}"
-approval = "manual"
-agent_approval = "full-auto"
-
-[clis.{SINK_CLI}]
-command = "{SINK_CLI}"
-approval_args = {{ "full-auto" = "{SENTINEL_FLAG}" }}
-"#
-        ),
-    );
-    let session = session.expect("session name in stdout");
-    // No broker, so no dashboard: the two agents are panes 0 and 1.
-    let pane0 = capture_pane_until(&tmux_env, &session, 0, SENTINEL_FLAG);
-    let pane1 = capture_pane_until(&tmux_env, &session, 1, SENTINEL_FLAG);
-    kill_session(&tmux_env, &session);
-
-    assert!(
-        pane0.contains(SENTINEL_FLAG) && pane1.contains(SENTINEL_FLAG),
-        "both agent panes carry agent_approval's flag; pane0:\n{pane0}\npane1:\n{pane1}"
-    );
-}
-
-/// Scenario "Pre-relocation config with approval still loads": a config that
-/// sets `[supervisor] approval` loads and launches with no warning about it.
-#[test]
-#[serial]
-fn a_config_with_approval_launches_without_a_warning() {
-    if skip_if_no_tmux() {
-        return;
-    }
-    let tr = setup_test_repo();
-    let tmux_env = tmux_test_env();
-    let _proc_env = tmux_env.apply_to_process();
-
-    let (session, _stdout, stderr) = launch(
-        &tr,
-        &tmux_env,
-        r#"
-[supervisor]
-enabled = true
-cli = "echo"
-approval = "full-auto"
-"#,
-    );
-    if let Some(name) = &session {
-        kill_session(&tmux_env, name);
-    }
-    assert!(session.is_some(), "the launch proceeds to a session");
-    // The version-1 spelling earns its one deprecation line; nothing else
-    // may mention approval.
-    assert!(
-        !stderr.lines().any(|l| l.contains("approval")
-            && !l.contains("is deprecated since")
-            && !l.contains("are deprecated since")),
-        "setting approval must produce no warning; stderr:\n{stderr}"
-    );
 }
 
 /// Scenarios "Recovery of a pre-relocation session rebuilds the new layout"

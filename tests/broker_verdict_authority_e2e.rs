@@ -289,15 +289,17 @@ fn hold_port_with_foreign_server(port: u16) -> Arc<AtomicBool> {
 
 /// broker-runtime "Bare start with the broker also records a credential",
 /// "The host and the receipt hold the same credential", "Host enforces the
-/// launcher's credential" (the hand-off is consumed), and broker-protocol "A
-/// worker cannot self-verify" end to end.
+/// launcher's credential" (the hand-off is consumed), broker-protocol "A
+/// worker cannot self-verify" and "Branch-guard feedback from a worktree is
+/// still accepted", and the credential staying out of the discovery file,
+/// the status surfaces and the broker log, end to end.
 #[test]
 #[serial]
 fn bare_start_records_the_credential_the_host_enforces() {
     if !tmux_available() {
         return;
     }
-    let sb = Sandbox::new("");
+    let sb = Sandbox::new("[supervisor]\nstrict_branch_guard = false\n");
     let _proc = sb.tmux.apply_to_process();
     let out = sb.paw(&["start", "--cli", "cat", "--branches", "feat-a"]);
     assert!(out.status.success(), "start failed");
@@ -325,6 +327,73 @@ fn bare_start_records_the_credential_the_host_enforces() {
 
     // The root holds the receipt's credential: accepted.
     assert_eq!(sb.publish_verified("feat-a", Some(&credential)), 202);
+
+    // broker-protocol "Branch-guard feedback from a worktree is still
+    // accepted": the worktree's real post-commit hook, fired by a commit on a
+    // branch other than the worktree's, publishes `agent.feedback` from
+    // `branch-guard` with no credential, and the enforcing broker delivers it.
+    let worktree = PathBuf::from(
+        sb.receipt()["worktrees"][0]["worktree_path"]
+            .as_str()
+            .expect("worktree path"),
+    );
+    let git = |args: &[&str]| {
+        let out = StdCommand::new("git")
+            .args(args)
+            .current_dir(&worktree)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["checkout", "-b", "feat-elsewhere"]);
+    fs::write(worktree.join("guard.txt"), "guard\n").expect("write file");
+    git(&["add", "guard.txt"]);
+    git(&["commit", "-m", "commit on the wrong branch"]);
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            http(sb.port, "GET", "/messages/feat-a?since=0", "", None)
+                .is_some_and(|(_, body)| body.contains("branch-guard"))
+        }),
+        "the branch-guard feedback reaches the worktree's inbox: {:?}",
+        http(sb.port, "GET", "/messages/feat-a?since=0", "", None)
+    );
+
+    // broker-runtime "Discovery file carries no credential", "Status surfaces
+    // carry no credential" and "Broker log carries no credential".
+    let discovery = sb
+        .repo
+        .path()
+        .join(".git-paw")
+        .join("sessions")
+        .join(format!("{}.json", sb.session_name()));
+    let discovery = fs::read_to_string(discovery).expect("discovery file");
+    assert!(!discovery.contains(&credential), "{discovery}");
+    assert!(!discovery.contains("broker_authority"), "{discovery}");
+
+    let (_, status) = http(sb.port, "GET", "/status", "", None).expect("/status");
+    assert!(!status.contains(&credential), "{status}");
+    let (_, log) = http(sb.port, "GET", "/log", "", None).expect("/log");
+    assert!(log.contains("agent.verified"), "the verdict was logged");
+    assert!(!log.contains(&credential), "{log}");
+    let status_json = sb.paw_ok(&["status", "--json"]);
+    assert!(!status_json.contains(&credential), "{status_json}");
+
+    let log_path = PathBuf::from(
+        sb.receipt()["broker_log_path"]
+            .as_str()
+            .expect("broker_log_path"),
+    );
+    sb.paw_ok(&["stop"]);
+    assert!(wait_until(Duration::from_secs(10), || {
+        fs::read_to_string(&log_path).is_ok_and(|l| l.contains("verified by orchestrator"))
+    }));
+    let broker_log = fs::read_to_string(&log_path).expect("broker log");
+    assert!(!broker_log.contains(&credential));
 }
 
 /// broker-runtime "Supervised start records a credential".
@@ -536,94 +605,3 @@ fn recovery_keeps_the_saved_credential() {
 // ---------------------------------------------------------------------------
 // Confinement
 // ---------------------------------------------------------------------------
-
-/// broker-runtime "Discovery file carries no credential", "Status surfaces
-/// carry no credential" (`/status`, `git paw status --json`) and "Broker log
-/// carries no credential".
-#[test]
-#[serial]
-fn credential_is_confined_to_root_side_surfaces() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new("");
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "feat-a"]);
-    let credential = sb.credential();
-    assert_eq!(sb.publish_verified("feat-a", Some(&credential)), 202);
-
-    let discovery = sb
-        .repo
-        .path()
-        .join(".git-paw")
-        .join("sessions")
-        .join(format!("{}.json", sb.session_name()));
-    let discovery = fs::read_to_string(discovery).expect("discovery file");
-    assert!(!discovery.contains(&credential), "{discovery}");
-    assert!(!discovery.contains("broker_authority"), "{discovery}");
-
-    let (_, status) = http(sb.port, "GET", "/status", "", None).expect("/status");
-    assert!(!status.contains(&credential), "{status}");
-    let (_, log) = http(sb.port, "GET", "/log", "", None).expect("/log");
-    assert!(log.contains("agent.verified"), "the verdict was logged");
-    assert!(!log.contains(&credential), "{log}");
-    let status_json = sb.paw_ok(&["status", "--json"]);
-    assert!(!status_json.contains(&credential), "{status_json}");
-
-    let log_path = PathBuf::from(
-        sb.receipt()["broker_log_path"]
-            .as_str()
-            .expect("broker_log_path"),
-    );
-    sb.paw_ok(&["stop"]);
-    assert!(wait_until(Duration::from_secs(10), || {
-        fs::read_to_string(&log_path).is_ok_and(|l| l.contains("verified by orchestrator"))
-    }));
-    let broker_log = fs::read_to_string(&log_path).expect("broker log");
-    assert!(!broker_log.contains(&credential));
-}
-
-/// broker-protocol "Branch-guard feedback from a worktree is still accepted",
-/// end to end: the worktree's real post-commit hook, fired by a commit on a
-/// branch other than the worktree's, publishes `agent.feedback` from
-/// `branch-guard` with no credential, and the enforcing broker delivers it.
-#[test]
-#[serial]
-fn branch_guard_hook_feedback_is_still_accepted() {
-    if !tmux_available() {
-        return;
-    }
-    let sb = Sandbox::new("[supervisor]\nstrict_branch_guard = false\n");
-    let _proc = sb.tmux.apply_to_process();
-    sb.paw_ok(&["start", "--cli", "cat", "--branches", "feat-a"]);
-    let worktree = PathBuf::from(
-        sb.receipt()["worktrees"][0]["worktree_path"]
-            .as_str()
-            .expect("worktree path"),
-    );
-    let git = |args: &[&str]| {
-        let out = StdCommand::new("git")
-            .args(args)
-            .current_dir(&worktree)
-            .output()
-            .expect("run git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["checkout", "-b", "feat-elsewhere"]);
-    fs::write(worktree.join("guard.txt"), "guard\n").expect("write file");
-    git(&["add", "guard.txt"]);
-    git(&["commit", "-m", "commit on the wrong branch"]);
-
-    assert!(
-        wait_until(Duration::from_secs(10), || {
-            http(sb.port, "GET", "/messages/feat-a?since=0", "", None)
-                .is_some_and(|(_, body)| body.contains("branch-guard"))
-        }),
-        "the branch-guard feedback reaches the worktree's inbox: {:?}",
-        http(sb.port, "GET", "/messages/feat-a?since=0", "", None)
-    );
-}
