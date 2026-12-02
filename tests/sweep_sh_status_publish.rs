@@ -16,6 +16,8 @@
 //! "status-publish carries a phase and a structured detail", and
 //! "status-publish rejects a non-object detail argument".
 
+#[path = "helpers/packages.rs"]
+mod packages;
 #[path = "helpers/script_cmd.rs"]
 mod script_cmd;
 
@@ -28,13 +30,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use assert_cmd::Command;
 use serial_test::serial;
 use tempfile::TempDir;
-
-fn cmd() -> Command {
-    Command::cargo_bin("git-paw").expect("binary exists")
-}
 
 fn init_git_repo(dir: &std::path::Path) {
     for args in [
@@ -128,16 +125,7 @@ struct Fixture {
 fn setup() -> Fixture {
     let tmp = TempDir::new().expect("tempdir");
     init_git_repo(tmp.path());
-    let init_out = cmd()
-        .current_dir(tmp.path())
-        .arg("init")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(10))
-        .output()
-        .expect("git paw init");
-    assert!(init_out.status.success());
+    packages::install_helper("sweep.sh", &tmp.path().join(".git-paw/scripts"));
 
     let (port, bodies, stop) = spawn_publish_recorder();
     fs::write(

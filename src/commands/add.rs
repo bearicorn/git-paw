@@ -865,6 +865,7 @@ mod tests {
         let recorded = crate::surface::GridSettings {
             max_agents: 12,
             agents_per_row: 3,
+            ..crate::surface::GridSettings::default()
         };
         let full = session_of(12, Some(recorded));
         let layout = SessionLayout::of(&full);

@@ -89,3 +89,9 @@ test = "tests/broker_host_e2e.rs::sighup_shuts_the_host_down_with_a_final_flush"
 symptom = "fails in the full parallel run; passes alone (3/3)"
 first_seen = "2026-12-02"
 tracking = "v0.22.0 dogfood, replay-semantic-timeline gate"
+
+[[flake]]
+test = "tests/broker_host_e2e.rs::sigint_does_not_terminate_the_host"
+symptom = "fails in the full parallel run; passes alone (3/3)"
+first_seen = "2026-12-02"
+tracking = "v0.22.0 dogfood, test-suite-slimming gate"
