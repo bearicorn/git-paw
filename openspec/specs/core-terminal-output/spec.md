@@ -1,13 +1,13 @@
 # core-terminal-output Specification
 
 ## Purpose
-How git-paw's own output behaves on terminals that cannot or should not show colour: human-readable output of every subcommand carries no terminal escape sequences when stdout is not a terminal or `NO_COLOR` is set (an explicit `replay --color` is the only exception), every colour git-paw renders itself (the dashboard, tmux pane borders) honours `NO_COLOR` and is carried into launched sessions, and the dashboard stays readable without colour and in small terminals.
+How git-paw's own output behaves on terminals that cannot or should not show colour: human-readable output of every subcommand carries no terminal escape sequences when stdout is not a terminal or `NO_COLOR` is set (an agent's raw capture written by `replay <agent> --raw` is the only exception), every colour git-paw renders itself (the dashboard, tmux pane borders) honours `NO_COLOR` and is carried into launched sessions, and the dashboard stays readable without colour and in small terminals.
 
 ## Requirements
 
 ### Requirement: Human-readable output carries no escape sequences when not on a terminal
 
-Every git-paw subcommand's human-readable output SHALL contain no terminal escape sequences (no ESC byte) when its standard output is not a terminal, and SHALL contain none when the `NO_COLOR` environment variable is set to a non-empty value. The only exception SHALL be output the user explicitly requested in colour (`git paw replay --color`). A standing test SHALL run each non-interactive subcommand with stdout piped, and again with `NO_COLOR=1`, and fail on any ESC byte.
+Every git-paw subcommand's human-readable output SHALL contain no terminal escape sequences (no ESC byte) when its standard output is not a terminal, and SHALL contain none when the `NO_COLOR` environment variable is set to a non-empty value. The only exception SHALL be output the user explicitly requested as the recorded terminal bytes (`git paw replay <agent> --raw`), which is written unmodified, escape sequences included, whether or not stdout is a terminal and whether or not `NO_COLOR` is set. A standing test SHALL run each non-interactive subcommand with stdout piped, and again with `NO_COLOR=1`, and fail on any ESC byte.
 
 #### Scenario: Piped output is plain
 
@@ -20,10 +20,17 @@ Every git-paw subcommand's human-readable output SHALL contain no terminal escap
 - **WHEN** `git paw --help` runs
 - **THEN** its output SHALL contain no ESC byte
 
+#### Scenario: The replay timeline is plain when the record holds escapes
+
+- **GIVEN** a session record whose broker events and terminal capture contain escape sequences
+- **WHEN** `git paw replay` runs with stdout piped to a file
+- **THEN** the output SHALL contain no ESC byte
+
 #### Scenario: Explicit colour request is honoured
 
-- **WHEN** the user runs `git paw replay --color <branch>`
-- **THEN** colour escape sequences from the recording MAY be passed through
+- **GIVEN** `NO_COLOR=1` in the environment and a capture file for `feat/a` containing `\x1b[31mred\x1b[0m`
+- **WHEN** the user runs `git paw replay feat/a --raw` with stdout piped to a file
+- **THEN** the output SHALL be byte-identical to the capture file, escape sequences included
 
 ### Requirement: Colours git-paw renders honour NO_COLOR and the named palette
 

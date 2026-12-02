@@ -52,48 +52,106 @@ Session records can contain secrets: terminal output, the prompts sent to agents
 - **Gitignored.** `git paw init` adds `.git-paw/logs/` to `.gitignore`, so records are never committed.
 - **Bounded.** Set `retain_sessions = N` to delete the oldest records beyond the newest `N` on each fresh launch (the count is printed). Set `capture_terminal = false` to keep the manifest and broker events but skip terminal output entirely. Delete `.git-paw/logs/` at any time to remove every record.
 
-## Replaying Logs
+## Replaying a Session
 
-Use `git paw replay` to view captured logs.
-
-### List available sessions and branches
-
-```bash
-git paw replay --list
-```
-
-Shows all session records (newest first) and their logged branches.
-
-### Replay a branch
+`git paw replay` answers "what did each agent do, and when": it prints the
+session record as one timeline, oldest first.
 
 ```bash
-git paw replay feat/add-auth
+git paw replay                 # the latest record, every agent
+git paw replay feat/add-auth   # one agent, plus the session's own entries
 ```
 
-The argument must match a log exactly — as the original branch name (`feat/add-auth`), the sanitized stem (`feat--add-auth`), or the full filename (`feat--add-auth.log`). Partial names are not matched; when nothing matches, the error lists the available branches.
+```
+Session record paw-my-project-20261018T091500Z (session paw-my-project), started 2026-10-18 11:15:00 +02:00
+11:15:00  session         started   session paw-my-project started
+11:15:01  feat-add-auth   attached  feat/add-auth attached (claude)
+11:15:04  feat-add-auth   prompt    Add a login form
+11:15:09  feat-add-auth   status    working (x6)
+11:15:12  feat-add-auth   tool      Bash: cargo test login
+11:16:40  feat-add-auth   commit    4f1c2a9 add login form
+11:16:41  feat-add-auth   artifact  committed: src/login.rs
+```
 
-By default, ANSI escape codes are stripped for clean text output.
+### What the timeline shows
 
-### Replay with colors
+| Source | Entries | Comes from |
+|---|---|---|
+| `session` | the session starting and ending; agents attaching and detaching | `manifest.json` |
+| `broker` | every broker message, labelled by type, with a one-line summary | `events.jsonl` |
+| `commit` | each commit the agent made after it attached: short SHA and subject, timed by author date | git, from the agent's start commit to its end commit (or its branch while it has none) |
+| `transcript` | each user prompt and assistant message (first line), each tool call (name and target) | the agent CLI's own transcript, read in place |
+
+A run of identical status heartbeats from one agent collapses into one line
+ending `(xN)`. Text from agents, commit subjects and transcripts is stripped of
+escape and control sequences before it is printed, so a recorded message cannot
+drive your terminal.
+
+What it does not show: tool *results* and full assistant messages are never
+printed, and git-paw never copies a transcript. Claude Code is the only CLI
+with a transcript source today; it is found from the agent's recorded session
+id under the CLI's config directory (the parent of a `[clis.<name>]`
+`settings_path`, then `CLAUDE_CONFIG_DIR`, then `~/.claude`). Commits are read
+from git, so they remain after `git paw finish` merges and deletes a branch.
+
+When a source contributes nothing — a CLI without a transcript source, a
+transcript the CLI has since deleted, a branch that no longer resolves, an
+unreadable line — a note on stderr says why, and the rest of the timeline is
+still printed.
+
+The `<agent>` argument matches an agent's branch name (`feat/add-auth`), its
+agent id (`feat-add-auth`) or its capture-file name (`feat--add-auth`). Partial
+names are not matched; when nothing matches, the error lists the record's
+agents.
+
+### Choosing a record
 
 ```bash
-git paw replay feat/add-auth --color
+git paw replay --list                                       # every record, newest first
+git paw replay --session paw-my-project-20261018T091500Z    # one record
+git paw replay --session paw-my-project                     # that session's newest record
 ```
 
-Preserves ANSI colors and pipes through `less -R` for scrollable colored output.
+`--list` shows each record's start time, which sources it holds (manifest,
+broker events, terminal capture) and its agents. By default the most recent
+record is used.
 
-### Replay from a specific session
+### JSON
+
+`--json` prints the timeline, or the `--list` listing, as one JSON document
+with `schema_version` `1`; notes go into its `notes` array instead of stderr.
+See [`git paw replay --json`](../cli-reference.md#git-paw-replay---json).
+
+### Raw terminal output
 
 ```bash
-git paw replay feat/add-auth --session paw-my-project-20261018T091500Z
+git paw replay feat/add-auth --raw | less -R
 ```
 
-By default, the most recent record is used. Use `--session` with a record name from `--list` to pick an older one.
+`--raw` writes the agent's captured terminal output exactly as recorded, escape
+sequences included. It is useful for a quick look at the screen, but a
+full-screen agent CLI redraws in place, so the capture is mostly repaint
+fragments. It is never sanitized: only send it to a terminal you trust it with.
+With `capture_terminal = false` there is nothing to write, and replay says so.
+
+### Legacy records
+
+Records from earlier releases (`.git-paw/logs/<session>/`, no manifest) have no
+timeline. `git paw replay` names the record and suggests the command that still
+works on it, `git paw replay <branch> --raw --session <record>`.
+
+### Migrating from `--color`
+
+`--color` and the ANSI-stripped default output are removed: stripping a
+full-screen agent's capture produced unreadable fragments. `git paw replay
+<branch> --raw | less -R` shows exactly what `--color` showed.
 
 ### Flags
 
 | Flag | Description |
 |------|-------------|
-| `--list` | List available log sessions and branches |
-| `--color` | Display with ANSI colors via `less -R` |
-| `--session <name>` | Session to replay from (defaults to most recent) |
+| `[agent]` | Show one agent's entries (and the session's own); all agents when omitted |
+| `--list` | List the session records, newest first |
+| `--session <name>` | A record name, or a session name for its newest record (defaults to most recent) |
+| `--json` | Print the timeline or the listing as JSON |
+| `--raw` | Write the agent's captured terminal output unmodified (needs an agent; not with `--json` or `--list`) |

@@ -35,6 +35,16 @@ const COLOUR_FORCING_VARS: [&str; 3] = ["CLICOLOR_FORCE", "FORCE_COLOR", "CLICOL
 /// The branch of the fixture recording `replay` reads.
 const RECORDED_BRANCH: &str = "feat/recorded";
 
+/// The fixture session record's directory name.
+const RECORD: &str = "paw-recorded-20261018T100000Z";
+
+/// The fixture record's manifest: one agent on [`RECORDED_BRANCH`].
+const MANIFEST: &str = r#"{"version":1,"session":"paw-recorded","repo_path":"/repo","started_at":"2026-10-18T10:00:00Z","agents":[{"agent_id":"feat-recorded","branch":"feat/recorded","cli":"claude","worktree_path":"/wt","start_commit":"","attached_at":"2026-10-18T10:00:01Z"}]}"#;
+
+/// The fixture record's broker events: a status whose message carries a
+/// colour code and a clipboard-write sequence.
+const EVENTS: &str = "{\"seq\":1,\"timestamp_unix_secs\":1792317602,\"message\":{\"type\":\"agent.status\",\"agent_id\":\"feat-recorded\",\"payload\":{\"status\":\"working\",\"modified_files\":[],\"message\":\"\\u001b[31mred\\u001b]52;c;ZXZpbA==\\u0007\"}}}\n";
+
 /// The fixture recording: a pane log full of the escapes a CLI writes.
 const RECORDING: &str =
     "\x1b[1;32mbuilding\x1b[0m step one\r\n\x1b]0;title\x07\x1b[2Kdone \x1b[38;5;45mok\x1b[0m\r\n";
@@ -65,8 +75,9 @@ fn command_invocations() -> Vec<Vec<String>> {
         &["doctor"],
         &["list-clis"],
         &["approvals"],
-        // Without --color, replay strips the recording's escapes.
-        &["replay", RECORDED_BRANCH],
+        // The timeline sanitizes the record's escapes.
+        &["replay"],
+        &["replay", "--list"],
     ]
     .iter()
     .map(|argv| argv.iter().map(ToString::to_string).collect())
@@ -81,10 +92,13 @@ fn command_invocations() -> Vec<Vec<String>> {
     out
 }
 
-/// Writes the fixture recording into `repo`'s session logs.
+/// Writes the fixture session record into `repo`'s session logs: its
+/// manifest, its broker events and the terminal capture.
 fn write_recording(repo: &Path) {
-    let dir = repo.join(".git-paw").join("logs").join("paw-recorded");
+    let dir = repo.join(".git-paw").join("logs").join(RECORD);
     std::fs::create_dir_all(&dir).expect("create log dir");
+    std::fs::write(dir.join("manifest.json"), MANIFEST).expect("write manifest");
+    std::fs::write(dir.join("events.jsonl"), EVENTS).expect("write events");
     std::fs::write(
         dir.join(format!("{}.log", RECORDED_BRANCH.replace('/', "--"))),
         RECORDING,
@@ -95,6 +109,14 @@ fn write_recording(repo: &Path) {
 /// Runs `git paw <argv>` piped in an isolated sandbox holding the fixture
 /// recording; returns its stdout and stderr joined.
 fn run_piped(argv: &[String], no_color: bool) -> Vec<u8> {
+    let output = run_piped_output(argv, no_color);
+    let mut bytes = output.stdout;
+    bytes.extend_from_slice(&output.stderr);
+    bytes
+}
+
+/// [`run_piped`], returning the process output.
+fn run_piped_output(argv: &[String], no_color: bool) -> std::process::Output {
     let repo = setup_test_repo();
     write_recording(repo.path());
     let home = TempDir::new().expect("fake HOME");
@@ -113,10 +135,7 @@ fn run_piped(argv: &[String], no_color: bool) -> Vec<u8> {
         cmd.env("NO_COLOR", "1");
     }
     tmux.apply(&mut cmd);
-    let output = cmd.output().expect("run git-paw");
-    let mut bytes = output.stdout;
-    bytes.extend_from_slice(&output.stderr);
-    bytes
+    cmd.output().expect("run git-paw")
 }
 
 fn assert_plain_output(argv: &[String], no_color: bool) {
@@ -155,31 +174,34 @@ fn no_color_piped_output_carries_no_escape_sequence() {
     }
 }
 
-/// Replay without `--color` prints the recording's text, stripped.
+// Spec `core-terminal-output`, scenario "The replay timeline is plain when
+// the record holds escapes".
 #[test]
-fn replay_prints_the_recording_without_its_escapes() {
-    let out = run_piped(&["replay".to_string(), RECORDED_BRANCH.to_string()], false);
+fn the_replay_timeline_is_plain_when_the_record_holds_escapes() {
+    let out = run_piped(&["replay".to_string()], false);
     let text = String::from_utf8_lossy(&out);
-    assert!(text.contains("building step one"), "got {text:?}");
-    assert!(text.contains("done ok"), "got {text:?}");
+    assert!(!out.contains(&ESC), "got {text:?}");
+    assert!(text.contains("working: red"), "got {text:?}");
 }
 
 // Spec `core-terminal-output`, scenario "Explicit colour request is honoured":
-// the control for the replay guard — the fixture does carry escapes.
+// the control for the replay guard — the fixture does carry escapes, and
+// `--raw` writes them unmodified even under `NO_COLOR`.
 #[test]
-fn replay_with_color_passes_the_recording_escapes_through() {
-    let out = run_piped(
+fn explicit_colour_request_is_honoured() {
+    let output = run_piped_output(
         &[
             "replay".to_string(),
-            "--color".to_string(),
             RECORDED_BRANCH.to_string(),
+            "--raw".to_string(),
         ],
-        false,
+        true,
     );
-    assert!(
-        out.contains(&ESC),
-        "replay --color must pass the recording's escapes through; got {:?}",
-        String::from_utf8_lossy(&out)
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        RECORDING.as_bytes(),
+        "replay --raw must write the capture byte for byte"
     );
 }
 

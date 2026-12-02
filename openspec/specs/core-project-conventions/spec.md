@@ -208,11 +208,11 @@ Test: `tests/production_panic_free.rs::add_without_branch_or_spec_errors_without
 
 #### Scenario: `git paw replay` without a branch or `--list` errors instead of panicking
 
-- **WHEN** `git paw replay` is invoked inside a repository with neither a branch argument nor `--list`
+- **WHEN** `git paw replay --raw` is invoked inside a repository without an agent argument
 - **THEN** the process SHALL exit `2` with clap's missing-argument usage error on stderr
 - **AND** stderr SHALL NOT contain `panicked`
 
-Test: `tests/production_panic_free.rs::replay_without_branch_or_list_errors_without_panic`. As above, the `ok_or_else` in `cmd_replay` is unreachable defence in depth behind clap and is not separately covered.
+Test: `tests/production_panic_free.rs::replay_raw_without_agent_errors_without_panic`. `git paw replay` with no argument is now valid (it shows the whole session), so `--raw` is replay's clap-guaranteed call site; the `ok_or_else` in `commands::replay` is unreachable defence in depth behind clap's `requires = "agent"` and is not separately covered.
 
 ### Requirement: Static regular expressions compile through one audited helper
 

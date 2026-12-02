@@ -430,24 +430,48 @@ fn run(command: Command) -> Result<(), PawError> {
         }
         Command::Init => git_paw::init::run_init(),
         Command::Replay {
-            branch,
+            agent,
             list,
-            color,
             session,
+            json,
+            raw,
         } => {
+            use commands::replay::ReplayOutcome;
             let opts = commands::replay::ReplayOptions {
-                branch,
+                agent,
                 list,
-                color,
                 session,
+                raw,
             };
             match commands::replay::replay(&repo_context()?, opts, &mut CliOutput)? {
-                commands::replay::ReplayOutcome::Listed => Ok(()),
-                commands::replay::ReplayOutcome::Log { path, color: true } => {
-                    git_paw::replay::replay_colored(&path)
+                ReplayOutcome::Records(records) if json => git_paw::output::print_json(
+                    &mut CliOutput,
+                    &git_paw::output::ReplayListDoc::from(records.as_slice()),
+                    true,
+                ),
+                ReplayOutcome::Records(records) => {
+                    for line in git_paw::replay::render_listing(&records, &chrono::Local) {
+                        println!("{line}");
+                    }
+                    Ok(())
                 }
-                commands::replay::ReplayOutcome::Log { path, color: false } => {
-                    git_paw::replay::replay_stripped(&path)
+                ReplayOutcome::Timeline(timeline) if json => git_paw::output::print_json(
+                    &mut CliOutput,
+                    &git_paw::output::TimelineDoc::from(&timeline),
+                    true,
+                ),
+                ReplayOutcome::Timeline(timeline) => {
+                    for note in &timeline.notes {
+                        eprintln!("note: {note}");
+                    }
+                    for line in git_paw::replay::render_timeline(&timeline, &chrono::Local) {
+                        println!("{line}");
+                    }
+                    Ok(())
+                }
+                ReplayOutcome::Raw(path) => {
+                    git_paw::replay::record::copy_raw(&path, &mut std::io::stdout().lock())
+                        .map(|_| ())
                 }
             }
         }

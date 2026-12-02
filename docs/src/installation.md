@@ -118,8 +118,8 @@ git-paw assumes a UTF-8 terminal (status symbols and box-drawing borders). Its
 own output degrades cleanly elsewhere:
 
 - **Piped or redirected output** (CI logs, `| less`, `> file`) carries no
-  terminal escape sequences. Only `git paw replay --color` passes a recording's
-  colours through, because you asked for them.
+  terminal escape sequences. Only `git paw replay <agent> --raw` passes a
+  recording's escape sequences through, because you asked for the raw bytes.
 - **`NO_COLOR`** set to a non-empty value turns off every colour git-paw
   renders: help text, the dashboard and the tmux pane borders. State stays
   visible through bold and reverse video.

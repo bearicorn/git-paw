@@ -1,0 +1,9 @@
+{"type":"permission-mode","permissionMode":"default","sessionId":"0b6c1f0e-8d2a-4c55-9a51-3f0e7d2b9c11"}
+{"type":"user","timestamp":"2026-10-18T10:00:03.112Z","sessionId":"0b6c1f0e-8d2a-4c55-9a51-3f0e7d2b9c11","message":{"role":"user","content":"Add a login form\nwith validation on both fields"}}
+{"type":"assistant","timestamp":"2026-10-18T10:00:04.500Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"REDACTED","signature":"REDACTED"}]}}
+{"type":"assistant","timestamp":"2026-10-18T10:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"I'll add the form first.\nThen the tests."}]}}
+{"type":"assistant","timestamp":"2026-10-18T10:00:06.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cargo test login","description":"Run the login tests"},"caller":{"type":"direct"}}]}}
+{"type":"user","timestamp":"2026-10-18T10:00:09.000Z","toolUseResult":{"stdout":"SECRET_TOKEN=abc"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"SECRET_TOKEN=abc","is_error":false}]}}
+{"type":"assistant","timestamp":"2026-10-18T10:00:10.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Edit","input":{"file_path":"src/login.rs","old_string":"REDACTED","new_string":"REDACTED"},"caller":{"type":"direct"}}]}}
+{"type":"assistant","timestamp":"2026-10-18T10:00:12.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_3","name":"TodoWrite","input":{"todos":[]},"caller":{"type":"direct"}}]}}
+{"type":"last-prompt","lastPrompt":"REDACTED"}

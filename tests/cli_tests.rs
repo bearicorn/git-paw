@@ -461,3 +461,117 @@ fn setup_cli_accepts_an_item_flag_together_with_undo() {
         "item flags narrow an undo: {stderr}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Replay argument parsing (`cli-parsing`, "Replay subcommand")
+// ---------------------------------------------------------------------------
+
+mod replay_parsing {
+    use clap::Parser;
+    use clap::error::ErrorKind;
+    use git_paw::cli::{Cli, Command};
+
+    /// The replay fields `(agent, list, session, json, raw)` of `args`.
+    fn replay(args: &[&str]) -> (Option<String>, bool, Option<String>, bool, bool) {
+        let cli = Cli::try_parse_from(std::iter::once("git-paw").chain(args.iter().copied()))
+            .unwrap_or_else(|e| panic!("{args:?} should parse: {e}"));
+        match cli.command {
+            Some(Command::Replay {
+                agent,
+                list,
+                session,
+                json,
+                raw,
+            }) => (agent, list, session, json, raw),
+            other => panic!("expected Replay, got {other:?}"),
+        }
+    }
+
+    fn error(args: &[&str]) -> clap::Error {
+        Cli::try_parse_from(std::iter::once("git-paw").chain(args.iter().copied()))
+            .expect_err("should be rejected")
+    }
+
+    #[test]
+    fn replay_with_branch() {
+        let (agent, list, _, json, raw) = replay(&["replay", "feat/add-auth"]);
+        assert_eq!(agent.as_deref(), Some("feat/add-auth"));
+        assert!(!list && !json && !raw);
+    }
+
+    #[test]
+    fn replay_with_no_arguments_and_no_list() {
+        let (agent, list, ..) = replay(&["replay"]);
+        assert_eq!(agent, None);
+        assert!(!list);
+    }
+
+    #[test]
+    fn replay_with_list() {
+        let (agent, list, ..) = replay(&["replay", "--list"]);
+        assert!(list);
+        assert_eq!(agent, None);
+    }
+
+    #[test]
+    fn replay_with_session() {
+        let (_, _, session, ..) =
+            replay(&["replay", "feat/add-auth", "--session", "paw-myproject"]);
+        assert_eq!(session.as_deref(), Some("paw-myproject"));
+    }
+
+    #[test]
+    fn replay_with_json() {
+        let (.., json, _) = replay(&["replay", "--json"]);
+        assert!(json);
+    }
+
+    #[test]
+    fn replay_with_raw() {
+        let (agent, .., raw) = replay(&["replay", "feat/add-auth", "--raw"]);
+        assert!(raw);
+        assert_eq!(agent.as_deref(), Some("feat/add-auth"));
+    }
+
+    #[test]
+    fn raw_without_an_agent_is_rejected() {
+        let err = error(&["replay", "--raw"]);
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+        assert!(err.to_string().contains("<AGENT>"), "{err}");
+    }
+
+    #[test]
+    fn raw_with_json_is_rejected() {
+        assert_eq!(
+            error(&["replay", "feat/add-auth", "--raw", "--json"]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
+    fn replay_with_color() {
+        assert_eq!(
+            error(&["replay", "feat/add-auth", "--color"]).kind(),
+            ErrorKind::UnknownArgument
+        );
+    }
+
+    #[test]
+    fn replay_help_text() {
+        let err = error(&["replay", "--help"]);
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        let help = err.to_string();
+        for anchor in [
+            "[AGENT]",
+            "--list",
+            "--session",
+            "--json",
+            "--raw",
+            "unmodified",
+            "Examples:",
+            "git paw replay feat/add-auth --raw | less -R",
+        ] {
+            assert!(help.contains(anchor), "help lacks {anchor:?}:\n{help}");
+        }
+    }
+}

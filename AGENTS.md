@@ -280,8 +280,8 @@ mid-flight discovery costs a blocked round-trip). Two enums carry this hazard:
 - Compile-forcing exhaustive matches (build breaks if missed):
   - `src/broker/messages.rs` — the `enum` + `agent_id()` / `status_label()` /
     `validate()` arms.
-  - `src/dashboard/broker_log.rs` — `message_bit()`, `type_short()`,
-    `derive_summary()`.
+  - `src/dashboard/broker_log.rs` — `message_bit()`.
+  - `src/broker/summary.rs` — `type_short()`, `derive_summary()`.
   - `src/broker/learnings.rs` — `observe()`.
   - `src/broker/wire.rs` — the `WireMessage` enum and its two mappers
     (model → wire, wire → model); the new variant's wire name and serde

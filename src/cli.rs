@@ -1090,33 +1090,58 @@ pub enum Command {
         list: bool,
     },
 
-    /// View captured session logs
+    /// Show what each agent did in a session, and when
     #[command(
-        about = "View captured session logs",
-        long_about = "Reads session logs captured by pipe-pane. By default, strips ANSI codes \
-                      for clean output. Use --color to view with colors via less -R.\n\n\
+        about = "Show what each agent did in a session, and when",
+        long_about = "Prints a session record's timeline: session start and end, agents attaching \
+                      and detaching, broker messages, each agent's commits and its CLI transcript \
+                      turns (prompts, assistant messages and tool calls), oldest first. Runs of \
+                      identical status heartbeats collapse into one counted line, and text from \
+                      agents is stripped of escape and control sequences.\n\n\
+                      With no <agent>, the whole session is shown; with one, only that agent's \
+                      entries and the session's own. The most recent session record is used \
+                      unless --session names another.\n\n\
+                      --raw writes an agent's captured terminal output unmodified, escape \
+                      sequences included, so it can drive your terminal; pipe it to `less -R` \
+                      to view it in colour.\n\n\
                       Examples:\n  \
-                      git paw replay --list\n  \
+                      git paw replay\n  \
                       git paw replay feat/add-auth\n  \
-                      git paw replay feat/add-auth --color\n  \
-                      git paw replay feat/add-auth --session paw-myproject"
+                      git paw replay --list\n  \
+                      git paw replay --session paw-myproject\n  \
+                      git paw replay --json\n  \
+                      git paw replay feat/add-auth --raw | less -R"
     )]
     Replay {
-        /// Branch name to replay (fuzzy-matched against log filenames).
-        #[arg(required_unless_present = "list", help = "Branch to replay")]
-        branch: Option<String>,
+        /// Agent to show: its branch, agent id or capture-file name.
+        #[arg(
+            help = "Agent to show (branch, agent id or capture-file name); all agents when omitted"
+        )]
+        agent: Option<String>,
 
-        /// List available log sessions and branches.
-        #[arg(long, help = "List available log sessions and branches")]
+        /// List the session records instead.
+        #[arg(long, help = "List the session records, newest first")]
         list: bool,
 
-        /// Display with ANSI colors via less -R.
-        #[arg(long, help = "Display with colors via less -R")]
-        color: bool,
-
-        /// Session name to replay from (defaults to most recent).
-        #[arg(long, help = "Session to replay from (defaults to most recent)")]
+        /// Session record or session name to replay from (defaults to most recent).
+        #[arg(
+            long,
+            help = "Session record, or session name for its latest record (defaults to most recent)"
+        )]
         session: Option<String>,
+
+        /// Print the timeline or the listing as one JSON document.
+        #[arg(long, help = "Print the timeline or the --list listing as JSON")]
+        json: bool,
+
+        /// Write the agent's captured terminal output unmodified.
+        #[arg(
+            long,
+            requires = "agent",
+            conflicts_with_all = ["json", "list"],
+            help = "Write the agent's captured terminal output unmodified (escape sequences included)"
+        )]
+        raw: bool,
     },
 
     /// Report the permission prompts a session escalated for a human decision
@@ -2546,7 +2571,18 @@ mod tests {
                 &["approvals", "--help"],
                 &["--session", "--limit", "--json", "git paw approvals --json"],
             ),
-            (&["replay", "--help"], &["--list", "--color", "--session"]),
+            (
+                &["replay", "--help"],
+                &[
+                    "[AGENT]",
+                    "--list",
+                    "--session",
+                    "--json",
+                    "--raw",
+                    "unmodified",
+                    "git paw replay --json",
+                ],
+            ),
         ];
         for &(args, anchors) in cases {
             let mut full = vec!["git-paw"];
@@ -2779,65 +2815,6 @@ mod tests {
     #[test]
     fn add_cli_missing_required_args_is_rejected() {
         let result = Cli::try_parse_from(["git-paw", "add-cli"]);
-        assert!(result.is_err());
-    }
-
-    // -- Replay subcommand --
-
-    #[test]
-    fn replay_with_branch() {
-        let cli = parse(&["replay", "feat/add-auth"]);
-        match cli.command.unwrap() {
-            Command::Replay {
-                branch,
-                list,
-                color,
-                session,
-            } => {
-                assert_eq!(branch.as_deref(), Some("feat/add-auth"));
-                assert!(!list);
-                assert!(!color);
-                assert!(session.is_none());
-            }
-            other => panic!("expected Replay, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn replay_with_list() {
-        let cli = parse(&["replay", "--list"]);
-        match cli.command.unwrap() {
-            Command::Replay { branch, list, .. } => {
-                assert!(list);
-                assert!(branch.is_none());
-            }
-            other => panic!("expected Replay, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn replay_with_color() {
-        let cli = parse(&["replay", "feat/add-auth", "--color"]);
-        match cli.command.unwrap() {
-            Command::Replay { color, .. } => assert!(color),
-            other => panic!("expected Replay, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn replay_with_session() {
-        let cli = parse(&["replay", "feat/add-auth", "--session", "paw-myproject"]);
-        match cli.command.unwrap() {
-            Command::Replay { session, .. } => {
-                assert_eq!(session.as_deref(), Some("paw-myproject"));
-            }
-            other => panic!("expected Replay, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn replay_no_args_fails() {
-        let result = Cli::try_parse_from(["git-paw", "replay"]);
         assert!(result.is_err());
     }
 

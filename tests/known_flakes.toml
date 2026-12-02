@@ -77,3 +77,15 @@ test = "tests/pause_e2e.rs::pause_detaches_and_stops_broker"
 symptom = "the simulated session's pane never runs its expected command within the shared pane wait under machine load (2 of 5 full runs of the file); passes alone"
 first_seen = "2026-12-02"
 tracking = "v0.22.0, test-suite-slimming"
+
+[[flake]]
+test = "src/broker/watcher.rs::watch_worktree_publishes_on_change"
+symptom = "the watcher misses the test's wait under parallel load; passes alone (3/3)"
+first_seen = "2026-12-02"
+tracking = "v0.22.0 dogfood, replay-semantic-timeline gate"
+
+[[flake]]
+test = "tests/broker_host_e2e.rs::sighup_shuts_the_host_down_with_a_final_flush"
+symptom = "fails in the full parallel run; passes alone (3/3)"
+first_seen = "2026-12-02"
+tracking = "v0.22.0 dogfood, replay-semantic-timeline gate"

@@ -38,7 +38,7 @@ $ git paw
 
 ## Highlights
 
-- **Parallel worktrees in tmux** — one worktree and pane per branch, with presets, `--dry-run` and session logs. See [Introduction](docs/src/introduction.md).
+- **Parallel worktrees in tmux** — one worktree and pane per branch, with presets, `--dry-run` and session records that `git paw replay` turns into a timeline of what each agent did and when (broker messages, commits, transcript turns). See [Introduction](docs/src/introduction.md) and [Session logging](docs/src/user-guide/session-logging.md).
 - **Per-branch CLIs** — Claude on one branch, Codex on another; a `[clis.<name>]` entry with `family` inherits a known CLI's flags, resume and MCP form. See [Provider families](docs/src/supported-clis.md#provider-families).
 - **Agent profiles** — name what an agent is for: a worker profile pins a CLI's model args, approval level and role skill for `--profile`, specs and the picker; a delegate profile runs a one-shot headless auditor or explorer through `git paw delegate`. See [Agent profiles](docs/src/user-guide/agent-profiles.md).
 - **Spec-driven launch** — one worktree per pending spec from OpenSpec, Spec Kit, Superpowers or plain Markdown (`--from-all-specs`, `--specs`). See [Spec-driven launch](docs/src/user-guide/spec-driven-launch.md).
@@ -87,7 +87,7 @@ Walkthroughs: [same CLI](docs/src/quick-start-same-cli.md), [per-branch CLI](doc
 | `attach` | Reattach the terminal to this repository's running session. |
 | `list-clis` / `add-cli` / `remove-cli` | Manage detected and custom AI CLIs. |
 | `setup-cli` | Pre-approve git-paw's helper calls in one CLI's own settings, with `--undo`. |
-| `replay` | View session logs. |
+| `replay` | Show what each agent did in a session, and when: a timeline of broker messages, commits and transcripts (`--json`, `--raw`). |
 | `approvals` | List the permission prompts the unattended loop escalated; git-paw approves none. |
 | `mcp` | MCP server over stdio: read-only state, publish and verdict tools, and opt-in spec authoring. |
 | `doctor` | Preflight checks with a remedy for each finding; `--fix` repairs git-paw's own session records. |

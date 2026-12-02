@@ -4,8 +4,9 @@
 //! Covers:
 //! - the crate-root lint attributes and the `clippy.toml` in-test exemption
 //!   that make `just lint` enforce "no `unwrap()`/`expect()` in non-test code";
-//! - the two clap-guaranteed call sites (`git paw add`, `git paw replay`)
-//!   erroring rather than panicking when their branch argument is absent;
+//! - the two clap-guaranteed call sites (`git paw add`, `git paw replay --raw`)
+//!   erroring rather than panicking when their branch or agent argument is
+//!   absent;
 //! - the `[[bin]]` target staying testable by default (GP-52).
 
 use std::time::Duration;
@@ -202,10 +203,10 @@ fn add_without_branch_or_spec_errors_without_panic() {
     assert_no_panic_usage_error(&output, "add");
 }
 
-/// `core-project-conventions`: "`git paw replay` without a branch or `--list`
+/// `core-project-conventions`: "`git paw replay --raw` without an agent
 /// errors instead of panicking".
 #[test]
-fn replay_without_branch_or_list_errors_without_panic() {
+fn replay_raw_without_agent_errors_without_panic() {
     let tr = setup_test_repo();
     let home = TempDir::new().expect("home tempdir");
 
@@ -214,12 +215,12 @@ fn replay_without_branch_or_list_errors_without_panic() {
         .env("HOME", home.path())
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
-        .arg("replay")
+        .args(["replay", "--raw"])
         .timeout(Duration::from_secs(30))
         .output()
-        .expect("run git paw replay with no arguments");
+        .expect("run git paw replay --raw with no agent");
 
-    assert_no_panic_usage_error(&output, "replay");
+    assert_no_panic_usage_error(&output, "replay --raw");
 }
 
 /// Asserts the observable contract: a clap usage rejection (exit 2 with the

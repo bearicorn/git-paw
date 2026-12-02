@@ -135,7 +135,7 @@ have no user-guide chapter: the spec itself is their documentation.
 ### session-
 
 - [`session-state`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/session-state/spec.md) — persists one JSON file per session for crash recovery, with atomic writes, tmux-liveness stale detection, and per-repo session receipts.
-- [`session-logging`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/session-logging/spec.md) — captures raw per-pane terminal output via tmux pipe-pane and replays it (ANSI strip/preserve, fuzzy branch match, most-recent auto-select).
+- [`session-logging`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/session-logging/spec.md) — keeps a per-run session record (manifest, broker events, terminal captures) and replays it as a timeline of broker messages, commits and CLI transcript turns, as text or JSON, with `--raw` for the captured bytes.
 - [`session-runtime-isolation`](https://github.com/bearicorn/git-paw/blob/main/openspec/specs/session-runtime-isolation/spec.md) — per-worktree runtime provisioning: verbatim env-file copy, index-derived port blocks written to a generated `.env.local`, and consumer `on_create`/`on_remove` lifecycle hooks (stdout merged into `.env.local`).
 
 ### boot-
