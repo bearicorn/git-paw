@@ -246,7 +246,7 @@ impl fmt::Display for BranchSlug {
 /// |---|---|---|
 /// | [`agent_id`](Self::agent_id) | `feat-auth-2` | broker identity |
 /// | [`worktree_slug`](Self::worktree_slug) | `feat-Auth2` | `.git-paw/worktrees/<slug>/` |
-/// | [`log_file_stem`](Self::log_file_stem) | `feat--Auth#2` | `.git-paw/logs/<session>/<stem>.log` |
+/// | [`log_file_stem`](Self::log_file_stem) | `feat--Auth#2` | `.git-paw/logs/<session>/<stem>.cast` |
 ///
 /// Any name git accepts is a valid `BranchName`; nothing is validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,13 +261,16 @@ impl BranchName {
 
     /// The branch whose log file stem is `stem`, reversing
     /// [`log_file_stem`](Self::log_file_stem): every `--` becomes `/`, and a
-    /// trailing `.log` is stripped.
+    /// trailing `.cast` or `.log` is stripped.
     ///
     /// Not a perfect inverse: a branch that itself contains `--` reads back
     /// with a `/` there (`feat--x` gives `feat/x`).
     #[must_use]
     pub fn from_log_file_stem(stem: &str) -> Self {
-        let stem = stem.strip_suffix(".log").unwrap_or(stem);
+        let stem = stem
+            .strip_suffix(".cast")
+            .or_else(|| stem.strip_suffix(".log"))
+            .unwrap_or(stem);
         Self(stem.replace("--", "/"))
     }
 

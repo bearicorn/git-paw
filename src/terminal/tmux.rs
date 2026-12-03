@@ -27,9 +27,11 @@ use super::{
 
 /// The tmux [`TerminalBackend`]: production wires [`TmuxBackend::new`], tests
 /// inject a recording runner.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct TmuxBackend<R: CommandRunner = RealCommandRunner> {
     runner: R,
+    /// The git-paw binary whose `__record` subcommand captures a surface.
+    exe: fn() -> std::path::PathBuf,
 }
 
 impl TmuxBackend {
@@ -38,7 +40,14 @@ impl TmuxBackend {
     pub fn new() -> Self {
         Self {
             runner: RealCommandRunner,
+            exe: || std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("git-paw")),
         }
+    }
+}
+
+impl Default for TmuxBackend {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -46,7 +55,10 @@ impl<R: CommandRunner> TmuxBackend<R> {
     /// A backend whose `tmux` invocations go through `runner`.
     #[cfg(test)]
     pub(crate) fn with_runner(runner: R) -> Self {
-        Self { runner }
+        Self {
+            runner,
+            exe: || std::path::PathBuf::from("/opt/bin/git-paw"),
+        }
     }
 
     /// The pane target of the surface at `position` in `session`'s window.
@@ -420,7 +432,7 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
 
     fn stream_to(&self, surface: &SurfaceId, log: &Path) -> Result<(), PawError> {
         let mut session = substrate::TmuxSession::empty(surface.token());
-        session.pipe_pane(surface.token(), log);
+        session.pipe_pane(surface.token(), &(self.exe)(), log);
         session.execute_via(&self.runner)
     }
 

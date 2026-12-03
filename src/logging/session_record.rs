@@ -15,6 +15,9 @@ use crate::domain::SessionName;
 use crate::error::PawError;
 use crate::session::{Session, WorktreeEntry};
 
+/// The extension of a timed capture; a legacy capture's is `log`.
+pub const CAST_EXTENSION: &str = "cast";
+
 /// The broker event record's file name inside a record.
 pub const EVENTS_FILE: &str = "events.jsonl";
 
@@ -104,11 +107,11 @@ impl SessionRecord {
         require_written(ensure_private_dir(&self.dir)?, &self.dir)
     }
 
-    /// The capture file for `branch`'s terminal output.
+    /// The timed recording of `branch`'s terminal output.
     #[must_use]
     pub fn capture_path(&self, branch: &str) -> PathBuf {
         self.dir.join(format!(
-            "{}.log",
+            "{}.{CAST_EXTENSION}",
             super::sanitize_branch_for_filename(branch)
         ))
     }
@@ -325,7 +328,7 @@ mod tests {
         assert!(!record.capture_terminal);
         assert_eq!(
             record.capture_path("feat/a"),
-            record.dir.join("feat--a.log")
+            record.dir.join("feat--a.cast")
         );
     }
 

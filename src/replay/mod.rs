@@ -6,6 +6,7 @@
 //! holds the listing model and the text renderers the binary prints.
 
 pub mod commits;
+pub mod player;
 pub mod record;
 pub mod select;
 pub mod timeline;

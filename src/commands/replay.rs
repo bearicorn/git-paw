@@ -1,6 +1,6 @@
 //! `git paw replay` — builds a session record's timeline, lists the records,
-//! or resolves an agent's raw terminal capture. Printing any of them is the
-//! caller's work.
+//! resolves an agent's raw terminal capture, or plays an agent's terminal
+//! recording. Printing the first three is the caller's work.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +11,8 @@ use crate::command_runner::{CommandRunner, RealCommandRunner};
 use crate::config::PawConfig;
 use crate::domain::BranchName;
 use crate::error::PawError;
-use crate::logging::{self, RecordInfo};
+use crate::logging::{self, LogEntry, RecordInfo};
+use crate::replay::player::{Asciinema, CastPlayer};
 use crate::replay::record::{RecordContents, load_events, read_record};
 use crate::replay::select::{match_agent, select_record};
 use crate::replay::timeline::{AgentFilter, Timeline, TimelineInputs, build};
@@ -31,6 +32,8 @@ pub struct ReplayOptions {
     pub session: Option<String>,
     /// `--raw`: resolve the agent's terminal capture instead.
     pub raw: bool,
+    /// `--cast`: play the agent's terminal recording instead.
+    pub cast: bool,
 }
 
 /// What [`replay`] produced.
@@ -40,8 +43,10 @@ pub enum ReplayOutcome {
     Timeline(Timeline),
     /// The session records, newest first.
     Records(Vec<RecordListing>),
-    /// The capture file to write out unmodified.
+    /// The capture file whose terminal output to write out unmodified.
     Raw(PathBuf),
+    /// The recording that was played.
+    Played(PathBuf),
 }
 
 /// Where transcripts may be found besides each CLI's own `settings_path`.
@@ -64,14 +69,16 @@ impl TranscriptDirs {
     }
 }
 
-/// Builds the timeline of the selected session record, lists the records, or
-/// resolves an agent's raw capture.
+/// Builds the timeline of the selected session record, lists the records,
+/// resolves an agent's raw capture, or plays its recording through
+/// `asciinema`.
 ///
 /// # Errors
 ///
 /// Returns an error when no record exists or matches `--session`, the agent
-/// matches none of the record's, a timeline is asked of a legacy record, or
-/// `--raw` finds no capture for the agent.
+/// matches none of the record's, a timeline is asked of a legacy record,
+/// `--raw` or `--cast` finds no capture for the agent, `--cast` finds a
+/// capture without timing, or the player is missing or fails.
 pub fn replay(
     ctx: &CommandContext,
     opts: ReplayOptions,
@@ -84,10 +91,12 @@ pub fn replay(
         opts,
         &RealCommandRunner,
         &TranscriptDirs::from_env(),
+        &Asciinema::with_runner(RealCommandRunner),
     )
 }
 
-/// [`replay`] against an injected command runner and transcript dirs.
+/// [`replay`] against an injected command runner, transcript dirs and
+/// player.
 ///
 /// # Errors
 ///
@@ -98,12 +107,14 @@ pub fn replay_with(
     opts: ReplayOptions,
     runner: &dyn CommandRunner,
     dirs: &TranscriptDirs,
+    player: &dyn CastPlayer,
 ) -> Result<ReplayOutcome, PawError> {
     let ReplayOptions {
         agent,
         list,
         session,
         raw,
+        cast,
     } = opts;
     let records = logging::list_records(repo_root)?;
     if list {
@@ -119,7 +130,26 @@ pub fn replay_with(
         let query = agent.as_deref().ok_or_else(|| {
             PawError::ReplayError("--raw needs the agent whose capture to write".into())
         })?;
-        return raw_capture(&contents, query).map(ReplayOutcome::Raw);
+        return raw_capture(&contents, query).map(|c| ReplayOutcome::Raw(c.path.clone()));
+    }
+    if cast {
+        let query = agent.as_deref().ok_or_else(|| {
+            PawError::ReplayError("--cast needs the agent whose recording to play".into())
+        })?;
+        let capture = raw_capture(&contents, query)?;
+        if !capture.timed {
+            return Err(PawError::ReplayError(format!(
+                "the capture of agent '{}' ({}) was recorded before timed capture, so it has \
+                 no timing to play back. Write its terminal output instead: \
+                 git paw replay {} --raw --session {}",
+                capture.branch,
+                capture.path.display(),
+                capture.branch,
+                contents.info.name
+            )));
+        }
+        player.play(&capture.path)?;
+        return Ok(ReplayOutcome::Played(capture.path.clone()));
     }
     timeline(repo_root, config, &contents, agent.as_deref(), runner, dirs)
         .map(ReplayOutcome::Timeline)
@@ -138,19 +168,16 @@ fn record_branches(contents: &RecordContents) -> Vec<&str> {
     }
 }
 
-/// The capture file of the agent `query` names.
-fn raw_capture(contents: &RecordContents, query: &str) -> Result<PathBuf, PawError> {
+/// The capture of the agent `query` names.
+fn raw_capture<'a>(contents: &'a RecordContents, query: &str) -> Result<&'a LogEntry, PawError> {
     let record = &contents.info.name;
     let branch = match_agent(record_branches(contents), query, record)?;
-    contents
-        .capture_for(branch)
-        .map(Path::to_path_buf)
-        .ok_or_else(|| {
-            PawError::ReplayError(format!(
-                "no terminal capture for agent '{branch}' in session record '{record}': \
+    contents.capture_for(branch).ok_or_else(|| {
+        PawError::ReplayError(format!(
+            "no terminal capture for agent '{branch}' in session record '{record}': \
                  terminal capture was off or its capture file is missing."
-            ))
-        })
+        ))
+    })
 }
 
 /// The timeline of `contents`, filtered to the agent `query` names.
@@ -260,6 +287,7 @@ fn listing(contents: &RecordContents) -> RecordListing {
 mod tests {
     use super::*;
     use crate::command_runner::test_support::FakeCommandRunner;
+    use crate::replay::player::fake::FakePlayer;
     use crate::replay::timeline::EntrySource;
     use tempfile::TempDir;
 
@@ -308,7 +336,34 @@ mod tests {
             claude_config_dir: None,
             home: Some(repo.join("no-home")),
         };
-        replay_with(repo, &PawConfig::default(), opts, runner, &dirs)
+        replay_with(
+            repo,
+            &PawConfig::default(),
+            opts,
+            runner,
+            &dirs,
+            &FakePlayer::default(),
+        )
+    }
+
+    /// Runs `opts` with `player`.
+    fn run_playing(
+        repo: &Path,
+        opts: ReplayOptions,
+        player: &FakePlayer,
+    ) -> Result<ReplayOutcome, PawError> {
+        let dirs = TranscriptDirs {
+            claude_config_dir: None,
+            home: Some(repo.join("no-home")),
+        };
+        replay_with(
+            repo,
+            &PawConfig::default(),
+            opts,
+            &FakeCommandRunner::failing("fatal: bad revision"),
+            &dirs,
+            player,
+        )
     }
 
     fn records(outcome: ReplayOutcome) -> Vec<RecordListing> {
@@ -465,6 +520,88 @@ mod tests {
             outcome,
             ReplayOutcome::Raw(logging::logs_dir(tmp.path()).join("paw-other/feat--a.log"))
         );
+    }
+
+    fn cast(agent: &str) -> ReplayOptions {
+        ReplayOptions {
+            agent: Some(agent.into()),
+            cast: true,
+            ..ReplayOptions::default()
+        }
+    }
+
+    /// A per-run record whose `feat/a` capture is `capture`.
+    fn record_with_capture(repo: &Path, capture: (&str, &[u8])) -> PathBuf {
+        write(
+            repo,
+            "paw-x-20261018T100000Z",
+            &[
+                (
+                    "manifest.json",
+                    manifest(&[("feat/a", "claude", None)]).as_bytes(),
+                ),
+                capture,
+            ],
+        );
+        logging::logs_dir(repo)
+            .join("paw-x-20261018T100000Z")
+            .join(capture.0)
+    }
+
+    const CAST: &[u8] = b"{\"version\":2,\"width\":80,\"height\":24,\"timestamp\":1}\n\
+        [0.1,\"o\",\"ab\"]\n[0.2,\"r\",\"100x30\"]\n[0.3,\"o\",\"\\u001b[2J\"]\n[0.4,\"o\",\"cd\"]\n";
+
+    #[test]
+    fn played_through_the_player() {
+        let tmp = TempDir::new().unwrap();
+        let path = record_with_capture(tmp.path(), ("feat--a.cast", CAST));
+        let player = FakePlayer::default();
+        let outcome = run_playing(tmp.path(), cast("feat/a"), &player).unwrap();
+        assert_eq!(outcome, ReplayOutcome::Played(path.clone()));
+        assert_eq!(*player.played.borrow(), [path]);
+        // The recording is handed over unmodified.
+        assert_eq!(std::fs::read(&player.played.borrow()[0]).unwrap(), CAST);
+    }
+
+    #[test]
+    fn player_failure_propagates() {
+        let tmp = TempDir::new().unwrap();
+        record_with_capture(tmp.path(), ("feat--a.cast", CAST));
+        let player = FakePlayer {
+            fails_with: Some("asciinema exited with status 1".into()),
+            ..FakePlayer::default()
+        };
+        let msg = run_playing(tmp.path(), cast("feat/a"), &player)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("status 1"), "{msg}");
+    }
+
+    #[test]
+    fn legacy_capture_has_no_timing() {
+        let tmp = TempDir::new().unwrap();
+        record_with_capture(tmp.path(), ("feat--a.log", b"bytes"));
+        let player = FakePlayer::default();
+        let msg = run_playing(tmp.path(), cast("feat/a"), &player)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("no timing") && msg.contains("git paw replay feat/a --raw"),
+            "{msg}"
+        );
+        assert!(player.played.borrow().is_empty());
+    }
+
+    #[test]
+    fn raw_from_a_cast() {
+        let tmp = TempDir::new().unwrap();
+        record_with_capture(tmp.path(), ("feat--a.cast", CAST));
+        let ReplayOutcome::Raw(path) = run(tmp.path(), raw("feat/a", None)).unwrap() else {
+            panic!("expected a raw capture");
+        };
+        let mut out = Vec::new();
+        crate::replay::record::copy_raw(&path, &mut out).unwrap();
+        assert_eq!(out, b"ab\x1b[2Jcd");
     }
 
     #[test]

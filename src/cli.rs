@@ -944,6 +944,32 @@ pub enum Command {
     )]
     Authority,
 
+    /// Internal: record a surface's output stream as an asciinema recording
+    #[command(
+        hide = true,
+        name = "__record",
+        about = "Internal: record a surface's output stream as an asciinema recording",
+        long_about = "Internal subcommand the terminal backend pipes each coding agent's surface \
+                      into. Reads the output stream on stdin until it ends and writes it to PATH \
+                      as an asciinema v2 recording, created owner-only (0600). An existing \
+                      recording is appended to; a symbolic link, or a file that is not a \
+                      recording, is left unchanged and the command fails. Not intended for \
+                      direct invocation."
+    )]
+    Record {
+        /// The recording to write.
+        #[arg(value_name = "PATH", help = "The recording to write")]
+        path: std::path::PathBuf,
+
+        /// The surface's width in columns.
+        #[arg(long, value_name = "C", help = "The surface's width in columns")]
+        cols: u16,
+
+        /// The surface's height in rows.
+        #[arg(long, value_name = "R", help = "The surface's height in rows")]
+        rows: u16,
+    },
+
     /// Internal: print one resolved CLI prompt-shape profile field
     #[command(
         hide = true,
@@ -1104,13 +1130,19 @@ pub enum Command {
                       --raw writes an agent's captured terminal output unmodified, escape \
                       sequences included, so it can drive your terminal; pipe it to `less -R` \
                       to view it in colour.\n\n\
+                      --cast plays an agent's terminal recording back in your terminal at the \
+                      pace it was recorded, through `asciinema play`; asciinema must be on PATH. \
+                      The recording is an asciinema v2 .cast file, which any asciinema player \
+                      can also play. Captures from before timed recording have no timing; use \
+                      --raw for those.\n\n\
                       Examples:\n  \
                       git paw replay\n  \
                       git paw replay feat/add-auth\n  \
                       git paw replay --list\n  \
                       git paw replay --session paw-myproject\n  \
                       git paw replay --json\n  \
-                      git paw replay feat/add-auth --raw | less -R"
+                      git paw replay feat/add-auth --raw | less -R\n  \
+                      git paw replay feat/add-auth --cast"
     )]
     Replay {
         /// Agent to show: its branch, agent id or capture-file name.
@@ -1142,6 +1174,15 @@ pub enum Command {
             help = "Write the agent's captured terminal output unmodified (escape sequences included)"
         )]
         raw: bool,
+
+        /// Play the agent's terminal recording through `asciinema`.
+        #[arg(
+            long,
+            requires = "agent",
+            conflicts_with_all = ["raw", "json", "list"],
+            help = "Play the agent's terminal recording at its recorded pace through asciinema"
+        )]
+        cast: bool,
     },
 
     /// Report the permission prompts a session escalated for a human decision
@@ -2682,6 +2723,7 @@ mod tests {
             "__broker",
             "__broker-url",
             "__authority",
+            "__record",
             "__prompt-profile",
             "__send",
             "__pane",

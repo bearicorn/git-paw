@@ -366,6 +366,9 @@ fn run(command: Command) -> Result<(), PawError> {
             Ok(())
         }
         Command::Authority => cmd_authority(),
+        Command::Record { path, cols, rows } => {
+            commands::record::record(&path, cols, rows, &mut std::io::stdin().lock())
+        }
         Command::PromptProfile { cli, field, all: _ } => {
             cmd_prompt_profile(cli.as_deref(), field.as_deref())
         }
@@ -435,6 +438,7 @@ fn run(command: Command) -> Result<(), PawError> {
             session,
             json,
             raw,
+            cast,
         } => {
             use commands::replay::ReplayOutcome;
             let opts = commands::replay::ReplayOptions {
@@ -442,6 +446,7 @@ fn run(command: Command) -> Result<(), PawError> {
                 list,
                 session,
                 raw,
+                cast,
             };
             match commands::replay::replay(&repo_context()?, opts, &mut CliOutput)? {
                 ReplayOutcome::Records(records) if json => git_paw::output::print_json(
@@ -473,6 +478,7 @@ fn run(command: Command) -> Result<(), PawError> {
                     git_paw::replay::record::copy_raw(&path, &mut std::io::stdout().lock())
                         .map(|_| ())
                 }
+                ReplayOutcome::Played(_) => Ok(()),
             }
         }
         Command::Approvals {

@@ -204,10 +204,10 @@ fn poll_pane_pipe(tmux_env: &TmuxTestEnv, target: &str, timeout: Duration) -> St
 ///   * "Create session log directory" — `.git-paw/logs/<session>/` exists;
 ///   * "Derive log file path per pane" — the per-branch file lands at the
 ///     capture path in the per-run session record, with `/` sanitized to
-///     `--` (`spec/add-auth` → `spec--add-auth.log`);
+///     `--` (`spec/add-auth` → `spec--add-auth.cast`);
 ///   * "Attach pipe-pane to capture output" — asserted directly via the
-///     pane's `#{pane_pipe}` flag, and consequentially by the log file (which
-///     the piped `cat >> <log>` process creates).
+///     pane's `#{pane_pipe}` flag, and consequentially by the recording (which
+///     the piped `git paw __record` process creates).
 #[test]
 #[serial]
 fn logging_enabled_start_creates_per_branch_logs() {
@@ -254,12 +254,12 @@ fn logging_enabled_start_creates_per_branch_logs() {
     };
 
     // Core guard: the per-branch log file appears at the exact path the
-    // production derivation produces. `spec/<id>` sanitizes to `spec--<id>.log`.
+    // production derivation produces. `spec/<id>` sanitizes to `spec--<id>.cast`.
     let record = launched_record(tr.path(), &session_name);
     let branches = ["spec/add-auth", "spec/add-api"];
     for branch in branches {
         // The record directory holds one `/`→`--` sanitized file per branch.
-        let log_path = record.join(format!("{}.log", branch.replace('/', "--")));
+        let log_path = record.join(format!("{}.cast", branch.replace('/', "--")));
 
         if !poll_until_exists(&log_path, LOG_APPEAR_TIMEOUT) {
             kill(&tmux_env, &session_name);
@@ -349,12 +349,12 @@ fn logging_enabled_bare_start_creates_per_branch_logs() {
     };
 
     // Per-branch log files appear at the exact derived paths; `feat/log-a`
-    // sanitizes to `feat--log-a.log`, `plain-b` stays `plain-b.log`.
+    // sanitizes to `feat--log-a.cast`, `plain-b` stays `plain-b.cast`.
     let record = launched_record(tr.path(), &session_name);
     let branches = ["feat/log-a", "plain-b"];
     for branch in branches {
         // The record directory holds one `/`→`--` sanitized file per branch.
-        let log_path = record.join(format!("{}.log", branch.replace('/', "--")));
+        let log_path = record.join(format!("{}.cast", branch.replace('/', "--")));
         if !poll_until_exists(&log_path, LOG_APPEAR_TIMEOUT) {
             kill(&tmux_env, &session_name);
             panic!(
@@ -380,11 +380,41 @@ fn logging_enabled_bare_start_creates_per_branch_logs() {
         Duration::from_secs(3),
     );
 
+    // Live capture under tmux: a marker the surface prints lands in an
+    // output event of that agent's recording.
+    let marker = "paw-live-capture-marker";
+    let mut send = std::process::Command::new("tmux");
+    send.args([
+        "send-keys",
+        "-t",
+        &format!("{session_name}:0.0"),
+        &format!("echo {marker}"),
+        "Enter",
+    ]);
+    tmux_env.apply(&mut send);
+    let _ = send.output();
+    let recording = record.join("feat--log-a.cast");
+    let deadline = Instant::now() + LOG_APPEAR_TIMEOUT;
+    let mut output = String::new();
+    while Instant::now() < deadline {
+        let recorded = std::fs::read_to_string(&recording).unwrap_or_default();
+        output = git_paw::logging::cast::output_data(&recorded);
+        if output.contains(marker) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     kill(&tmux_env, &session_name);
 
     assert_eq!(
         pane_pipe, "1",
         "pipe-pane should be attached to bare-start pane {session_name}:0.0, got {pane_pipe:?}"
+    );
+    assert!(
+        output.contains(marker),
+        "the marker was not recorded in {}: {output:?}",
+        recording.display()
     );
 }
 
@@ -485,15 +515,23 @@ fn capture_follows_hot_attach_and_recovery_into_the_same_record() {
     let session = parse_session_name(&stdout);
     let record = launched_record(tr.path(), &session);
     let (a_log, b_log, c_log) = (
-        record.join("feat--a.log"),
-        record.join("feat--b.log"),
-        record.join("feat--c.log"),
+        record.join("feat--a.cast"),
+        record.join("feat--b.cast"),
+        record.join("feat--c.cast"),
     );
     assert_eq!(manifest_agents(&record), 2);
     assert!(
         !record.join("events.jsonl").exists(),
         "no broker, no events"
     );
+    // The recorders create the captures as their streams start.
+    for file in [&a_log, &b_log] {
+        assert!(
+            poll_until_exists(file, LOG_APPEAR_TIMEOUT),
+            "{}",
+            file.display()
+        );
+    }
     for file in [record.join("manifest.json"), a_log.clone(), b_log.clone()] {
         assert_eq!(mode(&file), 0o600, "{}", file.display());
     }
@@ -513,10 +551,10 @@ fn capture_follows_hot_attach_and_recovery_into_the_same_record() {
     assert!(poll_until_exists(&c_log, LOG_APPEAR_TIMEOUT));
     assert_eq!(manifest_agents(&record), 3);
 
-    // Stop the terminal session out from under the saved one, then give
-    // feat/a's capture known content and plant a link at feat/b's.
+    // Stop the terminal session out from under the saved one, note feat/a's
+    // recording so far, and plant a link at feat/b's.
     kill_session(&tmux_env, &session);
-    std::fs::write(&a_log, "before-recovery\n").unwrap();
+    let before = std::fs::read_to_string(&a_log).unwrap();
     let outside = tr.path().join("outside.txt");
     std::fs::write(&outside, "keep").unwrap();
     std::fs::remove_file(&b_log).unwrap();
@@ -534,7 +572,7 @@ fn capture_follows_hot_attach_and_recovery_into_the_same_record() {
         .collect();
     let deadline = Instant::now() + LOG_APPEAR_TIMEOUT;
     let mut a_content = std::fs::read_to_string(&a_log).unwrap_or_default();
-    while a_content.len() <= "before-recovery\n".len() && Instant::now() < deadline {
+    while a_content.len() <= before.len() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
         a_content = std::fs::read_to_string(&a_log).unwrap_or_default();
     }
@@ -546,14 +584,20 @@ fn capture_follows_hot_attach_and_recovery_into_the_same_record() {
         "a and c captured, b refused; stdout:\n{rec_out}\nstderr:\n{rec_err}"
     );
     assert!(
-        rec_err.contains("feat--b.log"),
+        rec_err.contains("feat--b.cast"),
         "warning names the link; stderr:\n{rec_err}"
     );
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
     assert!(
-        a_content.starts_with("before-recovery\n") && a_content.len() > 16,
+        a_content.starts_with(&before) && a_content.len() > before.len(),
         "content preserved and appended: {a_content:?}"
     );
+    // Recording continues across recovery: one header, then events only.
+    let headers = a_content
+        .lines()
+        .filter(|l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| v.is_object()))
+        .count();
+    assert_eq!(headers, 1, "{a_content:?}");
     assert_eq!(
         launched_record(tr.path(), &session),
         record,
@@ -636,7 +680,7 @@ fn only_coding_agent_panes_stream_and_only_when_capture_is_on() {
         let record = launched_record(tr.path(), &session);
         assert_eq!(manifest_agents(&record), 2, "{capture:?}");
         if expected_streams == 0 {
-            assert!(!record.join("feat--a.log").exists());
+            assert!(!record.join("feat--a.cast").exists());
         }
     }
 }

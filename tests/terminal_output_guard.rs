@@ -6,6 +6,11 @@
 //! `HOME`, XDG directories and tmux socket, and must write something (so a
 //! command that failed to start cannot pass by printing nothing).
 //!
+//! The policy's two exceptions are output the user asked for as the recorded
+//! terminal bytes, so neither is in the standing lists: `replay <agent>
+//! --raw` writes the capture unmodified, and `replay <agent> --cast` hands
+//! the recording, unmodified, to `asciinema`. Each has its own test below.
+//!
 //! Coverage is automatic for `--help` only: every visible subcommand's help,
 //! nested ones included, is enumerated from the clap definition. The commands
 //! whose own output is checked are a hand-written list
@@ -263,4 +268,57 @@ fn help_enumeration_covers_the_documented_subcommands() {
             "help enumeration is missing `{name}`: {invocations:?}"
         );
     }
+}
+
+// Spec `core-terminal-output`, scenario "Cast playback is given the
+// recording unmodified": under `NO_COLOR`, `--cast` hands `asciinema` the
+// recording file itself, escape sequences included.
+#[test]
+fn cast_playback_is_given_the_recording_unmodified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = setup_test_repo();
+    let dir = repo.path().join(".git-paw").join("logs").join(RECORD);
+    std::fs::create_dir_all(&dir).expect("create log dir");
+    std::fs::write(dir.join("manifest.json"), MANIFEST).expect("write manifest");
+    let cast = format!(
+        "{{\"version\":2,\"width\":80,\"height\":24,\"timestamp\":1792317600}}\n[0.1,\"o\",{}]\n",
+        serde_json::to_string("\x1b[31mred\x1b[0m").unwrap()
+    );
+    let recording = dir.join(format!("{}.cast", RECORDED_BRANCH.replace('/', "--")));
+    std::fs::write(&recording, &cast).expect("write recording");
+
+    // A stub `asciinema` that copies the file it is asked to play.
+    let bin = TempDir::new().expect("bin dir");
+    let played = bin.path().join("played.cast");
+    let stub = bin.path().join("asciinema");
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\ncp \"$2\" '{}'\n", played.display()),
+    )
+    .expect("write stub");
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let home = TempDir::new().expect("fake HOME");
+    let output = Command::new(assert_cmd::cargo::cargo_bin("git-paw"))
+        .args(["replay", RECORDED_BRANCH, "--cast"])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("PATH", path)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run git-paw");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(&played).expect("asciinema ran"),
+        cast
+    );
+    assert_eq!(std::fs::read_to_string(&recording).unwrap(), cast);
 }
