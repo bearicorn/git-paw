@@ -1466,6 +1466,15 @@ pub(crate) fn selection_ignored_notice(session_name: &SessionName) -> String {
     )
 }
 
+/// The one-line notice `start --unattended` prints when it drives a running
+/// session that has no agents and so does not apply the launch selection.
+pub(crate) fn empty_session_selection_notice(session_name: &SessionName) -> String {
+    format!(
+        "notice: session '{session_name}' is running with no agents, so the launch selection \
+         was not applied{ADD_AGENTS_CLI_HINT}"
+    )
+}
+
 /// What `git paw start` found for the repository's existing session.
 #[derive(Debug)]
 pub(crate) enum ExistingSession {
