@@ -42,7 +42,8 @@ use super::launch_guard::HalfLaunched;
 use super::recover::recover_session_detached;
 use super::spec_mode::{SpecMode, apply_spec_mode};
 use super::start::{
-    ExistingSession, existing_session_for_start, handle_existing_session,
+    ExistingSession, ExistingSessionAction, empty_session_selection_notice,
+    existing_session_action, existing_session_for_start, handle_existing_session,
     restart_from_pause_detached, selection_ignored_notice, warn_tracked_generated,
 };
 use super::{CommandContext, Output};
@@ -359,6 +360,19 @@ pub struct SupervisorOptions<'a> {
     pub interactive: bool,
 }
 
+/// The notice `start --unattended` prints when it drives an existing session
+/// as it stands although a launch selection was given: every selection that
+/// is not applied is named, whether the session has agents or not.
+fn unattended_selection_notice(existing: &Session, has_selection: bool) -> Option<String> {
+    has_selection.then(|| {
+        if existing.worktrees.is_empty() {
+            empty_session_selection_notice(&existing.session_name)
+        } else {
+            selection_ignored_notice(&existing.session_name)
+        }
+    })
+}
+
 /// `git paw start` in supervisor mode: reads the supervisor config, resolves
 /// branches (from `--branches`, specs, or interactive selection), creates
 /// worktrees, renders each agent's `AGENTS.md`, builds the session with the
@@ -417,11 +431,15 @@ pub fn supervisor(
     } = &existing_session
     {
         let has_selection = branches_flag.is_some() || *spec_mode != SpecMode::None;
-        if unattended {
+        // A stopped session with no agents is replaced by the selection, as
+        // in an attended start; `handle_existing_session` below does that.
+        let replace = existing_session_action(existing.worktrees.len(), has_selection, effective)
+            == ExistingSessionAction::Replace;
+        if unattended && !replace {
             // Nothing is touched here: the caller refuses a bare session and
             // takes the drive-loop binding BEFORE any revive or recovery.
-            if has_selection && !existing.worktrees.is_empty() {
-                out.warn(&selection_ignored_notice(&existing.session_name));
+            if let Some(notice) = unattended_selection_notice(existing, has_selection) {
+                out.warn(&notice);
             }
             if let Some(flag) = max_agents {
                 out.warn(&super::start::max_agents_ignored_notice(existing, flag));
@@ -1955,6 +1973,29 @@ mod drive_session_tests {
             fallback("[supervisor]\nenabled = true\n", Some("echo")),
             Some(WorkerChoice::cli("echo")),
             "--cli alone launches without an orchestrator CLI"
+        );
+    }
+
+    /// Dogfood 0.21 issue: `start --unattended --specs X` on a running session
+    /// with no agents drove it as it stood and dropped the selection silently.
+    /// Every selection it does not apply is now named.
+    #[test]
+    fn an_unattended_start_names_every_selection_it_does_not_apply() {
+        let empty = session(None);
+        let notice = super::unattended_selection_notice(&empty, true).expect("a notice");
+        assert!(notice.contains("no agents"), "{notice}");
+        assert!(notice.contains("git paw add"), "{notice}");
+        assert!(super::unattended_selection_notice(&empty, false).is_none());
+    }
+
+    /// Scenario: a stopped session with no agents is replaced by the launch
+    /// selection, also under `--unattended`, which now takes the same decision.
+    #[test]
+    fn a_stopped_empty_session_is_replaced_by_a_selection() {
+        use crate::commands::start::{ExistingSessionAction, existing_session_action};
+        assert_eq!(
+            existing_session_action(0, true, &SessionStatus::Stopped),
+            ExistingSessionAction::Replace
         );
     }
 
