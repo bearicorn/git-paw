@@ -42,10 +42,10 @@ pub(crate) fn agent_pane_offset(session: &Session) -> usize {
 /// record with terminal capture off still gets its directory.
 ///
 /// `surfaces` pairs each agent's branch with its layout position (see
-/// [`agent_pane_offset`]). Each capture file is created `0600` before its
-/// stream starts, so the stream appends to an owner-only file; a capture path
-/// that is a symbolic link is skipped with a warning, leaving the link and its
-/// target untouched, and the other agents are still captured.
+/// [`agent_pane_offset`]). The stream's recorder creates each capture file
+/// `0600`; a capture path that is a symbolic link is skipped with a warning,
+/// leaving the link and its target untouched, and the other agents are still
+/// captured.
 ///
 /// Must be called after the surfaces exist.
 ///
@@ -67,10 +67,13 @@ pub(crate) fn attach_session_logging(
     }
     for &(branch, position) in surfaces {
         let capture = record.capture_path(branch);
-        let created = crate::logging::private::create_private_file(&capture)
-            .and_then(|w| crate::logging::session_record::require_written(w, &capture));
-        if let Err(e) = created {
-            out.warn(&format!("warning: not capturing '{branch}': {e}"));
+        // The recorder refuses a link too, but only this warning is seen.
+        if crate::logging::private::is_symlink(&capture) {
+            out.warn(&format!(
+                "warning: not capturing '{branch}': refusing to write session record path {} \
+                 through a symbolic link",
+                capture.display()
+            ));
             continue;
         }
         backend.stream_to(&backend.surface_at(session_name, position), &capture)?;
@@ -1006,18 +1009,14 @@ mod tests {
             matches!(fake.operations().last(), Some(Operation::Layout { .. })),
             "the grid is evened after the streams start"
         );
-        // Each capture file exists owner-only before its stream starts; the
-        // symlinked one is skipped with a warning and its target unchanged.
+        // The recorder behind each stream creates its file, so the launcher
+        // writes none; the symlinked one is skipped with a warning and its
+        // target unchanged.
         for branch in ["feat/a", "feat/b"] {
-            let mode = std::os::unix::fs::PermissionsExt::mode(
-                &std::fs::metadata(record.capture_path(branch))
-                    .unwrap()
-                    .permissions(),
-            );
-            assert_eq!(mode & 0o777, 0o600, "{branch}");
+            assert!(!record.capture_path(branch).exists(), "{branch}");
         }
         assert!(
-            out.warnings.iter().any(|w| w.contains("feat--c.log")),
+            out.warnings.iter().any(|w| w.contains("feat--c.cast")),
             "{:?}",
             out.warnings
         );

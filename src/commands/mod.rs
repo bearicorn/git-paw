@@ -50,6 +50,7 @@ pub mod output;
 pub mod pane;
 pub mod pause;
 pub mod purge;
+pub mod record;
 pub mod recover;
 pub mod remove;
 pub mod replay;

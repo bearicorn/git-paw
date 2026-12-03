@@ -193,7 +193,7 @@ fn launch_argv_is_unchanged_for_a_bare_broker_session_with_logging() {
         );
         b.open_session(&plan).unwrap();
         for (i, x) in ["a", "b"].iter().enumerate() {
-            let log = PathBuf::from(format!("/repo/.git-paw/logs/paw-proj/feat-{x}.log"));
+            let log = PathBuf::from(format!("/repo/.git-paw/logs/paw-proj/feat-{x}.cast"));
             b.stream_to(
                 &b.surface_at(
                     &crate::domain::SessionName::from_recorded(SESSION.to_string()),

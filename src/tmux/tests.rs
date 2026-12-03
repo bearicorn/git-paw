@@ -2,7 +2,10 @@ use super::*;
 use crate::agent_cli::DEFAULT_DIALOG_MARKERS;
 use crate::config::claude_prompt_profile;
 use crate::error::PawError;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// The binary path `pipe_pane` tests record through.
+const EXE: &str = "/opt/bin/git-paw";
 use std::time::{Duration, SystemTime};
 
 fn make_pane(branch: &str, worktree: &str, cli: &str) -> PaneSpec {
@@ -1197,15 +1200,17 @@ fn pipe_pane_queues_correct_command() {
         .build()
         .unwrap();
 
-    let log_path = std::path::PathBuf::from("/repo/.git-paw/logs/paw-proj/feat--auth.log");
-    session.pipe_pane("paw-proj:0.0", &log_path);
+    let log_path = std::path::PathBuf::from("/repo/.git-paw/logs/paw-proj/feat--auth.cast");
+    session.pipe_pane("paw-proj:0.0", Path::new(EXE), &log_path);
 
     let cmds = session.command_strings();
     let pipe_cmds: Vec<&String> = cmds.iter().filter(|c| c.contains("pipe-pane")).collect();
     assert_eq!(pipe_cmds.len(), 1);
-    assert!(pipe_cmds[0].contains("pipe-pane -o -t paw-proj:0.0"));
-    // The path is shell-quoted — tmux runs the argument via `/bin/sh -c`.
-    assert!(pipe_cmds[0].contains("cat >> '/repo/.git-paw/logs/paw-proj/feat--auth.log'"));
+    assert_eq!(
+        *pipe_cmds[0],
+        "tmux pipe-pane -o -t paw-proj:0.0 '/opt/bin/git-paw' __record \
+         '/repo/.git-paw/logs/paw-proj/feat--auth.cast' --cols #{pane_width} --rows #{pane_height}"
+    );
 }
 
 // --- Gap #10: pipe-pane conditional on logging ---
@@ -1236,8 +1241,8 @@ fn session_with_pipe_pane_differs_from_without() {
         .add_pane(make_pane("main", "/tmp/wt", "claude"))
         .build()
         .unwrap();
-    let log_path = std::path::PathBuf::from("/repo/.git-paw/logs/paw-proj/main.log");
-    session_with.pipe_pane("paw-proj:0.0", &log_path);
+    let log_path = std::path::PathBuf::from("/repo/.git-paw/logs/paw-proj/main.cast");
+    session_with.pipe_pane("paw-proj:0.0", Path::new(EXE), &log_path);
     let cmds_with = session_with.command_strings();
 
     assert_ne!(
@@ -1260,10 +1265,10 @@ fn pipe_pane_appears_after_send_keys_for_pane() {
         .build()
         .unwrap();
 
-    let log0 = std::path::PathBuf::from("/repo/logs/feat--auth.log");
-    let log1 = std::path::PathBuf::from("/repo/logs/feat--api.log");
-    session.pipe_pane("paw-proj:0.0", &log0);
-    session.pipe_pane("paw-proj:0.1", &log1);
+    let log0 = std::path::PathBuf::from("/repo/logs/feat--auth.cast");
+    let log1 = std::path::PathBuf::from("/repo/logs/feat--api.cast");
+    session.pipe_pane("paw-proj:0.0", Path::new(EXE), &log0);
+    session.pipe_pane("paw-proj:0.1", Path::new(EXE), &log1);
 
     let cmds = session.command_strings();
 
@@ -1291,8 +1296,8 @@ fn pipe_pane_appears_in_dry_run_output() {
         .build()
         .unwrap();
 
-    let log_path = std::path::PathBuf::from("/repo/.git-paw/logs/paw-proj/main.log");
-    session.pipe_pane("paw-proj:0.0", &log_path);
+    let log_path = std::path::PathBuf::from("/repo/.git-paw/logs/paw-proj/main.cast");
+    session.pipe_pane("paw-proj:0.0", Path::new(EXE), &log_path);
 
     let cmds = session.command_strings();
     assert!(
@@ -4222,86 +4227,69 @@ fn a_session_for_an_awkward_project_name_resolves_its_pane_targets() {
 
 // -----------------------------------------------------------------------
 // Spec: safe-process-invocation — "Paths interpolated into shell contexts
-// are quoted". `pipe-pane`'s argument is run by tmux via `/bin/sh -c`, so an
-// unquoted path with a space made the shell read `cat >> /repo/My Project/x.log`
-// as "append to /repo/My, then read Project/x.log".
+// are quoted". tmux expands `pipe-pane`'s argument as a format and through
+// `strftime`, then runs it via `/bin/sh -c`, so each path is shell-quoted and
+// its `#` and `%` doubled. The real-tmux halves of these scenarios live in
+// `tests/session_recorder_tmux.rs`, which needs the built binary.
 // -----------------------------------------------------------------------
 
-#[test]
-fn pipe_pane_quotes_a_log_path_containing_a_space() {
+/// The one `pipe-pane` command a session queues for `exe` and `log`.
+fn pipe_pane_body(exe: &str, log: &str) -> String {
     let mut session = TmuxSessionBuilder::new("proj")
         .add_pane(make_pane("main", "/tmp/wt", "claude"))
         .build()
         .unwrap();
-
-    let log_path = std::path::PathBuf::from("/repo/My Project/.git-paw/logs/main.log");
-    session.pipe_pane("paw-proj:0.0", &log_path);
-
+    session.pipe_pane("paw-proj:0.0", Path::new(exe), Path::new(log));
     let cmds = session.command_strings();
     let pipe = commands_containing(&cmds, "pipe-pane");
     assert_eq!(pipe.len(), 1);
-    assert!(
-        pipe[0].contains("cat >> '/repo/My Project/.git-paw/logs/main.log'"),
-        "pipe-pane must quote the whole path so the shell appends to one file: {}",
-        pipe[0]
-    );
+    pipe[0].clone()
 }
 
 #[test]
-#[serial_test::serial]
-fn pipe_pane_captures_into_a_log_path_containing_a_space() {
-    crate::test_support::assert_isolated();
-    let tmp = tempfile::tempdir().unwrap();
-    // A repo path with a space: unquoted, the shell appended to `<tmp>/My`
-    // and the capture never reached this file.
-    let log_dir = tmp.path().join("My Project").join("logs");
-    std::fs::create_dir_all(&log_dir).unwrap();
-    let log_path = log_dir.join("main.log");
-
-    let mut session = TmuxSessionBuilder::new("quoted-log-probe")
-        .add_pane(make_pane("main", "/tmp", "true"))
-        .build()
-        .unwrap();
-    let name = session.name.clone();
-    cleanup_session(&name);
-
-    let target = format!("{name}:0.0");
-    session.pipe_pane(&target, &log_path);
-    session.execute().expect("session with pipe-pane executes");
-
-    let marker = "paw-quoted-log-marker";
-    let sent = std::process::Command::new("tmux")
-        .args([
-            "send-keys",
-            "-t",
-            &target,
-            &format!("echo {marker}"),
-            "Enter",
-        ])
-        .status()
-        .expect("send marker");
-    assert!(sent.success());
-
-    // Poll until the capture lands rather than sleeping on a fixed budget.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let mut captured = String::new();
-    while std::time::Instant::now() < deadline {
-        captured = std::fs::read_to_string(&log_path).unwrap_or_default();
-        if captured.contains(marker) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
+fn pipe_pane_quotes_paths_and_escapes_format_characters() {
+    for (exe, log, words) in [
+        // Logging to a path with a space.
+        (
+            "/opt/bin/git-paw",
+            "/repo/My Project/.git-paw/logs/main.cast",
+            "'/opt/bin/git-paw' __record '/repo/My Project/.git-paw/logs/main.cast'",
+        ),
+        // Binary path with a space.
+        (
+            "/Users/me/My Tools/git-paw",
+            "/repo/main.cast",
+            "'/Users/me/My Tools/git-paw' __record '/repo/main.cast'",
+        ),
+        // Path containing a format character.
+        (
+            "/opt/bin/git-paw",
+            "/repo/issue#2/%Y/main.cast",
+            "'/opt/bin/git-paw' __record '/repo/issue##2/%%Y/main.cast'",
+        ),
+        // A single quote in a path.
+        (
+            "/opt/bin/git-paw",
+            "/repo/it's/main.cast",
+            r"'/opt/bin/git-paw' __record '/repo/it'\''s/main.cast'",
+        ),
+    ] {
+        assert_eq!(
+            pipe_pane_body(exe, log),
+            format!(
+                "tmux pipe-pane -o -t paw-proj:0.0 {words} --cols #{{pane_width}} --rows #{{pane_height}}"
+            ),
+        );
     }
+}
 
-    cleanup_session(&name);
+/// Plain path is behavior-equivalent: with nothing to quote or escape, each
+/// word is the bare path inside quotes, which the shell strips.
+#[test]
+fn pipe_pane_plain_paths_are_only_wrapped_in_quotes() {
     assert!(
-        captured.contains(marker),
-        "pipe-pane did not capture into '{}' (read: {captured:?})",
-        log_path.display()
-    );
-    assert!(
-        !tmp.path().join("My").exists(),
-        "the path was split on the space — the shell wrote to a truncated path"
+        pipe_pane_body("/opt/bin/git-paw", "/repo/.git-paw/logs/r/main.cast")
+            .contains("'/opt/bin/git-paw' __record '/repo/.git-paw/logs/r/main.cast' ")
     );
 }
 

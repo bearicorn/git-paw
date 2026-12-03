@@ -300,6 +300,12 @@ fn push_pane_title(
     ]));
 }
 
+/// `s` with tmux's format (`#`) and `strftime` (`%`) characters doubled, so
+/// a command tmux expands before running reads them literally.
+pub(crate) fn escape_format(s: &str) -> String {
+    s.replace('#', "##").replace('%', "%%")
+}
+
 /// A fully-resolved tmux session ready to execute or inspect.
 #[derive(Debug)]
 pub struct TmuxSession {
@@ -398,24 +404,37 @@ impl TmuxSession {
             .collect()
     }
 
-    /// Queue a `pipe-pane` command to capture pane output to a log file.
+    /// Queue a `pipe-pane` command that records the pane's output into
+    /// `log_path` through `exe`'s hidden `__record` subcommand.
     ///
-    /// Appends `tmux pipe-pane -o -t <pane_target> "cat >> <log_path>"` to the
-    /// command queue. Should be called after the pane has been created.
+    /// Appends `tmux pipe-pane -o -t <pane_target> "<exe> __record <log_path>
+    /// --cols #{pane_width} --rows #{pane_height}"` to the command queue.
+    /// Should be called after the pane has been created.
     ///
-    /// tmux runs the argument through `/bin/sh -c`, so `log_path` is
-    /// shell-quoted ([`crate::domain::shell_quote`]) — a repository path
-    /// containing a space would otherwise split into two shell words and the
-    /// capture would append to the wrong file.
-    pub fn pipe_pane(&mut self, pane_target: &str, log_path: &std::path::Path) -> &mut Self {
+    /// tmux runs the argument through `/bin/sh -c`, so both paths are
+    /// shell-quoted ([`crate::domain::shell_quote`]): a path with a space
+    /// would otherwise split into two shell words. tmux first expands the
+    /// argument as a format and through `strftime`, which is what fills in
+    /// the pane's size, so each path's `#` and `%` are doubled to stay
+    /// literal.
+    pub fn pipe_pane(
+        &mut self,
+        pane_target: &str,
+        exe: &std::path::Path,
+        log_path: &std::path::Path,
+    ) -> &mut Self {
+        let word = |path: &std::path::Path| {
+            escape_format(&crate::domain::shell_quote(&path.display().to_string()))
+        };
         self.commands.push(TmuxCommand::new(&[
             "pipe-pane",
             "-o",
             "-t",
             pane_target,
             &format!(
-                "cat >> {}",
-                crate::domain::shell_quote(&log_path.display().to_string())
+                "{} __record {} --cols #{{pane_width}} --rows #{{pane_height}}",
+                word(exe),
+                word(log_path)
             ),
         ]));
         self

@@ -33,13 +33,11 @@ impl RecordContents {
         self.dir.join(EVENTS_FILE)
     }
 
-    /// The capture file of the agent on `branch`, when there is one.
+    /// The capture of the agent on `branch`, when there is one; its
+    /// recording when it has both a recording and a legacy capture.
     #[must_use]
-    pub fn capture_for(&self, branch: &str) -> Option<&Path> {
-        self.captures
-            .iter()
-            .find(|c| c.branch == branch)
-            .map(|c| c.path.as_path())
+    pub fn capture_for(&self, branch: &str) -> Option<&CaptureEntry> {
+        self.captures.iter().find(|c| c.branch == branch)
     }
 }
 
@@ -109,15 +107,27 @@ pub fn load_events(
     Ok((events, note))
 }
 
-/// Writes the capture file at `path` to `out` byte for byte.
+/// Writes the terminal output the capture file at `path` holds to `out`:
+/// a legacy `.log` byte for byte, a `.cast` recording's output-event data.
 ///
 /// # Errors
 /// Returns an error when the file cannot be read or `out` written.
 pub fn copy_raw(path: &Path, out: &mut dyn std::io::Write) -> Result<u64, PawError> {
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| PawError::ReplayError(format!("cannot read {}: {e}", path.display())))?;
-    std::io::copy(&mut file, out)
-        .map_err(|e| PawError::ReplayError(format!("cannot write the capture: {e}")))
+    let read_error =
+        |e: std::io::Error| PawError::ReplayError(format!("cannot read {}: {e}", path.display()));
+    let write_error =
+        |e: std::io::Error| PawError::ReplayError(format!("cannot write the capture: {e}"));
+    let timed = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(logging::session_record::CAST_EXTENSION));
+    if timed {
+        let recording = std::fs::read(path).map_err(read_error)?;
+        let output = logging::cast::output_data(&String::from_utf8_lossy(&recording));
+        out.write_all(output.as_bytes()).map_err(write_error)?;
+        return Ok(output.len() as u64);
+    }
+    let mut file = std::fs::File::open(path).map_err(read_error)?;
+    std::io::copy(&mut file, out).map_err(write_error)
 }
 
 #[cfg(test)]

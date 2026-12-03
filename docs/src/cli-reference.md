@@ -1023,6 +1023,7 @@ Options:
       --session <SESSION>  Session record, or session name for its latest record (defaults to most recent)
       --json               Print the timeline or the --list listing as JSON
       --raw                Write the agent's captured terminal output unmodified (escape sequences included)
+      --cast               Play the agent's terminal recording at its recorded pace through asciinema
   -h, --help               Print help (see more with '--help')
 ```
 
@@ -1059,7 +1060,16 @@ session name, which selects that session's newest record.
 sequences included, so it can drive your terminal. It replaces `--color`,
 which is removed: `git paw replay <agent> --raw | less -R` shows what
 `--color` showed. A legacy record (from before per-run records, with no
-manifest) has no timeline, but `--raw` still reads its captures.
+manifest) has no timeline, but `--raw` still reads its captures. From a timed
+`.cast` recording, `--raw` writes the recorded output without its timing.
+
+`--cast` plays the agent's recording in your terminal at its recorded pace by
+running `asciinema play <file>`, so `asciinema` must be on `PATH`; without it,
+the command fails and names the `.cast` file, which any asciinema v2 player can
+play. A capture from before timed recording (`.log`) has no timing: `--cast`
+refuses it and suggests `--raw`. Playback writes the recorded escape sequences
+to your terminal, so play only recordings of your own sessions. See
+[Animated replay](user-guide/session-logging.md#animated-replay).
 
 **Examples:**
 ```bash
@@ -1080,6 +1090,9 @@ git paw replay --json
 
 # The raw terminal capture, in colour
 git paw replay feat/add-auth --raw | less -R
+
+# Play the agent's screen back as it happened
+git paw replay feat/add-auth --cast
 ```
 
 ## `git paw approvals`

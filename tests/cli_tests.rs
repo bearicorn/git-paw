@@ -482,6 +482,7 @@ mod replay_parsing {
                 session,
                 json,
                 raw,
+                cast: _,
             }) => (agent, list, session, json, raw),
             other => panic!("expected Replay, got {other:?}"),
         }
@@ -546,6 +547,49 @@ mod replay_parsing {
             error(&["replay", "feat/add-auth", "--raw", "--json"]).kind(),
             ErrorKind::ArgumentConflict
         );
+    }
+
+    /// The `cast` field of `args`.
+    fn cast(args: &[&str]) -> (Option<String>, bool) {
+        let cli = Cli::try_parse_from(std::iter::once("git-paw").chain(args.iter().copied()))
+            .unwrap_or_else(|e| panic!("{args:?} should parse: {e}"));
+        match cli.command {
+            Some(Command::Replay { agent, cast, .. }) => (agent, cast),
+            other => panic!("expected Replay, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replay_with_cast() {
+        let (agent, cast) = cast(&["replay", "feat/add-auth", "--cast"]);
+        assert!(cast);
+        assert_eq!(agent.as_deref(), Some("feat/add-auth"));
+    }
+
+    #[test]
+    fn cast_without_an_agent_is_rejected() {
+        let err = error(&["replay", "--cast"]);
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+        assert!(err.to_string().contains("<AGENT>"), "{err}");
+    }
+
+    #[test]
+    fn cast_conflicts_with_raw_json_and_list() {
+        for flag in ["--raw", "--json", "--list"] {
+            assert_eq!(
+                error(&["replay", "feat/add-auth", "--cast", flag]).kind(),
+                ErrorKind::ArgumentConflict,
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_describes_cast() {
+        let help = error(&["replay", "--help"]).to_string();
+        for anchor in ["--cast", "asciinema", "git paw replay feat/add-auth --cast"] {
+            assert!(help.contains(anchor), "{anchor:?}: {help}");
+        }
     }
 
     #[test]

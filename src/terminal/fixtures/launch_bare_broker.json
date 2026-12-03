@@ -298,7 +298,7 @@
       "-o",
       "-t",
       "paw-proj:0.1",
-      "cat >> '/repo/.git-paw/logs/paw-proj/feat-a.log'"
+      "'/opt/bin/git-paw' __record '/repo/.git-paw/logs/paw-proj/feat-a.cast' --cols #{pane_width} --rows #{pane_height}"
     ],
     "stdio": "captured"
   },
@@ -309,7 +309,7 @@
       "-o",
       "-t",
       "paw-proj:0.2",
-      "cat >> '/repo/.git-paw/logs/paw-proj/feat-b.log'"
+      "'/opt/bin/git-paw' __record '/repo/.git-paw/logs/paw-proj/feat-b.cast' --cols #{pane_width} --rows #{pane_height}"
     ],
     "stdio": "captured"
   },
