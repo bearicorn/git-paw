@@ -2011,9 +2011,9 @@ pub fn orchestrator_session_context(
     unattended: bool,
     governance: &crate::config::GovernanceConfig,
 ) -> String {
-    let mut context = substitute_helper_paths(ORCHESTRATOR_SESSION_CONTEXT)
-        .replace("{{SESSION_NAME}}", session_name.as_str())
-        .replace("{{GIT_PAW_BROKER_URL}}", broker_url);
+    let mut context = ORCHESTRATOR_SESSION_CONTEXT.to_string();
+    // The directive comes from the raw template, so it is appended before the
+    // placeholders are filled in, or its helper tokens would stay literal.
     if unattended && let Some(directive) = drive_loop_directive_region(&template.content) {
         if !context.ends_with('\n') {
             context.push('\n');
@@ -2022,6 +2022,9 @@ pub fn orchestrator_session_context(
         context.push_str(&directive);
         context.push('\n');
     }
+    let context = substitute_helper_paths(&context)
+        .replace("{{SESSION_NAME}}", session_name.as_str())
+        .replace("{{GIT_PAW_BROKER_URL}}", broker_url);
     supervisor_boot_context(&context, unattended, governance)
 }
 
@@ -3668,6 +3671,11 @@ mod tests {
             .expect("directive present");
         assert!(ctx.contains("Drain the loop's escalations first"));
         assert!(!ctx.contains(DRIVE_LOOP_REGION_BEGIN));
+        assert!(
+            !ctx.contains("{{"),
+            "every placeholder in the session context is filled in, the drive-loop section's too"
+        );
+        assert!(ctx.contains(".git-paw/skills/orchestrator/scripts/sweep.sh approve"));
         let governance = ctx
             .find("\n## Governance documents\n")
             .expect("governance follows");
