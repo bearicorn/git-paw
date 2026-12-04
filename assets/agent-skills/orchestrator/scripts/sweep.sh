@@ -599,10 +599,12 @@ usage() {
   feedback-gate, verified, freeze, conflict-ack and answer end their success
   line with `(seq <N>)`, the broker sequence number of each message published,
   for a later `delivery` check.
-  advanced-main <merged-branch> <summary…>
+  advanced-main [--sha <sha>] <merged-branch> <summary…>
                                       publish agent.advanced-main after a merge; run on
                                       the branch merged into — base, the 12-char HEAD
-                                      SHA and the UTC time are resolved here
+                                      SHA and the UTC time are resolved here; the
+                                      merged tip is the branch's unless --sha (pass the
+                                      target_tip finish reported: finish deletes the branch)
   status-publish [--phase <p>] [--detail '<obj>'] <msg…>
                                       publish an agent.status from agent_id="orchestrator";
                                       --phase adds a phase label, --detail a JSON-object detail
@@ -1603,11 +1605,19 @@ PY
 # 12-character abbreviation of HEAD) and merged_at (ISO-8601 UTC) itself.
 # The wire shape is flat: the payload fields sit beside the type field.
 cmd_advanced_main() {
+  local merged_sha=""
+  if [[ "${1:-}" == "--sha" ]]; then
+    merged_sha=${2:-}
+    shift 2 || true
+  elif [[ "${1:-}" == --sha=* ]]; then
+    merged_sha=${1#--sha=}
+    shift
+  fi
   local merged=${1:-}
   shift || true
   local summary=$*
   if [[ -z "${merged}" || -z "${summary}" ]]; then
-    echo "usage: $0 advanced-main <merged-branch> <summary>" >&2
+    echo "usage: $0 advanced-main [--sha <sha>] <merged-branch> <summary>" >&2
     exit 2
   fi
   local base sha merged_at
@@ -1617,10 +1627,9 @@ cmd_advanced_main() {
     echo "sweep.sh: advanced-main: cannot resolve the checked-out branch and HEAD at ${PROJECT_ROOT}" >&2
     exit 2
   fi
-  local merged_sha
-  if ! merged_sha=$(git -C "${PROJECT_ROOT}" rev-parse --verify --quiet "${merged}^{commit}" 2>/dev/null) \
-    || [[ -z "${merged_sha}" ]]; then
-    echo "sweep.sh: advanced-main: cannot resolve the tip of '${merged}' at ${PROJECT_ROOT}" >&2
+  if [[ -z "${merged_sha}" ]] && { ! merged_sha=$(git -C "${PROJECT_ROOT}" rev-parse --verify --quiet "${merged}^{commit}" 2>/dev/null) \
+    || [[ -z "${merged_sha}" ]]; }; then
+    echo "sweep.sh: advanced-main: cannot resolve the tip of '${merged}' at ${PROJECT_ROOT}; pass --sha <sha>" >&2
     exit 2
   fi
   merged_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
