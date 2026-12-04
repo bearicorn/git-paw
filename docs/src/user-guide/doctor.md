@@ -289,7 +289,9 @@ The **absolute-path helper protection** — the two deny rules that name the
 main checkout's `.git-paw/skills/` and `.git-paw/scripts/` by absolute path —
 is reported by name. An allowlist applied before these rules existed lacks
 them; the fix is `git paw setup-cli claude --allowlist --yes`, with no
-`--undo` first. When the rules name another path, the main checkout has moved:
+`--undo` first. Run it yourself after an upgrade: an agent's own permission
+checks rightly refuse to edit `.claude/settings.local.json`, so the
+orchestrator cannot apply it for you. When the rules name another path, the main checkout has moved:
 doctor says so and names the old path. Run `git paw setup-cli claude --undo
 --yes` (it only forgets the old record), then `git paw setup-cli claude
 --allowlist --yes`, and delete the two old-path rules from
