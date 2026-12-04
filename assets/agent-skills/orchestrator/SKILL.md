@@ -1729,12 +1729,14 @@ read them can fail only now. Treat a failure there like any regression.
 {{TEST_COMMAND}}
 ```
 
-When that archive committed to the target, the base moved again: **publish an
-`agent.advanced-main` event** so every agent that depends on it learns the new tip on its
-next inbox poll:
+`git paw finish` already announced each merge on the broker (`broker_notified: true` in
+its report), so publish nothing for the merge itself. When that archive committed to the
+target, the base moved again: **publish an `agent.advanced-main` event** so every agent
+that depends on it learns the new tip on its next inbox poll. `finish` deleted the merged
+branch, so pass the `target_tip` it reported for that branch:
 
 ```bash
-{{SWEEP_HELPER}} advanced-main __FILL_IN_AGENT_BRANCH__ "__FILL_IN_ONE_LINE_SUMMARY__"
+{{SWEEP_HELPER}} advanced-main --sha __FILL_IN_REPORTED_TARGET_TIP__ __FILL_IN_AGENT_BRANCH__ "__FILL_IN_ONE_LINE_SUMMARY__"
 ```
 
 The helper resolves `base` (the checked-out branch's name), `new_main_sha` (the

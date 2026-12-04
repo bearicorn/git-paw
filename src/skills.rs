@@ -3189,7 +3189,7 @@ mod tests {
         // *Supervisor publishes on merge to main*): no raw `/publish` request.
         assert!(
             merge_section
-                .contains(".git-paw/skills/orchestrator/scripts/sweep.sh advanced-main __FILL_IN_AGENT_BRANCH__")
+                .contains(".git-paw/skills/orchestrator/scripts/sweep.sh advanced-main --sha __FILL_IN_REPORTED_TARGET_TIP__ __FILL_IN_AGENT_BRANCH__")
                 && merge_section.contains("new_main_sha"),
             "the merge section must include a concrete `sweep.sh advanced-main` example"
         );

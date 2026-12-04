@@ -245,7 +245,7 @@ fn a_missing_argument_publishes_nothing() {
         let expected = if args[0] == "answer" {
             "answer <agent-id> <text> [re]"
         } else {
-            "advanced-main <merged-branch> <summary>"
+            "advanced-main [--sha <sha>] <merged-branch> <summary>"
         };
         assert!(
             stderr.contains("usage: ") && stderr.contains(expected),
