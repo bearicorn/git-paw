@@ -13,13 +13,13 @@ first_seen = "2026-11-18"
 tracking = "W2-10, v0.21.0 dogfood"
 
 [[flake]]
-test = "tests/helpers/mod.rs::a_dead_owners_child_without_a_recorded_start_is_left_alone"
+test = "tests/helpers/selftest.rs::a_dead_owners_child_without_a_recorded_start_is_left_alone"
 symptom = "another test binary's reaper pass acts on the fixture's shared records dir mid-test, so the group is signalled; passes alone"
 first_seen = "2026-11-18"
 tracking = "W2-09, v0.21.0 dogfood"
 
 [[flake]]
-test = "tests/helpers/mod.rs::a_live_owners_tmux_server_is_left_alone"
+test = "tests/helpers/selftest.rs::a_live_owners_tmux_server_is_left_alone"
 symptom = "another test binary's reaper pass acts on the fixture's shared socket dir mid-test; passes alone"
 first_seen = "2026-11-18"
 tracking = "W2-09, v0.21.0 dogfood"
