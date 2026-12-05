@@ -960,7 +960,13 @@ pub(crate) fn submit_prompt_to_pane(
     let surface = backend.surface_at(session_name, pane_idx);
     // 1. Inject the boot block literally (no Enter yet).
     let _ = backend.send_text(&surface, prompt);
-    // 2. Let a paste-aware CLI settle the paste before we submit.
+    // 2. Let a paste-aware CLI settle the paste before we submit. The test
+    //    suite shortens it through GIT_PAW_SUBMIT_DELAY_MS: its stand-in CLIs
+    //    need no settling, and every launched pane otherwise pays it in turn.
+    let delay_ms = std::env::var("GIT_PAW_SUBMIT_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(delay_ms);
     std::thread::sleep(std::time::Duration::from_millis(delay_ms));
     // 3. Submit with a separate Enter.
     let _ = backend.send_key(&surface, crate::terminal::Key::Enter);

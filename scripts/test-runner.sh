@@ -83,7 +83,13 @@ exec 3<&0
 (
 	unset TMUX TMUX_PANE GIT_PAW_BROKER_URL
 	TMUX_TMPDIR=$dir
-	export TMUX_TMPDIR
+	# Panes start $SHELL. A person's interactive shell can take seconds to
+	# load its config, and every test pane pays that; /bin/sh starts at once.
+	SHELL=/bin/sh
+	# The pause before a launched pane's boot prompt is submitted is 1.5 s by
+	# default and paid once per pane; the suite's stand-in CLIs need none.
+	GIT_PAW_SUBMIT_DELAY_MS=100
+	export TMUX_TMPDIR SHELL GIT_PAW_SUBMIT_DELAY_MS
 	exec "$@"
 ) <&3 3<&- &
 child=$!
