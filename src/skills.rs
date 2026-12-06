@@ -2012,8 +2012,8 @@ pub fn orchestrator_session_context(
     governance: &crate::config::GovernanceConfig,
 ) -> String {
     let mut context = ORCHESTRATOR_SESSION_CONTEXT.to_string();
-    // The directive comes from the raw template, so it is appended before the
-    // placeholders are filled in, or its helper tokens would stay literal.
+    // Add the directive before filling placeholders, or placeholders inside it
+    // are left unfilled.
     if unattended && let Some(directive) = drive_loop_directive_region(&template.content) {
         if !context.ends_with('\n') {
             context.push('\n');

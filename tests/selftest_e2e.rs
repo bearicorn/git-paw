@@ -10,7 +10,6 @@
 //! Maps to selftest-harness tasks 4.1–4.5 and the `selftest` spec scenarios.
 
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -88,7 +87,7 @@ fn a_healthy_selftest_passes_on_its_own_socket_and_cleans_up() {
         .arg("selftest")
         .env("TMUX", "/nonexistent/tmux-socket,99999,0")
         .env("TMUX_PANE", "%999")
-        .timeout(Duration::from_secs(90))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run selftest");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();

@@ -7,7 +7,6 @@
 use std::fs;
 use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -160,7 +159,7 @@ fn stop_kills_session() {
         .env("HOME", fake_home.path())
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(10))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .args(["stop"])
         .output()
         .expect("run stop");

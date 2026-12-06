@@ -105,7 +105,7 @@ impl Sandbox {
         }
         let out = cmd
             .args(args)
-            .timeout(Duration::from_secs(40))
+            .timeout(helpers::LAUNCH_TIMEOUT)
             .output()
             .expect("run git-paw");
         assert!(

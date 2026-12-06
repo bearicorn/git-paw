@@ -23,6 +23,11 @@ The test suite is slow and its slow part is flaky:
 - **One Linux CI run.** CI keeps the coverage job as its only Linux test run, with `TERM=dumb`
   set, and drops `Test (ubuntu-latest)` and `Cold-start smoke (headless Linux)`. The macOS test
   job stays.
+- **Parallel runs.** `just test`, `just verify` and CI run the suite with cargo nextest, which
+  runs each test in its own process and many at once; doctests run separately. No test shares a
+  tmux server, broker port, home folder or repository with another, so none has to wait for
+  another. Test sessions use `/bin/sh` and a short
+  boot-prompt pause instead of the developer's shell and the 1.5 s default.
 - **Flake register shrinks.** Every moved or deleted test leaves `tests/known_flakes.toml`
   under the register's existing rule.
 
@@ -33,10 +38,14 @@ No user-facing behaviour changes.
 ### Modified Capabilities
 
 - `core-ci-hygiene`: the CI matrix runs the suite once per platform; the headless settings move
-  onto the coverage job.
+  onto the coverage job; the macOS job runs the suite with cargo nextest.
+- `supervisor-skill-discipline`: `just verify` runs the suite with cargo nextest and the doctests
+  with `cargo test --doc`.
 
 ## Impact
 
-- `.github/workflows/ci.yml`, `tests/`, unit tests in `src/`, `tests/known_flakes.toml`,
+- `.github/workflows/ci.yml`, `justfile`, `.config/nextest.toml`, `scripts/test-runner.sh`,
+  `tests/`, unit tests in `src/`, `tests/known_flakes.toml`,
   CONTRIBUTING (where it describes the CI jobs and the smoke recipes).
+- Contributors need cargo-nextest installed for `just test` and `just verify`.
 - Coverage must stay at or above the 80% gate after tests move.

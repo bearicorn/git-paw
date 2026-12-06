@@ -303,7 +303,7 @@ fn start_session_with(
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(&args)
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -333,7 +333,7 @@ fn add_without_active_session_errors() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "feat/x"])
-        .timeout(Duration::from_secs(10))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
     assert!(!out.status.success(), "add with no session must fail");
@@ -374,7 +374,7 @@ fn add_attaches_pane_and_registers_agent() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "c"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
     let add_stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -429,7 +429,7 @@ fn remove_clean_agent_detaches_and_updates_session() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["remove", "b"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run remove");
 
@@ -514,7 +514,7 @@ fn remove_dirty_refuses_then_keep_worktree_succeeds() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["remove", "a"])
-        .timeout(Duration::from_secs(20))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run remove (dirty)");
     let refused_stderr = String::from_utf8_lossy(&refused.stderr).to_string();
@@ -529,7 +529,7 @@ fn remove_dirty_refuses_then_keep_worktree_succeeds() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["remove", "a", "--keep-worktree"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run remove --keep-worktree");
     let kept_ok = kept.status.success();
@@ -583,7 +583,7 @@ fn add_to_paused_session_holds_prompt_for_resume() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["pause"])
-        .timeout(Duration::from_secs(20))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run pause");
 
@@ -595,7 +595,7 @@ fn add_to_paused_session_holds_prompt_for_resume() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "b"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add (paused)");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -741,7 +741,7 @@ fn paused_add_holds_its_entry_point_and_the_restart_submits_both() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "a", "--cli", &cli])
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     assert!(
@@ -765,7 +765,7 @@ fn paused_add_holds_its_entry_point_and_the_restart_submits_both() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["pause"])
-        .timeout(Duration::from_secs(20))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run pause");
 
@@ -778,7 +778,7 @@ fn paused_add_holds_its_entry_point_and_the_restart_submits_both() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "--from-spec", spec_id])
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add --from-spec (paused)");
     assert!(
@@ -834,7 +834,7 @@ fn paused_add_holds_its_entry_point_and_the_restart_submits_both() {
         .env_remove("XDG_CONFIG_HOME")
         .env("GIT_PAW_ENTRY_POINT_BUDGET_MS", "10000")
         .args(["start"])
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start (restart from pause)");
     assert!(
@@ -909,7 +909,7 @@ fn a_receipt_without_a_held_entry_point_restarts_unchanged() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "a", "--cli", &cli])
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     assert!(out.status.success());
@@ -929,7 +929,7 @@ fn a_receipt_without_a_held_entry_point_restarts_unchanged() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["pause"])
-        .timeout(Duration::from_secs(20))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run pause");
 
@@ -942,7 +942,7 @@ fn a_receipt_without_a_held_entry_point_restarts_unchanged() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "--from-spec", spec_id])
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add --from-spec (paused)");
     assert!(out.status.success());
@@ -977,7 +977,7 @@ fn a_receipt_without_a_held_entry_point_restarts_unchanged() {
         .env_remove("XDG_CONFIG_HOME")
         .env("GIT_PAW_ENTRY_POINT_BUDGET_MS", "3000")
         .args(["start"])
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start (restart from pause)");
     assert!(
@@ -1076,7 +1076,7 @@ fn add_preserves_existing_pane_current_paths() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "c"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
     let after = pane_paths(&tmux_env, &session);
@@ -1144,7 +1144,7 @@ fn add_from_spec_resolves_and_attaches() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "--from-spec", "add-export"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add --from-spec");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -1204,7 +1204,7 @@ fn add_attaches_to_a_bare_grid_session() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "c"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -1282,7 +1282,7 @@ fn add_attaches_to_a_brokerless_grid_session() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "c"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -1343,7 +1343,7 @@ fn add_still_works_on_a_supervised_session_saved_without_a_layout() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "c"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -1392,7 +1392,7 @@ fn adding_past_the_agent_cap_is_rejected_without_creating_anything() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "twenty-six"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -1451,7 +1451,7 @@ fn an_earlier_tiled_bare_session_is_refused_without_mutating_anything() {
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .args(args)
-            .timeout(Duration::from_secs(40))
+            .timeout(helpers::LAUNCH_TIMEOUT)
             .output()
             .expect("run command");
         results.push((
@@ -1733,7 +1733,7 @@ fn adding_a_sixth_agent_opens_a_row_and_types_into_no_other_pane() {
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .args(["add", "f"])
-            .timeout(Duration::from_secs(40))
+            .timeout(helpers::LAUNCH_TIMEOUT)
             .output()
             .expect("run add");
         assert!(
@@ -1807,7 +1807,7 @@ fn paw(
         .env_remove("XDG_CONFIG_HOME")
         .env("PATH", path_env)
         .args(args)
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw")
 }
@@ -2190,7 +2190,7 @@ fn remove_with_an_overlapping_peer_raises_no_false_conflict() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["remove", "feat/x", "--force"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run remove");
     let cut = broker_messages(&url).len();
@@ -2253,7 +2253,7 @@ fn remove_with_the_broker_down_warns_and_succeeds() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["remove", "feat/x", "--force"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run remove");
     let gone = !wt_x.exists();

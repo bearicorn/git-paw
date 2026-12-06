@@ -18,7 +18,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -68,7 +67,7 @@ fn start_session(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv, branches: &st
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", branches])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -235,7 +234,7 @@ fn adding_a_worktree_after_setup_extends_nothing() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "feat/beta"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
     assert!(
@@ -323,7 +322,7 @@ fn recovering_a_stopped_session_writes_no_setup_entries() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["stop"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output();
 
     let recovered = start_session(&repo, &home, &tmux_env, "feat/alpha");

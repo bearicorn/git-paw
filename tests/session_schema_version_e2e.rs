@@ -6,7 +6,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use assert_cmd::Command;
 use tempfile::TempDir;
@@ -51,7 +50,7 @@ fn git_paw(repo: &Path, home: &Path, tmux: &TmuxTestEnv, args: &[&str]) -> std::
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(args)
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .unwrap()
 }

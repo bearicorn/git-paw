@@ -13060,7 +13060,9 @@ mod tests {
         let repo = tempfile::tempdir().expect("temp repo root");
         let scripts = repo.path().join(".git-paw/skills/orchestrator/scripts");
         std::fs::create_dir_all(&scripts).unwrap();
-        std::fs::write(scripts.join("sweep.sh"), "sleep 1\ntouch late.txt\n").unwrap();
+        // The delay is far past the bound, so a run slowed by machine load is
+        // still killed before it reaches the side effect.
+        std::fs::write(scripts.join("sweep.sh"), "sleep 4\ntouch late.txt\n").unwrap();
         let mut sink = SweepLearningSink {
             repo_root: repo.path().to_path_buf(),
             seen: std::collections::HashSet::new(),
@@ -13072,12 +13074,12 @@ mod tests {
         sink.record("tooling_friction", "title", "{}");
 
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_millis(3500),
             "the hung learning held the caller for {:?}",
             started.elapsed()
         );
         // Past the script's own delay: a killed run never reaches its side effect.
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(5));
         assert!(
             !repo.path().join("late.txt").exists(),
             "the learning was not killed at the bound"

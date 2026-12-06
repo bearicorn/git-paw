@@ -1,0 +1,11 @@
+# cargo nextest configuration. nextest runs every test in its own process and
+# many at once; `cargo test` ran one test binary at a time.
+#
+# `#[serial]` only orders tests inside one process, so under nextest it has no
+# effect. Every test already gets its own tmux server, home folder, broker port
+# and temporary repository, so the tests run side by side without it.
+
+[profile.default]
+# A run under load can be slow; report a test as slow rather than kill it.
+slow-timeout = { period = "60s" }
+failure-output = "final"

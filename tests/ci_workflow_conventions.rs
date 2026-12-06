@@ -185,10 +185,13 @@ fn recipe_lines<'a>(justfile: &'a str, recipe: &str) -> Vec<&'a str> {
 fn verify_recipe_problems(justfile: &str) -> Vec<String> {
     let lines = recipe_lines(justfile, "verify");
     let mut problems = Vec::new();
-    if !lines.contains(&"cargo test --no-fail-fast") {
-        problems.push(format!(
-            "verify must run `cargo test --no-fail-fast`: {lines:?}"
-        ));
+    for want in [
+        "cargo nextest run --workspace --all-targets --no-fail-fast",
+        "cargo test --workspace --doc",
+    ] {
+        if !lines.iter().any(|l| l.contains(want)) {
+            problems.push(format!("verify must run `{want}`: {lines:?}"));
+        }
     }
     problems.extend(
         lines
@@ -202,10 +205,13 @@ fn verify_recipe_problems(justfile: &str) -> Vec<String> {
 /// Spec: "just verify runs the full guard-neutralised suite".
 #[test]
 fn verify_recipe_runs_the_suite_without_an_opt_out() {
-    let good =
-        "verify: lint deny\n    cargo test --no-fail-fast\n    cargo audit\n\nnext:\n    x\n";
+    let good = "verify: lint deny\n    cargo nextest run --workspace --all-targets --no-fail-fast\n    \
+                cargo test --workspace --doc\n    cargo audit\n\nnext:\n    x\n";
     assert!(verify_recipe_problems(good).is_empty());
-    let opted_out = format!("verify: lint\n    {OPT_OUT_VAR}=1 cargo test --no-fail-fast\n");
+    let opted_out = format!(
+        "verify: lint\n    {OPT_OUT_VAR}=1 cargo nextest run --workspace --all-targets \
+         --no-fail-fast\n    cargo test --workspace --doc\n"
+    );
     assert!(
         verify_recipe_problems(&opted_out)
             .iter()
@@ -213,7 +219,11 @@ fn verify_recipe_runs_the_suite_without_an_opt_out() {
         "an opt-out fails"
     );
     assert_eq!(
-        verify_recipe_problems("verify: lint\n    cargo test\n").len(),
+        verify_recipe_problems(
+            "verify: lint\n    cargo nextest run --workspace --all-targets\n    \
+             cargo test --workspace --doc\n"
+        )
+        .len(),
         1,
         "a fail-fast run fails"
     );
@@ -322,6 +332,7 @@ impl Job<'_> {
         self.lines.iter().position(|l| {
             let cmd = l.trim().trim_start_matches("run:").trim();
             cmd.starts_with("cargo test")
+                || cmd.starts_with("cargo nextest run")
                 || (cmd.starts_with("cargo llvm-cov") && !cmd.contains(" report"))
         })
     }
@@ -368,13 +379,21 @@ fn ci_matrix_problems(ci: &str) -> Vec<String> {
         }
     }
 
-    let macos_runs_workspace = on("macos").iter().any(|j| {
-        j.lines
-            .iter()
-            .any(|l| l.trim().trim_start_matches("run:").trim() == "cargo test --workspace")
-    });
-    if !macos_runs_workspace {
-        problems.push("no macOS job runs `cargo test --workspace`".to_string());
+    // nextest skips doctests, so the macOS job runs them with `cargo test`.
+    let macos_runs = |want: &str| {
+        on("macos").iter().any(|j| {
+            j.lines
+                .iter()
+                .any(|l| l.trim().trim_start_matches("run:").trim().starts_with(want))
+        })
+    };
+    for want in [
+        "cargo nextest run --workspace --all-targets",
+        "cargo test --workspace --doc",
+    ] {
+        if !macos_runs(want) {
+            problems.push(format!("no macOS job runs `{want}`"));
+        }
     }
     problems
 }
@@ -386,7 +405,9 @@ fn ci_runs_the_suite_once_on_headless_linux_and_once_on_macos() {
     let coverage = "  coverage:\n    runs-on: ubuntu-latest\n    env:\n      TERM: dumb\n    \
                     steps:\n      - run: |\n          unset TMUX\n          cargo llvm-cov --no-report\n";
     let macos = "  test:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        \
-                 os: [macos-15]\n    steps:\n      - name: Run tests\n        run: cargo test --workspace\n";
+                 os: [macos-15]\n    steps:\n      - name: Run tests\n        run: |\n          \
+                 cargo nextest run --workspace --all-targets --no-fail-fast\n          \
+                 cargo test --workspace --doc\n";
     let docs = "  build-docs:\n    if: >-\n      github.ref == 'refs/heads/main'\n    \
                 runs-on: ubuntu-latest\n    steps:\n      - run: cargo llvm-cov --no-report\n";
     let good = format!("jobs:\n{coverage}\n{macos}\n{docs}");
@@ -423,6 +444,13 @@ fn ci_runs_the_suite_once_on_headless_linux_and_once_on_macos() {
             .iter()
             .any(|p| p.contains("macOS")),
         "a workflow without a macOS run fails"
+    );
+    let no_doctests = good.replace("          cargo test --workspace --doc\n", "");
+    assert!(
+        ci_matrix_problems(&no_doctests)
+            .iter()
+            .any(|p| p.contains("--doc")),
+        "a macOS job that skips the doctests fails"
     );
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -44,7 +44,7 @@ fn init_writes_executable_docs_fetch_script() {
         .env("HOME", tempfile::tempdir().unwrap().path())
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
         .output()
         .expect("run git paw init");
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();

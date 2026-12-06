@@ -215,7 +215,7 @@ fn recovered_agent_panes_use_each_agents_worktree_cwd() {
     tmux_env.apply_assert(&mut start_cmd);
     let start_output = start_cmd
         .args(["start"])
-        .timeout(Duration::from_secs(15))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw start");
 

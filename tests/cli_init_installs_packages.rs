@@ -47,7 +47,7 @@ fn init(root: &Path) -> String {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .arg("init")
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(120))
         .output()
         .expect("run git paw init");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

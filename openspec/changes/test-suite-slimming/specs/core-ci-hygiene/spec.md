@@ -17,7 +17,8 @@ release-build runner.
 
 - **WHEN** the project CI runs against a pushed branch
 - **THEN** the workflow SHALL include a macOS job that runs
-  `cargo test --workspace`
+  `cargo nextest run --workspace --all-targets` and the doctests with
+  `cargo test --workspace --doc`
 
 #### Scenario: Linux runs the suite once
 

@@ -579,7 +579,7 @@ fn restart_from_pause_shows_the_config_warning_once() {
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .args(args)
-            .timeout(Duration::from_secs(60))
+            .timeout(helpers::LAUNCH_TIMEOUT)
             .output()
             .expect("run git paw")
     };
@@ -645,7 +645,7 @@ fn recovery_after_stop_shows_the_config_warning_once() {
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .args(args)
-            .timeout(Duration::from_secs(60))
+            .timeout(helpers::LAUNCH_TIMEOUT)
             .output()
             .expect("run git paw")
     };

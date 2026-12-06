@@ -72,7 +72,7 @@ fn start_session(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv, branches: &st
         .env_remove("XDG_CONFIG_HOME")
         .env("GIT_PAW_READINESS_TIMEOUT_MS", FAST_READINESS_MS)
         .args(["start", "--supervisor", "--branches", branches])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -175,11 +175,18 @@ fn add_preserves_every_agent_pane_mapping() {
         .env_remove("XDG_CONFIG_HOME")
         .env("GIT_PAW_READINESS_TIMEOUT_MS", FAST_READINESS_MS)
         .args(["add", "d"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
 
-    let paths = pane_paths(&tmux_env, &session);
+    // A pane reports its folder only once its process has started, which a
+    // busy machine delays, so wait until every pane has one.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut paths = pane_paths(&tmux_env, &session);
+    while paths.iter().any(String::is_empty) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        paths = pane_paths(&tmux_env, &session);
+    }
     let widths = pane_widths(&tmux_env, &session);
     kill(&tmux_env, &session);
 
@@ -243,7 +250,7 @@ fn remove_middle_agent_kills_only_that_pane() {
         .env_remove("XDG_CONFIG_HOME")
         .env("GIT_PAW_READINESS_TIMEOUT_MS", FAST_READINESS_MS)
         .args(["remove", "b", "--force"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run remove");
 

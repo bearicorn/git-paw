@@ -20,7 +20,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -373,7 +372,7 @@ fn start_then_teardown_keeps_the_cache(teardown: &[&str]) {
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .args(args)
-            .timeout(Duration::from_secs(30))
+            .timeout(helpers::LAUNCH_TIMEOUT)
             .output()
             .expect("run git-paw");
         assert!(

@@ -467,7 +467,7 @@ fn paw(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv, args: &[&str]) -> (bool
     let out = cmd_iso(home, tmux_env)
         .current_dir(repo)
         .args(args)
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git-paw");
     (

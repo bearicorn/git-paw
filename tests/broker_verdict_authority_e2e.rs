@@ -81,7 +81,7 @@ impl Sandbox {
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .args(args)
-            .timeout(Duration::from_secs(40))
+            .timeout(helpers::LAUNCH_TIMEOUT)
             .output()
             .expect("run git-paw")
     }

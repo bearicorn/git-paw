@@ -13,7 +13,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use git_paw::agent_cli::CliProfile;
@@ -73,7 +72,7 @@ fn paw(
         .env_remove("XDG_CONFIG_HOME")
         .env("PATH", path_env)
         .args(args)
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw")
 }
