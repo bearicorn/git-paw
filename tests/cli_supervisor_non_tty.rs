@@ -12,7 +12,6 @@
 
 use std::fs;
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -77,7 +76,7 @@ command = "echo"
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "feat/a"])
-        .timeout(Duration::from_secs(10))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --supervisor --branches");
 

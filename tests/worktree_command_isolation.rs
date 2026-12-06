@@ -24,7 +24,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -137,7 +136,7 @@ fn launch(
             "--cli",
             "cat",
         ])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --branches");
     assert!(
@@ -174,7 +173,7 @@ fn stop_inside_an_agent_worktree_does_not_stop_the_parent_session() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["stop"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run stop from the worktree");
     let stdout = String::from_utf8_lossy(&out.stdout);

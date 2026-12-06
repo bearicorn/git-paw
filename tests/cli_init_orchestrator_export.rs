@@ -77,7 +77,7 @@ fn paw(root: &Path, home: &Path, args: &[&str]) -> (bool, String) {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(args)
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(120))
         .output()
         .expect("run git paw");
     (

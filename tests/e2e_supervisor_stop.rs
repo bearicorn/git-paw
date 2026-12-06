@@ -138,7 +138,7 @@ fn stop_kills_tmux_and_shuts_down_broker() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["stop"])
-        .timeout(Duration::from_secs(10))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run stop");
     assert!(

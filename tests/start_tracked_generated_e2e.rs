@@ -10,7 +10,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -104,7 +103,7 @@ fn start_two_agents(repo: &Path, env: &TmuxTestEnv) -> Run {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--branches", "a,b", "--cli", "cat"])
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw start");
     let session = format!(

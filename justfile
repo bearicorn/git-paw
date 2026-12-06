@@ -3,14 +3,18 @@
 # Run fmt + clippy + test
 check: lint test
 
-# Run all tests
+# Run all tests: test files side by side (cargo-nextest), then the doctests,
+# which nextest skips. Install it with `brew install cargo-nextest` or
+# `cargo install cargo-nextest --locked`.
 test:
-    cargo test
+    cargo nextest run --workspace --all-targets
+    cargo test --workspace --doc
 
-# No fail-fast, so one failing test binary does not hide the rest. Safe inside
-# a tmux session: the test runner isolates each test.
+# Keep running after a failure, so one failing test does not hide the rest of
+# the results.
 verify: lint deny
-    cargo test --no-fail-fast
+    cargo nextest run --workspace --all-targets --no-fail-fast
+    cargo test --workspace --doc
     cargo audit
 
 # Generate HTML coverage report (same output location as CI)

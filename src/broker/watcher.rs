@@ -419,6 +419,16 @@ mod tests {
         );
     }
 
+    /// Polls `done` until it holds or 20 s pass. The watcher runs git on each
+    /// tick, which a busy machine slows down, so a test waits for the outcome
+    /// instead of for a fixed number of ticks.
+    async fn wait_for(mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !done() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Spec scenario: multiple writes within the TTL republish `working`
     /// exactly once (the 2s poll coalesces a burst into one tick).
     #[tokio::test(flavor = "current_thread")]
@@ -458,6 +468,21 @@ mod tests {
             std::fs::write(tmp.path().join(format!("f{i}.rs")), "x").unwrap();
         }
 
+        // Ten writes should cause one republish, not one per file. Wait for
+        // the first, then one more poll, so a second one would show up.
+        wait_for(|| {
+            state
+                .read()
+                .message_log
+                .iter()
+                .filter(|(_, _, m)| {
+                    matches!(m, BrokerMessage::Status { agent_id, payload }
+                            if agent_id == "feat-b" && payload.status == "working")
+                })
+                .count()
+                > 0
+        })
+        .await;
         tokio::time::sleep(POLL_INTERVAL + Duration::from_millis(800)).await;
 
         let working_count = {
@@ -597,7 +622,14 @@ mod tests {
         std::fs::write(tmp.path().join("change.txt"), "hello").unwrap();
 
         // Wait long enough for at least two poll intervals.
-        tokio::time::sleep(POLL_INTERVAL + Duration::from_millis(800)).await;
+        wait_for(|| {
+            state
+                .read()
+                .agents
+                .get("feat-x")
+                .is_some_and(|r| r.last_message.is_some())
+        })
+        .await;
 
         let msg = {
             let inner = state.read();
@@ -663,7 +695,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         std::fs::write(tmp.path().join("more_work.rs"), "fn extra() {}").unwrap();
 
-        tokio::time::sleep(POLL_INTERVAL + Duration::from_millis(800)).await;
+        wait_for(|| state.read().agents["feat-x"].status == "working").await;
 
         assert_eq!(
             state.read().agents["feat-x"].status,

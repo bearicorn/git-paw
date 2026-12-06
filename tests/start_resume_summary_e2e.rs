@@ -160,7 +160,7 @@ impl Fixture {
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .args(args)
-            .timeout(Duration::from_secs(60))
+            .timeout(helpers::LAUNCH_TIMEOUT)
             .output()
             .expect("run git paw");
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

@@ -685,10 +685,9 @@ fn sweep_advanced_main_carries_the_merged_tip_with_the_credential() {
     assert_eq!(v["merged_sha"], merged_tip.as_str());
 }
 
-/// Scenario: advanced-main after finish deleted the branch. `git paw finish`
-/// deletes the branch it merged, so the orchestrator passes the tip `finish`
-/// reported with `--sha`, and the helper publishes it without resolving the
-/// branch.
+/// After `git paw finish` deletes the branch, the orchestrator passes the
+/// commit it reported as `--sha`, so the helper can publish it without looking
+/// up the branch.
 #[test]
 fn sweep_advanced_main_with_sha_publishes_it_for_a_deleted_branch() {
     if !shell_tools_available() {

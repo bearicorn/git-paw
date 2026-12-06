@@ -240,7 +240,7 @@ fn worker_overrides_resolve_by_key_and_launch_command() {
             "--branches",
             "a",
         ])
-        .timeout(Duration::from_secs(20))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     assert!(
@@ -341,7 +341,7 @@ fn supervisor_cli_is_never_launched_in_a_pane() {
             "--branches",
             "a",
         ])
-        .timeout(Duration::from_secs(25))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     assert!(

@@ -163,7 +163,7 @@ fn start_in_a_second_repository_is_refused_before_any_pane_launches() {
     tmux_env.apply_assert(&mut start);
     let output = start
         .args(["start", "--branches", "feat/alpha", "--cli", "claude"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw start");
 
@@ -241,7 +241,7 @@ fn a_dry_run_prints_its_plan_even_when_the_port_is_held() {
             "--cli",
             "claude",
         ])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw start --dry-run");
 
@@ -293,7 +293,7 @@ fn start_refuses_before_the_branch_and_cli_pickers() {
     tmux_env.apply_assert(&mut start);
     let output = start
         .args(["start"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw start");
 
@@ -364,7 +364,7 @@ fn recovery_probes_the_port_the_agents_will_be_given() {
     tmux_env.apply_assert(&mut start);
     let output = start
         .args(["start"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw start");
 
@@ -436,7 +436,7 @@ fn the_recovered_dashboard_writes_the_re_stamped_log_not_the_old_one() {
     tmux_env.apply_assert(&mut start);
     let output = start
         .args(["start"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw start");
 
@@ -567,7 +567,7 @@ fn a_failed_resume_leaves_the_session_paused_with_the_log_path_re_stamped() {
     tmux_env.apply_assert(&mut start);
     let output = start
         .args(["start"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw start");
 
@@ -634,7 +634,7 @@ fn start_records_a_per_session_broker_log_path() {
     tmux_env.apply_assert(&mut start);
     let output = start
         .args(["start", "--branches", "feat/alpha", "--cli", "claude"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw start");
 
@@ -747,7 +747,7 @@ fn purge_force_deletes_only_its_own_sessions_broker_log() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["purge", "--force"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw purge --force");
 
@@ -797,7 +797,7 @@ fn purge_force_honours_an_old_format_shared_broker_log_path() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["purge", "--force"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw purge --force");
 
@@ -857,7 +857,7 @@ fn status_reports_a_port_held_by_another_repository() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["status"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw status");
 

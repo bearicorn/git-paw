@@ -25,7 +25,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -225,7 +224,7 @@ fn start_then_purge(repo: &Path, on_remove: &str) -> Option<(String, PathBuf)> {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--branches", "teardown-a", "--cli", "idleprobe"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     assert!(
@@ -256,7 +255,7 @@ fn start_then_purge(repo: &Path, on_remove: &str) -> Option<(String, PathBuf)> {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["purge", "--force"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run purge");
     assert!(

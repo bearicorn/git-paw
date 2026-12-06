@@ -400,7 +400,7 @@ approval_args = {{ "auto" = "{SENTINEL_FLAG}" }}
         .env_remove("XDG_CONFIG_HOME")
         .env("GIT_PAW_ENTRY_POINT_BUDGET_MS", "8000")
         .args(["start", "--from-specs", "--cli", probe_cli])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
     assert!(
@@ -540,7 +540,7 @@ command = "{probe_cli}"
         .env_remove("XDG_CONFIG_HOME")
         .env("GIT_PAW_ENTRY_POINT_BUDGET_MS", "8000")
         .args(["start", "--from-specs", "--cli", probe_cli])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
     assert!(
@@ -650,7 +650,7 @@ command = "{cli}"
         .env_remove("XDG_CONFIG_HOME")
         .env("GIT_PAW_ENTRY_POINT_BUDGET_MS", "8000")
         .args(["start", "--from-specs", "--cli", cli])
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -741,7 +741,7 @@ approval_args = {{ "auto" = "{SENTINEL_FLAG}" }}
             "--branches",
             "feat/prefill-rule",
         ])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run bare start");
     assert!(
@@ -871,7 +871,7 @@ command = "echo"
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--from-specs", "--cli", "echo"])
-        .timeout(Duration::from_secs(15))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
     kill_session(&tmux_env, &session_name);
@@ -973,7 +973,7 @@ command = "{probe_cli}"
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--from-specs", "--cli", probe_cli])
-        .timeout(Duration::from_secs(15))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
     assert!(
@@ -1215,7 +1215,7 @@ command = "{dialog_cli}"
         // do its job and reliably observe the stuck dialog.
         .env("GIT_PAW_READINESS_TIMEOUT_MS", "3000")
         .args(["start", "--from-specs", "--cli", dialog_cli])
-        .timeout(Duration::from_secs(15))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
     kill_session(&tmux_env, &session_name);
@@ -1300,7 +1300,7 @@ command = "{dialog_cli}"
         // generous override rather than the suite-wide compressed default.
         .env("GIT_PAW_READINESS_TIMEOUT_MS", "3000")
         .args(["start", "--cli", dialog_cli, "--branches", "feat/x"])
-        .timeout(Duration::from_secs(15))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     kill_session(&tmux_env, &session_name);
@@ -1404,7 +1404,7 @@ command = "{probe_cli}"
         .env_remove("XDG_CONFIG_HOME")
         .env("GIT_PAW_ENTRY_POINT_BUDGET_MS", "10000")
         .args(["start", "--from-all-specs", "--cli", probe_cli])
-        .timeout(Duration::from_secs(60))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-all-specs");
     assert!(
@@ -1605,7 +1605,7 @@ command = "{selfkill_cli}"
         // default 120s budget.
         .env("GIT_PAW_ENTRY_POINT_BUDGET_MS", "1000")
         .args(["start", "--from-specs", "--cli", selfkill_cli])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
     kill_session(&tmux_env, &session_name);

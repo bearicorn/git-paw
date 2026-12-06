@@ -55,8 +55,10 @@ cargo run -- start
 ## Testing
 
 ```bash
-# All tests (unit + integration; tmux tests run normally, so tmux must be installed)
-cargo test
+# All tests, test files side by side (needs cargo-nextest and tmux), then the
+# doctests, which nextest skips. `just test` runs both.
+cargo nextest run --workspace --all-targets
+cargo test --workspace --doc
 
 # Coverage report
 cargo llvm-cov --html
@@ -73,8 +75,16 @@ Tests are organized as:
 `GIT_PAW_BROKER_URL`, gives the binary a private tmux server under `/tmp`, and
 removes that server when the binary exits. So `cargo test --no-fail-fast` is
 safe inside a live git-paw session and in a worker pane, with no variable to
-set. A test binary run by hand, outside `cargo test`, refuses to start tmux; run
-it as:
+set. cargo nextest uses the same runner, once per test.
+
+nextest runs many tests at once, each in its own process, so `#[serial]` has
+no effect under it. A new test must not share a tmux server, broker port, home
+folder or repository with another test; the helpers in `tests/helpers` give
+each test its own. The runner also sets `SHELL=/bin/sh` and a short boot-prompt pause, so a
+test session does not wait on your own shell's start-up.
+
+A test binary run by hand, outside `cargo test`, refuses to start tmux; run it
+as:
 
 ```bash
 env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$(mktemp -d /tmp/git-paw-tmux-XXXXXX)" <binary>

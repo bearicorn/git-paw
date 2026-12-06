@@ -7,7 +7,6 @@
 //! a known amount — no sleeping, and no dependence on how long the test took.
 
 use std::fs;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use git_paw::broker::{BrokerHandle, BrokerState, start_broker};
@@ -105,7 +104,7 @@ fn run_status(repo: &std::path::Path, home: &std::path::Path, json: bool) -> Str
         command.arg("--json");
     }
     let output = command
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw status");
     assert!(

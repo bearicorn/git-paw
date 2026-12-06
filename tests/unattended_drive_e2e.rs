@@ -447,13 +447,19 @@ fn wait_for_path(path: &Path, budget: Duration) -> bool {
 /// Commits an empty commit in `worktree` — content-free, since only ancestry
 /// (not the diff) matters to the ref-derived merge check
 /// (`drive-loop-exit-summary-truth`).
+///
+/// A file watcher that runs git in the same worktree can briefly hold git's
+/// index lock, and under load the worktree may still be being created. Either
+/// way the commit can fail, so it is retried.
 fn commit_ahead(worktree: &Path, message: &str) {
-    let status = StdCommand::new("git")
-        .current_dir(worktree)
-        .args(["commit", "--allow-empty", "-m", message])
-        .status()
-        .expect("git commit --allow-empty");
-    assert!(status.success(), "commit_ahead must succeed");
+    let committed = wait_until(Duration::from_secs(20), || {
+        StdCommand::new("git")
+            .current_dir(worktree)
+            .args(["commit", "--allow-empty", "-m", message])
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    assert!(committed, "commit_ahead must succeed");
 }
 
 /// Publishes a terminal `agent.artifact { status }` for `agent` — the broker

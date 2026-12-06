@@ -39,7 +39,7 @@ fn run_init(root: &Path) -> (bool, String, String) {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .arg("init")
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(120))
         .output()
         .expect("run git paw init");
     (

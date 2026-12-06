@@ -327,7 +327,7 @@ fn provisioned_files_are_present_before_the_agent_cli_starts() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--branches", "probe-a", "--cli", "envprobe"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();

@@ -134,6 +134,9 @@ and in a worker pane, with no variable to set: no test can reach the
 server named in `TMUX` or your default socket, including the in-crate
 unit tests that cannot use `tests/helpers`. Socket paths stay short
 whatever `TMPDIR` you have. `cargo run` binaries are not affected.
+`cargo nextest run`, which `just test` and CI use, goes through the same
+runner, once per test; see the contributing page of the docs for its
+one-test-at-a-time groups.
 
 `helpers::setup_test_repo()`, `helpers::tmux_test_env()` and the
 in-crate tmux test helpers check that the process was isolated, and

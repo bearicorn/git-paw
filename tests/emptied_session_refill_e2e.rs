@@ -15,7 +15,6 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command as StdCommand, Output};
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -65,7 +64,7 @@ fn paw(repo: &Path, home: &Path, tmux_env: &TmuxTestEnv, args: &[&str]) -> Outpu
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(args)
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git-paw")
 }

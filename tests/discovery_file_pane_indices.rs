@@ -241,7 +241,7 @@ fn spec_driven_launch_records_live_pane_indices() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--from-specs", "--cli", "cat"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
     assert!(
@@ -286,7 +286,7 @@ fn recovery_rewrites_the_discovery_file_with_rebuilt_pane_indices() {
             "--cli",
             "cat",
         ])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --branches");
     assert!(
@@ -303,7 +303,7 @@ fn recovery_rewrites_the_discovery_file_with_rebuilt_pane_indices() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["stop"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run stop");
     assert!(
@@ -324,7 +324,7 @@ fn recovery_rewrites_the_discovery_file_with_rebuilt_pane_indices() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start (recovery)");
     let rec_stdout = String::from_utf8_lossy(&rec_out.stdout);
@@ -374,7 +374,7 @@ fn restart_from_pause_rewrites_the_discovery_file_with_live_pane_indices() {
             "--cli",
             "cat",
         ])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --branches");
     assert!(
@@ -391,7 +391,7 @@ fn restart_from_pause_rewrites_the_discovery_file_with_live_pane_indices() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["pause"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run pause");
     assert!(
@@ -412,7 +412,7 @@ fn restart_from_pause_rewrites_the_discovery_file_with_live_pane_indices() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start (resume)");
     let resume_stdout = String::from_utf8_lossy(&resume_out.stdout);
@@ -459,7 +459,7 @@ fn supervised_launch_and_resume_write_no_orchestrator_entry() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "feat/alpha"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --supervisor");
     assert!(
@@ -491,7 +491,7 @@ fn supervised_launch_and_resume_write_no_orchestrator_entry() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["pause"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run pause");
     assert!(
@@ -511,7 +511,7 @@ fn supervised_launch_and_resume_write_no_orchestrator_entry() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start (resume)");
     let resume_stdout = String::from_utf8_lossy(&resume_out.stdout);
@@ -559,7 +559,7 @@ fn restart_from_pause_survives_a_malformed_config() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--branches", "feat/alpha", "--cli", "cat"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --branches");
     assert!(
@@ -576,7 +576,7 @@ fn restart_from_pause_survives_a_malformed_config() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["pause"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run pause");
     assert!(
@@ -602,7 +602,7 @@ fn restart_from_pause_survives_a_malformed_config() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start (resume)");
     let resume_stdout = String::from_utf8_lossy(&resume_out.stdout);

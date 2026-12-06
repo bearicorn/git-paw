@@ -13,7 +13,6 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command as StdCommand;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -139,7 +138,7 @@ fn bare_start_refuses_branches_that_derive_one_agent_id() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--cli", "cat", "--branches", "feat/a_b,feat/a-b"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
 
@@ -178,7 +177,7 @@ fn supervised_start_refuses_branches_that_derive_one_agent_id() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "feat/a_b,feat/a-b"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --supervisor");
 
@@ -234,7 +233,7 @@ fn spec_driven_start_refuses_branches_that_derive_one_agent_id() {
             // The features are uncommitted; this test is about the id check.
             "--force",
         ])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
 
@@ -290,7 +289,7 @@ fn broker_disabled_launches_colliding_branches_as_before() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--cli", "cat", "--branches", "hotfix,agent-hotfix"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
 
@@ -313,7 +312,7 @@ fn broker_disabled_launches_colliding_branches_as_before() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["stop", "--force"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output();
 }
 
@@ -339,7 +338,7 @@ fn add_refuses_a_branch_colliding_with_a_live_agent() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "feat/x"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start");
     assert!(
@@ -366,7 +365,7 @@ fn add_refuses_a_branch_colliding_with_a_live_agent() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "feat-x"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
 
@@ -401,6 +400,6 @@ fn add_refuses_a_branch_colliding_with_a_live_agent() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["stop", "--force"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output();
 }

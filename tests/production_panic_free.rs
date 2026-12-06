@@ -9,8 +9,6 @@
 //!   absent;
 //! - the `[[bin]]` target staying testable by default (GP-52).
 
-use std::time::Duration;
-
 use assert_cmd::Command;
 use tempfile::TempDir;
 
@@ -196,7 +194,7 @@ fn add_without_branch_or_spec_errors_without_panic() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .arg("add")
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw add with no arguments");
 
@@ -216,7 +214,7 @@ fn replay_raw_without_agent_errors_without_panic() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["replay", "--raw"])
-        .timeout(Duration::from_secs(30))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run git paw replay --raw with no agent");
 

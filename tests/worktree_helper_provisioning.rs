@@ -27,7 +27,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -287,7 +286,7 @@ fn supervisor_launch_provisions_broker_helper_into_each_worktree() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "feat/alpha"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --supervisor");
     kill_session(&tmux_env, &session_name);
@@ -327,7 +326,7 @@ fn add_provisions_broker_helper_into_the_new_worktree() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--supervisor", "--branches", "feat/alpha"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --supervisor");
     assert!(
@@ -344,7 +343,7 @@ fn add_provisions_broker_helper_into_the_new_worktree() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["add", "feat/beta"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run add");
     kill_session(&tmux_env, &session_name);
@@ -392,7 +391,7 @@ fn bare_launch_provisions_broker_helper_into_each_worktree() {
             "--cli",
             "cat",
         ])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --branches");
     kill_session(&tmux_env, &session_name);
@@ -435,7 +434,7 @@ fn spec_driven_launch_provisions_broker_helper_into_each_worktree() {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--from-specs", "--cli", "cat"])
-        .timeout(Duration::from_secs(40))
+        .timeout(helpers::LAUNCH_TIMEOUT)
         .output()
         .expect("run start --from-specs");
     kill_session(&tmux_env, &session_name);

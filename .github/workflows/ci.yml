@@ -92,8 +92,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install tmux
         run: brew install tmux
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+      # nextest skips doctests, so they run in a separate step below.
       - name: Run tests
-        run: cargo test --workspace
+        run: |
+          cargo nextest run --workspace --all-targets --no-fail-fast
+          cargo test --workspace --doc
 
   # The only Linux test run: coverage, with the instrumented build profile.
   # It runs headless (TERM=dumb, TMUX unset) so a `tmux new-session` call site
@@ -118,10 +123,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y tmux
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
       - name: Run tests with coverage
         run: |
           unset TMUX
-          cargo llvm-cov --no-report
+          cargo llvm-cov nextest --no-report --workspace --all-targets --no-fail-fast
           # A process killed while writing its profile at exit (a test tearing
           # down a session or a timed-out child) leaves a truncated .profraw,
           # and llvm-profdata then refuses the whole merge. Drop those first.
