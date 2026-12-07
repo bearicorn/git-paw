@@ -84,8 +84,11 @@ exec 3<&0
 	unset TMUX TMUX_PANE GIT_PAW_BROKER_URL
 	TMUX_TMPDIR=$dir
 	# Panes start $SHELL. A person's interactive shell can take seconds to
-	# load its config, and every test pane pays that; /bin/sh starts at once.
-	SHELL=/bin/sh
+	# load its config, and every test pane pays that; bash starts at once.
+	# Not /bin/sh: on Linux that is dash, which keeps running as `sh` under a
+	# pane's command instead of handing over to it, so tests that wait for
+	# the pane to show `sleep` never see it.
+	SHELL=$BASH
 	# The pause before a launched pane's boot prompt is submitted is 1.5 s by
 	# default and paid once per pane; the suite's stand-in CLIs need none.
 	GIT_PAW_SUBMIT_DELAY_MS=100

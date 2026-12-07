@@ -980,13 +980,18 @@ fn repo_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     (tmp, repo)
 }
 
-/// Every file under `dir`, recursively, with its length.
+/// Every file under `dir`, recursively, with its length. `.git` is skipped:
+/// git can tidy it in the background after a commit, so files there come and
+/// go while the walk runs.
 fn snapshot(dir: &Path) -> Vec<(std::path::PathBuf, u64)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for entry in std::fs::read_dir(&d).unwrap().flatten() {
             let path = entry.path();
+            if entry.file_name() == ".git" {
+                continue;
+            }
             if path.is_dir() {
                 stack.push(path);
             } else {
