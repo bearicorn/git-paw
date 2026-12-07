@@ -19,7 +19,7 @@ verify: lint deny
 
 # Generate HTML coverage report (same output location as CI)
 coverage:
-    cargo llvm-cov --html --output-dir docs/book/coverage
+    cargo llvm-cov nextest --workspace --all-targets --html --output-dir docs/book/coverage
     @echo "Report: docs/book/coverage/index.html"
 
 # Run fmt check + clippy

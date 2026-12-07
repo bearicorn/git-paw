@@ -195,6 +195,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y tmux
       - uses: taiki-e/install-action@mdbook
       - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@nextest
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about
@@ -204,7 +205,10 @@ jobs:
         run: mdbook build docs/
       - name: Generate coverage report
         run: |
-          cargo llvm-cov --no-report
+          unset TMUX
+          # nextest, as in the test and coverage jobs: the suite is written for
+          # one process per test, and a test failed here under plain cargo test.
+          cargo llvm-cov nextest --no-report --workspace --all-targets --no-fail-fast
           # A process killed while writing its profile at exit (a test tearing
           # down a session or a timed-out child) leaves a truncated .profraw,
           # and llvm-profdata then refuses the whole merge. Drop those first.
