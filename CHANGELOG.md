@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.0] - 2026-12-08
+
+### Security
+
+- *(deps)* Update serde_json to 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659: unvalidated `RawValue`, stack overflow on deeply nested untrusted input, and a non-UTF-8 error message
+
+### Features
+
+- *(logging)* Every run of a session keeps its own session record under `.git-paw/logs/<session>-<started>/`, with a manifest, each coding agent's terminal output and, with the broker on, the broker's `events.jsonl`; `git paw add` and recovery are captured too. Records are owner-only and never written through a symbolic link. `[logging] capture_terminal = false` keeps the manifest and events but skips terminal output, and `[logging] retain_sessions` keeps only the newest records. Records from earlier releases (`.git-paw/logs/<session>/`) stay readable with `--raw` — see [Session Logging](https://bearicorn.github.io/git-paw/user-guide/session-logging.html)
+- *(replay)* `git paw replay` prints a session's timeline, built from its record, the broker's events, the commits and the agents' transcripts; `--json` gives the timeline and the record listing as documents **BREAKING**: `--color` and the stripped default output are removed; `git paw replay <branch> --raw | less -R` shows what `--color` showed — see [Replaying a Session](https://bearicorn.github.io/git-paw/user-guide/session-logging.html#replaying-a-session)
+- *(replay)* Each agent's terminal is recorded as a timed asciinema cast, continued across recovery; `git paw replay <branch> --cast` plays it back with asciinema, and names the file when asciinema is not installed — see [Animated replay](https://bearicorn.github.io/git-paw/user-guide/session-logging.html#animated-replay)
+- *(sweep)* `sweep.sh advanced-main` takes `--sha <sha>`, and the orchestrator skill passes the tip `git paw finish` reported, so the check works after finish has deleted the branch
+
+### Bug Fixes
+
+- *(start)* `git paw start --unattended` with a selection replaces a stopped session that has no agents, as its help says, instead of dropping the selection and starting with no agents; an unattended start that keeps a session names each selection it does not apply
+- *(skills)* The unattended section of `AGENTS.local.md` shows the helper paths instead of `{{SWEEP_HELPER}}`
+
+### Documentation
+
+- *(doctor)* After an upgrade, the operator runs `git paw setup-cli claude --allowlist --yes`; an agent's own permission checks refuse to edit its settings file
+
+### Testing
+
+- `just test`, `just verify` and CI run the suite with `cargo nextest`, every test side by side, with doctests in a separate step: `just verify` went from about 84 min to about 12 min. CI runs the suite once on Linux (the coverage job) and once on macOS
+- End-to-end tests that unit tests already cover moved to unit tests or were dropped, so fewer tests drive a real tmux session
+
 ## [0.21.0] - 2026-12-01
 
 ### Security
@@ -612,6 +639,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features
 
 - Add CLI tool for parallel AI coding sessions across git worktrees
+[0.22.0]: https://github.com/bearicorn/git-paw/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/bearicorn/git-paw/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/bearicorn/git-paw/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/bearicorn/git-paw/compare/v0.18.0...v0.19.0
