@@ -681,7 +681,12 @@ ambiguity you can resolve from the specs is not a human's problem.
    its branch sits in the merge order is your call: verify it first, then
    sequence it against the other branches in flight — a branch whose files a
    peer's work builds on merges before that peer's. Run the loop under *Merge
-   orchestration*.
+   orchestration*. For Spec Kit `[P]` tasks of one phase: when the task
+   descriptions or `plan.md` show that another task of the phase uses the
+   component a `[P]` task builds, verify and merge that provider first, then
+   publish `agent.advanced-main` so the consumer can build on the real
+   component. `[P]` tasks with no such dependency in the tasks or the plan stay
+   independent and keep the existing merge order.
 4. **Declaring a worker unrecoverable.** A worker that keeps failing the same
    gate is bounded by policy, not by your patience.
    `[drive.correction] max_cycles` is how many re-engagements a branch

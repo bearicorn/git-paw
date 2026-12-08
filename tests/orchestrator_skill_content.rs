@@ -1220,3 +1220,49 @@ fn a_kept_branch_on_remove_means_the_merge_did_not_land() {
     assert!(para.contains("could not be determined"));
     assert!(para.contains("archive nothing and publish nothing for that branch"));
 }
+
+/// The merge-sequencing judgment call, from `3. **Merge sequencing.**` up to
+/// the next numbered call, whitespace-collapsed and lower-cased.
+fn merge_sequencing() -> String {
+    let s = section("### Judgment calls handed to you");
+    let start = s
+        .find("3. **merge sequencing.**")
+        .expect("merge sequencing");
+    let rest = &s[start..];
+    let end = rest.find("4. **").unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+// skill-agent / Scenario: The merge sequencing names the provider-first rule
+#[test]
+fn merge_sequencing_merges_a_spec_kit_p_provider_first() {
+    let s = merge_sequencing();
+    assert!(s.contains("spec kit `[p]` tasks"), "{s}");
+    assert!(s.contains("`plan.md`"), "{s}");
+    assert!(s.contains("task descriptions"), "{s}");
+    assert!(s.contains("merge that provider first"), "{s}");
+    let merge = s.find("merge that provider first").unwrap();
+    let advanced = s
+        .find("`agent.advanced-main`")
+        .expect("advanced-main named");
+    assert!(merge < advanced, "{s}");
+    assert!(s.contains("so the consumer can build on"), "{s}");
+    // Project-agnostic: no task id, component or branch from any project.
+    assert!(
+        !regex::Regex::new(r"\bt\d{3}\b").unwrap().is_match(&s),
+        "{s}"
+    );
+    for name in ["pokercard", "carddeck", "task/", "phase/"] {
+        assert!(!s.contains(name), "{name} in {s}");
+    }
+}
+
+// skill-agent / Scenario: Independent [P] tasks keep the existing order
+#[test]
+fn independent_p_tasks_keep_the_existing_merge_order() {
+    let s = merge_sequencing();
+    assert!(
+        s.contains("`[p]` tasks with no such dependency in the tasks or the plan stay independent and keep the existing merge order"),
+        "{s}"
+    );
+}
