@@ -40,6 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Features
 
+- *(finish)* `git paw finish <branch>` integrates an agent's branch into a target branch and removes its worktree; it keeps late work and refuses rather than lose anything. `git paw finish` also takes a queue of branches, lands only the tested commit, and with `--rebase` rebases a branch the target cannot fast-forward to; a failed or interrupted run restores every branch it touched
+- *(cli)* `git paw start --coordinated` and `--bare` name the two start modes, and the root identity is `orchestrator`; the old flags and names still work and warn through a deprecation registry
+- *(config)* `git paw config check` validates the config files, naming the key in a type error; config files carry a schema `version` that `git paw init` writes and `git paw doctor` reports
+- *(doctor,session)* `git paw doctor` compares the session file with what is running and `git paw doctor --fix` repairs it; every session write goes through a lock shared across processes, so concurrent commands no longer overwrite each other
+- *(start)* After a resume, `git paw start` prints what each agent did since the session last ran (also over MCP)
+- *(add)* `git paw add --dry-run` prints what the add would run without touching the session
+- *(output)* Output honours `NO_COLOR`: piped and `NO_COLOR` output carry no escape sequences, and the dashboard stays readable without colour and in small terminals
+- *(wire)* The session file, discovery file, approval records and broker messages each carry a `schema_version`, so later releases can read files and messages written by earlier ones
 - *(config,worktree)* Share repo-local download caches across worktrees with `[worktree.shared_deps] links`: each listed gitignored directory becomes a symlink to the same directory in the main checkout, made before `on_create` and removed before a worktree is torn down. Build and install output (`target`, `node_modules`, `.venv`, `venv`), tracked or non-ignored paths, paths already in the worktree, an entry ignored only by a directory pattern (`entry/`, which does not match the link), and an entry reached through a symlink in the main checkout are refused with a warning — see [Runtime isolation](https://bearicorn.github.io/git-paw/user-guide/runtime-isolation.html#sharing-a-repo-local-download-cache)
 - *(sweep)* `sweep.sh approve`, `capture` and `tell` take an agent id or a pane index; an id resolves to the pane the agent's worktree owns now, so it stays right after `git paw add` or `git paw remove` renumbers the panes — see [Addressing a worker](https://bearicorn.github.io/git-paw/user-guide/supervisor.html#addressing-a-worker--agent-id-or-pane-index)
 - *(sweep)* `sweep.sh status` lists every roster agent: one the broker has not heard from yet shows as `not-seen` until its first publish
