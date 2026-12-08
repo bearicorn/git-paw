@@ -445,7 +445,8 @@ When a session runs `--unattended` (an in-process drive loop that escalates ever
 
 - a drive loop is running; it sweeps every coding-agent surface and records each live permission prompt, judgment call and merge decision on the broker, where the orchestrator reads them;
 - no git-paw component approves permission prompts. The orchestrator SHALL relay each escalated permission prompt to the human and SHALL run `sweep.sh approve <agent|pane>` only when the human explicitly tells it to;
-- the orchestrator handles the reasoning-level work the loop cannot: relaying prompts, verification, merge orchestration, and conflict handling.
+- the orchestrator handles the reasoning-level work the loop cannot: relaying prompts, verification, merge orchestration, and conflict handling;
+- the loop publishes a `[drive] heartbeat:` question naming what the wave waits on after about 25 minutes without progress, and keeps running; it publishes a `[drive] loop exited:` question when it stops, after which no loop drives the session until `git paw start --unattended` is re-run.
 
 When the session is NOT unattended (no drive loop), the orchestrator context SHALL NOT contain this directive. The orchestrator then finds stuck-on-prompt agents through its own sweep and relays their prompts to the human in the same way.
 
@@ -455,6 +456,13 @@ When the session is NOT unattended (no drive loop), the orchestrator context SHA
 - **WHEN** the repo-root sidecar is rendered
 - **THEN** it SHALL contain the directive that a drive loop records escalations on the broker and that no component approves prompts
 - **AND** it SHALL tell the orchestrator to relay each permission prompt to the human
+
+#### Scenario: Unattended orchestrator context names the loop's broker notices
+
+- **GIVEN** a supervised session started with `--unattended`
+- **WHEN** the repo-root sidecar is rendered
+- **THEN** its drive-loop directive SHALL name the `[drive] heartbeat:` and `[drive] loop exited:` questions
+- **AND** SHALL say that after a `[drive] loop exited:` question the orchestrator re-runs `git paw start --unattended` to drive the session again
 
 #### Scenario: Attended orchestrator context omits the drive-loop directive
 

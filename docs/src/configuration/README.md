@@ -1037,7 +1037,7 @@ wave_stall_minutes = 30
 | `bind` | `"127.0.0.1"` | Bind address -- never bind to `0.0.0.0` on shared machines |
 | `wave_stall_minutes` | `30` | Minutes without wave progress after which the broker reports the wave as stalled on `GET /status`, in `git paw status`, and on the dashboard status line. "Progress" is a wave phase advancing or a branch tip moving, and nothing else — see [Wave staleness](../user-guide/coordination.md#wave-staleness). A pane visibly busy mid-response within the window also keeps the flag down. `0` disables the `stalled` flag while still reporting `idle_seconds`. Omitted → the documented default |
 
-The default of 30 minutes sits just above the unattended drive loop's 25-minute heartbeat, so a wave that is merely between heartbeats is not reported as stalled. A config written before the key existed loads unchanged and gets the default.
+The default of 30 minutes sits just above the unattended drive loop's 25-minute heartbeat: the loop publishes its `[drive] heartbeat:` notice at 25 minutes and keeps running, so by the time the broker flags the wave `stalled` the orchestrator has already been told what it is waiting on. A config written before the key existed loads unchanged and gets the default.
 
 When the broker is enabled, git-paw injects the `GIT_PAW_BROKER_URL` environment variable into each agent pane, pointing to `http://<bind>:<port>`. Agents use this URL to communicate with the broker. The bundled helper scripts prefer it over `[broker]` only when it is a loopback `http://host:port` (`127.0.0.1`, `localhost` or `[::1]`); with a non-loopback `bind` they ignore it and use the configured address (see the [CLI reference](../cli-reference.md)).
 

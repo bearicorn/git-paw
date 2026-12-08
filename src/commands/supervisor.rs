@@ -1159,7 +1159,8 @@ pub fn supervisor(
     // Without it the launch returns immediately with the manual-attach hint
     // (v0.5.0 behaviour). With it, drive the in-process unattended loop
     // (`unattended-operation`): it blocks until a completion, escalation-
-    // summary, stuck, or heartbeat exit condition, prints the summary, and
+    // summary, stuck, teardown, budget or interrupt exit condition (the
+    // heartbeat only publishes a notice), prints the summary, and
     // returns — it does NOT replace the foreground terminal with an
     // interactive supervisor CLI and does NOT require an attached terminal.
     if unattended {
@@ -1267,7 +1268,7 @@ pub fn session_broker_config(
 ///
 /// This is what `git paw start --unattended` does instead of attaching or
 /// refusing when the repository already has a live session — the remedy after
-/// a loop exits on its heartbeat or is interrupted, and the actuator an
+/// a loop exits or is interrupted, and the actuator an
 /// external orchestrator restarts. The order is the whole safety argument: the
 /// caller refuses a bare session ([`ensure_drivable`]) and binds BEFORE this
 /// revives or recovers anything, so a refused caller leaves every session,
@@ -1883,6 +1884,14 @@ mod orchestrator_context_tests {
         let sidecar = std::fs::read_to_string(repo.join(crate::agents::SIDECAR_REL_PATH)).unwrap();
         assert!(
             sidecar.contains("## Unattended: a drive loop is running"),
+            "{sidecar}"
+        );
+        // boot-block "Unattended orchestrator context names the loop's broker
+        // notices".
+        assert!(
+            sidecar.contains("`[drive] heartbeat:`")
+                && sidecar.contains("`[drive] loop exited:`")
+                && sidecar.contains("re-run `git paw start --unattended`"),
             "{sidecar}"
         );
         assert!(sidecar.contains("paw-ctx-test"));

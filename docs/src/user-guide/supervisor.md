@@ -155,9 +155,13 @@ escalations first each cycle, relays each prompt to you in its own session, and
 runs `sweep.sh approve <agent|pane>` only on your explicit instruction. It merges as
 soon as every expected agent is verified and escalates only on a conflict, an
 exhausted correction cycle or a regression (see
-[Merge orchestration](#merge-orchestration)). If the loop exits on its
-heartbeat, re-run `git paw start --unattended` to re-attach a drive loop to the
-live session. The driving session can itself be remote-controlled from a
+[Merge orchestration](#merge-orchestration)). The loop tells the orchestrator
+two things on the broker, each as an `agent.question` from `orchestrator`: a
+`[drive] heartbeat:` notice after about 25 minutes without progress, naming the
+agents and verify-now nudges the wave is waiting on (act on them; no reply is
+needed), and a `[drive] loop exited: <outcome>` notice when the loop stops. If
+the outcome is not `completed` and the session is still live, re-run
+`git paw start --unattended` to re-attach a drive loop to it. The driving session can itself be remote-controlled from a
 phone — see [Remote Control](remote-control.md).
 
 ## Unattended mode (`--unattended`)
@@ -243,7 +247,8 @@ Each poll (~15 seconds) the loop:
   deduplicated per `(agent, command-shape)` within a five-minute window, so a
   prompt still unanswered after that window is re-escalated as a reminder
   rather than every fifteen seconds. A prompt nobody ever answers does not, on
-  its own, end the run — the wave ends on completion or the heartbeat.
+  its own, end the run — the wave ends on completion, and the heartbeat
+  only notifies.
 - **Leaves judgment calls on the broker** — see
   [The loop is a pump, the orchestrator is the brain](#the-loop-is-a-pump-the-orchestrator-is-the-brain)
   — and hands a question, a merge decision or a correction-exhausted branch to
@@ -253,24 +258,40 @@ Each poll (~15 seconds) the loop:
   [`[drive.correction] auto_loopback`](#unattended-correction-loop) is
   enabled — closing the verify↔fix cycle without a human hop.
 
-The loop keeps polling until one of:
+The loop keeps polling until one of the exit conditions below. Separately, it
+tells the orchestrator when the wave has gone quiet:
+
+- **Heartbeat notice** — about 25 minutes pass **without progress**, so the
+  loop publishes one `[drive] heartbeat:` question from `orchestrator` on the
+  broker and **keeps driving**. The notice says how long the wave has been
+  quiet and names each unmerged agent with its phase and branch tip, and each
+  `orchestrator.verify-now` nudge that no `agent.verified`, `agent.feedback`
+  or merge has answered yet. While the wave stays quiet it repeats once per
+  interval. Progress is a coding agent's branch tip moving (a new commit) or
+  its phase advancing (e.g. `working` → `committed` → `verified`/`done`); the
+  interval is measured from the later of the last progress and the last
+  notice, not from launch. Nothing the loop does itself counts — its
+  escalations, its reminder re-escalations of an unanswered prompt, the
+  learnings it records, its notices, its own rebases of a branch after a
+  merge — and neither does changed pane output or a repeated `working`
+  status. Before notifying, the loop takes one fresh status look, so a `done`
+  published during a long tick ends the run as `completed` instead. A notice
+  is not an escalation: it never changes the outcome, the summary's
+  escalation list, the manual-decision log or the learnings, and a notice the
+  broker refuses only prints a warning.
+
+The exit conditions are:
 
 1. **Completion** — a terminal PASS/FAIL verdict is signalled, or every agent's
    tasks are checked complete.
 2. **Stuck / bloat** — the stuck-detection signal fires.
-3. **Heartbeat** — about 25 minutes pass **without progress**, so you are
-   re-engaged with a status summary rather than the loop running forever.
-   Progress is a coding agent's branch tip moving (a new commit) or its phase
-   advancing (e.g. `working` → `committed` → `verified`/`done`); the interval
-   is measured from the last progress the loop saw, not from launch. Nothing
-   the loop does itself counts — its escalations, its reminder re-escalations
-   of an unanswered prompt, the learnings it records, its own rebases of a
-   branch after a merge — and neither does changed pane output or a repeated
-   `working` status. So a wave that keeps committing is never cut off at 25
-   minutes, while a wave whose agents all sit on unanswered prompts still
-   exits one interval after its last progress. Before exiting, the loop takes
-   one fresh status look, so a `done` published during a long tick still ends
-   the run as `completed`.
+3. **Interrupted** — the process receives `SIGINT`, `SIGTERM` or `SIGHUP`.
+   The loop stops at its next tick (within one poll interval), types nothing
+   more, and exits through its summary with outcome `interrupted` and exit
+   status 1, releasing its binding and leaving the session, agents and broker
+   running. A second signal while it winds down ends the process at once. A
+   loop killed with `SIGKILL` announces nothing; its binding lapses after the
+   staleness window.
 4. **Session torn down** — the loop's own session instance is purged, stopped,
    or replaced, its binding is revoked, or its tmux session is gone (see
    [Session-instance lifecycle](#session-instance-lifecycle) below).
@@ -282,9 +303,15 @@ The loop keeps polling until one of:
    Under the default `"escalate"` a breach is escalated and the loop keeps
    sweeping.
 
-On exit it prints a summary: the outcome (`completed` /
-`escalated-for-review` / `stuck` / `heartbeat` / `session-torn-down` /
-`budget-exhausted`), each
+Every exit, whatever its outcome, first publishes one
+`[drive] loop exited: <outcome>` question from `orchestrator` on the broker,
+with the `N/M branches merged` line and, for `session-torn-down`, the reason.
+That publish waits at most about 5 seconds; one that fails prints a warning
+and changes neither the summary nor the exit status.
+
+Then it prints a summary: the outcome (`completed` /
+`escalated-for-review` / `stuck` / `session-torn-down` /
+`budget-exhausted` / `interrupted`), each
 agent's **resolved** final state and its merged/unmerged status, the deduped
 list of prompts escalated for human review, a usage section (see
 [Usage and the budget guardrail](#usage-and-the-budget-guardrail)), a line stating that the
@@ -293,7 +320,7 @@ loop, and pointers to the broker log and captured learnings. Because there
 is no human to hand-write findings, the loop self-captures qualitative
 learnings during the run and once more at wind-down.
 
-A `heartbeat`, `stuck` or interrupted exit ends the *loop*, not the session —
+A `stuck` or `interrupted` exit ends the *loop*, not the session —
 the panes, their conversations and their worktrees are all still there. Re-run
 the same `git paw start --unattended` to drive it again; see
 [Re-attaching a drive loop to a live session](#re-attaching-a-drive-loop-to-a-live-session).
@@ -317,7 +344,7 @@ summary is the input to a destructive `git paw purge`. The wave-level roll-up
 line (e.g. `2/2 branches merged`) and each agent's own line (`<agent>: <phase>
 · merged` / `<agent>: <phase> · unmerged (N ahead of <default>, tip <sha>)`)
 both come from this same ref check, and print for every outcome with coding
-agents — a `heartbeat` exit gets the same truth, not only a `completed` one.
+agents — an `interrupted` exit gets the same truth, not only a `completed` one.
 **`completed` now implies every branch is merged.** A wave that finishes with
 any branch unmerged reads `escalated-for-review` instead, with one
 `[unmerged]` escalation entry per unmerged branch, so "Escalations awaiting
@@ -376,8 +403,9 @@ or unattended; it renders the broker log and nothing more.
 
 ### Re-attaching a drive loop to a live session
 
-A drive loop ends while the session it was driving is still perfectly alive —
-on the heartbeat, on a stuck signal, or because you interrupted it. To drive
+A drive loop can end while the session it was driving is still perfectly
+alive — on a stuck signal, or because you interrupted it. Its
+`[drive] loop exited:` notice on the broker says so. To drive
 that session again, **re-run the same `git paw start --unattended` command** in
 its repository:
 
@@ -444,8 +472,8 @@ larger of four poll intervals and two minutes, and of the window the holder
 itself recorded, so a loop polling more slowly than the caller is never
 displaced while it is alive — and the next `start --unattended` simply takes
 it. There is never a lock file to clear by hand. A loop that exits cleanly
-releases its binding immediately, so a re-attach right after a heartbeat exit
-binds without waiting at all.
+releases its binding immediately — an interrupted one included — so a
+re-attach right after it binds without waiting at all.
 
 Two `start --unattended` runs that reach a lapsed binding at the same instant
 still produce exactly one loop: the binding is read, judged and rewritten
@@ -613,8 +641,8 @@ verifying; and declare a worker unrecoverable only per
 [`max_cycles` / `on_exhausted`](#unattended-correction-loop).
 
 **The human is the exception handler.** A human is re-engaged for what the
-orchestrator genuinely cannot decide — plus the heartbeat exit described
-above, and any run no orchestrator is driving, where the broker review items
+orchestrator genuinely cannot decide — plus any run no orchestrator is
+driving, where the broker review items
 and the exit summary are the whole escalation.
 
 ### Headless hand-off of judgment calls

@@ -135,6 +135,11 @@ pub enum PawError {
     #[error("Budget: {0}")]
     BudgetExhausted(String),
 
+    /// An unattended drive loop stopped on `SIGINT`, `SIGTERM` or `SIGHUP`;
+    /// the session and its agents are left running.
+    #[error("Interrupted: {0}")]
+    DriveInterrupted(String),
+
     /// I/O operation failed.
     #[error("I/O: {0}")]
     IoError(#[from] std::io::Error),
@@ -285,6 +290,16 @@ mod tests {
         assert_eq!(err.exit_code(), exit_code::ERROR);
         assert_eq!(err.exit_code(), 1);
         assert_eq!(err.to_string(), "Budget: a budget cap ended the run");
+    }
+
+    #[test]
+    fn drive_interrupted_maps_to_the_general_error_code() {
+        let err = PawError::DriveInterrupted("the drive loop was interrupted".into());
+        assert_eq!(err.exit_code(), exit_code::ERROR);
+        assert_eq!(
+            err.to_string(),
+            "Interrupted: the drive loop was interrupted"
+        );
     }
 
     #[test]

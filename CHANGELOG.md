@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Features
+
+- *(supervisor)* The unattended drive loop no longer exits on its heartbeat: after about 25 minutes without progress it publishes a `[drive] heartbeat:` question from `orchestrator` on the broker, naming each unmerged agent with its phase and tip and each unanswered verify-now, and keeps driving. Every exit is announced with a `[drive] loop exited: <outcome>` question before the summary, and `SIGINT`, `SIGTERM` or `SIGHUP` ends the loop through its summary with the new outcome `interrupted` (exit status 1), releasing its binding so a re-run binds at once **BREAKING**: `git paw start --unattended` no longer returns after an idle interval and the `heartbeat` outcome is gone; a script that relied on that exit must stop the loop with `SIGTERM` — see [Unattended mode](https://bearicorn.github.io/git-paw/user-guide/supervisor.html#unattended-mode---unattended)
+
 ## [0.22.0] - 2026-12-08
 
 ### Security

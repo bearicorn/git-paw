@@ -101,9 +101,9 @@ pub fn effective_poll_interval() -> Duration {
     duration_from_env_ms("GIT_PAW_DRIVE_POLL_MS", POLL_INTERVAL)
 }
 
-/// Heartbeat window: after approximately this long with no completion the loop
-/// re-engages the human by exiting with a status summary rather than running
-/// forever silently.
+/// Heartbeat window: after approximately this long without wave progress the
+/// loop publishes one `[drive] heartbeat:` notice to the orchestrator naming
+/// what the wave waits on, and keeps driving. It never ends the loop.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_mins(25);
 
 /// Alert dedup window: a repeated `(agent_id, shape)` escalation collapses to a
@@ -870,8 +870,9 @@ pub enum DriveOutcome {
     EscalatedForReview,
     /// A stuck/bloat signal fired.
     Stuck,
-    /// The heartbeat elapsed without completion.
-    Heartbeat,
+    /// The process received `SIGINT`, `SIGTERM` or `SIGHUP`; the loop stopped
+    /// at its next tick boundary and left the session running.
+    Interrupted,
     /// The loop's bound session instance was purged, stopped, or replaced by a
     /// new same-named session (GP-06) — it exits without acting on the new
     /// session's panes.
@@ -890,7 +891,7 @@ impl DriveOutcome {
             DriveOutcome::Completed => "completed",
             DriveOutcome::EscalatedForReview => "escalated-for-review",
             DriveOutcome::Stuck => "stuck",
-            DriveOutcome::Heartbeat => "heartbeat",
+            DriveOutcome::Interrupted => "interrupted",
             DriveOutcome::SessionTornDown => "session-torn-down",
             DriveOutcome::BudgetExhausted => "budget-exhausted",
         }
@@ -1066,6 +1067,21 @@ pub trait AlertSink {
     /// banner, a wedged nudge or a correction-loop signal — for later human
     /// review.
     fn escalate(&mut self, escalation: &Escalation);
+}
+
+/// Publishes a notice to the orchestrator on the broker: a heartbeat or the
+/// exit announcement.
+///
+/// A notice is information, not an escalation: it never joins the exit
+/// summary's escalation list, the manual-decision log or the learnings, and
+/// a failed publish never changes what the loop does next.
+pub trait NoticeSink: std::fmt::Debug {
+    /// Publishes `text`.
+    ///
+    /// # Errors
+    /// Returns why the notice did not reach the broker; the loop prints it as
+    /// a warning and carries on.
+    fn publish(&self, text: &str) -> Result<(), String>;
 }
 
 /// Records qualitative learnings via `sweep.sh learn` (never raw curl).
@@ -1347,6 +1363,15 @@ pub struct DriveConfig {
     /// Relaunches a worker whose CLI exited while the host slept. `None` (the
     /// default) leaves an exited worker for the orchestrator.
     pub relauncher: Option<std::sync::Arc<dyn WorkerRelauncher + Send + Sync>>,
+    /// Publishes the heartbeat notices and the exit announcement. `None` (the
+    /// default) publishes nothing.
+    pub notices: Option<std::sync::Arc<dyn NoticeSink + Send + Sync>>,
+    /// Set when the process was asked to stop (`SIGINT`, `SIGTERM`,
+    /// `SIGHUP`). The loop reads it once at the top of every tick, so a
+    /// signal that arrives while it sleeps ends it at the next tick, and
+    /// exits `interrupted` once it is set. `None` (the default) never
+    /// interrupts.
+    pub interrupt: Option<std::sync::Arc<dyn InterruptFlag>>,
 }
 
 impl Default for DriveConfig {
@@ -1371,7 +1396,29 @@ impl Default for DriveConfig {
             wake_gap: Some(Duration::from_secs(crate::config::DEFAULT_WAKE_GAP_SECONDS)),
             wake_message: Some(WAKE_NUDGE.trim_end().to_string()),
             relauncher: None,
+            notices: None,
+            interrupt: None,
         }
+    }
+}
+
+impl DriveConfig {
+    /// Whether the process was asked to stop. Read once per tick.
+    fn interrupted(&self) -> bool {
+        self.interrupt.as_ref().is_some_and(|flag| flag.is_set())
+    }
+}
+
+/// Whether the drive loop's process was asked to stop. A port, so a test can
+/// stop a loop that never completes at a chosen tick.
+pub trait InterruptFlag: std::fmt::Debug + Send + Sync {
+    /// Whether a stop was requested.
+    fn is_set(&self) -> bool;
+}
+
+impl InterruptFlag for std::sync::atomic::AtomicBool {
+    fn is_set(&self) -> bool {
+        self.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -1379,11 +1426,12 @@ impl Default for DriveConfig {
 // Heartbeat decision (pure)
 // ---------------------------------------------------------------------------
 
-/// Whether the heartbeat is due: a full `interval` has passed since
-/// `last_progress`, the most recent instant the loop observed the wave make
-/// progress (or the loop's start, if it has observed none).
+/// Whether a heartbeat notice is due: a full `interval` has passed since
+/// `last_progress`, the later of the most recent instant the loop observed
+/// the wave make progress and its previous notice (or the loop's start, if
+/// it has observed neither).
 ///
-/// A pure function of its three inputs, so the exit rule is decided in one
+/// A pure function of its three inputs, so the notice rule is decided in one
 /// place and tested without a clock. An instant earlier than `last_progress`
 /// (which a monotonic clock never produces) counts as no time elapsed.
 fn heartbeat_due(last_progress: Instant, now: Instant, interval: Duration) -> bool {
@@ -1446,7 +1494,9 @@ fn advance_resolved_phases(
 // ---------------------------------------------------------------------------
 
 /// Runs the drive loop against the injected dependencies until an exit
-/// condition (completion or heartbeat) is reached, then returns the summary.
+/// condition (completion, teardown, a budget cap under `abandon` or an
+/// interrupt) is reached, announces the exit, then returns the summary. The
+/// heartbeat never ends it: it publishes a notice and the loop keeps driving.
 ///
 /// Each poll iteration:
 /// 1. Enumerates surfaces (one listing), resolving each to its agent by the
@@ -1459,8 +1509,8 @@ fn advance_resolved_phases(
 /// 3. Fetches `/status`, then applies the message decision
 ///    (`decide::decide_message`) and the correction pass
 ///    (`decide::decide_nudge`).
-/// 4. On completion the loop exits, otherwise it checks the heartbeat and
-///    sleeps for the poll interval.
+/// 4. On completion the loop exits, otherwise it publishes a heartbeat
+///    notice when one is due and sleeps for the poll interval.
 ///
 /// Every effect is applied in order through the ports and recorded in the
 /// effect log [`drive_loop_logged`] returns.
@@ -1468,10 +1518,12 @@ fn advance_resolved_phases(
 /// The pane sweep is **pane-keyed**: every pane returned by the enumerator is
 /// evaluated, including a pane that has booted but not yet published any
 /// `agent.status` (W15-7). The loop never treats a feedback→fix→re-verify cycle
-/// as stuck — there is no cycle counter, only the completion and heartbeat exit
-/// conditions.
+/// as stuck — there is no cycle counter, and a long quiet wave gets a
+/// heartbeat notice, not an exit.
 ///
-/// Before acting on a tick, `instance` is checked (GP-06): once the loop's
+/// Before acting on a tick, the interrupt flag is read: once it is set the
+/// loop exits `interrupted` without sweeping or typing anything more. Then
+/// `instance` is checked (GP-06): once the loop's
 /// bound session instance is purged, stopped, or replaced by a newer
 /// same-named session, the loop exits immediately, without sweeping or
 /// sending any keystrokes to whatever now owns that session name.
@@ -1544,9 +1596,16 @@ pub fn drive_loop_logged(
     let mut last_progress = start;
     // Each coding branch's tip as last read, keyed by branch name.
     let mut branch_tips: HashMap<String, String> = HashMap::new();
-    // Whether the heartbeat's fresh look already deferred the exit for a
+    // The previous heartbeat notice: the next one falls due one interval
+    // after the later of it and the last progress.
+    let mut last_notice = start;
+    // Whether the heartbeat's fresh look already deferred a notice for a
     // completion with no progress since; it may do so only once.
     let mut heartbeat_deferred = false;
+    // Each coding agent's latest `orchestrator.verify-now` that no verdict
+    // or merge has answered yet, for the heartbeat notice.
+    let mut verify_now: std::collections::BTreeMap<String, decide::VerifyNowNudge> =
+        std::collections::BTreeMap::new();
     // The most recent `/status` snapshot, the sweep's view of the broker —
     // the sweep runs BEFORE this tick's own fetch below (GP-16's sweep/fetch
     // ordering stays as-is). Empty on the first tick.
@@ -1556,6 +1615,7 @@ pub fn drive_loop_logged(
     // escalations, the exhausted branches and the effect log.
     let mut shell = Shell::new(ctx);
     shell.relauncher.clone_from(&config.relauncher);
+    shell.notices.clone_from(&config.notices);
     // The previous tick's clock reading, for the host-sleep check.
     let mut last_reading: Option<decide::TimeReading> = None;
 
@@ -1586,6 +1646,13 @@ pub fn drive_loop_logged(
     // pre-initialised placeholders to leave dead.
     let mut torn_down_reason = None;
     let (outcome, latest_status) = loop {
+        // --- Interrupt check, before any action this tick --------------------
+        // A signal stops the loop at a tick boundary: nothing more is swept
+        // or typed, and the exit goes through the summary.
+        if config.interrupted() {
+            break (DriveOutcome::Interrupted, status_for_sweep.clone());
+        }
+
         // --- Session-instance check (GP-06), before any action this tick -----
         if !instance.is_current() {
             torn_down_reason = instance.torn_down_reason();
@@ -1695,6 +1762,7 @@ pub fn drive_loop_logged(
         // sweep, never on a timer (design D4).
         let messages = deps.messages.poll_new();
         record_merged_tips(&mut merged_tips, &messages);
+        decide::track_verify_now(&mut verify_now, &messages, &agents);
         let (next, message_effects) = decide::decide_message(
             &correction,
             &messages,
@@ -1781,15 +1849,21 @@ pub fn drive_loop_logged(
         }
         branch_tips.extend(tips);
 
-        // --- Heartbeat check -------------------------------------------------
-        if heartbeat_due(last_progress, deps.clock.now(), config.heartbeat) {
-            // One last look before giving up: this tick's status was fetched
-            // at its top, and a long tick (nudges, buffered-input submits,
-            // branch-refresh rebases) can miss a phase
-            // advance or completion published while it worked. A phase advance
-            // is progress; a completion defers the exit once, for the next
-            // tick to act on — never twice without progress between, so a
-            // completion that never reaches a tick cannot hold the loop open.
+        // --- Heartbeat notice -------------------------------------------------
+        // A notice, never an exit: the loop tells the orchestrator what the
+        // wave waits on and keeps driving.
+        if heartbeat_due(
+            last_progress.max(last_notice),
+            deps.clock.now(),
+            config.heartbeat,
+        ) {
+            // One fresh look first: this tick's status was fetched at its
+            // top, and a long tick (nudges, buffered-input submits,
+            // branch-refresh rebases) can miss a phase advance or completion
+            // published while it worked. A phase advance is progress; a
+            // completion defers the notice once, for the next tick to act on
+            // — never twice without progress between, so a completion that
+            // never reaches a tick cannot silence the heartbeat.
             let fresh = deps.status.fetch();
             if advance_resolved_phases(&mut resolved_phase, &fresh, &coding_ids) {
                 last_progress = deps.clock.now();
@@ -1797,12 +1871,23 @@ pub fn drive_loop_logged(
             } else if !heartbeat_deferred && detect_completion(&fresh, &coding_ids).is_some() {
                 heartbeat_deferred = true;
             } else {
-                let final_status = if fresh.is_empty() {
-                    latest_status
-                } else {
-                    fresh
-                };
-                break (DriveOutcome::Heartbeat, final_status);
+                let now = deps.clock.now();
+                let minutes_idle = now.saturating_duration_since(last_progress).as_secs() / 60;
+                let named: Vec<decide::NoticeAgent> = agents
+                    .iter()
+                    .map(|a| {
+                        notice_agent(
+                            a,
+                            deps.merge_check,
+                            &merged_tips,
+                            &branch_tips,
+                            &resolved_phase,
+                        )
+                    })
+                    .collect();
+                let text = decide::heartbeat_notice(minutes_idle, &named, &verify_now);
+                shell.apply(deps, &view, DriveEffect::PublishNotice { text });
+                last_notice = now;
             }
         }
 
@@ -1888,9 +1973,45 @@ pub fn drive_loop_logged(
     for effect in effects {
         shell.apply(deps, &view, effect);
     }
+    // --- Exit announcement, before the caller prints the summary ------------
+    // A notice, not an escalation: it never changes the summary above.
+    let text = decide::exit_announcement(
+        summary.outcome,
+        summary.merged_summary.as_deref(),
+        summary.torn_down_reason.as_deref(),
+    );
+    shell.apply(deps, &view, DriveEffect::PublishNotice { text });
     DriveRun {
         summary,
         effect_log: shell.log,
+    }
+}
+
+/// How the heartbeat notice names `agent`: its resolved phase, whether its
+/// branch is merged by the ref-derived rule (a comparison git cannot make
+/// counts as unmerged), and its short tip as last read.
+fn notice_agent(
+    agent: &AgentPane,
+    merge_check: &dyn MergeCheck,
+    merged_tips: &HashMap<String, String>,
+    branch_tips: &HashMap<String, String>,
+    resolved_phase: &HashMap<String, WorkerPhase>,
+) -> decide::NoticeAgent {
+    let merged_tip = merged_tips.get(&agent.branch).map(String::as_str);
+    let merged = merge_check
+        .merge_state(&agent.branch, merged_tip)
+        .is_ok_and(|state| state.merged);
+    decide::NoticeAgent {
+        agent_id: agent.agent_id.clone(),
+        phase: resolved_phase
+            .get(&agent.agent_id)
+            .map(|p| p.as_status().to_string())
+            .unwrap_or_default(),
+        merged,
+        tip: branch_tips
+            .get(&agent.branch)
+            .map(|t| decide::short_sha(t).to_string())
+            .unwrap_or_default(),
     }
 }
 
@@ -2088,6 +2209,8 @@ struct Shell<'r> {
     budget_exhausted: bool,
     /// Relaunches a worker whose CLI exited while the host slept.
     relauncher: Option<std::sync::Arc<dyn WorkerRelauncher + Send + Sync>>,
+    /// Publishes heartbeat notices and the exit announcement.
+    notices: Option<std::sync::Arc<dyn NoticeSink + Send + Sync>>,
 }
 
 impl<'r> Shell<'r> {
@@ -2100,6 +2223,7 @@ impl<'r> Shell<'r> {
             log: Vec::new(),
             budget_exhausted: false,
             relauncher: None,
+            notices: None,
         }
     }
 
@@ -2110,6 +2234,7 @@ impl<'r> Shell<'r> {
     /// and only there. No orchestrator runs inside the session, so nothing is
     /// typed into any surface for it. Keystroke effects run behind the
     /// surface's claim inside their actuators, exactly as before.
+    #[allow(clippy::too_many_lines)]
     fn apply(
         &mut self,
         deps: &mut DriveDeps<'_>,
@@ -2192,6 +2317,16 @@ impl<'r> Shell<'r> {
                         Err(e) => EffectOutcome::Failed(e),
                     }
                 }
+                None => EffectOutcome::Skipped,
+            },
+            DriveEffect::PublishNotice { text } => match &self.notices {
+                Some(notices) => match notices.publish(text) {
+                    Ok(()) => EffectOutcome::Published,
+                    Err(e) => {
+                        eprintln!("warning: drive: could not publish a notice to the broker: {e}");
+                        EffectOutcome::Failed(e)
+                    }
+                },
                 None => EffectOutcome::Skipped,
             },
             DriveEffect::InvokeOrchestrator(handoff) => {
@@ -3395,6 +3530,129 @@ impl AlertSink for BrokerAlertSink {
     }
 }
 
+/// Longest time one notice publish may hold the loop. The exit announcement
+/// is published while the process winds down, so a broker that is gone or
+/// hangs must not keep the process alive past this bound.
+const NOTICE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Production [`NoticeSink`]: an `agent.question` from [`ROOT_AGENT_ID`] to
+/// the session's recorded broker, the route the loop's escalations take,
+/// bounded by `timeout`.
+#[derive(Debug)]
+struct BrokerNoticeSink {
+    broker_url: Option<String>,
+    timeout: Duration,
+}
+
+impl NoticeSink for BrokerNoticeSink {
+    fn publish(&self, text: &str) -> Result<(), String> {
+        let Some(url) = self.broker_url.clone() else {
+            return Err("the session has no recorded broker".to_string());
+        };
+        let msg = crate::broker::messages::BrokerMessage::Question {
+            agent_id: ROOT_AGENT_ID.to_string(),
+            payload: crate::broker::messages::QuestionPayload {
+                question: text.to_string(),
+            },
+        };
+        // The publish runs on its own thread so a hung broker costs at most
+        // the bound; the thread is left to finish or die with the process.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::broker::publish::publish_to_broker_http(&url, &msg));
+        });
+        match rx.recv_timeout(self.timeout) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err(format!(
+                "the broker did not answer within {}s",
+                self.timeout.as_secs()
+            )),
+        }
+    }
+}
+
+/// What the drive loop's signal handler does with one `SIGINT`, `SIGTERM`
+/// or `SIGHUP`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignalAction {
+    /// The first signal: let the loop stop at its next tick boundary and
+    /// exit through its summary.
+    WindDown,
+    /// A signal while the loop already winds down: end the process at once.
+    EndNow,
+}
+
+/// Records one received signal on `flag` and says what to do with it.
+fn on_interrupt_signal(flag: &std::sync::atomic::AtomicBool) -> SignalAction {
+    if flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        SignalAction::EndNow
+    } else {
+        SignalAction::WindDown
+    }
+}
+
+/// Installs, once per process, the drive loop's handler for `SIGINT`,
+/// `SIGTERM` and `SIGHUP`, and returns the flag it sets.
+///
+/// The first signal sets the flag, so the loop stops at its next tick
+/// boundary, announces its exit, prints its summary and releases its
+/// binding. A second signal ends the process at once with `128 +` the
+/// signal number, as the default action would.
+///
+/// The caller installs it as soon as it holds the drive-loop binding, so a
+/// signal during a revive or recovery still ends the run through the loop's
+/// summary (the loop then stops on its first tick) and releases the binding;
+/// [`run_drive_loop`] installs it too, which is then a no-op.
+pub fn install_interrupt_handler() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    static FLAG: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+        std::sync::OnceLock::new();
+    FLAG.get_or_init(|| {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handler_flag = std::sync::Arc::clone(&flag);
+        // Registered before the thread starts, so a signal that arrives
+        // right after this returns is never left to the default action.
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                let _ = ready_tx.send(());
+                return;
+            };
+            runtime.block_on(async move {
+                use tokio::signal::unix::{SignalKind, signal};
+                let (Ok(mut int), Ok(mut term), Ok(mut hup)) = (
+                    signal(SignalKind::interrupt()),
+                    signal(SignalKind::terminate()),
+                    signal(SignalKind::hangup()),
+                ) else {
+                    let _ = ready_tx.send(());
+                    return;
+                };
+                let _ = ready_tx.send(());
+                loop {
+                    let signo = tokio::select! {
+                        _ = int.recv() => 2,
+                        _ = term.recv() => 15,
+                        _ = hup.recv() => 1,
+                    };
+                    match on_interrupt_signal(&handler_flag) {
+                        SignalAction::WindDown => eprintln!(
+                            "drive: interrupted; stopping at the next tick (signal again to end now)"
+                        ),
+                        SignalAction::EndNow => std::process::exit(128 + signo),
+                    }
+                }
+            });
+        });
+        let _ = ready_rx.recv_timeout(Duration::from_secs(5));
+        flag
+    })
+    .clone()
+}
+
 /// Production [`LearningSink`] that shells out to the bundled `sweep.sh learn`
 /// (never raw curl, per `learnings-supervisor-observation-channel`).
 struct SweepLearningSink {
@@ -3785,8 +4043,10 @@ fn handoff_port(
 /// summary, and returns.
 ///
 /// This is the step-15 entry `commands::supervisor::supervisor` calls when `--unattended` is set.
-/// It blocks (in the foreground process) until a completion or heartbeat exit
-/// condition is reached; it does NOT require an attached interactive terminal.
+/// It blocks (in the foreground process) until an exit condition is reached —
+/// the heartbeat only publishes a notice — and installs the handler that
+/// turns `SIGINT`, `SIGTERM` and `SIGHUP` into an `interrupted` exit; it does
+/// NOT require an attached interactive terminal.
 ///
 /// # Errors
 ///
@@ -3867,6 +4127,10 @@ pub fn run_drive_loop(
     // No resolvable data directory leaves the refresher without a
     // credential (its notification is then refused) rather than failing the
     // whole loop.
+    let notices = BrokerNoticeSink {
+        broker_url: broker_url.clone(),
+        timeout: NOTICE_TIMEOUT,
+    };
     let mut refresher = GitBranchRefresher::for_session(
         repo_root,
         broker_url,
@@ -3876,8 +4140,8 @@ pub fn run_drive_loop(
     let config = DriveConfig {
         // Poll cadence and heartbeat default to the production constants but
         // may be shortened via env for the E2E harness (no real LLM, no
-        // interactive terminal) so a completion/heartbeat exit is observable
-        // in seconds rather than minutes. These are advanced/test overrides,
+        // interactive terminal) so a completion or a heartbeat notice is
+        // observable in seconds rather than minutes. These are advanced/test overrides,
         // not a documented user knob (configurability is deferred per the
         // design's open questions).
         poll_interval: effective_poll_interval(),
@@ -3899,6 +4163,8 @@ pub fn run_drive_loop(
         wake_gap,
         wake_message,
         relauncher: Some(std::sync::Arc::new(RecoveryRelauncher::new(repo_root))),
+        notices: Some(std::sync::Arc::new(notices)),
+        interrupt: Some(install_interrupt_handler() as std::sync::Arc<dyn InterruptFlag>),
         ..DriveConfig::default()
     };
 
@@ -3921,6 +4187,9 @@ pub fn run_drive_loop(
             .map(|o| o as &mut dyn super::escalation::HandoffPort),
     };
 
+    // The loop announces its exit on the broker before it returns; the
+    // summary is printed after, and the binding is released when `instance`
+    // drops on return — for an interrupted loop too.
     let summary = drive_loop(session, repo_root, agents, &mut deps, &config, &instance);
     println!("{}", summary.render());
     Ok(summary)
@@ -4309,6 +4578,16 @@ mod tests {
         wall: Cell<SystemTime>,
         /// Extra wall-clock time the next `sleep` adds: a host sleep.
         host_sleep: Cell<Duration>,
+        /// Sleeps taken so far.
+        sleeps: Cell<usize>,
+        /// After this many sleeps, `interrupt` is set: a signal arriving
+        /// while the loop sleeps.
+        interrupt_after: Cell<Option<usize>>,
+        /// The interrupt flag the loop reads through its config.
+        interrupt: Arc<std::sync::atomic::AtomicBool>,
+        /// Fake time slept so far, in milliseconds, shared with
+        /// [`RecordingNotices`] so each notice records when it went out.
+        elapsed_ms: Arc<std::sync::atomic::AtomicU64>,
     }
     impl FakeClock {
         fn new() -> Self {
@@ -4316,7 +4595,20 @@ mod tests {
                 now: Cell::new(Instant::now()),
                 wall: Cell::new(SystemTime::UNIX_EPOCH + Duration::from_hours(500_000)),
                 host_sleep: Cell::new(Duration::ZERO),
+                sleeps: Cell::new(0),
+                interrupt_after: Cell::new(None),
+                interrupt: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                elapsed_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             }
+        }
+        /// Interrupts the loop during its `n`th sleep — a signal arriving
+        /// while it sleeps — and returns the flag to hand the loop as
+        /// [`DriveConfig::interrupt`]. Settle delays are sleeps too; to stop
+        /// a loop after a number of ticks use [`stop_after_ticks`].
+        #[allow(clippy::unnecessary_wraps)]
+        fn interrupt_after_sleeps(&self, n: usize) -> Option<Arc<dyn InterruptFlag>> {
+            self.interrupt_after.set(Some(n));
+            Some(Arc::clone(&self.interrupt) as Arc<dyn InterruptFlag>)
         }
         /// Makes the next `sleep` also advance the wall clock by `dur`, as a
         /// host sleep between two ticks does.
@@ -4336,6 +4628,105 @@ mod tests {
             self.now.set(self.now.get() + step);
             self.wall
                 .set(self.wall.get() + step + self.host_sleep.replace(Duration::ZERO));
+            self.elapsed_ms.fetch_add(
+                u64::try_from(step.as_millis()).unwrap_or(u64::MAX),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            self.sleeps.set(self.sleeps.get() + 1);
+            if self
+                .interrupt_after
+                .get()
+                .is_some_and(|n| self.sleeps.get() >= n)
+            {
+                self.interrupt
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// An interrupt flag that reads unset for the first `ticks` checks and
+    /// set from then on. The loop reads it once per tick, so a loop that
+    /// never completes on its own runs exactly `ticks` ticks.
+    #[derive(Debug)]
+    struct StopAfterTicks {
+        ticks: usize,
+        checks: std::sync::atomic::AtomicUsize,
+    }
+    impl InterruptFlag for StopAfterTicks {
+        fn is_set(&self) -> bool {
+            self.checks
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                >= self.ticks
+        }
+    }
+
+    /// Stops a loop after exactly `ticks` ticks.
+    #[allow(clippy::unnecessary_wraps)]
+    fn stop_after_ticks(ticks: usize) -> Option<Arc<dyn InterruptFlag>> {
+        Some(Arc::new(StopAfterTicks {
+            ticks,
+            checks: std::sync::atomic::AtomicUsize::new(0),
+        }))
+    }
+
+    /// Records every notice the loop publishes with the fake time it went
+    /// out, and fails every publish when `fail` is set.
+    #[derive(Debug, Default)]
+    struct RecordingNotices {
+        at: Arc<std::sync::atomic::AtomicU64>,
+        fail: bool,
+        published: Mutex<Vec<(Duration, String)>>,
+    }
+    impl RecordingNotices {
+        /// A recorder that stamps each notice with `clock`'s fake time.
+        fn on(clock: &FakeClock) -> Arc<Self> {
+            Arc::new(Self {
+                at: Arc::clone(&clock.elapsed_ms),
+                ..Self::default()
+            })
+        }
+        /// A recorder on `clock` whose every publish fails.
+        fn failing_on(clock: &FakeClock) -> Arc<Self> {
+            Arc::new(Self {
+                at: Arc::clone(&clock.elapsed_ms),
+                fail: true,
+                ..Self::default()
+            })
+        }
+        /// Every notice whose text begins with `prefix`, in order.
+        fn with_prefix(&self, prefix: &str) -> Vec<(Duration, String)> {
+            self.published
+                .lock()
+                .expect("notices lock")
+                .iter()
+                .filter(|(_, text)| text.starts_with(prefix))
+                .cloned()
+                .collect()
+        }
+        /// The heartbeat notices, in order.
+        fn heartbeats(&self) -> Vec<(Duration, String)> {
+            self.with_prefix("[drive] heartbeat:")
+        }
+        /// The exit announcements, in order.
+        fn exits(&self) -> Vec<String> {
+            self.with_prefix("[drive] loop exited:")
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect()
+        }
+    }
+    impl NoticeSink for RecordingNotices {
+        fn publish(&self, text: &str) -> Result<(), String> {
+            let at = Duration::from_millis(self.at.load(std::sync::atomic::Ordering::SeqCst));
+            self.published
+                .lock()
+                .expect("notices lock")
+                .push((at, text.to_string()));
+            if self.fail {
+                Err("broker refused the publish".to_string())
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -4649,6 +5040,16 @@ mod tests {
     }
 
     /// A supervisor gate-failure `agent.feedback` addressed to `agent`.
+    /// A broker `orchestrator.verify-now` drawn by a commit on `agent` at
+    /// `sha`.
+    fn verify_now(agent: &str, sha: &str) -> BrokerMessage {
+        BrokerMessage::VerifyNow {
+            branch_id: agent.to_string(),
+            trigger: Some(crate::broker::messages::VERIFY_TRIGGER_COMMIT.to_string()),
+            sha: Some(sha.to_string()),
+        }
+    }
+
     fn gate_feedback(agent: &str, gate: &str, message: &str) -> BrokerMessage {
         BrokerMessage::Feedback {
             agent_id: agent.to_string(),
@@ -5107,7 +5508,8 @@ mod tests {
             };
             let config = DriveConfig {
                 poll_interval: Duration::from_secs(1),
-                heartbeat: Duration::from_secs(5),
+                heartbeat: Duration::from_hours(1),
+                interrupt: stop_after_ticks(6),
                 correction: CorrectionConfig {
                     auto_loopback: true,
                     max_cycles: 3,
@@ -5864,7 +6266,7 @@ mod tests {
         for outcome in [
             DriveOutcome::Completed,
             DriveOutcome::EscalatedForReview,
-            DriveOutcome::Heartbeat,
+            DriveOutcome::Interrupted,
         ] {
             let summary = DriveSummary {
                 outcome,
@@ -6465,8 +6867,8 @@ mod tests {
 
     // --- The drive loop exits when its terminal session is gone ------------
 
-    /// Runs one `feat-a` loop (never completing on its own, heartbeat after
-    /// ~30 ticks) behind a [`TerminalLivenessGuard`] whose terminal reports
+    /// Runs one `feat-a` loop (never completing on its own, stopped after
+    /// 31 ticks) behind a [`TerminalLivenessGuard`] whose terminal reports
     /// `readings` on successive ticks. Returns the summary, the number of
     /// liveness reads still unconsumed, and the escalations published.
     fn run_behind_terminal_readings(readings: &[SessionLiveness]) -> (DriveSummary, usize) {
@@ -6508,7 +6910,8 @@ mod tests {
         };
         let config = DriveConfig {
             poll_interval: Duration::from_secs(1),
-            heartbeat: Duration::from_secs(30),
+            heartbeat: Duration::from_hours(1),
+            interrupt: stop_after_ticks(31),
             ..DriveConfig::default()
         };
         let terminal = crate::terminal::fake::FakeBackend::new();
@@ -6561,7 +6964,7 @@ mod tests {
 
         assert_eq!(
             summary.outcome,
-            DriveOutcome::Heartbeat,
+            DriveOutcome::Interrupted,
             "non-consecutive gone readings never end the loop: {:?}",
             summary.torn_down_reason
         );
@@ -6573,7 +6976,7 @@ mod tests {
     fn an_indeterminate_terminal_probe_does_not_end_the_loop() {
         let (summary, _) = run_behind_terminal_readings(&[SessionLiveness::Indeterminate]);
 
-        assert_eq!(summary.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(summary.outcome, DriveOutcome::Interrupted);
         assert_eq!(summary.torn_down_reason, None);
     }
 
@@ -7341,33 +7744,106 @@ mod tests {
         assert!(!learnings.records.is_empty(), "friction learning recorded");
     }
 
-    // --- heartbeat exit (task 6.2) -----------------------------------------
+    // --- heartbeat notice ---------------------------------------------------
 
+    /// Spec scenario "The heartbeat publishes a notice and the loop keeps
+    /// driving": one quiet interval publishes one notice, the loop keeps
+    /// sweeping, and a later completion still ends it `completed`.
     #[test]
-    fn loop_exits_on_heartbeat_when_never_completing() {
-        let agents = vec![AgentPane {
-            agent_id: "feat-a".to_string(),
-            worktree_path: PathBuf::from("/repo-feat-a"),
-            branch: "feat/a".to_string(),
-            cli: String::new(),
-        }];
+    fn heartbeat_publishes_a_notice_and_keeps_driving() {
+        // Ticks 0-4 fetch once each; tick 5 fetches and takes the fresh look;
+        // ticks 6 and 7 fetch, and tick 7's fetch shows `done`.
+        let mut statuses = vec![vec![row("feat-a", "working")]; 8];
+        statuses.push(vec![row("feat-a", "done")]);
+        let run = run_heartbeat_scenario(
+            "working on it...\n$ ",
+            statuses,
+            &FakeMergeCheck::default().with_tips("feat/a", &["a1"]),
+            Vec::new(),
+            |_| {},
+        );
+        assert_eq!(run.summary.outcome, DriveOutcome::Completed);
+        assert_eq!(
+            run.heartbeats.len(),
+            1,
+            "one quiet interval, one notice: {:?}",
+            run.heartbeats
+        );
+        assert!(
+            run.elapsed > run.heartbeats[0].0,
+            "the loop kept sweeping after the notice"
+        );
+    }
+
+    /// Spec scenario "An idle wave gets one notice per interval": a 5s
+    /// heartbeat over 17s without progress publishes three notices, at about
+    /// 5, 10 and 15 seconds, and never exits on its own.
+    #[test]
+    fn an_idle_wave_gets_one_notice_per_interval() {
+        let run = run_heartbeat_scenario(
+            "working on it...\n$ ",
+            vec![vec![row("feat-a", "working")]],
+            &FakeMergeCheck::default().with_tips("feat/a", &["a1"]),
+            Vec::new(),
+            |config| config.interrupt = None,
+        );
+        assert_eq!(run.summary.outcome, DriveOutcome::Interrupted);
+        let at: Vec<u64> = run.heartbeats.iter().map(|(t, _)| t.as_secs()).collect();
+        assert_eq!(at, vec![5, 10, 15], "{:?}", run.heartbeats);
+    }
+
+    /// Spec scenario "The notice names what the wave is waiting on": two
+    /// committed agents, each nudged by a `verify-now (commit)` that nothing
+    /// answered (the peer-4-poker shape).
+    #[test]
+    fn heartbeat_notice_names_idle_agents_and_unanswered_verify_now() {
+        let agents = vec![
+            AgentPane {
+                agent_id: "feat-a".to_string(),
+                worktree_path: PathBuf::from("/repo-feat-a"),
+                branch: "feat/a".to_string(),
+                cli: String::new(),
+            },
+            AgentPane {
+                agent_id: "feat-b".to_string(),
+                worktree_path: PathBuf::from("/repo-feat-b"),
+                branch: "feat/b".to_string(),
+                cli: String::new(),
+            },
+        ];
         let enumerator = FakeEnumerator {
-            panes: vec![PaneInfo {
-                pane_index: 2,
-                owner: "/repo-feat-a".to_string(),
-            }],
+            panes: vec![
+                PaneInfo {
+                    pane_index: 1,
+                    owner: "/repo-feat-a".to_string(),
+                },
+                PaneInfo {
+                    pane_index: 2,
+                    owner: "/repo-feat-b".to_string(),
+                },
+            ],
         };
-        // Agent iterates (no live prompt) forever — never completes.
-        let capturer = FakeCapturer::new(&[(2, "working on it...\n$ ")]);
+        let capturer = FakeCapturer::new(&[(1, IDLE_PANE), (2, IDLE_PANE)]);
         let dispatcher = RecordingDispatcher::default();
-        // Always "working": completion never fires.
-        let status = ScriptedStatus::new(vec![vec![row("feat-a", "working")]]);
+        let status = ScriptedStatus::new(vec![vec![
+            row("feat-a", "committed"),
+            row("feat-b", "committed"),
+        ]]);
+        let messages = ScriptedMessages::new(vec![vec![
+            verify_now("feat-a", "7e50d85aa1"),
+            verify_now("feat-b", "a217d4bbb2"),
+        ]]);
+        let merge_check = FakeMergeCheck::default()
+            .with_tips("feat/a", &["7e50d85aa1"])
+            .with_tips("feat/b", &["a217d4bbb2"])
+            .with_unmerged("feat/a", 1, "7e50d85")
+            .with_unmerged("feat/b", 1, "a217d4b");
         let clock = FakeClock::new();
+        let notices = RecordingNotices::on(&clock);
         let mut alerts = RecordingAlerts::default();
         let mut learnings = RecordingLearnings::default();
         let mut manual_decisions = NoopManualDecisions;
         let mut refresher = RecordingRefresher::default();
-        let messages = ScriptedMessages::none();
         let mut deps = DriveDeps {
             enumerator: &enumerator,
             capturer: &capturer,
@@ -7375,7 +7851,7 @@ mod tests {
             status: &status,
             messages: &messages,
             clock: &clock,
-            merge_check: &FakeMergeCheck::default(),
+            merge_check: &merge_check,
             alerts: &mut alerts,
             learnings: &mut learnings,
             manual_decisions: &mut manual_decisions,
@@ -7386,14 +7862,132 @@ mod tests {
         let config = DriveConfig {
             poll_interval: Duration::from_secs(1),
             heartbeat: Duration::from_secs(5),
+            notices: Some(notices.clone()),
+            interrupt: stop_after_ticks(7),
             ..DriveConfig::default()
         };
-        let summary = drive_loop_in_tmp("paw-test", &agents, &mut deps, &config);
-        assert_eq!(summary.outcome, DriveOutcome::Heartbeat);
-        // No keystrokes and no escalation for a plainly-iterating agent
-        // (feedback-cycle tolerance, task 5.4).
-        assert!(dispatcher.events().is_empty());
-        assert!(alerts.escalations.is_empty());
+        drive_loop_in_tmp("paw-test", &agents, &mut deps, &config);
+
+        let heartbeats = notices.heartbeats();
+        assert_eq!(heartbeats.len(), 1, "{heartbeats:?}");
+        let text = &heartbeats[0].1;
+        for expected in [
+            "feat-a (committed, unmerged, tip 7e50d85)",
+            "feat-b (committed, unmerged, tip a217d4b)",
+            "feat-a (trigger commit, sha 7e50d85)",
+            "feat-b (trigger commit, sha a217d4b)",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in {text}");
+        }
+    }
+
+    /// Spec scenario "An answered verify-now is not listed": a verdict for
+    /// the agent, or a merge of its branch, answers the nudge.
+    #[test]
+    fn a_verdict_answers_the_verify_now() {
+        let agents = one_agent_at("/repo-feat-a");
+        let mut merged = advanced_main("main");
+        if let BrokerMessage::AdvancedMain { payload } = &mut merged {
+            payload.merged_branch = "feat/a".to_string();
+        }
+        let cases = [
+            (
+                "agent.verified",
+                BrokerMessage::Verified {
+                    agent_id: "feat-a".to_string(),
+                    payload: crate::broker::messages::VerifiedPayload {
+                        verified_by: ROOT_AGENT_ID.to_string(),
+                        message: None,
+                        sha: None,
+                    },
+                },
+            ),
+            (
+                "agent.feedback",
+                gate_feedback("feat-a", "testing", "fails"),
+            ),
+            ("agent.advanced-main", merged),
+        ];
+        for (case, answer) in cases {
+            let mut pending = std::collections::BTreeMap::new();
+            decide::track_verify_now(
+                &mut pending,
+                &[verify_now("feat-a", "7e50d85aa1"), answer],
+                &agents,
+            );
+            assert!(pending.is_empty(), "{case} answers the verify-now");
+        }
+        // A verdict that comes first does not answer a later nudge.
+        let mut pending = std::collections::BTreeMap::new();
+        decide::track_verify_now(
+            &mut pending,
+            &[
+                gate_feedback("feat-a", "testing", "fails"),
+                verify_now("feat-a", "7e50d85aa1"),
+            ],
+            &agents,
+        );
+        assert_eq!(pending.len(), 1, "a later nudge stays unanswered");
+    }
+
+    /// Spec scenario "A heartbeat notice is not an escalation": two notices,
+    /// then a completed, merged wave — the outcome, the escalation list, the
+    /// learnings and the manual-decision log are untouched.
+    #[test]
+    fn a_heartbeat_notice_is_not_an_escalation() {
+        // Two quiet intervals (notices at ticks 5 and 10, each with a fresh
+        // look), then `done`.
+        let mut statuses = vec![vec![row("feat-a", "working")]; 13];
+        statuses.push(vec![row("feat-a", "done")]);
+        let run = run_heartbeat_scenario(
+            "working on it...\n$ ",
+            statuses,
+            &FakeMergeCheck::default().with_tips("feat/a", &["a1"]),
+            Vec::new(),
+            |config| config.learnings_enabled = true,
+        );
+        assert_eq!(run.heartbeats.len(), 2, "{:?}", run.heartbeats);
+        assert_eq!(run.summary.outcome, DriveOutcome::Completed);
+        assert!(run.summary.escalations.is_empty());
+        assert_eq!(run.escalations, 0, "nothing reached the alert port");
+        assert_eq!(run.learnings, 0, "no learning for a notice");
+        assert_eq!(run.manual_decisions, 0, "no manual decision for a notice");
+    }
+
+    /// Spec scenario "A failed notice does not stop the loop": every publish
+    /// fails, and the loop keeps running and keeps notifying.
+    #[test]
+    fn a_failed_heartbeat_notice_does_not_stop_the_loop() {
+        let run = run_heartbeat_scenario(
+            "working on it...\n$ ",
+            vec![vec![row("feat-a", "working")]],
+            &FakeMergeCheck::default().with_tips("feat/a", &["a1"]),
+            Vec::new(),
+            |config| config.interrupt = None,
+        );
+        // The same run with a failing broker.
+        let failing = run_heartbeat_scenario_with(
+            "working on it...\n$ ",
+            vec![vec![row("feat-a", "working")]],
+            &FakeMergeCheck::default().with_tips("feat/a", &["a1"]),
+            Vec::new(),
+            |config| config.interrupt = None,
+            true,
+        );
+        assert_eq!(failing.summary.outcome, DriveOutcome::Interrupted);
+        assert_eq!(
+            failing.heartbeats.len(),
+            run.heartbeats.len(),
+            "a refused notice changes nothing the loop does next"
+        );
+        assert!(
+            failing
+                .effect_outcomes
+                .iter()
+                .any(|o| matches!(o, EffectOutcome::Failed(_))),
+            "the failure is logged: {:?}",
+            failing.effect_outcomes
+        );
     }
 
     // === `unattended-heartbeat-progress`: the heartbeat counts from progress ===
@@ -7405,18 +7999,46 @@ mod tests {
         elapsed: Duration,
         escalations: usize,
         learnings: usize,
+        manual_decisions: usize,
         rebases: usize,
+        /// Each heartbeat notice with the fake time it was published.
+        heartbeats: Vec<(Duration, String)>,
+        /// Every effect outcome the loop logged, in order.
+        effect_outcomes: Vec<EffectOutcome>,
     }
 
     /// Runs a single coding agent (`feat-a` on branch `feat/a`, pane 2) under
     /// a fake clock with a 1s poll and a 5s heartbeat, so tick `k` happens at
-    /// roughly `k` seconds. `configure` adjusts the config per test.
+    /// roughly `k` seconds. The loop is stopped after 15 ticks unless it
+    /// completes first; a `configure` that clears
+    /// [`DriveConfig::interrupt`] stops it after 17 sleeps instead.
+    /// `configure` adjusts the config per test.
     fn run_heartbeat_scenario(
         capture: &str,
         statuses: Vec<Vec<AgentStatusRow>>,
         merge_check: &FakeMergeCheck,
         message_batches: Vec<Vec<BrokerMessage>>,
         configure: impl FnOnce(&mut DriveConfig),
+    ) -> HeartbeatRun {
+        run_heartbeat_scenario_with(
+            capture,
+            statuses,
+            merge_check,
+            message_batches,
+            configure,
+            false,
+        )
+    }
+
+    /// [`run_heartbeat_scenario`], with every notice publish failing when
+    /// `notices_fail` is set.
+    fn run_heartbeat_scenario_with(
+        capture: &str,
+        statuses: Vec<Vec<AgentStatusRow>>,
+        merge_check: &FakeMergeCheck,
+        message_batches: Vec<Vec<BrokerMessage>>,
+        configure: impl FnOnce(&mut DriveConfig),
+        notices_fail: bool,
     ) -> HeartbeatRun {
         let agents = one_agent_at("/repo-feat-a");
         let enumerator = FakeEnumerator {
@@ -7431,9 +8053,14 @@ mod tests {
         let messages = ScriptedMessages::new(message_batches);
         let clock = FakeClock::new();
         let start = clock.now();
+        let notices = if notices_fail {
+            RecordingNotices::failing_on(&clock)
+        } else {
+            RecordingNotices::on(&clock)
+        };
         let mut alerts = RecordingAlerts::default();
         let mut learnings = RecordingLearnings::default();
-        let mut manual_decisions = NoopManualDecisions;
+        let mut manual_decisions = RecordingManualDecisions::default();
         let mut refresher = RecordingRefresher::default();
         let mut deps = DriveDeps {
             enumerator: &enumerator,
@@ -7453,23 +8080,47 @@ mod tests {
         let mut config = DriveConfig {
             poll_interval: Duration::from_secs(1),
             heartbeat: Duration::from_secs(5),
+            notices: Some(notices.clone()),
+            interrupt: stop_after_ticks(15),
             ..DriveConfig::default()
         };
         configure(&mut config);
-        let summary = drive_loop_in_tmp("paw-test", &agents, &mut deps, &config);
+        if config.interrupt.is_none() {
+            config.interrupt = stop_after_ticks(17);
+        }
+        let repo = tempfile::tempdir().expect("temp repo root");
+        let run = drive_loop_logged(
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
+            repo.path(),
+            &agents,
+            &mut deps,
+            &config,
+            &AlwaysCurrentGuard,
+        );
         HeartbeatRun {
-            summary,
+            summary: run.summary,
             elapsed: clock.now().duration_since(start),
             escalations: alerts.escalations.len(),
             learnings: learnings.records.len(),
+            manual_decisions: manual_decisions.calls.len(),
             rebases: refresher.rebase_calls.len(),
+            heartbeats: notices.heartbeats(),
+            effect_outcomes: run.effect_log.into_iter().map(|e| e.outcome).collect(),
         }
     }
 
-    /// Spec scenario "A progressing wave is not ended by the heartbeat": the
-    /// branch tip moves at tick 3, so the 5s heartbeat — which would fire at
-    /// tick 5 counted from the start — fires only one full quiet interval
-    /// after that move, at tick 8.
+    /// The fake time of the first heartbeat notice in `run`.
+    fn first_notice(run: &HeartbeatRun) -> Duration {
+        run.heartbeats.first().map_or_else(
+            || panic!("no heartbeat notice was published: {:?}", run.summary),
+            |(at, _)| *at,
+        )
+    }
+
+    /// Spec scenario "A progressing wave is not notified": the branch tip
+    /// moves at tick 3, so the 5s heartbeat — which would fire at tick 5
+    /// counted from the start — publishes its first notice only one full
+    /// quiet interval after that move, at tick 8.
     #[test]
     fn branch_tip_movement_defers_the_heartbeat() {
         let merge_check = FakeMergeCheck::default().with_tips("feat/a", &["a1", "a1", "a1", "a2"]);
@@ -7480,21 +8131,20 @@ mod tests {
             Vec::new(),
             |_| {},
         );
-        assert_eq!(run.summary.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(run.summary.outcome, DriveOutcome::Interrupted);
+        let first = first_notice(&run);
         assert!(
-            run.elapsed >= Duration::from_secs(8),
-            "the tip move at ~3s must defer the heartbeat to ~8s, exited at {:?}",
-            run.elapsed
+            first >= Duration::from_secs(8),
+            "the tip move at ~3s must defer the heartbeat to ~8s, notified at {first:?}"
         );
         assert!(
-            run.elapsed < Duration::from_secs(9),
-            "and it fires one quiet interval later, not never: {:?}",
-            run.elapsed
+            first < Duration::from_secs(9),
+            "and it fires one quiet interval later, not never: {first:?}"
         );
     }
 
     /// Control for the test above: with the tip never moving, the same loop
-    /// exits on the heartbeat one interval after its start.
+    /// publishes its first notice one interval after its start.
     #[test]
     fn an_unmoving_tip_lets_the_heartbeat_fire_from_the_start() {
         let merge_check = FakeMergeCheck::default().with_tips("feat/a", &["a1"]);
@@ -7505,11 +8155,11 @@ mod tests {
             Vec::new(),
             |_| {},
         );
-        assert_eq!(run.summary.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(run.summary.outcome, DriveOutcome::Interrupted);
+        let first = first_notice(&run);
         assert!(
-            run.elapsed < Duration::from_secs(6),
-            "no progress, so the heartbeat fires at ~5s: {:?}",
-            run.elapsed
+            first < Duration::from_secs(6),
+            "no progress, so the heartbeat fires at ~5s: {first:?}"
         );
     }
 
@@ -7529,11 +8179,11 @@ mod tests {
             Vec::new(),
             |_| {},
         );
-        assert_eq!(run.summary.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(run.summary.outcome, DriveOutcome::Interrupted);
+        let first = first_notice(&run);
         assert!(
-            run.elapsed >= Duration::from_secs(7),
-            "the advance at ~2s defers the heartbeat to ~7s: {:?}",
-            run.elapsed
+            first >= Duration::from_secs(7) && first < Duration::from_secs(8),
+            "the advance at ~2s defers the heartbeat to ~7s: {first:?}"
         );
     }
 
@@ -7690,7 +8340,7 @@ mod tests {
 
     /// Spec scenario "Re-escalating an unanswered prompt does not defer the
     /// heartbeat": the loop re-escalates the same live prompt every dedup
-    /// window and records a learning for it, and still exits on the heartbeat
+    /// window and records a learning for it, and still publishes its notice
     /// one interval after its start.
     #[test]
     fn re_escalations_do_not_defer_the_heartbeat() {
@@ -7705,22 +8355,22 @@ mod tests {
                 config.learnings_enabled = true;
             },
         );
-        assert_eq!(run.summary.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(run.summary.outcome, DriveOutcome::Interrupted);
         assert!(
             run.escalations >= 2,
             "the unanswered prompt is re-escalated each dedup window, got {}",
             run.escalations
         );
         assert!(run.learnings >= 1, "and its learnings are recorded");
+        let first = first_notice(&run);
         assert!(
-            run.elapsed < Duration::from_secs(6),
-            "yet the heartbeat still fires ~5s after start: {:?}",
-            run.elapsed
+            first < Duration::from_secs(6),
+            "yet the heartbeat still fires ~5s after start: {first:?}"
         );
     }
 
     /// A merge check whose tip query always errors never counts as progress
-    /// and never stops the loop: it exits only on the heartbeat, on time.
+    /// and never stops the loop: it keeps running and notifies on time.
     #[test]
     fn a_failing_tip_read_is_no_observation() {
         let merge_check = FakeMergeCheck::default();
@@ -7732,17 +8382,17 @@ mod tests {
             |_| {},
         );
         assert!(merge_check.tip_reads.get() > 0, "the tip was queried");
-        assert_eq!(run.summary.outcome, DriveOutcome::Heartbeat);
-        assert!(run.elapsed < Duration::from_secs(6), "{:?}", run.elapsed);
+        assert_eq!(run.summary.outcome, DriveOutcome::Interrupted);
+        let first = first_notice(&run);
+        assert!(first < Duration::from_secs(6), "{first:?}");
     }
 
     /// A long tick can miss a completion published while it worked, because
-    /// the tick's status was fetched at its top. Before exiting on the
-    /// heartbeat the loop takes one fresh look; here the agent's `done` shows
-    /// up only in that fresh fetch, and the run ends `completed`, not on the
-    /// heartbeat.
+    /// the tick's status was fetched at its top. Before notifying, the loop
+    /// takes one fresh look; here the agent's `done` shows up only in that
+    /// fresh fetch, so no notice goes out and the run ends `completed`.
     #[test]
-    fn a_heartbeat_takes_a_fresh_look_before_exiting() {
+    fn a_heartbeat_takes_a_fresh_look_before_notifying() {
         let working = vec![row("feat-a", "working")];
         let mut statuses = vec![working; 6];
         statuses.push(vec![row("feat-a", "done")]);
@@ -7758,16 +8408,22 @@ mod tests {
             DriveOutcome::Completed,
             "a completion visible at heartbeat time must not be cut off"
         );
+        assert!(
+            run.heartbeats.is_empty(),
+            "the fresh look saw progress, so no notice: {:?}",
+            run.heartbeats
+        );
     }
 
     /// The fresh look's deferral is capped: a completion it sees that never
     /// reaches a tick's own fetch (a flapping status) defers the heartbeat
-    /// exit once, not on every tick. The agent's first `done` shows up only in
+    /// notice once, not on every tick. The agent's first `done` shows up only in
     /// the fresh look at tick 5 (a phase advance — progress); from then on
     /// every tick's fetch reads `working` while every fresh look reads `done`
     /// (no advance — already resolved). The heartbeat falls due again at
-    /// tick 10, is deferred once, and exits at tick 11 rather than running
-    /// until the flapping stops.
+    /// tick 10, is deferred once, and notifies at tick 11 rather than staying
+    /// silent until the flapping stops; tick 12's own fetch then reads `done`
+    /// and the wave completes.
     #[test]
     fn a_fresh_look_defers_the_heartbeat_at_most_once_without_progress() {
         let working = || vec![row("feat-a", "working")];
@@ -7786,17 +8442,17 @@ mod tests {
             Vec::new(),
             |_| {},
         );
-        assert_eq!(run.summary.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(run.summary.outcome, DriveOutcome::Completed);
+        let first = first_notice(&run);
         assert!(
-            run.elapsed < Duration::from_secs(12),
-            "a flapping completion must defer the exit only once: {:?}",
-            run.elapsed
+            first >= Duration::from_secs(11) && first < Duration::from_secs(12),
+            "a flapping completion must defer the notice only once: {first:?}"
         );
     }
 
     /// A tip the loop moved itself — its own post-merge branch refresh — is
-    /// re-baselined, not counted: the heartbeat still fires ~5s after start
-    /// even though the refreshed branch's tip changed at tick 1.
+    /// re-baselined, not counted: the heartbeat still notifies ~5s after
+    /// start even though the refreshed branch's tip changed at tick 1.
     #[test]
     fn a_tip_moved_by_the_loops_own_branch_refresh_is_not_progress() {
         let merge_check = FakeMergeCheck::default().with_tips("feat/a", &["a1", "a2"]);
@@ -7808,11 +8464,11 @@ mod tests {
             |config| config.branch_refresh_enabled = true,
         );
         assert_eq!(run.rebases, 1, "the refresh rebased the branch");
-        assert_eq!(run.summary.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(run.summary.outcome, DriveOutcome::Interrupted);
+        let first = first_notice(&run);
         assert!(
-            run.elapsed < Duration::from_secs(6),
-            "the refresh's tip move must not defer the heartbeat: {:?}",
-            run.elapsed
+            first < Duration::from_secs(6),
+            "the refresh's tip move must not defer the heartbeat: {first:?}"
         );
     }
 
@@ -7822,7 +8478,7 @@ mod tests {
     /// the rest of the wave and exit only on its normal conditions — an
     /// unanswered prompt is not itself an exit condition.
     ///
-    /// Distinct from `loop_exits_on_heartbeat_when_never_completing`, whose
+    /// Distinct from `heartbeat_publishes_a_notice_and_keeps_driving`, whose
     /// pane shows no prompt at all: this one holds a LIVE prompt for every
     /// sweep, which is the state the retirement makes common.
     #[test]
@@ -7866,20 +8522,21 @@ mod tests {
         };
         let config = DriveConfig {
             poll_interval: Duration::from_secs(1),
-            heartbeat: Duration::from_secs(30),
+            heartbeat: Duration::from_hours(1),
+            interrupt: stop_after_ticks(31),
             ..DriveConfig::default()
         };
         let summary = drive_loop_in_tmp("paw-test", &agents, &mut deps, &config);
 
-        // It ran to the HEARTBEAT — the only reason it stopped — rather than
-        // bailing out the moment a prompt went unanswered.
+        // It ran until it was interrupted — the only reason it stopped —
+        // rather than bailing out the moment a prompt went unanswered.
         assert_eq!(
             summary.outcome,
-            DriveOutcome::Heartbeat,
+            DriveOutcome::Interrupted,
             "an unanswered prompt must not be an exit condition of its own"
         );
-        // The fake clock advances only by the poll interval, so reaching a
-        // 30s heartbeat means the loop really kept sweeping.
+        // The interrupt comes after 31 ticks, so reaching it means the loop
+        // really kept sweeping.
         assert!(
             !alerts.escalations.is_empty(),
             "the prompt was escalated at least once"
@@ -8782,12 +9439,11 @@ mod tests {
             };
             let config = DriveConfig {
                 poll_interval: Duration::from_secs(1),
-                // Exits after `rounds` sweeps: the fake clock advances one
-                // interval (plus a tick) per sleep. `feat-a`'s empty CLI is
-                // pinned to a zero settle delay so a re-engagement's send
-                // costs no simulated time either, keeping the round count
-                // exact.
-                heartbeat: Duration::from_secs(rounds as u64 - 1),
+                // Exits after exactly `rounds` sweeps. `feat-a`'s empty CLI
+                // is pinned to a zero settle delay so a re-engagement's send
+                // costs no simulated time.
+                heartbeat: Duration::from_hours(1),
+                interrupt: stop_after_ticks(rounds),
                 correction,
                 learnings_enabled,
                 clis: zero_settle_delay_clis(),
@@ -9393,12 +10049,12 @@ mod tests {
         );
     }
 
-    /// A `heartbeat` exit still gets the ref-derived merge truth in its
+    /// An `interrupted` exit still gets the ref-derived merge truth in its
     /// summary text, even though it is not a completion outcome (D3): the
     /// roll-up line benefits from the same truth, but the outcome/exit status
     /// is unchanged from before this feature.
     #[test]
-    fn heartbeat_exit_reports_ref_derived_merged_summary() {
+    fn interrupted_exit_reports_ref_derived_merged_summary() {
         let agents = two_agents();
         let merge_check = FakeMergeCheck::default().with_unmerged("feat/a", 1, "ccc3333");
         let (summary, _dispatcher) = run_loop_with_merge_check(
@@ -9413,12 +10069,15 @@ mod tests {
             &merge_check,
             &DriveConfig {
                 poll_interval: Duration::from_millis(0),
-                heartbeat: Duration::from_millis(0),
+                heartbeat: Duration::from_hours(1),
                 default_branch: "main".to_string(),
+                interrupt: Some(
+                    Arc::new(std::sync::atomic::AtomicBool::new(true)) as Arc<dyn InterruptFlag>
+                ),
                 ..DriveConfig::default()
             },
         );
-        assert_eq!(summary.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(summary.outcome, DriveOutcome::Interrupted);
         assert_eq!(
             summary.merged_summary.as_deref(),
             Some("1/2 branches merged")
@@ -9618,6 +10277,7 @@ mod tests {
                 heartbeat: Duration::from_hours(1),
                 default_branch: "main".to_string(),
                 clis,
+                interrupt: stop_after_ticks(2),
                 ..DriveConfig::default()
             },
         );
@@ -9927,9 +10587,8 @@ mod tests {
 
     /// Drives one sweep of the loop under `layout` and reports what it touched.
     ///
-    /// The heartbeat is one poll interval, so the loop exits after a single
-    /// sweep and the trace is that sweep's decisions with nothing accumulated
-    /// on top.
+    /// The loop is stopped after two ticks, so it exits after two sweeps of the same surfaces and the trace is their decisions with
+    /// nothing else accumulated on top.
     fn trace_one_sweep(
         layout: SessionLayout,
         agents: &[AgentPane],
@@ -9954,7 +10613,8 @@ mod tests {
         let messages = ScriptedMessages::none();
         let config = DriveConfig {
             poll_interval: Duration::from_secs(1),
-            heartbeat: Duration::from_secs(1),
+            heartbeat: Duration::from_hours(1),
+            interrupt: stop_after_ticks(2),
             layout,
             ..DriveConfig::default()
         };
@@ -10036,7 +10696,7 @@ mod tests {
             "no surface is typed into: {:?}",
             trace.keyed
         );
-        assert_eq!(trace.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(trace.outcome, DriveOutcome::Interrupted);
     }
 
     /// `approval-auto` scenarios "Dashboard surface is never nudged in a
@@ -10182,7 +10842,7 @@ mod tests {
             "nothing is typed into: {:?}",
             trace.keyed
         );
-        assert_eq!(trace.outcome, DriveOutcome::Heartbeat);
+        assert_eq!(trace.outcome, DriveOutcome::Interrupted);
     }
 
     /// The default coordinated shape, no dashboard: pane 0 is the first
@@ -10242,7 +10902,7 @@ mod tests {
 
         assert_eq!(
             trace.outcome,
-            DriveOutcome::Heartbeat,
+            DriveOutcome::Interrupted,
             "a worker's banner must not end the wave"
         );
         assert_eq!(
@@ -11461,7 +12121,8 @@ mod tests {
     fn correcting_config() -> DriveConfig {
         DriveConfig {
             poll_interval: Duration::from_secs(1),
-            heartbeat: Duration::from_secs(1),
+            heartbeat: Duration::from_hours(1),
+            interrupt: stop_after_ticks(2),
             correction: CorrectionConfig {
                 auto_loopback: true,
                 ..CorrectionConfig::default()
@@ -11733,9 +12394,15 @@ mod tests {
             &AlwaysCurrentGuard,
         );
 
+        // The judgment call, then only the exit announcement.
+        let (exit, calls) = run.effect_log.split_last().expect("an effect log");
+        assert!(
+            matches!(&exit.effect, DriveEffect::PublishNotice { text } if text.starts_with("[drive] loop exited:")),
+            "{exit:?}"
+        );
         assert_eq!(
-            run.effect_log,
-            vec![AppliedEffect {
+            calls,
+            [AppliedEffect {
                 effect: DriveEffect::NoteJudgmentCall {
                     agent_id: "feat-a".to_string(),
                     call: JudgmentCall::Question {
@@ -12074,6 +12741,7 @@ mod tests {
     fn an_unavailable_hand_off_is_explained_in_the_summary() {
         let config = DriveConfig {
             handoff_unavailable: Some("no orchestrator CLI is configured".to_string()),
+            interrupt: stop_after_ticks(1),
             ..DriveConfig::default()
         };
         let summary = drive_loop_in_tmp(
@@ -12365,6 +13033,340 @@ mod tests {
 
     // --- budget guardrail (worker-usage-budget) -----------------------------
 
+    // --- exit announcement and interrupts ------------------------------------
+
+    /// How [`run_announced`] makes the loop end.
+    #[derive(Clone, Copy)]
+    enum Ending {
+        /// Both agents publish `done`; `merged` says whether their branches
+        /// are on the default branch.
+        Complete { merged: bool },
+        /// The session instance is gone after the first tick.
+        TornDown,
+        /// The process is interrupted after two ticks.
+        Interrupt,
+        /// A token cap under `abandon` is already exceeded.
+        OverBudget,
+    }
+
+    /// A reader reporting 1200 known worker tokens on every read.
+    #[derive(Debug)]
+    struct OverCap;
+    impl UsageReader for OverCap {
+        fn read(&self, _headless: &[super::super::escalation::HeadlessSession]) -> Vec<Attributed> {
+            vec![Attributed {
+                report: crate::agent_cli::UsageReport::Known(crate::agent_cli::UsageTotals {
+                    input: 600,
+                    output: 600,
+                    ..crate::agent_cli::UsageTotals::default()
+                }),
+                ..budget::test_support::attributed()
+            }]
+        }
+        fn every_worker_reports_cost(&self) -> bool {
+            false
+        }
+    }
+
+    /// Runs two agents to `ending`, with a notice sink that fails every
+    /// publish when `notices_fail` is set; returns the summary, the notices
+    /// and the effect log.
+    fn run_announced(
+        ending: Ending,
+        notices_fail: bool,
+    ) -> (DriveSummary, Arc<RecordingNotices>, Vec<AppliedEffect>) {
+        let agents = two_agents();
+        let enumerator = FakeEnumerator {
+            panes: vec![pane(2, "/repo-feat-a"), pane(3, "/repo-feat-b")],
+        };
+        let capturer = FakeCapturer::new(&[(2, IDLE_PANE), (3, IDLE_PANE)]);
+        let dispatcher = RecordingDispatcher::default();
+        let phase = match ending {
+            Ending::Complete { .. } => "done",
+            _ => "working",
+        };
+        let status = ScriptedStatus::new(vec![vec![row("feat-a", phase), row("feat-b", phase)]]);
+        let merge_check = match ending {
+            Ending::Complete { merged: false } => {
+                FakeMergeCheck::default().with_unmerged("feat/a", 2, "ccc3333")
+            }
+            _ => FakeMergeCheck::default(),
+        };
+        let clock = FakeClock::new();
+        let notices = if notices_fail {
+            RecordingNotices::failing_on(&clock)
+        } else {
+            RecordingNotices::on(&clock)
+        };
+        let mut alerts = RecordingAlerts::default();
+        let mut learnings = RecordingLearnings::default();
+        let mut manual_decisions = RecordingManualDecisions::default();
+        let mut refresher = RecordingRefresher::default();
+        let messages = ScriptedMessages::none();
+        let mut deps = DriveDeps {
+            enumerator: &enumerator,
+            capturer: &capturer,
+            dispatcher: &dispatcher,
+            status: &status,
+            messages: &messages,
+            clock: &clock,
+            merge_check: &merge_check,
+            alerts: &mut alerts,
+            learnings: &mut learnings,
+            manual_decisions: &mut manual_decisions,
+            refresher: &mut refresher,
+            wedged: Vec::new(),
+            handoff: None,
+        };
+        let config = DriveConfig {
+            poll_interval: Duration::from_secs(1),
+            heartbeat: Duration::from_hours(1),
+            default_branch: "main".to_string(),
+            notices: Some(notices.clone()),
+            interrupt: stop_after_ticks(if matches!(ending, Ending::Interrupt) {
+                2
+            } else {
+                10
+            }),
+            usage: matches!(ending, Ending::OverBudget).then(|| UsageSetup {
+                caps: BudgetCaps {
+                    max_tokens: Some(1000),
+                    max_cost: None,
+                    on_exhausted: OnExhausted::Abandon,
+                    ..Default::default()
+                },
+                reader: Arc::new(OverCap),
+                every_sweeps: 1,
+            }),
+            ..DriveConfig::default()
+        };
+        let guard: Box<dyn SessionInstanceGuard> = match ending {
+            Ending::TornDown => Box::new(TornDownAfter::new(1)),
+            _ => Box::new(AlwaysCurrentGuard),
+        };
+        let repo = tempfile::tempdir().expect("temp repo root");
+        let run = drive_loop_logged(
+            &crate::domain::SessionName::from_recorded("paw-test".to_string()),
+            repo.path(),
+            &agents,
+            &mut deps,
+            &config,
+            guard.as_ref(),
+        );
+        assert!(
+            manual_decisions.calls.is_empty(),
+            "an announcement is never a manual decision"
+        );
+        assert!(
+            learnings
+                .records
+                .iter()
+                .all(|(_, _, body)| !body.contains("[drive]")),
+            "an announcement is never a learning: {:?}",
+            learnings.records
+        );
+        (run.summary, notices, run.effect_log)
+    }
+
+    /// Spec scenario "A completed wave announces its exit": the loop
+    /// publishes the announcement before it returns the summary its caller
+    /// prints, and it is the last thing the loop does.
+    #[test]
+    fn the_exit_is_announced_before_the_summary() {
+        let (summary, notices, effects) = run_announced(Ending::Complete { merged: true }, false);
+        assert_eq!(summary.outcome, DriveOutcome::Completed);
+        let exits = notices.exits();
+        assert_eq!(exits.len(), 1, "{exits:?}");
+        assert!(
+            exits[0].starts_with("[drive] loop exited: completed")
+                && exits[0].contains("2/2 branches merged"),
+            "{}",
+            exits[0]
+        );
+        assert!(
+            matches!(
+                effects.last().map(|e| &e.effect),
+                Some(DriveEffect::PublishNotice { text }) if text == &exits[0]
+            ),
+            "the announcement is the loop's last effect: {effects:?}"
+        );
+    }
+
+    /// Spec scenario "Every outcome is announced".
+    #[test]
+    fn every_outcome_is_announced_once() {
+        let cases = [
+            (Ending::Complete { merged: true }, DriveOutcome::Completed),
+            (
+                Ending::Complete { merged: false },
+                DriveOutcome::EscalatedForReview,
+            ),
+            (Ending::TornDown, DriveOutcome::SessionTornDown),
+            (Ending::OverBudget, DriveOutcome::BudgetExhausted),
+            (Ending::Interrupt, DriveOutcome::Interrupted),
+        ];
+        for (ending, outcome) in cases {
+            let (summary, notices, _) = run_announced(ending, false);
+            assert_eq!(summary.outcome, outcome);
+            let exits = notices.exits();
+            assert_eq!(exits.len(), 1, "{}: {exits:?}", outcome.label());
+            assert!(
+                exits[0].starts_with(&format!("[drive] loop exited: {}.", outcome.label())),
+                "{}",
+                exits[0]
+            );
+        }
+    }
+
+    /// Spec scenario "A failed announcement does not change the exit".
+    #[test]
+    fn a_failed_exit_announcement_does_not_change_the_exit() {
+        let (published, _, _) = run_announced(Ending::TornDown, false);
+        let (failed, notices, effects) = run_announced(Ending::TornDown, true);
+        assert_eq!(failed.outcome, DriveOutcome::SessionTornDown);
+        assert_eq!(failed, published, "the summary is the same either way");
+        assert_eq!(notices.exits().len(), 1, "the publish was attempted");
+        assert!(
+            matches!(
+                effects.last().map(|e| &e.outcome),
+                Some(EffectOutcome::Failed(_))
+            ),
+            "{effects:?}"
+        );
+    }
+
+    /// Spec scenario "The announcement is not an escalation".
+    #[test]
+    fn the_exit_announcement_is_not_an_escalation() {
+        let (summary, notices, _) = run_announced(Ending::Complete { merged: true }, false);
+        assert_eq!(notices.exits().len(), 1);
+        assert_eq!(summary.outcome, DriveOutcome::Completed);
+        assert!(summary.escalations.is_empty(), "{:?}", summary.escalations);
+    }
+
+    /// Spec scenario "SIGTERM ends the loop with a summary": a signal that
+    /// arrives while the loop sleeps ends it at the next tick, with no
+    /// further sleep, and the exit is announced.
+    #[test]
+    fn an_interrupt_ends_the_loop_at_the_next_tick() {
+        let agents = one_agent_at("/repo-feat-a");
+        let enumerator = FakeEnumerator {
+            panes: vec![pane(2, "/repo-feat-a")],
+        };
+        let capturer = FakeCapturer::new(&[(2, IDLE_PANE)]);
+        let dispatcher = RecordingDispatcher::default();
+        let status = ScriptedStatus::new(vec![vec![row("feat-a", "working")]]);
+        let clock = FakeClock::new();
+        let notices = RecordingNotices::on(&clock);
+        let mut alerts = RecordingAlerts::default();
+        let mut learnings = RecordingLearnings::default();
+        let mut refresher = RecordingRefresher::default();
+        let messages = ScriptedMessages::none();
+        let mut deps = DriveDeps {
+            enumerator: &enumerator,
+            capturer: &capturer,
+            dispatcher: &dispatcher,
+            status: &status,
+            messages: &messages,
+            clock: &clock,
+            merge_check: &FakeMergeCheck::default(),
+            alerts: &mut alerts,
+            learnings: &mut learnings,
+            manual_decisions: &mut NoopManualDecisions,
+            refresher: &mut refresher,
+            wedged: Vec::new(),
+            handoff: None,
+        };
+        let config = DriveConfig {
+            poll_interval: Duration::from_secs(1),
+            heartbeat: Duration::from_hours(1),
+            notices: Some(notices.clone()),
+            interrupt: clock.interrupt_after_sleeps(3),
+            ..DriveConfig::default()
+        };
+        let summary = drive_loop_in_tmp("paw-test", &agents, &mut deps, &config);
+        assert_eq!(summary.outcome, DriveOutcome::Interrupted);
+        assert_eq!(clock.sleeps.get(), 3, "no sleep after the signal");
+        assert!(
+            summary
+                .render()
+                .starts_with("Unattended drive loop exited: interrupted")
+        );
+        let exits = notices.exits();
+        assert_eq!(exits.len(), 1);
+        assert!(exits[0].starts_with("[drive] loop exited: interrupted"));
+    }
+
+    /// Spec scenario "An interrupted loop types nothing more": stranded
+    /// input the next tick would submit is left alone once the signal came.
+    #[test]
+    fn an_interrupted_loop_types_nothing_more() {
+        let keystrokes = |interrupted: bool| {
+            let agents = one_agent_at("/repo-feat-a");
+            let enumerator = FakeEnumerator {
+                panes: vec![pane(2, "/repo-feat-a")],
+            };
+            let capturer = FakeCapturer::new(&[(2, &idle_input_box("/opsx:apply my-change"))]);
+            let dispatcher = RecordingDispatcher::default();
+            let status = ScriptedStatus::new(vec![vec![row("feat-a", "working")]]);
+            let clock = FakeClock::new();
+            let mut alerts = RecordingAlerts::default();
+            let mut learnings = RecordingLearnings::default();
+            let mut refresher = RecordingRefresher::default();
+            let messages = ScriptedMessages::none();
+            let mut deps = DriveDeps {
+                enumerator: &enumerator,
+                capturer: &capturer,
+                dispatcher: &dispatcher,
+                status: &status,
+                messages: &messages,
+                clock: &clock,
+                merge_check: &FakeMergeCheck::default(),
+                alerts: &mut alerts,
+                learnings: &mut learnings,
+                manual_decisions: &mut NoopManualDecisions,
+                refresher: &mut refresher,
+                wedged: Vec::new(),
+                handoff: None,
+            };
+            let config = DriveConfig {
+                poll_interval: Duration::from_secs(1),
+                heartbeat: Duration::from_hours(1),
+                clis: zero_settle_delay_clis(),
+                interrupt: Some(Arc::new(std::sync::atomic::AtomicBool::new(interrupted))
+                    as Arc<dyn InterruptFlag>),
+                ..DriveConfig::default()
+            };
+            let config = if interrupted {
+                config
+            } else {
+                DriveConfig {
+                    interrupt: stop_after_ticks(1),
+                    ..config
+                }
+            };
+            let summary = drive_loop_in_tmp("paw-test", &agents, &mut deps, &config);
+            assert_eq!(summary.outcome, DriveOutcome::Interrupted);
+            dispatcher.events().len()
+        };
+        assert!(
+            keystrokes(false) > 0,
+            "control: a tick submits the stranded input"
+        );
+        assert_eq!(keystrokes(true), 0, "no keystroke after the interrupt");
+    }
+
+    /// Spec scenario "A second signal ends the wind-down": the first signal
+    /// winds the loop down, any later one ends the process at once.
+    #[test]
+    fn a_second_interrupt_ends_the_wind_down() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        assert_eq!(on_interrupt_signal(&flag), SignalAction::WindDown);
+        assert!(flag.is_set(), "the loop sees the first signal");
+        assert_eq!(on_interrupt_signal(&flag), SignalAction::EndNow);
+        assert_eq!(on_interrupt_signal(&flag), SignalAction::EndNow);
+    }
+
     mod budget_guard {
         use super::*;
         use std::cell::RefCell;
@@ -12483,7 +13485,8 @@ mod tests {
         fn config(usage: Option<UsageSetup>) -> DriveConfig {
             DriveConfig {
                 poll_interval: Duration::from_secs(1),
-                heartbeat: Duration::from_secs(5),
+                heartbeat: Duration::from_hours(1),
+                interrupt: stop_after_ticks(6),
                 correction: CorrectionConfig {
                     auto_loopback: true,
                     on_exhausted: OnExhausted::Escalate,

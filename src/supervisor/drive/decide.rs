@@ -117,6 +117,13 @@ pub enum DriveEffect {
     /// enabled, and never for a live permission prompt or the early
     /// correction heads-up.
     InvokeOrchestrator(HandOff),
+    /// Publish a notice to the orchestrator on the broker: a heartbeat or the
+    /// exit announcement. Unlike [`DriveEffect::PublishEscalation`] it never
+    /// joins the exit summary, the manual-decision log or the learnings.
+    PublishNotice {
+        /// The notice text.
+        text: String,
+    },
 }
 
 /// What a judgment call is about.
@@ -701,8 +708,8 @@ pub(super) fn summarize(
     }
 
     // Wave-level "N/M branches merged" line: the ref-derived count, printed
-    // for every outcome with coding agents (not only `Completed`) — a
-    // `heartbeat` exit benefits from the same truth as a finished one.
+    // for every outcome with coding agents (not only `Completed`) — an
+    // interrupted loop benefits from the same truth as a finished one.
     let merged_summary = (!coding_ids.is_empty()).then(|| {
         let merged = merge_states
             .values()
@@ -917,6 +924,153 @@ pub fn sleep_length(slept: Duration) -> String {
         (0, m) => format!("{m}m"),
         (h, m) => format!("{h}h {m}m"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Broker notices: the heartbeat and the exit announcement
+// ---------------------------------------------------------------------------
+
+/// The text every heartbeat notice begins with.
+pub(super) const HEARTBEAT_NOTICE_PREFIX: &str = "[drive] heartbeat:";
+
+/// The text every exit announcement begins with.
+pub(super) const EXIT_NOTICE_PREFIX: &str = "[drive] loop exited:";
+
+/// The latest `orchestrator.verify-now` the loop saw for one coding agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct VerifyNowNudge {
+    /// What drew the nudge (`commit` or `complete`), when the broker said.
+    pub(super) trigger: Option<String>,
+    /// The tip the nudge asked to verify, when the broker said.
+    pub(super) sha: Option<String>,
+}
+
+/// Updates the unanswered verify-now set from newly observed broker
+/// messages, in the order they were published.
+///
+/// An `orchestrator.verify-now` records (or replaces) the nudge for its
+/// branch. A later `agent.verified` or `agent.feedback` for that agent, or an
+/// `agent.advanced-main` merging its branch, answers it. `agents` maps a
+/// merged branch name back to the agent that owns it.
+pub(super) fn track_verify_now(
+    pending: &mut std::collections::BTreeMap<String, VerifyNowNudge>,
+    messages: &[BrokerMessage],
+    agents: &[AgentPane],
+) {
+    for msg in messages {
+        match msg {
+            BrokerMessage::VerifyNow {
+                branch_id,
+                trigger,
+                sha,
+            } => {
+                pending.insert(
+                    branch_id.clone(),
+                    VerifyNowNudge {
+                        trigger: trigger.clone(),
+                        sha: sha.clone(),
+                    },
+                );
+            }
+            BrokerMessage::Verified { agent_id, .. } | BrokerMessage::Feedback { agent_id, .. } => {
+                pending.remove(agent_id);
+            }
+            BrokerMessage::AdvancedMain { payload } => {
+                let merged = &payload.merged_branch;
+                pending.remove(merged);
+                for agent in agents.iter().filter(|a| &a.branch == merged) {
+                    pending.remove(&agent.agent_id);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One coding agent as a heartbeat notice names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NoticeAgent {
+    /// The agent's broker id.
+    pub(super) agent_id: String,
+    /// Its resolved phase label, or empty when none was observed.
+    pub(super) phase: String,
+    /// Whether its branch is merged by the ref-derived rule.
+    pub(super) merged: bool,
+    /// Its short branch tip, or empty when the tip could not be read.
+    pub(super) tip: String,
+}
+
+/// The `[drive] heartbeat:` notice text: how long the wave has gone without
+/// progress, each unmerged agent with its phase and tip, and each unanswered
+/// verify-now with its trigger and SHA.
+pub(super) fn heartbeat_notice(
+    minutes_idle: u64,
+    agents: &[NoticeAgent],
+    verify_now: &std::collections::BTreeMap<String, VerifyNowNudge>,
+) -> String {
+    let unmerged: Vec<String> = agents
+        .iter()
+        .filter(|a| !a.merged)
+        .map(|a| {
+            let phase = if a.phase.is_empty() {
+                "no status"
+            } else {
+                a.phase.as_str()
+            };
+            let tip = if a.tip.is_empty() { "unknown" } else { &a.tip };
+            format!("{} ({phase}, unmerged, tip {tip})", a.agent_id)
+        })
+        .collect();
+    let unanswered: Vec<String> = verify_now
+        .iter()
+        .map(|(agent, nudge)| {
+            format!(
+                "{agent} (trigger {}, sha {})",
+                nudge.trigger.as_deref().unwrap_or("unknown"),
+                nudge.sha.as_deref().map_or("unknown", short_sha)
+            )
+        })
+        .collect();
+    let list = |items: &[String]| {
+        if items.is_empty() {
+            "none".to_string()
+        } else {
+            items.join(", ")
+        }
+    };
+    format!(
+        "{HEARTBEAT_NOTICE_PREFIX} no wave progress for {minutes_idle} min. \
+         Unmerged agents: {}. Unanswered verify-now: {}. \
+         The drive loop keeps running; no reply needed.",
+        list(&unmerged),
+        list(&unanswered)
+    )
+}
+
+/// The `[drive] loop exited: <outcome>` announcement text, with the
+/// `N/M branches merged` line when there are coding agents and the teardown
+/// reason when the session was torn down.
+pub(super) fn exit_announcement(
+    outcome: DriveOutcome,
+    merged_summary: Option<&str>,
+    torn_down_reason: Option<&str>,
+) -> String {
+    use std::fmt::Write as _;
+    // Writing to a `String` cannot fail.
+    let mut text = format!("{EXIT_NOTICE_PREFIX} {}.", outcome.label());
+    if let Some(merged) = merged_summary {
+        let _ = write!(text, " {merged}.");
+    }
+    if let Some(reason) = torn_down_reason {
+        let _ = write!(text, " reason: {reason}.");
+    }
+    text
+}
+
+/// The first seven characters of `sha`, as git abbreviates it.
+pub(super) fn short_sha(sha: &str) -> &str {
+    let sha = sha.trim();
+    sha.get(..7).unwrap_or(sha)
 }
 
 #[cfg(test)]
@@ -2069,13 +2223,13 @@ mod tests {
     }
 
     #[test]
-    fn summary_keeps_a_heartbeat_outcome_and_still_reports_merge_truth() {
+    fn summary_keeps_an_interrupted_outcome_and_still_reports_merge_truth() {
         let merge_states = HashMap::from([
             ("feat-a".to_string(), Ok(unmerged(1))),
             ("feat-b".to_string(), Ok(unmerged(3))),
         ]);
-        let (summary, effects) = summary_of(DriveOutcome::Heartbeat, &merge_states);
-        assert_eq!(summary.outcome, DriveOutcome::Heartbeat);
+        let (summary, effects) = summary_of(DriveOutcome::Interrupted, &merge_states);
+        assert_eq!(summary.outcome, DriveOutcome::Interrupted);
         assert!(
             summary.escalations.is_empty(),
             "only a finished wave gains [unmerged] entries"

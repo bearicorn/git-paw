@@ -239,9 +239,21 @@ fn skill_relays_escalated_prompts_read_from_events() {
 #[test]
 fn skill_teaches_reattaching_the_drive_loop() {
     let s = section("### Follow the session through the event surface");
-    assert!(s.contains("heartbeat"));
+    assert!(s.contains("`[drive] loop exited:`"));
+    assert!(s.contains("is not\n`completed`") || s.contains("is not `completed`"));
     assert!(s.contains("re-run `git paw start --unattended`"));
     assert!(s.contains("re-attaches a drive loop to the live session"));
+    assert!(!collapse(&template()).contains("exit on its heartbeat"));
+}
+
+// skill-agent / Scenario: Skill acts on a heartbeat notice
+#[test]
+fn skill_acts_on_a_heartbeat_notice() {
+    let s = collapse(&section("### Follow the session through the event surface"));
+    assert!(s.contains("`[drive] heartbeat:`"));
+    assert!(s.contains("unmerged agents") && s.contains("verify-now"));
+    assert!(s.contains("verify the named tip, give feedback, or inspect"));
+    assert!(s.contains("the notice needs no reply."));
 }
 
 // skill-agent / Scenario: Unattended escalations are read from the broker,
