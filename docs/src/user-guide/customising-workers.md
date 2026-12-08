@@ -120,6 +120,19 @@ Choose one:
 - **For one launch**: `git paw start --cli claude-worker` or
   `git paw add <branch> --cli claude-worker` (or `--profile custom`).
 
+### When doctor flags a worker folder
+
+[`git paw doctor`](doctor.md) warns in its CLIs group (check
+`clis.worker-user-settings`) when `CLAUDE_CONFIG_DIR` points at a folder with
+a `settings.json` that workers will not read: a claude-family worker CLI
+without `inherit_operator_config = true` launches with `--setting-sources
+project,local`, so Claude Code skips that file. The remedy is the wrapper
+entry above. It is a warning only and never changes doctor's exit code.
+
+The check reads only the environment git-paw itself runs in. A wrapper
+script that sets `CLAUDE_CONFIG_DIR` on its own, like the one above, is not
+inspected, so doctor cannot flag a folder only the wrapper names.
+
 ## Codex (not yet verified)
 
 > **Unverified.** This example has not been checked against a live Codex CLI

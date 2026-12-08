@@ -1236,6 +1236,12 @@ The **Coordination** group (ids `coordination.*`) reports the default start
 mode and, when it is coordinated, whether each `[orchestrator.gates]` command
 resolves to a binary on `PATH`, whether `sweep.sh` is installed, and whether a
 `[drive] budget_max_cost` cap can ever fire.
+The **CLIs** group's `clis.worker-user-settings` check is `⚠` when
+`CLAUDE_CONFIG_DIR` names a folder whose `settings.json` a claude-family worker
+CLI without `inherit_operator_config = true` will not read (workers launch with
+`--setting-sources project,local`), `○` when no worker CLI is claude-family,
+and `✓` otherwise; see
+[Customising Workers](user-guide/customising-workers.md#when-doctor-flags-a-worker-folder).
 Each reports `✓` (pass), `⚠` (warning), `✗` (failure), or `○` (skipped: not
 evaluated), and every non-`✓` check prints an actionable remedy on its own `↳`
 line. When the configuration cannot be loaded, the groups that depend on it
