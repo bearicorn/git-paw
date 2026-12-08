@@ -206,6 +206,7 @@ fn every_non_ok_check_carries_a_remedy() {
         },
         sandbox_mode: SandboxModeProbe::default(),
         approval_levels: ApprovalLevelsProbe::default(),
+        worker_user_settings: WorkerUserSettingsProbe::default(),
         clis: Vec::new(),
         cli_identities: vec![CliIdentityProbe {
             id: "fast".into(),
@@ -3042,4 +3043,207 @@ fn the_orchestrator_is_marked_without_coordination_tables() {
         ),
         ["workers"]
     );
+}
+
+// -- Worker user settings -------------------------------------------------
+
+fn user_settings_cli(
+    cli: &str,
+    family: crate::agent_cli::CliFamily,
+    inherit_operator_config: bool,
+) -> WorkerUserSettingsCli {
+    WorkerUserSettingsCli {
+        cli: cli.into(),
+        family,
+        inherit_operator_config,
+    }
+}
+
+/// One row per spec scenario, plus the empty-variable and mixed-CLI rows.
+#[test]
+fn worker_user_settings_check_covers_every_scenario() {
+    use crate::agent_cli::CliFamily::{Claude, Codex};
+    const DIR: &str = "/home/u/.claude-worker";
+    let isolated = || vec![user_settings_cli("claude", Claude, false)];
+    let inheriting = || vec![user_settings_cli("claude-worker", Claude, true)];
+    let non_claude = || vec![user_settings_cli("codex", Codex, false)];
+    let mixed = || {
+        vec![
+            user_settings_cli("claude-worker", Claude, true),
+            user_settings_cli("claude", Claude, false),
+        ]
+    };
+    for (label, config_dir, settings_exists, clis, expected) in [
+        (
+            "folder that workers ignore",
+            Some(DIR),
+            true,
+            isolated(),
+            CheckStatus::Warn,
+        ),
+        (
+            "one CLI of two without the key",
+            Some(DIR),
+            true,
+            mixed(),
+            CheckStatus::Warn,
+        ),
+        (
+            "wrapper entry that inherits",
+            Some(DIR),
+            true,
+            inheriting(),
+            CheckStatus::Ok,
+        ),
+        (
+            "no separate config folder",
+            None,
+            false,
+            isolated(),
+            CheckStatus::Ok,
+        ),
+        (
+            "empty config folder variable",
+            Some(""),
+            false,
+            isolated(),
+            CheckStatus::Ok,
+        ),
+        (
+            "folder without a settings file",
+            Some(DIR),
+            false,
+            isolated(),
+            CheckStatus::Ok,
+        ),
+        (
+            "no claude-family worker CLI",
+            Some(DIR),
+            true,
+            non_claude(),
+            CheckStatus::Skipped,
+        ),
+        (
+            "no worker CLI at all",
+            Some(DIR),
+            true,
+            Vec::new(),
+            CheckStatus::Skipped,
+        ),
+    ] {
+        let check = check_worker_user_settings(&WorkerUserSettingsProbe {
+            config_dir: config_dir.map(Into::into),
+            settings_exists,
+            clis,
+        });
+        assert_eq!(check.id, "clis.worker-user-settings", "{label}");
+        assert_eq!(check.group, GROUP_CLIS, "{label}");
+        assert_eq!(check.status, expected, "{label}: {check:?}");
+    }
+}
+
+/// Scenario "A worker config folder that workers ignore is flagged": the
+/// detail names the file, each isolated CLI id and the launch flag; the
+/// remedy names the opt-out and the Customising Workers page.
+#[test]
+fn a_worker_config_folder_that_workers_ignore_is_flagged() {
+    use crate::agent_cli::CliFamily::Claude;
+    let check = check_worker_user_settings(&WorkerUserSettingsProbe {
+        config_dir: Some("/home/u/.claude-worker".into()),
+        settings_exists: true,
+        clis: vec![
+            user_settings_cli("claude", Claude, false),
+            user_settings_cli("claude-worker", Claude, true),
+        ],
+    });
+    assert_eq!(check.status, CheckStatus::Warn);
+    for needle in [
+        "/home/u/.claude-worker/settings.json",
+        "--setting-sources project,local",
+    ] {
+        assert!(check.detail.contains(needle), "{needle}: {}", check.detail);
+    }
+    assert!(
+        check.detail.contains("workers on claude launch"),
+        "only the CLI without the opt-out is named: {}",
+        check.detail
+    );
+    let remedy = check.remedy.as_deref().expect("a ⚠ has a remedy");
+    for needle in [
+        "[clis.<name>]",
+        "inherit_operator_config = true",
+        "Customising Workers",
+        "/user-guide/customising-workers.html",
+    ] {
+        assert!(remedy.contains(needle), "{needle}: {remedy}");
+    }
+}
+
+/// A ⚠ from this check alone leaves the process exit code at 0.
+#[test]
+fn a_worker_user_settings_warning_alone_exits_zero() {
+    let probes = Probes {
+        environment: healthy_environment(),
+        worker_user_settings: WorkerUserSettingsProbe {
+            config_dir: Some("/home/u/.claude-worker".into()),
+            settings_exists: true,
+            clis: vec![user_settings_cli(
+                "claude",
+                crate::agent_cli::CliFamily::Claude,
+                false,
+            )],
+        },
+        ..Probes::default()
+    };
+    let checks = run_checks(&probes);
+    let check = checks
+        .iter()
+        .find(|c| c.id == "clis.worker-user-settings")
+        .expect("the check is in the report");
+    assert_eq!(check.status, CheckStatus::Warn);
+    let ok = CheckResult::ok(GROUP_CLIS, "detected", "claude available");
+    assert_eq!(exit_code(&[ok, check.clone()]), 0);
+}
+
+/// The considered CLIs come from `default_cli`, `default_spec_cli`, presets
+/// and worker profiles, with each entry's family and opt-out; the built-in
+/// `claude` stands in only when none is configured and it resolves on PATH.
+#[test]
+fn worker_user_settings_considers_presets_profiles_and_the_claude_fallback() {
+    use crate::agent_cli::CliFamily::{Claude, Codex};
+    let config: PawConfig = r#"
+version = 2
+default_cli = "claude --model x"
+
+[presets.review]
+branches = ["a"]
+cli = "codex"
+
+[profiles.fast]
+kind = "worker"
+description = "fast worker"
+cli = "claude-worker"
+
+[clis.claude-worker]
+command = "/home/u/bin/claude-worker"
+family = "claude"
+inherit_operator_config = true
+"#
+    .parse()
+    .expect("config parses");
+    assert_eq!(
+        worker_user_settings_clis(&config, || panic!("PATH is not consulted")),
+        [
+            user_settings_cli("claude", Claude, false),
+            user_settings_cli("codex", Codex, false),
+            user_settings_cli("claude-worker", Claude, true),
+        ]
+    );
+
+    let empty = PawConfig::default();
+    assert_eq!(
+        worker_user_settings_clis(&empty, || true),
+        [user_settings_cli("claude", Claude, false)]
+    );
+    assert!(worker_user_settings_clis(&empty, || false).is_empty());
 }

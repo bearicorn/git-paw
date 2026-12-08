@@ -322,6 +322,29 @@ pub struct ApprovalLevelsProbe {
     pub clis: Vec<ApprovalCliProbe>,
 }
 
+/// One worker CLI the worker user-settings check considers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerUserSettingsCli {
+    /// The CLI id.
+    pub cli: String,
+    /// Its provider family.
+    pub family: crate::agent_cli::CliFamily,
+    /// Whether its `[clis.<id>]` entry sets `inherit_operator_config = true`.
+    pub inherit_operator_config: bool,
+}
+
+/// Whether claude-family workers would skip a worker config folder's user
+/// settings. Read from doctor's own environment, one file check and config.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkerUserSettingsProbe {
+    /// `CLAUDE_CONFIG_DIR` as doctor sees it, or `None` when unset.
+    pub config_dir: Option<String>,
+    /// Whether `<config_dir>/settings.json` exists.
+    pub settings_exists: bool,
+    /// Every considered worker CLI, in first-seen order.
+    pub clis: Vec<WorkerUserSettingsCli>,
+}
+
 /// Read from config only. No CLI or sandbox is run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SandboxModeProbe {
@@ -704,6 +727,8 @@ pub struct Probes {
     pub sandbox_mode: SandboxModeProbe,
     /// What each approval level launches, per CLI in use.
     pub approval_levels: ApprovalLevelsProbe,
+    /// Whether workers would skip a worker config folder's user settings.
+    pub worker_user_settings: WorkerUserSettingsProbe,
     /// Per-CLI setup state (what `git paw setup-cli` has applied).
     pub cli_setup: crate::cli_setup::doctor::SetupProbe,
     /// Durable allow rules already in the project's CLI settings.
@@ -883,6 +908,77 @@ pub fn check_approval_levels(probe: &ApprovalLevelsProbe) -> CheckResult {
              mode\n      {detail}"
         ),
         format!("set {remedy} to the CLI's flags for that level"),
+    )
+    .with_id(ID)
+}
+
+/// The settings file of the worker config folder `config_dir` names.
+fn worker_settings_file(config_dir: &str) -> PathBuf {
+    Path::new(config_dir).join("settings.json")
+}
+
+/// The `worker user settings` check: ⚠ when `CLAUDE_CONFIG_DIR` names a
+/// folder with a `settings.json` that a claude-family worker will not read,
+/// because git-paw launches it with `--setting-sources project,local`; ○ when
+/// no considered CLI is claude-family; ✓ otherwise. Never ✗.
+#[must_use]
+pub fn check_worker_user_settings(probe: &WorkerUserSettingsProbe) -> CheckResult {
+    const NAME: &str = "worker user settings";
+    const ID: &str = "clis.worker-user-settings";
+    let claude: Vec<&WorkerUserSettingsCli> = probe
+        .clis
+        .iter()
+        .filter(|c| c.family == crate::agent_cli::CliFamily::Claude)
+        .collect();
+    if claude.is_empty() {
+        return CheckResult::skipped(
+            GROUP_CLIS,
+            NAME,
+            "no claude-family worker CLI configured",
+            "nothing to do",
+        )
+        .with_id(ID);
+    }
+    let Some(dir) = probe.config_dir.as_deref().filter(|d| !d.is_empty()) else {
+        return CheckResult::ok(GROUP_CLIS, NAME, "CLAUDE_CONFIG_DIR is not set").with_id(ID);
+    };
+    let file = worker_settings_file(dir);
+    if !probe.settings_exists {
+        return CheckResult::ok(GROUP_CLIS, NAME, format!("no {} to skip", file.display()))
+            .with_id(ID);
+    }
+    let isolated: Vec<&str> = claude
+        .iter()
+        .filter(|c| !c.inherit_operator_config)
+        .map(|c| c.cli.as_str())
+        .collect();
+    if isolated.is_empty() {
+        return CheckResult::ok(
+            GROUP_CLIS,
+            NAME,
+            format!(
+                "every claude-family worker CLI sets inherit_operator_config = true, so \
+                 workers read {}",
+                file.display()
+            ),
+        )
+        .with_id(ID);
+    }
+    CheckResult::warn(
+        GROUP_CLIS,
+        NAME,
+        format!(
+            "workers on {} launch with --setting-sources project,local, so they will not \
+             read {}",
+            isolated.join(", "),
+            file.display()
+        ),
+        format!(
+            "if workers should use that folder, launch them through a [clis.<name>] wrapper \
+             entry with inherit_operator_config = true — see Customising Workers: \
+             {}/user-guide/customising-workers.html",
+            crate::config::DEFAULT_DOCS_BASE_URL
+        ),
     )
     .with_id(ID)
 }
@@ -2511,6 +2607,7 @@ pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
         checks.extend(check_cli_identities(&probes.cli_identities));
         checks.extend(check_sandbox_mode(&probes.sandbox_mode));
         checks.push(check_approval_levels(&probes.approval_levels));
+        checks.push(check_worker_user_settings(&probes.worker_user_settings));
     } else {
         checks.push(CheckResult::not_evaluated(
             GROUP_CLIS,
@@ -2803,6 +2900,15 @@ fn collect_probes(
             probe_spec_workflow(config, repo_root, config_probe.placement, &spec_cli);
         probes.sandbox_mode = probe_sandbox_mode(config, &spec_cli);
         probes.approval_levels = probe_approval_levels(config, &spec_cli);
+        let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+        probes.worker_user_settings = WorkerUserSettingsProbe {
+            settings_exists: config_dir
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .is_some_and(|d| worker_settings_file(d).is_file()),
+            config_dir,
+            clis: worker_user_settings_clis(config, || which::which("claude").is_ok()),
+        };
         probes.spec_cli = spec_cli;
         probes.cli_identities = probe_cli_identities(config);
         probes.configured_clis = probe_configured_clis(config, repo_root, &config_path);
@@ -2970,6 +3076,49 @@ fn probe_approval_levels(config: &PawConfig, spec_cli: &SpecCliProbe) -> Approva
         }
     }
     ApprovalLevelsProbe { clis }
+}
+
+/// The worker CLIs the worker user-settings check considers: `default_cli`,
+/// `default_spec_cli`, each preset's CLI (presets sorted by name) and each
+/// worker profile's CLI, or the built-in `claude` when none is configured and
+/// `claude_on_path` says it resolves. Reads config only.
+fn worker_user_settings_clis(
+    config: &PawConfig,
+    claude_on_path: impl FnOnce() -> bool,
+) -> Vec<WorkerUserSettingsCli> {
+    let mut presets: Vec<_> = config.presets.iter().collect();
+    presets.sort_by_key(|(name, _)| *name);
+    let mut ids: Vec<&str> = config
+        .default_cli
+        .iter()
+        .chain(&config.default_spec_cli)
+        .chain(presets.into_iter().map(|(_, preset)| &preset.cli))
+        .map(String::as_str)
+        .chain(
+            config
+                .worker_profiles()
+                .map(|(_, entry)| entry.cli.as_str()),
+        )
+        .filter_map(|identity| identity.split_whitespace().next())
+        .collect();
+    if ids.is_empty() && claude_on_path() {
+        ids.push("claude");
+    }
+    let mut clis: Vec<WorkerUserSettingsCli> = Vec::new();
+    for id in ids {
+        if clis.iter().any(|c| c.cli == id) {
+            continue;
+        }
+        clis.push(WorkerUserSettingsCli {
+            cli: id.to_string(),
+            family: crate::agent_cli::CliProfile::resolve(id, &config.clis).family(),
+            inherit_operator_config: config
+                .clis
+                .get(id)
+                .is_some_and(|e| e.inherit_operator_config),
+        });
+    }
+    clis
 }
 
 /// The known agent CLI name a profile's `command` is, by its own file name
