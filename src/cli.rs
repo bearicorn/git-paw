@@ -324,8 +324,10 @@ pub enum Command {
         ///
         /// Run against a repository that already has a coordinated session, it
         /// binds a NEW drive loop to that session rather than refusing or
-        /// forking a parallel one — the remedy after a loop exits on the
-        /// heartbeat or is interrupted. An active session is driven as it
+        /// forking a parallel one — the remedy after a loop ends or is
+        /// interrupted. The loop does not end on an idle wave: after about 25
+        /// minutes without progress it publishes a heartbeat notice to the
+        /// orchestrator on the broker and keeps running. An active session is driven as it
         /// stands (no pane rebuilt, no worktree touched, nothing injected); a
         /// paused one is revived first; a stopped one is recovered first. The
         /// terminal is never attached. Selection flags are NOT applied to a

@@ -947,8 +947,9 @@ percentage moving — does not count as activity.
 The threshold is the `[broker] wave_stall_minutes` key — default **30**
 minutes, `0` to disable the flag while still reporting `idle_seconds`. See the
 [configuration reference](../configuration/README.md#broker). Thirty minutes
-sits just above the unattended drive loop's 25-minute heartbeat, so a wave
-that is merely between heartbeats is not reported as stalled.
+sits just above the unattended drive loop's 25-minute heartbeat: the loop
+publishes its `[drive] heartbeat:` notice at 25 minutes and keeps running, so
+the `stalled` flag follows a notice the orchestrator has already had.
 
 The same object is surfaced by
 [`git paw status`](../cli-reference.md#git-paw-status) (human and `--json`),

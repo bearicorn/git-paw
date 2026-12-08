@@ -225,108 +225,9 @@ The drive loop SHALL detect wave completion and exit. Completion SHALL be recogn
 - **WHEN** the loop next evaluates completion
 - **THEN** the loop SHALL stop polling and proceed to the summary
 
-### Requirement: Heartbeat re-engages the human after prolonged inactivity
-
-When the drive loop has observed no progress for approximately 25 minutes without reaching a completion condition, it SHALL re-engage the human by exiting with a status summary (outcome `heartbeat`) rather than running forever silently. The interval SHALL be measured from the most recent progress the loop observed — or from the loop's start, if it has observed none — and NOT from the loop's start alone, so a wave that keeps progressing is never ended by the heartbeat. Progress SHALL be either of: a coding agent's branch tip moving between two ticks (tips compared as full commit SHAs), or a coding agent's phase advancing (its resolved `WorkerPhase` rising). Nothing the drive loop does itself SHALL count as progress: in particular, an escalation it records, its re-escalation of a permission prompt that is still unanswered, and a learning it records SHALL NOT count. A change in pane output alone, or a broker message that does not advance the agent's phase, SHALL NOT count as progress. The phase that advances SHALL be the `WorkerPhase` resolved from the agent's reported `status`; the broker's free-form `phase` label — including the synthetic phases the stuck-detection helper publishes (`stuck-on-prompt`, `stuck-stream-timeout`, `context-bloat`, `no-progress`, `blocked-on-supervisor`) — SHALL NOT count as a phase advance. A branch tip moved by the drive loop's own rebase of that branch (its branch refresh after a merge) SHALL NOT count as progress: the loop SHALL take that branch's next tip read as a fresh baseline. A tip read that fails SHALL be no observation — never progress, and never a reason to abort the loop. A wave whose agents all sit on unanswered permission prompts therefore exits with `heartbeat` one interval after its last progress. The decision whether the heartbeat is due SHALL be a pure function of the last-progress instant, the current instant and the interval. When the heartbeat is due, the loop SHALL take one fresh status observation before exiting. A coding agent's phase advance in that observation SHALL count as progress. A completion condition in it SHALL defer the exit to the loop's next tick, so a terminal status published while a long tick was running is not lost — but at most once until the loop observes progress again, so a completion that never reaches a tick's own status fetch cannot hold the loop open. The behaviour SHALL NOT depend on whether the process has a controlling terminal.
-
-#### Scenario: Heartbeat fires after prolonged run without progress
-
-- **GIVEN** an unattended drive loop whose agents have made no progress for approximately 25 minutes and have not completed
-- **WHEN** the heartbeat interval elapses
-- **THEN** the loop SHALL exit and surface a status summary with outcome `heartbeat` to re-engage the human
-- **AND** SHALL NOT continue running indefinitely without surfacing status
-
-Test: `supervisor::drive::tests::loop_exits_on_heartbeat_when_never_completing` (fake clock); `supervisor::drive::tests::an_unmoving_tip_lets_the_heartbeat_fire_from_the_start` (fake clock); `supervisor::drive::tests::heartbeat_due_is_a_pure_interval_check` (pure); `tests/unattended_drive_e2e.rs::unattended_heartbeat_exits_with_summary`.
-
-#### Scenario: A progressing wave is not ended by the heartbeat
-
-- **GIVEN** an unattended drive loop that has run longer than the heartbeat interval
-- **AND** a coding agent's branch tip moved less than one interval ago
-- **WHEN** the loop evaluates the heartbeat
-- **THEN** the loop SHALL keep driving the wave
-- **AND** SHALL exit with `heartbeat` only once a full interval passes with no further progress
-
-Test: `supervisor::drive::tests::branch_tip_movement_defers_the_heartbeat` (fake clock); `supervisor::drive::tests::a_phase_advance_defers_the_heartbeat` (fake clock).
-
-#### Scenario: Only a tip move or a phase advance resets the interval
-
-- **GIVEN** the heartbeat decision with a last-progress instant and the current instant
-- **WHEN** the tick observes a branch tip move or a phase advance
-- **THEN** the last-progress instant SHALL become the current instant
-- **AND** a tick that observes only changed pane output, a repeated `working` status, the loop's re-escalation of an unanswered prompt, or a learning the loop recorded SHALL leave it unchanged
-
-Test: `supervisor::drive::tests::progress_kinds_reset_the_heartbeat` (table-driven, pure).
-
-#### Scenario: Re-escalating an unanswered prompt does not defer the heartbeat
-
-- **GIVEN** an unattended drive loop whose only coding agent sits on an unanswered live permission prompt
-- **AND** the loop re-escalates that prompt each dedup window and records a learning for it
-- **WHEN** a full heartbeat interval passes with no branch tip move and no phase advance
-- **THEN** the loop SHALL exit with outcome `heartbeat`
-
-Test: `supervisor::drive::tests::re_escalations_do_not_defer_the_heartbeat` (fake clock).
-
-#### Scenario: Stuck-detection phases are not a phase advance
-
-- **GIVEN** a coding agent whose broker rows carry `status` `working` with a synthetic stuck-detection `phase` such as `stuck-on-prompt`, `context-bloat` or `blocked-on-supervisor`
-- **WHEN** the loop resolves the agent's phase
-- **THEN** the resolved `WorkerPhase` SHALL NOT rise
-- **AND** the tick SHALL NOT count as progress
-
-Test: `supervisor::drive::tests::stuck_detection_statuses_are_not_a_phase_advance`.
-
-#### Scenario: A tip moved by the loop's own branch refresh is not progress
-
-- **GIVEN** an unattended drive loop that rebases a coding branch onto the default branch after another branch merges
-- **AND** no agent commits or advances its phase afterwards
-- **WHEN** a full heartbeat interval passes after the last real progress
-- **THEN** the loop SHALL exit with outcome `heartbeat`
-- **AND** the rebased tip SHALL have been taken as a fresh baseline, not counted as progress
-
-Test: `supervisor::drive::tests::a_tip_moved_by_the_loops_own_branch_refresh_is_not_progress` (fake clock).
-
-#### Scenario: A failing tip read is no observation
-
-- **GIVEN** an unattended drive loop whose tip query fails for every coding branch
-- **WHEN** a full heartbeat interval passes with no phase advance
-- **THEN** the loop SHALL keep running until then without aborting
-- **AND** SHALL exit with outcome `heartbeat`
-
-Test: `supervisor::drive::tests::a_failing_tip_read_is_no_observation` (fake clock).
-
-#### Scenario: A completion published during a long tick is not lost to the heartbeat
-
-- **GIVEN** an unattended drive loop whose heartbeat falls due at the end of a tick
-- **AND** the tick's status was fetched before a coding agent published `done` with its branch merged
-- **WHEN** the loop evaluates the heartbeat
-- **THEN** it SHALL take one fresh status observation
-- **AND** SHALL end with outcome `completed`, not `heartbeat`
-
-Test: `supervisor::drive::tests::a_heartbeat_takes_a_fresh_look_before_exiting` (fake clock); `tests/unattended_drive_e2e.rs::detached_unattended_run_completes_past_the_heartbeat`.
-
-#### Scenario: The fresh look defers the exit at most once without progress
-
-- **GIVEN** an unattended drive loop whose heartbeat is due
-- **AND** every fresh look shows a completion condition that no tick's own status fetch shows
-- **WHEN** the heartbeat falls due on the next tick with no progress in between
-- **THEN** the loop SHALL exit with outcome `heartbeat`
-- **AND** SHALL NOT defer the exit a second time
-
-Test: `supervisor::drive::tests::a_fresh_look_defers_the_heartbeat_at_most_once_without_progress` (fake clock).
-
-#### Scenario: A detached run reaches completion
-
-- **GIVEN** `git paw start --unattended` launched with no controlling terminal and stdin not a TTY, with the heartbeat interval shortened for the test
-- **AND** coding agents that keep committing for longer than that interval, then publish a terminal status with their branches merged
-- **WHEN** the run proceeds
-- **THEN** the loop SHALL NOT exit with `heartbeat`
-- **AND** the run SHALL end with outcome `completed`
-
-Test: `tests/unattended_drive_e2e.rs::detached_unattended_run_completes_past_the_heartbeat`.
-
 ### Requirement: Exit summary
 
-On exit the drive loop SHALL print a human-readable summary that states the overall outcome (completed / escalated-for-review / stuck / heartbeat / session-torn-down / budget-exhausted), each agent's RESOLVED final state, the deduped list of escalated prompts awaiting human review, a usage section, and a pointer to the broker log and captured learnings. Each agent's final state SHALL be resolved from terminal artifacts — the most-progressed `WorkerPhase` ever observed for it — rather than the agent's last broker-recorded `agent.status`, so a wave whose workers all finished is not reported as still "working."
+On exit the drive loop SHALL print a human-readable summary that states the overall outcome (completed / escalated-for-review / stuck / session-torn-down / budget-exhausted / interrupted), each agent's RESOLVED final state, the deduped list of escalated prompts awaiting human review, a usage section, and a pointer to the broker log and captured learnings. Each agent's final state SHALL be resolved from terminal artifacts — the most-progressed `WorkerPhase` ever observed for it — rather than the agent's last broker-recorded `agent.status`, so a wave whose workers all finished is not reported as still "working."
 
 The usage section SHALL report attributed token usage (and cost where the CLI reports it) by role — workers grouped by CLI id, and the loop's headless orchestrator invocations — SHALL state how many workers' usage is unknown, and SHALL state that it excludes the operator's own session. When a budget cap is configured it SHALL show each cap beside the known total.
 
@@ -625,7 +526,7 @@ When a coding agent's pane shows a marker, the loop SHALL record a `cli-unavaila
 #### Scenario: Without a marker the loop behaves as before
 
 - **GIVEN** panes whose captures contain no `cli_unavailable_markers` text
-- **WHEN** the loop runs to a completion or heartbeat exit
+- **WHEN** the loop runs to a completion or another exit
 - **THEN** the outcome and exit status SHALL be identical to the behaviour before this requirement
 
 ### Requirement: Every live permission prompt is escalated without blocking the wave
@@ -634,7 +535,7 @@ When a swept coding-agent surface shows a live permission prompt, the drive loop
 
 Each emitted escalation SHALL be recorded on the broker as a drainable review item. It SHALL appear in the exit summary's escalation list and SHALL be recorded in the manual-decision log (`approval-pattern-surfacing`). It SHALL also produce a `tooling_friction` learning through `sweep.sh learn`. No orchestrator runs inside the session, so the loop SHALL NOT type the escalation into any surface: the broker record, the exit summary and the manual-decision log are the whole escalation, and an orchestrator outside the session (the operator's own agent session, or a person) reads it from the broker and relays it to the human. A wave whose loop recorded any escalation SHALL be reported `escalated-for-review`, not `completed`, except the start-of-run notice that a cost cap cannot be evaluated (*A budget the loop cannot evaluate is reported*), which alone SHALL NOT change a finished wave's outcome.
 
-This requirement adds no exit condition. The loop keeps running until completion, the heartbeat, or another existing exit reason, even when every remaining agent is waiting on a prompt.
+This requirement adds no exit condition. The loop keeps running until completion or another existing exit reason, even when every remaining agent is waiting on a prompt; the heartbeat publishes a notice and does not end it.
 
 #### Scenario: A live prompt is escalated without blocking the other agent
 
@@ -685,7 +586,7 @@ Test: `src/supervisor/drive.rs::file_edit_prompt_is_escalated_by_its_target_path
 - **GIVEN** an `--unattended` session whose only coding agent sits on an unanswered live prompt
 - **WHEN** the drive loop keeps sweeping
 - **THEN** the loop SHALL NOT exit for that reason alone
-- **AND** it SHALL exit only on completion, the heartbeat, or another existing exit reason
+- **AND** it SHALL exit only on completion or another existing exit reason, never on the heartbeat
 
 Test: `src/supervisor/drive.rs::a_prompt_nobody_answers_does_not_end_the_run`
 
@@ -721,65 +622,6 @@ The drive loop SHALL re-read its session's coding-agent roster (branch, agent id
 - **WHEN** that sweep runs
 - **THEN** the loop SHALL continue with the roster it last read
 
-### Requirement: A drive loop can be bound to a live supervised session
-
-When `git paw start --unattended` (not a dry run) finds a session of the current repository (per `session-state` find-by-repository) that was launched in supervised mode, the system SHALL bind a new drive loop to that session instance instead of refusing, attaching, or launching a new session, and SHALL then run that loop exactly as a fresh `--unattended` launch runs it: the same cadence, escalation, correction, heartbeat and exit summary, approving nothing. By the session's effective status:
-
-- **Active:** the loop SHALL run against the session as it stands. Binding SHALL NOT create, rebuild or re-title any pane, SHALL NOT create or touch any worktree, and SHALL NOT inject any boot block, prompt or keystroke.
-- **Paused:** the system SHALL first revive the session exactly as `git paw start` revives a paused session, then run the loop.
-- **Stopped:** the system SHALL first recover the session exactly as `git paw start` recovers a stopped session, then run the loop.
-
-A revival or recovery that fails SHALL fail the command without running a loop. In every case the system SHALL NOT attach the terminal, even when stdin is interactive, and SHALL print the session name and how to attach from another terminal. The loop SHALL drive the session's own coding-agent roster and SHALL reach the broker at the endpoint recorded for the session, not at the endpoint in the current configuration. Launch-selection flags given with the command (`--branches`, `--specs`, `--from-all-specs`, `--cli`) SHALL NOT be applied to the live session, so re-running the command that launched a session binds a new loop to it.
-
-When the session was launched without supervised mode (a bare session), `start --unattended` SHALL refuse before changing any session, pane or worktree state, with an error that names the session, states that only a session launched in supervised mode can be driven unattended (a bare session leaves its prompts for the human to submit), and names `git paw attach` for driving it by hand. A dry run SHALL keep its current behaviour and bind nothing.
-
-#### Scenario: Re-running the launch command after a heartbeat exit re-binds the loop
-
-- **GIVEN** a supervised session `paw-x` launched with `git paw start --unattended --branches feat/a`, whose drive loop exited on `heartbeat` while the session stayed Active
-- **WHEN** the same command runs again with no controlling terminal
-- **THEN** a new drive loop SHALL run against `paw-x` and exit with a summary
-- **AND** the session's pane count and pane titles SHALL be unchanged and no worktree SHALL be created
-- **AND** no `paw-x-2` session SHALL exist
-
-Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_heartbeat`.
-
-#### Scenario: A paused session is revived, then driven
-
-- **GIVEN** a paused supervised session `paw-x` with no drive loop running
-- **WHEN** `git paw start --unattended` runs in its repository
-- **THEN** the session SHALL be revived as `git paw start` revives it (status `active`)
-- **AND** a drive loop SHALL then run against `paw-x`
-- **AND** the terminal SHALL NOT be attached
-
-Test: `tests/unattended_drive_e2e.rs::unattended_revives_a_paused_session_then_drives`.
-
-#### Scenario: A stopped session is recovered, then driven
-
-- **GIVEN** a stopped supervised session `paw-x`
-- **WHEN** `git paw start --unattended` runs in its repository
-- **THEN** the session SHALL be recovered as `git paw start` recovers it
-- **AND** a drive loop SHALL then run against the recovered `paw-x`
-
-Test: `tests/unattended_drive_e2e.rs::unattended_recovers_a_stopped_session_then_drives`.
-
-#### Scenario: The re-bound loop uses the session's recorded broker
-
-- **GIVEN** an Active supervised session `paw-x` whose recorded broker port is P
-- **AND** `[broker] port` in the configuration changed to Q after launch
-- **WHEN** `git paw start --unattended` binds a loop to `paw-x` and an agent shows a live permission prompt
-- **THEN** the loop SHALL publish the escalation to the broker on port P
-
-Test: `tests/unattended_drive_e2e.rs::unattended_rebind_uses_the_recorded_broker_endpoint`.
-
-#### Scenario: A bare session is refused without being changed
-
-- **GIVEN** an Active, Paused or Stopped session `paw-x` launched without supervised mode
-- **WHEN** `git paw start --unattended` runs in its repository
-- **THEN** the command SHALL exit non-zero with an error naming `paw-x`, saying only supervised sessions can be driven unattended, and naming `git paw attach`
-- **AND** the session record, its panes and its worktrees SHALL be unchanged and no drive loop SHALL run
-
-Test: `tests/unattended_drive_e2e.rs::unattended_refuses_a_bare_session`.
-
 ### Requirement: At most one drive loop drives a session instance
 
 Every drive loop, whether started by a fresh `--unattended` launch or bound to a live session, SHALL hold a drive-loop binding naming its session instance (the session name and the instance token of *The drive loop is bound to a specific session instance*) and itself, SHALL refresh that binding every tick, and SHALL release it when it exits. At most one drive loop SHALL hold the binding of a session instance at a time:
@@ -804,11 +646,11 @@ Test: `tests/unattended_drive_e2e.rs::second_unattended_loop_on_a_live_session_i
 
 #### Scenario: A released binding lets the next loop bind at once
 
-- **GIVEN** a drive loop bound to `paw-x` that exited on `heartbeat`
+- **GIVEN** a drive loop bound to `paw-x` that exited with outcome `interrupted`
 - **WHEN** `git paw start --unattended` runs immediately afterwards
 - **THEN** a new loop SHALL bind to `paw-x` without waiting for the staleness window
 
-Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_heartbeat`.
+Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt`.
 
 #### Scenario: A killed loop's binding lapses
 
@@ -1067,10 +909,10 @@ Test: `src/supervisor/drive.rs::a_fast_learning_runs_with_the_session_broker_url
 
 - **GIVEN** a live session with the root helpers installed whose `[broker] port` was edited after launch to a port that accepts and never answers
 - **WHEN** `git paw start --unattended` binds a loop that escalates a prompt
-- **THEN** the loop SHALL exit on its heartbeat
+- **THEN** the loop SHALL publish its heartbeat notice on schedule, to the recorded broker
 - **AND** nothing SHALL reach the edited port
 
-Test: `tests/unattended_drive_e2e.rs::unattended_rebind_uses_the_recorded_broker_endpoint`
+Test: unit-only — `src/supervisor/drive.rs::a_fast_learning_runs_with_the_session_broker_url` covers the recorded broker; no e2e test edits the port after launch.
 
 ### Requirement: The exit summary attributes usage per profile
 
@@ -1217,3 +1059,321 @@ On the tick a wake is detected, a worker pane that is busy SHALL NOT be typed in
 - **GIVEN** a live coordinated session with the broker enabled
 - **WHEN** `git paw start --unattended` runs against it
 - **THEN** stderr SHALL carry `broker ready: http://127.0.0.1:<port>` once the broker answers
+
+### Requirement: The heartbeat notifies the orchestrator and the loop keeps driving
+
+When the drive loop has observed no wave progress for about 25 minutes and the wave has not completed, it SHALL publish one heartbeat notice on the broker and SHALL keep driving the wave. The heartbeat SHALL NOT end the loop, and there SHALL be no `heartbeat` exit outcome. The interval SHALL run from the later of the last observed progress and the previous notice, or from the loop's start. Whether a notice is due SHALL be a pure function of that instant, the current instant and the interval.
+
+#### Scenario: The heartbeat publishes a notice and the loop keeps driving
+
+- **GIVEN** an unattended drive loop whose agents have made no progress for one heartbeat interval and have not completed
+- **WHEN** the heartbeat interval elapses
+- **THEN** the loop SHALL publish exactly one `agent.question` from `orchestrator` whose text begins `[drive] heartbeat:`
+- **AND** SHALL keep sweeping on its poll cadence
+- **AND** when the agents later complete, the loop SHALL exit with outcome `completed`
+
+Test: `supervisor::drive::tests::heartbeat_publishes_a_notice_and_keeps_driving` (fake clock); `supervisor::drive::tests::heartbeat_due_is_a_pure_interval_check` (pure).
+
+#### Scenario: An idle wave gets one notice per interval
+
+- **GIVEN** an unattended drive loop with a 5-second heartbeat whose agents make no progress for 17 seconds
+- **WHEN** the loop runs through that time
+- **THEN** it SHALL publish exactly three heartbeat notices, at about 5, 10 and 15 seconds
+- **AND** SHALL NOT exit
+
+Test: `supervisor::drive::tests::an_idle_wave_gets_one_notice_per_interval` (fake clock).
+
+#### Scenario: A progressing wave is not notified
+
+- **GIVEN** an unattended drive loop that has run longer than the heartbeat interval
+- **AND** a coding agent's branch tip moved less than one interval ago
+- **WHEN** the loop evaluates the heartbeat
+- **THEN** the loop SHALL publish no heartbeat notice
+- **AND** SHALL publish one only once a full interval passes with no further progress
+
+Test: `supervisor::drive::tests::branch_tip_movement_defers_the_heartbeat` (fake clock); `supervisor::drive::tests::a_phase_advance_defers_the_heartbeat` (fake clock).
+
+#### Scenario: A detached run is notified and keeps running
+
+- **GIVEN** `git paw start --unattended` launched with no controlling terminal and stdin not a TTY, with the heartbeat interval shortened for the test
+- **AND** coding agents that make no progress
+- **WHEN** two heartbeat intervals pass
+- **THEN** the broker log SHALL hold a `[drive] heartbeat` question from `orchestrator`
+- **AND** the process SHALL still be running
+
+Test: `tests/unattended_drive_e2e.rs::unattended_heartbeat_notifies_and_keeps_running`.
+
+### Requirement: Only a coding agent's tip move or phase advance is wave progress
+
+Wave progress SHALL be either a coding agent's branch tip moving between two ticks (tips compared as full commit SHAs) or a coding agent's resolved `WorkerPhase` rising. Nothing the loop does itself SHALL count: not an escalation, a re-escalation of an unanswered prompt, a learning or a heartbeat notice. Changed pane output, and a broker message that does not advance the agent's phase, SHALL NOT count.
+
+#### Scenario: Only a tip move or a phase advance resets the interval
+
+- **GIVEN** the heartbeat decision with a last-progress instant and the current instant
+- **WHEN** the tick observes a branch tip move or a phase advance
+- **THEN** the last-progress instant SHALL become the current instant
+- **AND** a tick that observes only changed pane output, a repeated `working` status, the loop's re-escalation of an unanswered prompt, a learning the loop recorded or a heartbeat notice the loop published SHALL leave it unchanged
+
+Test: `supervisor::drive::tests::progress_kinds_reset_the_heartbeat` (table-driven, pure).
+
+#### Scenario: Re-escalating an unanswered prompt does not defer the notice
+
+- **GIVEN** an unattended drive loop whose only coding agent sits on an unanswered live permission prompt
+- **AND** the loop re-escalates that prompt each dedup window and records a learning for it
+- **WHEN** a full heartbeat interval passes with no branch tip move and no phase advance
+- **THEN** the loop SHALL publish a heartbeat notice
+- **AND** SHALL keep running
+
+Test: `supervisor::drive::tests::re_escalations_do_not_defer_the_heartbeat` (fake clock).
+
+### Requirement: Stall phases, the loop's own rebases and failed tip reads are not progress
+
+A phase advance SHALL be read from the `WorkerPhase` resolved from the agent's `status`, never from the free-form `phase` label, so the stuck-detection phases SHALL NOT count. A tip moved by the loop's own branch refresh SHALL NOT count: the loop SHALL take that branch's next tip read as a fresh baseline. A failed tip read SHALL be no observation, never progress and never a reason to abort the loop.
+
+#### Scenario: Stuck-detection phases are not a phase advance
+
+- **GIVEN** a coding agent whose broker rows carry `status` `working` with a synthetic stuck-detection `phase` such as `stuck-on-prompt`, `context-bloat` or `blocked-on-supervisor`
+- **WHEN** the loop resolves the agent's phase
+- **THEN** the resolved `WorkerPhase` SHALL NOT rise
+- **AND** the tick SHALL NOT count as progress
+
+Test: `supervisor::drive::tests::stuck_detection_statuses_are_not_a_phase_advance`.
+
+#### Scenario: A tip moved by the loop's own branch refresh is not progress
+
+- **GIVEN** an unattended drive loop that rebases a coding branch onto the default branch after another branch merges
+- **AND** no agent commits or advances its phase afterwards
+- **WHEN** a full heartbeat interval passes after the last real progress
+- **THEN** the loop SHALL publish a heartbeat notice
+- **AND** the rebased tip SHALL have been taken as a fresh baseline, not counted as progress
+
+Test: `supervisor::drive::tests::a_tip_moved_by_the_loops_own_branch_refresh_is_not_progress` (fake clock).
+
+#### Scenario: A failing tip read is no observation
+
+- **GIVEN** an unattended drive loop whose tip query fails for every coding branch
+- **WHEN** a full heartbeat interval passes with no phase advance
+- **THEN** the loop SHALL keep running without aborting
+- **AND** SHALL publish a heartbeat notice
+
+Test: `supervisor::drive::tests::a_failing_tip_read_is_no_observation` (fake clock).
+
+### Requirement: The heartbeat takes a fresh look before notifying
+
+When a notice is due, the loop SHALL take one fresh status observation first. A coding agent's phase advance in it SHALL count as progress and no notice SHALL be published. A completion condition in it SHALL defer the notice to the next tick, so a terminal status published during a long tick ends the wave instead, but at most once until the loop observes progress again.
+
+#### Scenario: A completion published during a long tick is not lost to the heartbeat
+
+- **GIVEN** an unattended drive loop whose heartbeat falls due at the end of a tick
+- **AND** the tick's status was fetched before a coding agent published `done` with its branch merged
+- **WHEN** the loop evaluates the heartbeat
+- **THEN** it SHALL take one fresh status observation
+- **AND** SHALL publish no heartbeat notice
+- **AND** SHALL end with outcome `completed`
+
+Test: `supervisor::drive::tests::a_heartbeat_takes_a_fresh_look_before_notifying` (fake clock).
+
+#### Scenario: The fresh look defers the notice at most once without progress
+
+- **GIVEN** an unattended drive loop whose heartbeat is due
+- **AND** every fresh look shows a completion condition that no tick's own status fetch shows
+- **WHEN** the heartbeat falls due on the next tick with no progress in between
+- **THEN** the loop SHALL publish a heartbeat notice
+- **AND** SHALL NOT defer it a second time
+
+Test: `supervisor::drive::tests::a_fresh_look_defers_the_heartbeat_at_most_once_without_progress` (fake clock).
+
+### Requirement: The heartbeat notice names what the wave is waiting on
+
+The notice SHALL be one `agent.question` from the root identity `orchestrator`, sent to the session's recorded broker the way the loop's escalations are. Its text SHALL begin `[drive] heartbeat:`, state the minutes since the last progress, and name each unmerged coding agent with its resolved phase and short branch tip, and each coding agent with an unanswered verify-now with that nudge's `trigger` and `sha`.
+
+#### Scenario: The notice names what the wave is waiting on
+
+- **GIVEN** an unattended drive loop with coding agents `feat-a` and `feat-b`, each of which committed once (tips `7e50d85` and `a217d4b`) and drew an `orchestrator.verify-now` with `trigger` `commit`
+- **AND** no `agent.verified`, `agent.feedback` or `agent.advanced-main` followed for either
+- **WHEN** a heartbeat interval passes with no further progress
+- **THEN** the notice SHALL name `feat-a` with tip `7e50d85` and `feat-b` with tip `a217d4b`, each with its resolved phase and as unmerged
+- **AND** SHALL name both agents' unanswered verify-now with `trigger` `commit` and its SHA
+
+Test: `supervisor::drive::tests::heartbeat_notice_names_idle_agents_and_unanswered_verify_now` (fake clock).
+
+### Requirement: A verify-now stays unanswered until a verdict or a merge
+
+A verify-now SHALL count as unanswered when the loop observed an `orchestrator.verify-now` for the agent's branch and has observed no later `agent.verified` or `agent.feedback` for that agent and no `agent.advanced-main` merging its branch. Whether a branch is unmerged SHALL follow the ref-derived rule of *Exit summary*.
+
+#### Scenario: An answered verify-now is not listed
+
+- **GIVEN** an unattended drive loop that observed an `orchestrator.verify-now` for `feat-a` followed by an `agent.feedback` for `feat-a`
+- **WHEN** the loop publishes a heartbeat notice
+- **THEN** the notice SHALL NOT list a verify-now for `feat-a` as unanswered
+
+Test: `supervisor::drive::tests::a_verdict_answers_the_verify_now` (table-driven over `agent.verified`, `agent.feedback` and `agent.advanced-main`).
+
+### Requirement: A heartbeat notice is not an escalation
+
+A heartbeat notice SHALL NOT enter the exit summary's escalation list, SHALL NOT change the wave's outcome, SHALL NOT be recorded in the manual-decision log and SHALL NOT produce a learning. A notice whose publish fails SHALL print a warning on stderr and the loop SHALL continue. The behaviour SHALL NOT depend on whether the process has a controlling terminal.
+
+#### Scenario: A heartbeat notice is not an escalation
+
+- **GIVEN** an unattended drive loop that published two heartbeat notices and escalated nothing
+- **WHEN** its agents complete with every branch merged
+- **THEN** the outcome SHALL be `completed`
+- **AND** the exit summary's escalation list SHALL be empty
+- **AND** no learning and no manual-decision entry SHALL have been recorded for the notices
+
+Test: `supervisor::drive::tests::a_heartbeat_notice_is_not_an_escalation` (fake clock).
+
+#### Scenario: A failed notice does not stop the loop
+
+- **GIVEN** an unattended drive loop whose broker refuses every publish
+- **WHEN** a heartbeat notice falls due
+- **THEN** the loop SHALL print a warning on stderr
+- **AND** SHALL keep running
+
+Test: `supervisor::drive::tests::a_failed_heartbeat_notice_does_not_stop_the_loop` (fake clock).
+
+### Requirement: A new drive loop can be bound to a live supervised session
+
+When `git paw start --unattended` (not a dry run) finds a session of the current repository (per `session-state` find-by-repository) that was launched in supervised mode, the system SHALL bind a new drive loop to that session instance instead of refusing, attaching, or launching a new session, and SHALL run it exactly as a fresh `--unattended` launch runs it, approving nothing. A dry run SHALL bind nothing.
+
+#### Scenario: Re-running the launch command after the loop ended re-binds the loop
+
+- **GIVEN** a supervised session `paw-x` launched with `git paw start --unattended --branches feat/a`, whose drive loop exited with outcome `interrupted` (it was sent `SIGTERM`) while the session stayed Active
+- **WHEN** the same command runs again with no controlling terminal
+- **THEN** a new drive loop SHALL run against `paw-x` and exit with a summary
+- **AND** the session's pane count and pane titles SHALL be unchanged and no worktree SHALL be created
+- **AND** no `paw-x-2` session SHALL exist
+
+Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt`.
+
+### Requirement: Binding a loop follows the session's status
+
+Binding SHALL follow the session's effective status. Active: the loop SHALL run against the session as it stands, creating or re-titling no pane, touching no worktree and injecting nothing. Paused: the system SHALL first revive the session as `git paw start` does. Stopped: it SHALL first recover the session as `git paw start` does. A revival or recovery that fails SHALL fail the command without running a loop.
+
+#### Scenario: A paused session is revived, then driven
+
+- **GIVEN** a paused supervised session `paw-x` with no drive loop running
+- **WHEN** `git paw start --unattended` runs in its repository
+- **THEN** the session SHALL be revived as `git paw start` revives it (status `active`)
+- **AND** a drive loop SHALL then run against `paw-x`
+- **AND** the terminal SHALL NOT be attached
+
+Test: `tests/unattended_drive_e2e.rs::unattended_revives_a_paused_session_then_drives`.
+
+#### Scenario: A stopped session is recovered, then driven
+
+- **GIVEN** a stopped supervised session `paw-x`
+- **WHEN** `git paw start --unattended` runs in its repository
+- **THEN** the session SHALL be recovered as `git paw start` recovers it
+- **AND** a drive loop SHALL then run against the recovered `paw-x`
+
+Test: `tests/unattended_drive_e2e.rs::unattended_recovers_a_stopped_session_then_drives`.
+
+### Requirement: A bound loop never attaches and drives the session as recorded
+
+A bound loop SHALL NOT attach the terminal, even when stdin is interactive, and SHALL print the session name and how to attach from another terminal. It SHALL drive the session's own coding-agent roster and reach the broker recorded for the session, not the one in the current configuration. Launch-selection flags (`--branches`, `--specs`, `--from-all-specs`, `--cli`) SHALL NOT be applied to the live session.
+
+#### Scenario: The re-bound loop uses the session's recorded broker
+
+- **GIVEN** an Active supervised session `paw-x` whose recorded broker port is P
+- **AND** `[broker] port` in the configuration changed to Q after launch
+- **WHEN** `git paw start --unattended` binds a loop to `paw-x` and an agent shows a live permission prompt
+- **THEN** the loop SHALL publish the escalation to the broker on port P
+
+Test: unit-only — `src/supervisor/drive.rs::a_fast_learning_runs_with_the_session_broker_url` covers the recorded broker; no e2e test edits the port after launch.
+
+### Requirement: A bare session cannot be driven unattended
+
+For a session launched without supervised mode, `start --unattended` SHALL refuse before changing any session, pane or worktree state, with an error that names the session, states that only a session launched in supervised mode can be driven unattended, and names `git paw attach` for driving it by hand.
+
+#### Scenario: A bare session is refused without being changed
+
+- **GIVEN** an Active, Paused or Stopped session `paw-x` launched without supervised mode
+- **WHEN** `git paw start --unattended` runs in its repository
+- **THEN** the command SHALL exit non-zero with an error naming `paw-x`, saying only supervised sessions can be driven unattended, and naming `git paw attach`
+- **AND** the session record, its panes and its worktrees SHALL be unchanged and no drive loop SHALL run
+
+Test: `tests/unattended_drive_e2e.rs::unattended_refuses_a_bare_session`.
+
+### Requirement: Every drive-loop exit is announced on the broker
+
+Whenever the drive loop exits, whatever its outcome, it SHALL publish one `agent.question` from `orchestrator` to the session's recorded broker before printing its exit summary. Its text SHALL begin `[drive] loop exited: <outcome>` with the summary's outcome label, and SHALL carry the `N/M branches merged` line when there are coding agents and the teardown reason for `session-torn-down`.
+
+#### Scenario: A completed wave announces its exit
+
+- **GIVEN** an unattended drive loop with two coding agents whose branches both merge
+- **WHEN** the loop exits
+- **THEN** before the summary is printed it SHALL have published one `agent.question` from `orchestrator` whose text begins `[drive] loop exited: completed` and contains `2/2 branches merged`
+
+Test: `supervisor::drive::tests::the_exit_is_announced_before_the_summary`.
+
+#### Scenario: Every outcome is announced
+
+- **GIVEN** an unattended drive loop
+- **WHEN** it exits with outcome `completed`, `escalated-for-review`, `session-torn-down`, `budget-exhausted` or `interrupted`
+- **THEN** it SHALL publish exactly one `[drive] loop exited: <outcome>` question naming that outcome
+
+Test: `supervisor::drive::tests::every_outcome_is_announced_once` (table-driven, fake clock).
+
+### Requirement: The exit announcement never changes the exit
+
+The exit announcement SHALL NOT be an escalation: it SHALL NOT enter the escalation list, change the outcome, enter the manual-decision log or produce a learning. Its publish SHALL hold the exit for no more than about 5 seconds. A publish that fails or runs past that bound SHALL print a warning on stderr, and the summary and exit status SHALL be the same as after a successful publish.
+
+#### Scenario: A failed announcement does not change the exit
+
+- **GIVEN** an unattended drive loop whose session was torn down together with its broker
+- **WHEN** the loop exits with outcome `session-torn-down`
+- **THEN** the failed publish SHALL print a warning on stderr
+- **AND** the summary SHALL be printed and the exit status SHALL be unchanged
+
+Test: `supervisor::drive::tests::a_failed_exit_announcement_does_not_change_the_exit`.
+
+#### Scenario: The announcement is not an escalation
+
+- **GIVEN** an unattended drive loop that escalated nothing and whose branches all merged
+- **WHEN** it announces its exit
+- **THEN** the outcome SHALL be `completed` and the summary's escalation list SHALL be empty
+
+Test: `supervisor::drive::tests::the_exit_announcement_is_not_an_escalation`.
+
+### Requirement: An interrupted drive loop exits through its summary
+
+On `SIGINT`, `SIGTERM` or `SIGHUP` the drive loop SHALL stop at its next tick boundary, within one poll interval when it is sleeping, and SHALL send no further keystroke to any surface. It SHALL exit with outcome `interrupted`: announce the exit, print the summary, release its binding and end the process with a non-zero status, leaving the session, agents and broker running.
+
+#### Scenario: SIGTERM ends the loop with a summary
+
+- **GIVEN** a running unattended drive loop
+- **WHEN** the process receives `SIGTERM` while the loop sleeps between ticks
+- **THEN** the loop SHALL exit within one poll interval with outcome `interrupted`
+- **AND** it SHALL have published a `[drive] loop exited: interrupted` question and printed the summary
+- **AND** the process SHALL exit non-zero
+
+Test: `supervisor::drive::tests::an_interrupt_ends_the_loop_at_the_next_tick` (fake clock, injected interrupt flag); `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt`.
+
+#### Scenario: An interrupted loop types nothing more
+
+- **GIVEN** a running unattended drive loop with an idle pane that holds stranded input
+- **WHEN** the interrupt arrives before the tick that would submit it
+- **THEN** no keystroke SHALL be sent to that pane
+
+Test: `supervisor::drive::tests::an_interrupted_loop_types_nothing_more` (fake clock).
+
+#### Scenario: An interrupted loop releases its binding
+
+- **GIVEN** an unattended drive loop bound to `paw-x`
+- **WHEN** it exits with outcome `interrupted`
+- **THEN** a new `git paw start --unattended` SHALL bind to `paw-x` at once, without waiting for the staleness window
+
+Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt`.
+
+### Requirement: A second signal or an uncatchable kill ends the loop at once
+
+A second `SIGINT`, `SIGTERM` or `SIGHUP` received while an interrupted loop winds down SHALL end the process at once. A loop ended by `SIGKILL` publishes nothing; its binding SHALL lapse after the staleness window of *At most one drive loop drives a session instance*.
+
+#### Scenario: A second signal ends the wind-down
+
+- **GIVEN** an interrupted drive loop whose exit announcement is still waiting on an unresponsive broker
+- **WHEN** the process receives a second `SIGINT`
+- **THEN** the process SHALL end at once
+
+Test: `supervisor::drive::tests::a_second_interrupt_ends_the_wind_down`.

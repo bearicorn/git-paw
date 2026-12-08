@@ -198,8 +198,7 @@ for exactly what it handles.
 ## Where the human still comes in
 
 You are the **exception handler**, not the operator. A human is re-engaged only for
-what the orchestrator genuinely cannot decide, plus two structural cases: the
-heartbeat exit after ~25 minutes without progress, and a run with **no orchestrator session at all** (a pure
+what the orchestrator genuinely cannot decide, plus one structural case: a run with **no orchestrator session at all** (a pure
 `--unattended` run nobody orchestrates leaves every judgment call as a broker review
 item for you, exactly as it did before). Everything the fleet can resolve — safe approvals, cross-agent
 questions, verify-fix cycles, merge sequencing — resolves without you.

@@ -5991,6 +5991,35 @@ mod tests {
         );
     }
 
+    // boot-block / Scenario: Unattended orchestrator context names the loop's
+    // broker notices.
+    #[test]
+    fn unattended_directive_names_the_loops_broker_notices() {
+        let tmpl = resolve_embedded("supervisor").unwrap();
+        let rendered = render(
+            &tmpl,
+            "supervisor",
+            "http://localhost:9119",
+            "proj",
+            &GateCommands::default(),
+            &[],
+            CliFamily::Generic,
+        );
+        let line = "The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` \
+                    question after about 25 minutes without progress, naming what the wave waits \
+                    on (act on it; no reply), and a `[drive] loop exited:` question when it stops, \
+                    after which no loop drives the session until you re-run \
+                    `git paw start --unattended`.";
+        assert!(
+            with_drive_loop_directive(&rendered, true).contains(line),
+            "the unattended directive names both notices and the re-run"
+        );
+        assert!(
+            !with_drive_loop_directive(&rendered, false).contains(line),
+            "an attended context carries no drive-loop directive"
+        );
+    }
+
     // boot-block / Scenario: Attended supervisor boot context omits the
     // drive-loop directive.
     #[test]
@@ -6061,7 +6090,9 @@ The loop is the pump; you are the brain. You drive the session from outside it, 
 Your role this session is escalation-driven, in this order each cycle:\n\
 \n\
 1. **Drain the loop's escalations first.** Read each escalated permission prompt from the broker. Relay each one to the human in your session, naming the agent and the pending command, and run `.git-paw/skills/orchestrator/scripts/sweep.sh approve <agent|pane>` only when the human explicitly tells you to. For any other escalation, reason about it and publish feedback or an answer — before anything else, so blocked agents unblock fastest.\n\
-2. **Then run your normal sweep** — verification, merge, conflict handling, detect-stuck, and status — as usual. Do not wait for prompts to clear on their own; nothing will clear them but the human's decision.";
+2. **Then run your normal sweep** — verification, merge, conflict handling, detect-stuck, and status — as usual. Do not wait for prompts to clear on their own; nothing will clear them but the human's decision.\n\
+\n\
+The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` question after about 25 minutes without progress, naming what the wave waits on (act on it; no reply), and a `[drive] loop exited:` question when it stops, after which no loop drives the session until you re-run `git paw start --unattended`.";
 
         let tmpl = resolve_embedded("supervisor").unwrap();
         let rendered = render(

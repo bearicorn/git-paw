@@ -589,7 +589,7 @@ launch is never worse than before.
 
 `git paw start` SHALL reattach to the repository's existing live session rather than creating a numerically-suffixed parallel session (`paw-<project>-2`) when that repository already has a live session (resolved by repository path, per `session-state` find-by-repository). The `-N` collision suffix SHALL be reserved for genuinely distinct sessions (e.g. two different repositories that share a project name), not a re-invocation of `start` against the same repository's running session. In a non-interactive context where reattaching is not possible, `start` SHALL refuse with an actionable error (or require an explicit opt-in flag) rather than silently forking a parallel wave.
 
-With `--unattended`, `start` SHALL instead bind a drive loop to the live session, whether or not the invocation is interactive (per `supervisor-unattended-operation`, *A drive loop can be bound to a live supervised session*). It SHALL NOT attach the terminal, SHALL NOT create a suffixed parallel session, and SHALL refuse only for the reasons that requirement and *At most one drive loop drives a session instance* state. Without `--unattended` the behaviour above is unchanged.
+With `--unattended`, `start` SHALL instead bind a drive loop to the live session, whether or not the invocation is interactive (per `supervisor-unattended-operation`, *A new drive loop can be bound to a live supervised session*). It SHALL NOT attach the terminal, SHALL NOT create a suffixed parallel session, and SHALL refuse only for the reasons that *Binding a loop follows the session's status*, *A bare session cannot be driven unattended* and *At most one drive loop drives a session instance* state. Without `--unattended` the behaviour above is unchanged.
 
 #### Scenario: Re-start of a repo with a live session reattaches
 
@@ -619,7 +619,7 @@ Test: `tests/supervisor_reattach_integration.rs::supervisor_restart_refuses_rath
 - **AND** SHALL NOT create `paw-x-2`
 - **AND** SHALL NOT print the non-interactive reattach refusal
 
-Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_heartbeat`.
+Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt`.
 
 ### Requirement: Every pane-less session uses the agent grid
 
@@ -762,7 +762,7 @@ When `git paw start --unattended` binds a drive loop to an existing session that
 - **THEN** stderr SHALL say the launch selection was not applied and name `git paw add`
 - **AND** no worktree or pane for `feat/beta` SHALL be created
 
-Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_heartbeat`
+Test: `tests/unattended_drive_e2e.rs::unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt`
 
 ### Requirement: Agent grid dimensions are configurable
 

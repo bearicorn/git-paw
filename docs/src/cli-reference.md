@@ -248,9 +248,14 @@ discovered spec, the other narrows to a subset or opens the picker.
 `--coordinated`) and then drives the wave to completion in-process instead of
 returning with an attach hint: it polls the panes on a ~15-second cadence,
 escalates **every** live permission prompt it finds — on any coding pane — for a human decision WITHOUT blocking the rest of the wave,
-and exits with a summary on completion, a stuck signal, or a heartbeat after
-~25 minutes without progress (no new commit on a coding branch and no agent
-phase advance). It is designed for detached operation and needs no attached
+and exits with a summary on completion, a stuck signal, a budget cap under
+`abandon`, the session being torn down, or `SIGINT`/`SIGTERM`/`SIGHUP`
+(outcome `interrupted`, exit status 1). After ~25 minutes without progress (no
+new commit on a coding branch and no agent phase advance) it publishes a
+`[drive] heartbeat:` notice to the orchestrator on the broker and keeps
+running; every exit is announced with a `[drive] loop exited: <outcome>`
+notice before the summary prints. A script that relied on the loop returning
+after an idle interval must stop it with `SIGTERM`. It is designed for detached operation and needs no attached
 terminal. It is mutually exclusive with `--bare`.
 
 **It approves nothing.** git-paw sends no approval keystroke on its own
@@ -323,7 +328,7 @@ git paw start --from-all-specs --bare
 git paw start --unattended --from-all-specs
 git paw start --unattended --branches feat/auth,feat/api
 
-# After the loop exits (heartbeat, stuck, interrupted): the same command again
+# After the loop exits (stuck, interrupted): the same command again
 # binds a new loop to the still-live session
 git paw start --unattended --from-all-specs
 ```

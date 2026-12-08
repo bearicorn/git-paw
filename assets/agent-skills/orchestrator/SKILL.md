@@ -199,9 +199,16 @@ escalates every live permission prompt to the broker and approves none. Relay ea
 escalated prompt to the human, naming the agent and the command, and run
 `{{SWEEP_HELPER}} approve <agent>` only on the human's explicit instruction.
 
-**Re-attach a drive loop after a heartbeat exit.** An unattended session's drive loop
-can exit on its heartbeat while the session and its agents keep running. Re-run `git paw start --unattended` at the repository root:
-it re-attaches a drive loop to the live session without relaunching it.
+**`[drive] heartbeat:` questions.** After about 25 minutes without wave progress the
+drive loop publishes one `agent.question` from `orchestrator` starting `[drive] heartbeat:`
+and keeps running. It lists the unmerged agents with their tips and phases, and each
+verify-now nudge no verdict or merge has answered. Act on the agents it names: verify the
+named tip, give feedback, or inspect a stuck agent. The notice needs no reply.
+
+**`[drive] loop exited:` questions.** When the drive loop stops it publishes one
+`agent.question` starting `[drive] loop exited: <outcome>`. When the outcome is not
+`completed` and the session is still live, re-run `git paw start --unattended` at the
+repository root: it re-attaches a drive loop to the live session without relaunching it.
 
 **Launch `--unattended` in the background, then wait for `broker ready`.** `git paw start
 --unattended` blocks: it runs the drive loop in the foreground until the wave ends. Run it in
@@ -485,6 +492,8 @@ Your role this session is escalation-driven, in this order each cycle:
 
 1. **Drain the loop's escalations first.** Read each escalated permission prompt from the broker. Relay each one to the human in your session, naming the agent and the pending command, and run `{{SWEEP_HELPER}} approve <agent|pane>` only when the human explicitly tells you to. For any other escalation, reason about it and publish feedback or an answer — before anything else, so blocked agents unblock fastest.
 2. **Then run your normal sweep** — verification, merge, conflict handling, detect-stuck, and status — as usual. Do not wait for prompts to clear on their own; nothing will clear them but the human's decision.
+
+The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` question after about 25 minutes without progress, naming what the wave waits on (act on it; no reply), and a `[drive] loop exited:` question when it stops, after which no loop drives the session until you re-run `git paw start --unattended`.
 <!-- drive-loop-directive:end -->
 
 ### Cross-worktree git — `git -C <path>`, never `cd <path> && git`

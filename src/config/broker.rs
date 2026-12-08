@@ -87,9 +87,10 @@ impl Default for BrokerConfig {
 impl BrokerConfig {
     /// Default wave-stall threshold in minutes.
     ///
-    /// Sits just above the unattended drive loop's 25-minute heartbeat, so an
-    /// unattended run exits on its heartbeat before an attended reader sees
-    /// `stalled` for the same quiet period.
+    /// Sits just above the unattended drive loop's 25-minute heartbeat. The
+    /// loop publishes its heartbeat notice at 25 minutes and keeps running,
+    /// so the broker's `stalled` flag follows a notice the orchestrator has
+    /// already had.
     pub const DEFAULT_WAVE_STALL_MINUTES: u64 = 30;
 
     /// The port a session receipt without a recorded broker address used:

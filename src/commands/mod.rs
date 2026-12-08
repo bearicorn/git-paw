@@ -42,7 +42,7 @@ pub mod config;
 pub mod delegate;
 pub mod entry_points;
 pub mod finish;
-pub use launch_guard::{guard_launch_interrupts, launch_interrupted};
+pub use launch_guard::{guard_launch_interrupts, hand_off_interrupts, launch_interrupted};
 pub mod helpers;
 pub mod launch;
 pub(crate) mod launch_guard;

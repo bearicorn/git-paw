@@ -816,6 +816,10 @@ fn drive_fresh(repo_root: &Path, config: &PawConfig, state: &Session) -> Result<
         created_at,
         BindMode::Fresh,
     )?;
+    // From here a signal ends the run through the loop's summary, which
+    // releases the binding.
+    git_paw::supervisor::drive::install_interrupt_handler();
+    commands::hand_off_interrupts();
     // The address the launch bound (it may have stepped past a held derived
     // port), not the config's unpinned default.
     let broker = commands::supervisor::session_broker_config(state, &config.broker);
@@ -850,6 +854,10 @@ fn drive_existing(
         created_at,
         commands::supervisor::reattach_bind_mode(effective),
     )?;
+    // From here a signal ends the run through the loop's summary, which
+    // releases the binding, even while the session is being revived.
+    git_paw::supervisor::drive::install_interrupt_handler();
+    commands::hand_off_interrupts();
     let (state, broker_config) = commands::supervisor::revive_for_drive(
         repo_root,
         config,
@@ -869,8 +877,8 @@ fn drive_existing(
 
 /// Drives `run` to an exit condition in the foreground, printing its summary.
 ///
-/// A run that ended on a budget cap under `budget_on_exhausted = "abandon"` exits
-/// non-zero; every worker is left running.
+/// A run that ended on a budget cap under `budget_on_exhausted = "abandon"`, or
+/// on a signal, exits non-zero; every worker is left running.
 fn run_drive_loop(run: commands::supervisor::UnattendedRun) -> Result<(), PawError> {
     let summary = git_paw::supervisor::drive::run_drive_loop(
         &run.session_name,
@@ -878,14 +886,21 @@ fn run_drive_loop(run: commands::supervisor::UnattendedRun) -> Result<(), PawErr
         &run.agents,
         run.options,
     )?;
-    if summary.outcome == git_paw::supervisor::drive::DriveOutcome::BudgetExhausted {
-        return Err(PawError::BudgetExhausted(
-            "the unattended run ended on a budget cap (budget-exhausted); the agents are \
-             still running"
+    match summary.outcome {
+        git_paw::supervisor::drive::DriveOutcome::BudgetExhausted => {
+            Err(PawError::BudgetExhausted(
+                "the unattended run ended on a budget cap (budget-exhausted); the agents are \
+                 still running"
+                    .to_string(),
+            ))
+        }
+        git_paw::supervisor::drive::DriveOutcome::Interrupted => Err(PawError::DriveInterrupted(
+            "the drive loop was stopped by a signal; the session is still running — \
+                 re-run `git paw start --unattended` to drive it again"
                 .to_string(),
-        ));
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------

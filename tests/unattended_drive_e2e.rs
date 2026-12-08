@@ -62,19 +62,26 @@
 // - repeated identical alert is deduped in the window → drive::dedup_emits_once_per_window_for_repeated_prompt
 // - two distinct prompts sharing boilerplate not collapsed → drive::dedup_shape_distinguishes_commands_sharing_boilerplate
 // - pane with no broker presence is still watched → drive::sweeps_pane_with_no_broker_record
-// - N feedback→fix→re-verify cycles are tolerated → drive::loop_exits_on_heartbeat_when_never_completing
+// - N feedback→fix→re-verify cycles are tolerated → drive::heartbeat_publishes_a_notice_and_keeps_driving
 // - PASS/FAIL verdict ends the loop → drive::completion_on_supervisor_verdict
 // - all-tasks-checked ends the loop → drive::completion_when_all_agents_checked
-// - heartbeat fires after a prolonged run without progress →
-//   drive::loop_exits_on_heartbeat_when_never_completing, e2e::heartbeat_exits_with_summary
-// - a progressing wave is not ended by the heartbeat → drive::branch_tip_movement_defers_the_heartbeat,
+// - the heartbeat notifies after a prolonged run without progress and the loop keeps driving →
+//   drive::heartbeat_publishes_a_notice_and_keeps_driving,
+//   drive::an_idle_wave_gets_one_notice_per_interval,
+//   e2e::unattended_heartbeat_notifies_and_keeps_running
+// - a progressing wave is not notified → drive::branch_tip_movement_defers_the_heartbeat,
 //   drive::a_phase_advance_defers_the_heartbeat
 // - only a tip move or a phase advance resets the interval → drive::progress_kinds_reset_the_heartbeat,
 //   drive::a_tip_moved_by_the_loops_own_branch_refresh_is_not_progress
 // - re-escalating an unanswered prompt does not defer the heartbeat →
 //   drive::re_escalations_do_not_defer_the_heartbeat
-// - a detached run reaches completion → e2e::detached_unattended_run_completes_past_the_heartbeat,
-//   drive::a_heartbeat_takes_a_fresh_look_before_exiting
+// - a detached run is notified and keeps running → e2e::unattended_heartbeat_notifies_and_keeps_running,
+//   drive::a_heartbeat_takes_a_fresh_look_before_notifying
+// - every exit is announced on the broker → drive::every_outcome_is_announced_once,
+//   e2e::unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt
+// - an interrupted loop exits through its summary →
+//   drive::an_interrupt_ends_the_loop_at_the_next_tick,
+//   e2e::unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt
 // - exit summary reports outcome + escalations → drive::summary_reports_outcome_states_and_escalations,
 //   e2e::escalates_live_prompt_without_blocking_other_agent (summary read from stdout)
 // - an escalated prompt is recorded as a learning → drive::formerly_safe_command_is_escalated_not_approved
@@ -366,9 +373,9 @@ fn wait_for_status(url: &str, agent: &str, want_status: &str, budget: Duration) 
     }
 }
 
-/// Launches a supervised session with a short heartbeat and lets its first
-/// drive loop exit, leaving the session live, idle and unbound — the starting
-/// point for the Paused and Stopped re-attach tests.
+/// Launches a supervised session and stops its first drive loop with
+/// `SIGTERM`, leaving the session live, idle and unbound — the starting point
+/// for the Paused and Stopped re-attach tests.
 ///
 /// Returns the fixtures the caller has to keep alive (the repo, the tmux
 /// socket and the isolated `HOME`) plus the session name, or `None` when the
@@ -390,11 +397,12 @@ fn launched_then_idle_session() -> (TestRepo, TmuxTestEnv, TempDir, String) {
         "300",
         "2500",
     );
-    let status = wait_child(&mut child, Duration::from_secs(45));
+    let status = interrupt_running_loop(&mut child, tr.path(), Duration::from_secs(45));
     let stdout = read_to_string(&stdout_path);
     assert!(
-        status.is_some_and(|s| s.success()),
-        "the launch should exit 0; stdout:\n{stdout}"
+        status.is_some_and(|s| !s.success())
+            && stdout.contains("Unattended drive loop exited: interrupted"),
+        "the interrupted launch should exit non-zero through its summary; stdout:\n{stdout}"
     );
     let session = session_name_in(&stdout)
         .unwrap_or_else(|| panic!("the launch should name its session; stdout:\n{stdout}"));
@@ -539,6 +547,26 @@ fn wait_child(child: &mut Child, budget: Duration) -> Option<ExitStatus> {
     }
 }
 
+/// Sends `SIGTERM` to `child` alone (not its process group), as `kill` does.
+fn sigterm(child: &Child) {
+    let _ = StdCommand::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+}
+
+/// Waits up to `budget` for the drive loop in `repo` to hold its binding,
+/// lets it tick a few times (300 ms poll), then stops it with `SIGTERM` and
+/// waits for it to exit through its summary. A loop no longer ends on its
+/// own while the wave is idle.
+fn interrupt_running_loop(child: &mut Child, repo: &Path, budget: Duration) -> Option<ExitStatus> {
+    let binding = git_paw::supervisor::loop_binding::binding_path(repo);
+    if wait_for_path(&binding, budget) {
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    sigterm(child);
+    wait_child(child, Duration::from_secs(30))
+}
+
 fn read_to_string(path: &Path) -> String {
     let mut s = String::new();
     if let Ok(mut f) = fs::File::open(path) {
@@ -677,10 +705,11 @@ fn run_paw(repo: &Path, home: &Path, socket_dir: &Path, args: &[&str]) -> (bool,
 // Tests
 // ---------------------------------------------------------------------------
 
-/// Spec scenarios "Re-running the launch command after a heartbeat exit
-/// re-binds the loop", "A released binding lets the next loop bind at once"
-/// (`supervisor-unattended-operation`) and "Non-interactive re-start with
-/// --unattended binds a drive loop" (`tmux-orchestration`).
+/// Spec scenarios "Re-running the launch command after the loop ended
+/// re-binds the loop", "A released binding lets the next loop bind at once",
+/// "SIGTERM ends the loop with a summary", "An interrupted loop releases its
+/// binding" (`supervisor-unattended-operation`) and "Non-interactive
+/// re-start with --unattended binds a drive loop" (`tmux-orchestration`).
 ///
 /// The same command, re-run with no controlling terminal against the session
 /// its first run left Active, drives it again — and leaves the session itself
@@ -688,7 +717,7 @@ fn run_paw(repo: &Path, home: &Path, socket_dir: &Path, args: &[&str]) -> (bool,
 /// `paw-x-2`, and none of the GP-13 non-interactive refusal.
 #[test]
 #[serial]
-fn unattended_rebinds_a_loop_to_a_live_session_after_heartbeat() {
+fn unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt() {
     if !tmux_available() {
         eprintln!("skipping: tmux not available");
         return;
@@ -701,8 +730,8 @@ fn unattended_rebinds_a_loop_to_a_live_session_after_heartbeat() {
     let port = pick_broker_port();
     write_config(tr.path(), port, plain_dummy(), plain_dummy());
 
-    // First run: launches the session and exits on its heartbeat, leaving the
-    // session Active and the binding released.
+    // First run: launches the session and is stopped with SIGTERM, leaving
+    // the session Active and the binding released.
     let (mut first, first_stdout_path) = spawn_unattended_detached(
         tr.path(),
         home.path(),
@@ -712,24 +741,37 @@ fn unattended_rebinds_a_loop_to_a_live_session_after_heartbeat() {
         "300",
         "2500",
     );
-    let first_status = wait_child(&mut first, Duration::from_secs(45));
+    let first_status = interrupt_running_loop(&mut first, tr.path(), Duration::from_secs(45));
     let first_stdout = read_to_string(&first_stdout_path);
     let session = session_name_in(&first_stdout)
         .unwrap_or_else(|| panic!("first run should name its session; stdout:\n{first_stdout}"));
 
     assert!(
-        first_status.is_some_and(|s| s.success()),
-        "first run should exit 0; stdout:\n{first_stdout}"
+        first_status.is_some_and(|s| !s.success()),
+        "an interrupted run should exit non-zero; stdout:\n{first_stdout}"
     );
     assert!(
-        first_stdout.contains("Unattended drive loop exited: heartbeat"),
-        "first run should end on its heartbeat; stdout:\n{first_stdout}"
+        first_stdout.contains("Unattended drive loop exited: interrupted"),
+        "first run should end through its summary as interrupted; stdout:\n{first_stdout}"
+    );
+    assert!(
+        wait_for_broker_log(
+            home.path(),
+            &["[drive] loop exited: interrupted"],
+            Duration::from_secs(5)
+        ),
+        "the exit must be announced on the broker; log:\n{}",
+        read_broker_log(home.path())
     );
     assert!(
         session_exists(tmux_env.socket_dir(), &session),
-        "the session must survive its drive loop's heartbeat exit; sessions on the \
+        "the session must survive its interrupted drive loop; sessions on the \
          test socket: {:?}; stdout:\n{first_stdout}",
         sessions_on(tmux_env.socket_dir())
+    );
+    assert!(
+        !git_paw::supervisor::loop_binding::binding_path(tr.path()).exists(),
+        "the interrupted loop releases its binding"
     );
 
     let panes_before = pane_roster(tmux_env.socket_dir(), &session);
@@ -755,14 +797,18 @@ fn unattended_rebinds_a_loop_to_a_live_session_after_heartbeat() {
         "300",
         "2500",
     );
-    let second_status = wait_child(&mut second, Duration::from_secs(45));
+    let bound = wait_for_path(
+        &git_paw::supervisor::loop_binding::binding_path(tr.path()),
+        Duration::from_secs(45),
+    );
     let elapsed = started.elapsed();
+    let second_status = interrupt_running_loop(&mut second, tr.path(), Duration::from_secs(5));
     let second_stdout = read_to_string(&second_stdout_path);
     let second_stderr = read_to_string(&out2.path().join("stderr.log"));
 
     assert!(
-        second_status.is_some_and(|s| s.success()),
-        "the re-run should bind a loop and exit 0; stdout:\n{second_stdout}\nstderr:\n{second_stderr}"
+        bound && second_status.is_some(),
+        "the re-run should bind a loop; stdout:\n{second_stdout}\nstderr:\n{second_stderr}"
     );
     assert!(
         second_stdout.contains("Unattended drive loop exited:"),
@@ -780,8 +826,8 @@ fn unattended_rebinds_a_loop_to_a_live_session_after_heartbeat() {
         "the ignored selection must be reported; stderr:\n{second_stderr}"
     );
     // The released binding must not make the next loop wait out the staleness
-    // window (a floor of two minutes); finishing a 2.5s-heartbeat run well
-    // inside that is only possible if it bound immediately.
+    // window (a floor of two minutes); binding well inside that is only
+    // possible if it bound immediately.
     assert!(
         elapsed < Duration::from_secs(60),
         "a released binding must be taken at once, not waited out; took {elapsed:?}"
@@ -874,7 +920,21 @@ fn unattended_rebind_does_not_attach_the_terminal_on_a_tty() {
         .expect("tmux send-keys");
     assert!(sent.success(), "could not type the command into the pane");
 
-    let finished = wait_for_path(&marker, Duration::from_secs(90));
+    // The loop keeps running while the wave is idle: once it holds its
+    // binding, stop it the way an operator at this terminal would.
+    if wait_for_path(
+        &git_paw::supervisor::loop_binding::binding_path(tr.path()),
+        Duration::from_secs(60),
+    ) {
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    let _ = StdCommand::new("tmux")
+        .env("TMUX_TMPDIR", tmux_env.socket_dir())
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .args(["send-keys", "-t", &format!("{shell}:0.0"), "C-c"])
+        .status();
+    let finished = wait_for_path(&marker, Duration::from_secs(60));
     let text = read_to_string(&log);
     kill_session_named(tmux_env.socket_dir(), &shell);
     kill_session_named(tmux_env.socket_dir(), &session);
@@ -925,12 +985,12 @@ fn unattended_revives_a_paused_session_then_drives() {
         "300",
         "2500",
     );
-    let status = wait_child(&mut child, Duration::from_secs(60));
+    let status = interrupt_running_loop(&mut child, tr.path(), Duration::from_secs(60));
     let run_stdout = read_to_string(&stdout_path);
     let run_stderr = read_to_string(&out.path().join("stderr.log"));
 
     assert!(
-        status.is_some_and(|s| s.success()),
+        status.is_some(),
         "the re-attach should revive and drive; stdout:\n{run_stdout}\nstderr:\n{run_stderr}"
     );
     assert!(
@@ -981,12 +1041,12 @@ fn unattended_recovers_a_stopped_session_then_drives() {
         "300",
         "2500",
     );
-    let status = wait_child(&mut child, Duration::from_secs(60));
+    let status = interrupt_running_loop(&mut child, tr.path(), Duration::from_secs(60));
     let run_stdout = read_to_string(&stdout_path);
     let run_stderr = read_to_string(&out.path().join("stderr.log"));
 
     assert!(
-        status.is_some_and(|s| s.success()),
+        status.is_some(),
         "the re-attach should recover and drive; stdout:\n{run_stdout}\nstderr:\n{run_stderr}"
     );
     assert!(
@@ -1002,6 +1062,71 @@ fn unattended_recovers_a_stopped_session_then_drives() {
         "the recovered session must be live"
     );
     kill_session_named(tmux_env.socket_dir(), &session);
+}
+
+/// Spec scenario "A detached run is notified and keeps running": with a short
+/// heartbeat and idle agents, the loop publishes a `[drive] heartbeat`
+/// question from `orchestrator` and keeps running until it is stopped.
+#[test]
+#[serial]
+fn unattended_heartbeat_notifies_and_keeps_running() {
+    if !tmux_available() {
+        eprintln!("skipping: tmux not available");
+        return;
+    }
+    let tr = setup_test_repo();
+    let tmux_env = tmux_test_env();
+    let home = TempDir::new().expect("home dir");
+    let out = TempDir::new().expect("out dir");
+    let port = pick_broker_port();
+    write_config(tr.path(), port, plain_dummy(), plain_dummy());
+
+    let (mut child, stdout_path) = spawn_unattended_detached(
+        tr.path(),
+        home.path(),
+        tmux_env.socket_dir(),
+        out.path(),
+        "feat/alpha",
+        "300",
+        "1500",
+    );
+    let binding = git_paw::supervisor::loop_binding::binding_path(tr.path());
+    assert!(
+        wait_for_path(&binding, Duration::from_secs(45)),
+        "the loop must bind; stdout:\n{}",
+        read_to_string(&stdout_path)
+    );
+    // Two heartbeat intervals.
+    std::thread::sleep(Duration::from_millis(3000));
+    let notified = wait_for_broker_log(
+        home.path(),
+        &["orchestrator", "[drive] heartbeat:"],
+        Duration::from_secs(10),
+    );
+    let still_running = matches!(child.try_wait(), Ok(None));
+    let session = session_name_in(&read_to_string(&stdout_path));
+    sigterm(&child);
+    let status = wait_child(&mut child, Duration::from_secs(30));
+    let stdout = read_to_string(&stdout_path);
+    if let Some(session) = session {
+        kill_session_named(tmux_env.socket_dir(), &session);
+    }
+
+    assert!(
+        notified,
+        "the broker log must hold a heartbeat question; log:\n{}",
+        read_broker_log(home.path())
+    );
+    assert!(
+        still_running,
+        "the heartbeat must not end the loop; stdout:\n{stdout}"
+    );
+    assert!(
+        status.is_some_and(|s| !s.success())
+            && stdout.contains("Unattended drive loop exited: interrupted"),
+        "SIGTERM ends it through its summary; status {status:?}; stdout:\n{stdout}\nstderr:\n{}",
+        read_to_string(&out.path().join("stderr.log"))
+    );
 }
 
 /// Kills every tmux server process on the test-owned socket: the crash that
@@ -1057,7 +1182,7 @@ fn killing_the_tmux_server_ends_the_drive_loop() {
 
     assert!(
         status.is_some_and(|s| s.success()),
-        "the loop must exit on its own, well before its heartbeat; stdout:\n{stdout}"
+        "the loop must exit on its own, without being interrupted; stdout:\n{stdout}"
     );
     assert!(
         stdout.contains("Unattended drive loop exited: session-torn-down"),
@@ -1106,14 +1231,14 @@ fn unattended_recovers_a_stale_session_then_drives() {
         "300",
         "2500",
     );
-    let status = wait_child(&mut child, Duration::from_secs(60));
+    let status = interrupt_running_loop(&mut child, tr.path(), Duration::from_secs(60));
     let run_stdout = read_to_string(&stdout_path);
     let run_stderr = read_to_string(&out.path().join("stderr.log"));
     let agents_after = pane_roster(tmux_env.socket_dir(), &session).len();
     kill_session_named(tmux_env.socket_dir(), &session);
 
     assert!(
-        status.is_some_and(|s| s.success()),
+        status.is_some(),
         "the re-run should recover and drive; stdout:\n{run_stdout}\nstderr:\n{run_stderr}"
     );
     assert!(

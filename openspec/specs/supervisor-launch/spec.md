@@ -25,7 +25,7 @@ The system SHALL implement `cmd_supervisor()` (in `src/commands/supervisor.rs`) 
 14. Save session state with the coordinated mode, `dashboard_pane = Some(0)` only when a dashboard pane was created, no orchestrator entry, and the effective grid settings.
 15. **Branch on `--unattended`:**
     - When `--unattended` is **absent**: print the attach hint and the orchestrator-context hint, then return `Ok(())`. `cmd_supervisor()` does NOT block on any process.
-    - When `--unattended` is **present**: run the in-process unattended drive loop (per `supervisor-unattended-operation`), which blocks until a completion, escalation-summary, stuck, or heartbeat exit condition is reached, then print the exit summary and return. The drive loop SHALL NOT require an attached interactive terminal.
+    - When `--unattended` is **present**: run the in-process unattended drive loop (per `supervisor-unattended-operation`), which blocks until an exit condition is reached (completion, escalation for review, session teardown, budget exhaustion or interruption; the heartbeat publishes a notice and does not end it), announces the exit on the broker, then print the exit summary and return. The drive loop SHALL NOT require an attached interactive terminal.
 
 The Rust merge loop SHALL NOT be invoked from `cmd_supervisor`. Merge orchestration is the external orchestrator's responsibility per the orchestrator skill.
 
@@ -105,8 +105,8 @@ The Rust merge loop SHALL NOT be invoked from `cmd_supervisor`. Merge orchestrat
 - **GIVEN** `cmd_supervisor()` completes the launch sequence successfully WITH `--unattended`
 - **WHEN** all panes are created and prompts injected
 - **THEN** `cmd_supervisor()` SHALL run the in-process unattended drive loop rather than returning immediately
-- **AND** the drive loop SHALL block until a completion, escalation-summary, stuck, or heartbeat exit condition is reached
-- **AND** on exit the process SHALL print the drive-loop summary and return
+- **AND** the drive loop SHALL block until an exit condition is reached, and SHALL NOT return because a heartbeat interval passed
+- **AND** on exit the process SHALL publish the `[drive] loop exited` announcement, print the drive-loop summary and return
 
 #### Scenario: cmd_supervisor does NOT call the Rust merge loop
 

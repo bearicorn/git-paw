@@ -8,7 +8,7 @@
 //! [`HalfLaunched`] guard closes it on every one of those paths unless the
 //! launch disarms it once the receipt is saved.
 
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,18 @@ use super::Output;
 
 /// The signal the interrupt handler received, or `0` before one arrives.
 static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
+
+/// Set once an unattended drive loop owns this process's interrupts: from
+/// then on a signal with no half-launched session is the loop's to handle
+/// (it winds down through its summary), so this handler leaves it alone.
+static HANDED_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Hands this process's `SIGINT`, `SIGTERM` and `SIGHUP` to the unattended
+/// drive loop's own handler. Call it once that handler is installed and the
+/// launch's receipt is saved.
+pub fn hand_off_interrupts() {
+    HANDED_OFF.store(true, Ordering::SeqCst);
+}
 
 /// Whether the interrupt handler received a signal within `within`.
 ///
@@ -104,10 +116,16 @@ pub fn guard_launch_interrupts(mut out: Box<dyn Output + Send>) {
                 ) else {
                     return None;
                 };
-                tokio::select! {
-                    _ = int.recv() => Some(2),
-                    _ = term.recv() => Some(15),
-                    _ = hup.recv() => Some(1),
+                loop {
+                    let signo = tokio::select! {
+                        _ = int.recv() => 2,
+                        _ = term.recv() => 15,
+                        _ = hup.recv() => 1,
+                    };
+                    // A drive loop that owns interrupts handles this one.
+                    if !HANDED_OFF.load(Ordering::SeqCst) || half_launched().is_some() {
+                        return Some(signo);
+                    }
                 }
             });
             if let Some(signo) = received {
