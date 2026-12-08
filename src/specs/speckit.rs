@@ -375,17 +375,30 @@ pub(crate) fn current_phase(phases: &[Phase]) -> Option<&Phase> {
 pub(crate) enum EntryKind<'a> {
     /// A single parallel-ready `[P]` task — its own worktree — and the other
     /// `[P]` entries of its phase, which run beside it.
+    ///
+    /// `phase_entry` is the phase's consolidated entry, which also runs beside
+    /// it, when the phase has one.
     Single {
         task: &'a Task,
         siblings: &'a [Sibling],
+        phase_entry: Option<&'a PhaseEntry<'a>>,
     },
     /// Every other open, non-human task of the current phase, in `tasks.md`
-    /// order — one worktree.
+    /// order — one worktree — and the phase's `[P]` entries running beside it.
     Consolidated {
         tasks: Vec<&'a Task>,
         phase_number: u32,
         phase_name: &'a str,
+        parallel: &'a [Sibling],
     },
+}
+
+/// A phase's consolidated entry, as named in a `[P]` entry's prompt.
+pub(crate) struct PhaseEntry<'a> {
+    /// The consolidated entry's `phase/` branch.
+    pub branch: String,
+    /// Its tasks, in `tasks.md` order.
+    pub tasks: Vec<&'a Task>,
 }
 
 /// A `[P]` entry running beside another, as named in that one's prompt.
@@ -527,6 +540,11 @@ pub(crate) fn decompose_feature(feature: &Feature) -> Vec<SpecEntry> {
         })
         .collect();
 
+    let phase_entry = (!split.consolidated.is_empty()).then(|| PhaseEntry {
+        branch: capped_branch("phase", &phase_branch_input(&feature_dir, phase)),
+        tasks: split.consolidated.clone(),
+    });
+
     let mut entries: Vec<SpecEntry> = Vec::new();
     for (i, task) in split.singles.iter().enumerate() {
         let others: Vec<Sibling> = siblings
@@ -540,6 +558,7 @@ pub(crate) fn decompose_feature(feature: &Feature) -> Vec<SpecEntry> {
             &EntryKind::Single {
                 task,
                 siblings: &others,
+                phase_entry: phase_entry.as_ref(),
             },
         );
         entries.push(SpecEntry {
@@ -553,16 +572,17 @@ pub(crate) fn decompose_feature(feature: &Feature) -> Vec<SpecEntry> {
         });
     }
 
-    if !split.consolidated.is_empty() {
+    if let Some(entry) = phase_entry {
         let kind = EntryKind::Consolidated {
-            tasks: split.consolidated,
+            tasks: entry.tasks,
             phase_number: phase.number,
             phase_name: &phase.name,
+            parallel: &siblings,
         };
         entries.push(SpecEntry {
             id: format!("{feature_dir}-phase-{}", phase.number),
             backend: SpecBackendKind::SpecKit,
-            branch: capped_branch("phase", &phase_branch_input(&feature_dir, phase)),
+            branch: entry.branch,
             cli: None,
             profile: None,
             prompt: build_prompt(feature, &kind),
@@ -704,6 +724,9 @@ const CONSOLIDATED_FOOTER: &str =
     include_str!("../../assets/task-prompts/speckit/consolidated-footer.md");
 const PARALLEL_SIBLINGS: &str =
     include_str!("../../assets/task-prompts/speckit/parallel-siblings.md");
+const PHASE_PARALLEL_ENTRIES: &str =
+    include_str!("../../assets/task-prompts/speckit/phase-parallel-entries.md");
+const PHASE_ENTRY: &str = include_str!("../../assets/task-prompts/speckit/phase-entry.md");
 
 /// Builds the boot-prompt content for a Spec Kit `SpecEntry`.
 ///
@@ -748,18 +771,23 @@ pub(crate) fn build_prompt(feature: &Feature, kind: &EntryKind<'_>) -> String {
 fn your_task_section(kind: &EntryKind<'_>) -> String {
     let mut out = format!("{YOUR_TASK_HEADING}\n\n");
     match kind {
-        EntryKind::Single { task, siblings } => {
+        EntryKind::Single {
+            task,
+            siblings,
+            phase_entry,
+        } => {
             let id = &task.id;
             let desc = &task.description;
             let _ = write!(out, "{id} — {desc}");
             if !siblings.is_empty() {
                 let _ = write!(out, "\n\n{PARALLEL_SIBLINGS}\n");
-                for s in *siblings {
-                    let _ = write!(
-                        out,
-                        "\n- {} — {} (branch `{}`)",
-                        s.id, s.description, s.branch
-                    );
+                write_siblings(&mut out, siblings);
+            }
+            if let Some(entry) = phase_entry {
+                let intro = PHASE_ENTRY.replace("{{BRANCH}}", &entry.branch);
+                let _ = write!(out, "\n\n{intro}\n");
+                for task in &entry.tasks {
+                    let _ = write!(out, "\n- {} — {}", task.id, task.description);
                 }
             }
         }
@@ -767,6 +795,7 @@ fn your_task_section(kind: &EntryKind<'_>) -> String {
             tasks,
             phase_number,
             phase_name,
+            parallel,
         } => {
             let intro = CONSOLIDATED_INTRO
                 .replace("{{PHASE_NUMBER}}", &phase_number.to_string())
@@ -779,9 +808,24 @@ fn your_task_section(kind: &EntryKind<'_>) -> String {
             }
             out.push_str("\n\n");
             out.push_str(CONSOLIDATED_FOOTER);
+            if !parallel.is_empty() {
+                let _ = write!(out, "\n\n{PHASE_PARALLEL_ENTRIES}\n");
+                write_siblings(&mut out, parallel);
+            }
         }
     }
     out
+}
+
+/// Appends one `- id — description (branch `…`)` line per entry.
+fn write_siblings(out: &mut String, siblings: &[Sibling]) {
+    for s in siblings {
+        let _ = write!(
+            out,
+            "\n- {} — {} (branch `{}`)",
+            s.id, s.description, s.branch
+        );
+    }
 }
 
 /// Returns the path to a Spec Kit project's `constitution.md` if one exists.
@@ -1216,6 +1260,7 @@ mod tests {
             &EntryKind::Single {
                 task: &phase.tasks[0],
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert_eq!(
@@ -1229,6 +1274,7 @@ mod tests {
                 tasks: phase.tasks.iter().collect(),
                 phase_number: phase.number,
                 phase_name: &phase.name,
+                parallel: &[],
             },
         );
         assert_eq!(
@@ -1255,6 +1301,7 @@ mod tests {
             &EntryKind::Single {
                 task,
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert!(prompt.contains("## Feature Context"));
@@ -1275,6 +1322,7 @@ mod tests {
             &EntryKind::Single {
                 task,
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert!(prompt.contains("## Feature Context"));
@@ -1295,6 +1343,7 @@ mod tests {
             &EntryKind::Single {
                 task,
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert!(prompt.contains("## Validation Criteria (advisory)"));
@@ -1315,6 +1364,7 @@ mod tests {
             &EntryKind::Single {
                 task,
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert!(!prompt.contains("Validation Criteria"));
@@ -1335,6 +1385,7 @@ mod tests {
             tasks,
             phase_number: phase.number,
             phase_name: &phase.name,
+            parallel: &[],
         };
         let prompt = build_prompt(&feat, &kind);
 
@@ -1362,6 +1413,7 @@ mod tests {
             &EntryKind::Single {
                 task,
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert!(prompt.contains("T009"));
@@ -1380,6 +1432,7 @@ mod tests {
             &EntryKind::Single {
                 task,
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert!(prompt.contains("\n\n---\n\n"));
@@ -1410,6 +1463,7 @@ mod tests {
             &EntryKind::Single {
                 task,
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert!(
@@ -1451,6 +1505,7 @@ mod tests {
             &EntryKind::Single {
                 task,
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert!(
@@ -1482,6 +1537,7 @@ mod tests {
             &EntryKind::Single {
                 task,
                 siblings: &[],
+                phase_entry: None,
             },
         );
         assert!(
@@ -1762,7 +1818,10 @@ mod tests {
             match phase {
                 None => assert!(consolidated.is_empty(), "{body}"),
                 Some(entry) => {
+                    // The consolidated worker's own list ends where the
+                    // list of `[P]` entries running beside it begins.
                     let task_list = entry.prompt.split("## Your Task").nth(1).unwrap();
+                    let task_list = task_list.split(PHASE_PARALLEL_ENTRIES).next().unwrap();
                     let positions: Vec<usize> = consolidated
                         .iter()
                         .map(|id| task_list.find(&format!("- {id} —")).expect(id))
@@ -1807,6 +1866,109 @@ mod tests {
         let entries = decompose_feature(&feat);
         let t009 = entries.iter().find(|e| e.id == "003-users-T009").unwrap();
         assert!(!t009.prompt.contains("Running in parallel"));
+    }
+
+    // --- phase siblings: consolidated <-> [P] ---
+
+    const POKER_PHASE: &str = "## Phase 3: Cards\n\
+        - [ ] T019 [P] Create PokerCard component\n\
+        - [ ] T020 [P] Create CardDeck component\n\
+        - [ ] T021 Implement card selection logic\n\
+        - [ ] T027 Add mobile touch optimization for cards\n";
+
+    fn entry<'a>(entries: &'a [SpecEntry], id: &str) -> &'a SpecEntry {
+        entries.iter().find(|e| e.id == id).unwrap()
+    }
+
+    fn your_task(prompt: &str) -> &str {
+        prompt.split("## Your Task").nth(1).unwrap()
+    }
+
+    #[test]
+    fn consolidated_prompt_lists_the_phase_p_entries_with_the_no_build_rule() {
+        let feat = feature_fixture("004-poker", POKER_PHASE);
+        let entries = decompose_feature(&feat);
+        let phase = entry(&entries, "004-poker-phase-3");
+        let task = your_task(&phase.prompt);
+        assert!(task.contains(PHASE_PARALLEL_ENTRIES), "{task}");
+        for (id, desc) in [
+            ("T019", "Create PokerCard component"),
+            ("T020", "Create CardDeck component"),
+        ] {
+            let branch = &entry(&entries, &format!("004-poker-{id}")).branch;
+            assert!(branch.starts_with("task/"));
+            assert!(
+                task.contains(&format!("- {id} — {desc} (branch `{branch}`)")),
+                "{task}"
+            );
+        }
+        assert!(PHASE_PARALLEL_ENTRIES.contains("Do not implement, re-declare or extend"));
+        assert!(PHASE_PARALLEL_ENTRIES.contains("ask the orchestrator"));
+        // Its own list and the sequential instruction are kept, in order.
+        let t21 = task
+            .find("- T021 — Implement card selection logic")
+            .unwrap();
+        let t27 = task.find("- T027 — Add mobile touch optimization").unwrap();
+        assert!(t21 < t27);
+        assert!(task.contains(CONSOLIDATED_FOOTER));
+    }
+
+    #[test]
+    fn consolidated_prompt_without_p_entries_has_no_p_list() {
+        let feat = feature_fixture(
+            "004-poker",
+            "## Phase 3: Cards\n- [ ] T021 a\n- [ ] T022 b\n",
+        );
+        let entries = decompose_feature(&feat);
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].prompt.contains("Running beside you"));
+    }
+
+    #[test]
+    fn a_p_task_that_is_not_parallel_ready_is_not_listed_as_an_entry() {
+        let feat = feature_fixture(
+            "004-poker",
+            "## Phase 3: Cards\n- [ ] T011 Create models\n- [ ] T012 [P] Add store\n",
+        );
+        let entries = decompose_feature(&feat);
+        assert_eq!(entries.len(), 1);
+        let task = your_task(&entries[0].prompt);
+        assert!(task.contains("- T012 — Add store"), "{task}");
+        assert!(!task.contains("Running beside you"), "{task}");
+        assert!(!task.contains("(branch `task/t012"), "{task}");
+    }
+
+    #[test]
+    fn p_prompt_names_the_phase_entry_and_its_tasks() {
+        let feat = feature_fixture("004-poker", POKER_PHASE);
+        let entries = decompose_feature(&feat);
+        let phase_branch = &entry(&entries, "004-poker-phase-3").branch;
+        assert!(phase_branch.starts_with("phase/"));
+        let task = your_task(&entry(&entries, "004-poker-T019").prompt);
+        assert!(task.contains(&format!("`{phase_branch}`")), "{task}");
+        assert!(
+            task.contains("- T021 — Implement card selection logic"),
+            "{task}"
+        );
+        assert!(
+            task.contains("- T027 — Add mobile touch optimization for cards"),
+            "{task}"
+        );
+        assert!(PHASE_ENTRY.contains("Do not build them"));
+    }
+
+    #[test]
+    fn p_prompt_in_a_phase_of_only_p_tasks_names_no_phase_entry() {
+        let feat = feature_fixture(
+            "004-poker",
+            "## Phase 3: Cards\n- [ ] T019 [P] Add card\n- [ ] T020 [P] Add deck\n",
+        );
+        let entries = decompose_feature(&feat);
+        assert!(entries.iter().all(|e| e.branch.starts_with("task/")));
+        for e in &entries {
+            assert!(!e.prompt.contains("The phase worker"), "{}", e.prompt);
+            assert!(!e.prompt.contains("phase/"), "{}", e.prompt);
+        }
     }
 
     // --- branch cap ---
