@@ -553,21 +553,37 @@ fn remove_preserves_a_pause_recorded_while_it_waits() {
         ))
         .expect("take the barrier");
 
-    let remove = git_paw(&fixture, &tmux)
-        .args(["remove", "feat/x", "--keep-worktree"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn remove");
-
     // Once `remove` holds the add/remove lock it has read the session (the
-    // read follows the lock at once) and is heading for the barrier. The
-    // budget covers the binary's start-up on a loaded machine; the loop exits
-    // as soon as the lock is taken.
+    // read follows the lock at once) and is heading for the barrier. The only
+    // probe for that lock is taking it, and `remove` gives up at once if it
+    // finds the lock held, so a probe that lands on its attempt makes it exit
+    // with "in progress". The probes are spaced to make that rare, and when it
+    // happens `remove` is started again. The budget covers the binary's
+    // start-up on a loaded machine.
+    let spawn_remove = || {
+        git_paw(&fixture, &tmux)
+            .args(["remove", "feat/x", "--keep-worktree"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn remove")
+    };
+    let mut remove = spawn_remove();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while git_paw::lock::SessionLock::acquire(&fixture.repo_path()).is_ok() {
+    loop {
+        if remove.try_wait().expect("poll remove").is_some() {
+            let out = remove.wait_with_output().expect("remove output");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("operation is in progress"),
+                "remove exited before the barrier was released: {stderr}"
+            );
+            remove = spawn_remove();
+        } else if git_paw::lock::SessionLock::acquire(&fixture.repo_path()).is_err() {
+            break;
+        }
         assert!(Instant::now() < deadline, "remove never took its lock");
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(10));
     }
 
     // The pause lands while `remove` is past its read: written by the holder

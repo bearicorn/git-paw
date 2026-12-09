@@ -3,7 +3,9 @@
 //! stdout empty when it fails, and pins its document's key set.
 //!
 //! Every test runs the real binary against an isolated `HOME` and, where a
-//! session is needed, a private tmux socket ([`TmuxTestEnv`]).
+//! session is needed, a private tmux socket ([`TmuxTestEnv`]). The documents'
+//! contents with data in them (doctor ids, approval entries, a custom CLI, the
+//! replay timeline) are unit tests beside the commands that build them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -175,13 +177,6 @@ const APPROVALS_KEYS: &[(&str, Ty)] = &[
     ("session", Ty::Str),
     ("approvals", Ty::Arr),
 ];
-const APPROVAL_ENTRY_KEYS: &[(&str, Ty)] = &[
-    ("pattern", Ty::Str),
-    ("count", Ty::Int),
-    ("suggested_target", Ty::Str),
-    ("first_seen", Ty::Str),
-    ("last_seen", Ty::Str),
-];
 const ADD_KEYS: &[(&str, Ty)] = &[
     ("schema_version", Ty::Int),
     ("session", Ty::Str),
@@ -301,7 +296,9 @@ fn the_cli_reference_documents_every_roster_document() {
 // ---------------------------------------------------------------------------
 
 /// `add` and `remove` need a live session; the session tests below run them
-/// through the same [`document`] check.
+/// through the same [`document`] check. With no session, `status --json` is
+/// the versioned null document and an approvals log that does not exist is
+/// an empty array.
 #[test]
 fn every_session_free_roster_command_prints_one_versioned_object() {
     let repo = setup_test_repo();
@@ -313,6 +310,7 @@ fn every_session_free_roster_command_prints_one_versioned_object() {
             &["approvals", "--session", "paw-none", "--json"],
             &["list-clis", "--json"],
             &["config", "check", "--json"],
+            &["replay", "--list", "--json"],
         ] {
             let mut cmd = git_paw(repo.path(), home.path());
             if color {
@@ -326,7 +324,33 @@ fn every_session_free_roster_command_prints_one_versioned_object() {
                     text(&out.stderr)
                 );
             }
-            document(&out);
+            let doc = document(&out);
+            match args[0] {
+                "status" => {
+                    assert_keys(&doc, NO_SESSION_KEYS);
+                    assert_eq!(
+                        doc,
+                        serde_json::json!({"schema_version": 1, "session": null})
+                    );
+                }
+                "approvals" => {
+                    assert_keys(&doc, APPROVALS_KEYS);
+                    assert_eq!(doc["approvals"], serde_json::json!([]));
+                }
+                "doctor" => {
+                    assert_keys(&doc, DOCTOR_KEYS);
+                    for check in doc["checks"].as_array().expect("checks") {
+                        assert_keys(check, DOCTOR_CHECK_KEYS);
+                    }
+                }
+                "list-clis" => {
+                    assert_keys(&doc, CLIS_KEYS);
+                    for entry in doc["clis"].as_array().expect("clis") {
+                        assert_keys(entry, CLI_ENTRY_KEYS);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -347,163 +371,9 @@ fn status_json_outside_a_repository_fails_like_human_mode_with_empty_stdout() {
     assert_eq!(text(&json.stderr), text(&human.stderr));
 }
 
-#[test]
-fn doctor_json_with_a_failing_check_prints_the_document_and_exits_non_zero() {
-    // Outside a repository the "git repository" check fails.
-    let outside = TempDir::new().expect("not a repo");
-    let home = TempDir::new().expect("home");
-    let out = run(outside.path(), home.path(), None, &["doctor", "--json"]);
-    assert!(!out.status.success(), "a failing check exits non-zero");
-    let doc = document(&out);
-    assert_keys(&doc, DOCTOR_KEYS);
-    assert_eq!(doc["status"], "fail");
-    assert!(
-        doc["checks"]
-            .as_array()
-            .expect("checks")
-            .iter()
-            .any(|c| c["id"] == "environment.git-repository" && c["status"] == "fail"),
-        "{doc}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// doctor
-// ---------------------------------------------------------------------------
-
-#[test]
-fn doctor_ids_are_well_formed_unique_and_stable_across_runs() {
-    let repo = setup_test_repo();
-    let home = TempDir::new().expect("home");
-    let ids = |doc: &Value| -> Vec<String> {
-        doc["checks"]
-            .as_array()
-            .expect("checks")
-            .iter()
-            .map(|c| {
-                assert_keys(c, DOCTOR_CHECK_KEYS);
-                c["id"].as_str().expect("id").to_string()
-            })
-            .collect()
-    };
-    let first = document(&run(repo.path(), home.path(), None, &["doctor", "--json"]));
-    let second = document(&run(repo.path(), home.path(), None, &["doctor", "--json"]));
-    assert_keys(&first, DOCTOR_KEYS);
-    let first_ids = ids(&first);
-    for id in &first_ids {
-        let (group, check) = id.split_once('.').unwrap_or_else(|| panic!("{id}"));
-        let ok = |part: &str| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        };
-        assert!(ok(group) && ok(check), "malformed id `{id}`");
-    }
-    let mut unique = first_ids.clone();
-    unique.sort();
-    unique.dedup();
-    assert_eq!(
-        unique.len(),
-        first_ids.len(),
-        "duplicate ids: {first_ids:?}"
-    );
-    let mut again = ids(&second);
-    again.sort();
-    assert_eq!(unique, again, "the same environment yields the same ids");
-}
-
-// ---------------------------------------------------------------------------
-// approvals
-// ---------------------------------------------------------------------------
-
-#[test]
-fn approvals_json_is_versioned_with_entry_keys() {
-    use git_paw::supervisor::manual_approvals::{self, ManualApproval};
-    let repo = setup_test_repo();
-    let home = TempDir::new().expect("home");
-    let session = "paw-approvals";
-    let log = manual_approvals::log_path(
-        repo.path(),
-        &git_paw::domain::SessionName::from_recorded(session.to_string()),
-    );
-    for ts in ["2026-11-01T10:00:00Z", "2026-11-02T09:00:00Z"] {
-        manual_approvals::append_line(
-            &ManualApproval {
-                timestamp: ts.to_string(),
-                agent_id: "feat-x".to_string(),
-                pattern: "cargo test".to_string(),
-                first_seen: true,
-                ..git_paw::supervisor::manual_approvals::test_support::manual_approval()
-            },
-            &log,
-        )
-        .expect("append");
-    }
-    let out = run(
-        repo.path(),
-        home.path(),
-        None,
-        &["approvals", "--session", session, "--json"],
-    );
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let doc = document(&out);
-    assert_keys(&doc, APPROVALS_KEYS);
-    let entries = doc["approvals"].as_array().expect("approvals");
-    assert_eq!(entries.len(), 1, "{doc}");
-    assert_keys(&entries[0], APPROVAL_ENTRY_KEYS);
-    assert_eq!(entries[0]["count"], 2);
-}
-
-#[test]
-fn approvals_json_with_no_log_is_an_empty_array() {
-    let repo = setup_test_repo();
-    let home = TempDir::new().expect("home");
-    let out = run(
-        repo.path(),
-        home.path(),
-        None,
-        &["approvals", "--session", "paw-quiet", "--json"],
-    );
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let doc = document(&out);
-    assert_keys(&doc, APPROVALS_KEYS);
-    assert_eq!(doc["approvals"], serde_json::json!([]));
-}
-
 // ---------------------------------------------------------------------------
 // list-clis
 // ---------------------------------------------------------------------------
-
-#[test]
-fn list_clis_json_lists_a_custom_cli_as_custom() {
-    let repo = setup_test_repo();
-    let home = TempDir::new().expect("home");
-    fs::create_dir_all(repo.path().join(".git-paw")).expect("mkdir");
-    fs::write(
-        repo.path().join(".git-paw/config.toml"),
-        "[clis.my-agent]\ncommand = \"cat\"\ndisplay_name = \"My Agent\"\n",
-    )
-    .expect("write config");
-    let out = run(repo.path(), home.path(), None, &["list-clis", "--json"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let doc = document(&out);
-    assert_keys(&doc, CLIS_KEYS);
-    let clis = doc["clis"].as_array().expect("clis");
-    for entry in clis {
-        assert_keys(entry, CLI_ENTRY_KEYS);
-    }
-    let mine = clis
-        .iter()
-        .find(|c| c["name"] == "my-agent")
-        .unwrap_or_else(|| panic!("my-agent is listed: {doc}"));
-    assert_eq!(mine["source"], "custom");
-    assert_eq!(mine["display_name"], "My Agent");
-    assert!(
-        Path::new(mine["path"].as_str().expect("path")).is_absolute(),
-        "{mine}"
-    );
-}
 
 #[test]
 fn list_clis_json_with_no_cli_is_an_empty_array() {
@@ -527,10 +397,6 @@ fn list_clis_json_with_no_cli_is_an_empty_array() {
     let doc = document(&out);
     assert_eq!(doc["clis"], serde_json::json!([]));
 }
-
-// ---------------------------------------------------------------------------
-// config check
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // status (receipt fixtures on a private tmux socket)
@@ -627,17 +493,6 @@ impl Drop for StatusFixture {
         let mut cmd = Command::new("tmux");
         let _ = self.tmux.apply(&mut cmd).args(["kill-server"]).output();
     }
-}
-
-#[test]
-fn status_json_without_a_session_is_a_versioned_null_document() {
-    let f = StatusFixture::new();
-    let doc = f.status_json();
-    assert_keys(&doc, NO_SESSION_KEYS);
-    assert_eq!(
-        doc,
-        serde_json::json!({"schema_version": 1, "session": null})
-    );
 }
 
 #[test]
@@ -950,91 +805,4 @@ fn finish_json_carries_the_golden_keys_on_success_and_refusal() {
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty(), "stdout: {}", text(&out.stdout));
     }
-}
-
-// ---------------------------------------------------------------------------
-// replay
-// ---------------------------------------------------------------------------
-
-/// Spec `cli-machine-output`, scenario "Both replay documents carry the
-/// schema version", with the golden key sets of both documents.
-#[test]
-fn both_replay_documents_carry_the_schema_version() {
-    let repo = setup_test_repo();
-    let home = TempDir::new().expect("home");
-    let record = repo.path().join(".git-paw/logs/paw-x-20261018T100000Z");
-    fs::create_dir_all(&record).expect("record dir");
-    fs::write(
-        record.join("manifest.json"),
-        r#"{"version":1,"session":"paw-x","repo_path":"/repo","started_at":"2026-10-18T10:00:00Z","agents":[{"agent_id":"feat-a","branch":"feat/a","cli":"codex","worktree_path":"/wt","start_commit":"","attached_at":"2026-10-18T10:00:01Z"}]}"#,
-    )
-    .expect("manifest");
-
-    let out = run(repo.path(), home.path(), None, &["replay", "--json"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let doc = document(&out);
-    assert_keys(
-        &doc,
-        &[
-            ("schema_version", Ty::Int),
-            ("record", Ty::Str),
-            ("session", Ty::Str),
-            ("started_at", Ty::Str),
-            ("entries", Ty::Arr),
-            ("notes", Ty::Arr),
-        ],
-    );
-    let entries = doc["entries"].as_array().expect("entries");
-    assert_eq!(entries.len(), 2, "{doc}");
-    for entry in entries {
-        assert_keys(
-            entry,
-            &[
-                ("at", Ty::Str),
-                ("agent", Ty::StrOrNull),
-                ("source", Ty::Str),
-                ("kind", Ty::Str),
-                ("summary", Ty::Str),
-                ("repeat", Ty::Int),
-            ],
-        );
-    }
-
-    let out = run(
-        repo.path(),
-        home.path(),
-        None,
-        &["replay", "--list", "--json"],
-    );
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let doc = document(&out);
-    assert_keys(&doc, &[("schema_version", Ty::Int), ("records", Ty::Arr)]);
-    let listed = &doc["records"][0];
-    assert_keys(
-        listed,
-        &[
-            ("name", Ty::Str),
-            ("session", Ty::Str),
-            ("started_at", Ty::Str),
-            ("legacy", Ty::Bool),
-            ("sources", Ty::Obj),
-            ("agents", Ty::Arr),
-        ],
-    );
-    assert_keys(
-        &listed["sources"],
-        &[
-            ("manifest", Ty::Bool),
-            ("events", Ty::Bool),
-            ("terminal_capture", Ty::Bool),
-        ],
-    );
-    assert_keys(
-        &listed["agents"][0],
-        &[
-            ("agent_id", Ty::Str),
-            ("branch", Ty::Str),
-            ("cli", Ty::StrOrNull),
-        ],
-    );
 }

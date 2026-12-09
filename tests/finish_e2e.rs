@@ -1,15 +1,16 @@
 //! `git paw finish` end to end (`git-branch-finish`): the real binary against
 //! real repositories, with `HOME` isolated and `XDG_*` removed, and a private
 //! tmux server per test ([`TmuxTestEnv`]).
+//!
+//! Only what needs the session store under `HOME` and a real process runs
+//! here: tearing a recorded agent down. Everything else `finish` decides is
+//! tested in-process in `src/commands/finish/run_tests.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use git_paw::broker::messages::BrokerMessage;
-use git_paw::broker::{BrokerHandle, BrokerState, start_broker};
-use git_paw::config::BrokerConfig;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -131,7 +132,7 @@ impl Fixture {
     }
 
     /// Writes the session receipt for `agents`.
-    fn receipt(&self, status: &str, agents: &[&Agent], broker_port: Option<u16>) {
+    fn receipt(&self, status: &str, agents: &[&Agent]) {
         let worktrees: Vec<Value> = agents
             .iter()
             .map(|a| {
@@ -144,7 +145,7 @@ impl Fixture {
                 })
             })
             .collect();
-        let mut json = serde_json::json!({
+        let json = serde_json::json!({
             "session_name": self.session,
             "repo_path": self.root().to_string_lossy(),
             "project_name": "finish",
@@ -154,10 +155,6 @@ impl Fixture {
             "layout": "grid",
             "worktrees": worktrees,
         });
-        if let Some(port) = broker_port {
-            json["broker_port"] = port.into();
-            json["broker_bind"] = "127.0.0.1".into();
-        }
         fs::write(
             self.receipt_path(),
             serde_json::to_string_pretty(&json).expect("serialize"),
@@ -229,9 +226,9 @@ impl Fixture {
         text(&out.stdout).lines().map(str::to_string).collect()
     }
 
-    fn finish_in(&self, dir: &Path, args: &[&str]) -> Output {
+    fn finish(&self, args: &[&str]) -> Output {
         let mut cmd = Command::new(assert_cmd::cargo::cargo_bin("git-paw"));
-        cmd.current_dir(dir)
+        cmd.current_dir(self.root())
             .env("HOME", self.home.path())
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CONFIG_HOME")
@@ -240,29 +237,6 @@ impl Fixture {
             .env_remove("GIT_PAW_BROKER_URL");
         self.tmux.apply(&mut cmd);
         cmd.arg("finish").args(args).output().expect("run git-paw")
-    }
-
-    fn finish(&self, args: &[&str]) -> Output {
-        self.finish_in(&self.root(), args)
-    }
-
-    /// Everything a refused finish must leave alone.
-    fn snapshot(&self) -> (Vec<String>, String, Vec<String>) {
-        let refs = git(
-            &self.root(),
-            &["for-each-ref", "--format=%(refname) %(objectname)"],
-        );
-        let worktrees = git(&self.root(), &["worktree", "list", "--porcelain"]);
-        let branches = if self.receipt_path().exists() {
-            self.session_branches()
-        } else {
-            Vec::new()
-        };
-        (
-            refs.lines().map(str::to_string).collect(),
-            worktrees,
-            branches,
-        )
     }
 }
 
@@ -283,24 +257,26 @@ fn assert_ok(out: &Output) {
     );
 }
 
-/// Diverges `main` from every branch cut before now with one commit of `file`.
-fn advance_main(fx: &Fixture, file: &str, content: &str) -> String {
-    commit(&fx.root(), file, content)
+// --- normal path -------------------------------------------------------------
+
+fn json(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {}", text(&out.stdout)))
 }
 
-// --- 4.1 ---------------------------------------------------------------------
-
-/// "Finish from the main working tree integrates and tears down".
+/// "Finish from the main working tree integrates and tears down", "Target
+/// checked out at the root and clean", "Fast-forward succeeds" and "finish
+/// --json reports an integration".
 #[test]
 fn finish_fast_forwards_the_default_branch_and_tears_the_agent_down() {
     let fx = Fixture::new();
     let a = fx.agent("feat/x", true);
-    fx.receipt("active", &[&a], None);
+    fx.receipt("active", &[&a]);
     fx.terminal(&a.path);
     assert!(fx.pane_paths().iter().any(|p| Path::new(p) == a.path));
     let tip = fx.tip("feat/x");
 
-    let out = fx.finish(&["feat/x"]);
+    let out = fx.finish(&["feat/x", "--json"]);
 
     assert_ok(&out);
     assert_eq!(fx.tip("main"), tip);
@@ -310,20 +286,9 @@ fn finish_fast_forwards_the_default_branch_and_tears_the_agent_down() {
         !fx.pane_paths().iter().any(|p| Path::new(p) == a.path),
         "the agent's surface is closed"
     );
-}
-
-/// "Target checked out at the root and clean" and "Fast-forward succeeds".
-#[test]
-fn a_clean_root_checkout_follows_the_fast_forward_without_a_merge_commit() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-
-    assert_ok(&fx.finish(&["feat/x"]));
-
     assert!(
         fx.root().join("feat-x.txt").exists(),
-        "files follow the ref"
+        "the root checkout's files follow the ref"
     );
     assert_eq!(
         git(
@@ -338,234 +303,6 @@ fn a_clean_root_checkout_follows_the_fast_forward_without_a_merge_commit() {
         2,
         "no merge commit: {parents}"
     );
-}
-
-// --- 4.2 ---------------------------------------------------------------------
-
-/// "Finish refuses to run inside a linked worktree".
-#[test]
-fn finish_from_inside_a_linked_worktree_changes_nothing() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    let before = fx.snapshot();
-
-    let out = fx.finish_in(&a.path, &["feat/x"]);
-
-    assert!(!out.status.success());
-    assert!(
-        text(&out.stderr).contains(&fx.root().display().to_string()),
-        "names the main working tree: {}",
-        text(&out.stderr)
-    );
-    assert_eq!(fx.snapshot(), before);
-}
-
-// --- 4.3 ---------------------------------------------------------------------
-
-/// "Only git-paw-managed files is clean".
-#[test]
-fn a_worktree_dirty_only_with_managed_files_is_clean() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    fs::create_dir_all(a.path.join(".git-paw")).expect("mkdir");
-    fs::write(a.path.join(".git-paw/AGENTS.local.md"), "sidecar\n").expect("write");
-    let tip = fx.tip("feat/x");
-
-    assert_ok(&fx.finish(&["feat/x"]));
-    assert_eq!(fx.tip("main"), tip);
-}
-
-// --- 4.4 ---------------------------------------------------------------------
-
-/// "Default target is the default branch" in a `master` repository.
-#[test]
-fn the_default_target_is_the_resolved_default_branch() {
-    let fx = Fixture::new();
-    git(&fx.root(), &["branch", "-m", "main", "master"]);
-    git(&fx.root(), &["checkout", "-q", "-b", "feat/x"]);
-    let tip = commit(&fx.root(), "x.txt", "x\n");
-    git(&fx.root(), &["checkout", "-q", "master"]);
-
-    assert_ok(&fx.finish(&["feat/x"]));
-
-    assert_eq!(fx.tip("master"), tip);
-}
-
-/// "Missing target is created at the branch tip" and "Created branch is
-/// deleted after integration".
-#[test]
-fn a_missing_target_is_created_and_the_created_branch_deleted() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    let tip = fx.tip("feat/x");
-    let main = fx.tip("main");
-
-    assert_ok(&fx.finish(&["feat/x", "--into", "pr/export"]));
-
-    assert_eq!(fx.tip("pr/export"), tip);
-    assert_eq!(fx.tip("main"), main, "the default branch is untouched");
-    assert!(!a.path.exists());
-    assert!(fx.session_branches().is_empty());
-    assert!(
-        !fx.branch_exists("feat/x"),
-        "contained in pr/export, so deleted"
-    );
-}
-
-// --- 4.5 ---------------------------------------------------------------------
-
-// --- 4.6 ---------------------------------------------------------------------
-
-fn merge_commit_config(fx: &Fixture) {
-    let dir = fx.root().join(".git-paw");
-    fs::create_dir_all(&dir).expect("mkdir");
-    fs::write(
-        dir.join("config.toml"),
-        "[finish]\nstrategy = \"merge-commit\"\n",
-    )
-    .expect("write config");
-}
-
-/// "Config selects merge commits".
-#[test]
-fn the_merge_commit_strategy_creates_a_merge_with_both_parents() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    merge_commit_config(&fx);
-    let main_before = advance_main(&fx, "main.txt", "main\n");
-    let tip = fx.tip("feat/x");
-
-    assert_ok(&fx.finish(&["feat/x"]));
-
-    let parents = git(&fx.root(), &["rev-list", "--parents", "-n", "1", "main"]);
-    let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
-    assert_eq!(parents, vec![main_before.as_str(), tip.as_str()]);
-}
-
-/// "Flag overrides config".
-#[test]
-fn ff_only_overrides_the_configured_merge_commit_strategy() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    merge_commit_config(&fx);
-    advance_main(&fx, "main.txt", "main\n");
-    let before = fx.snapshot();
-
-    let out = fx.finish(&["feat/x", "--ff-only"]);
-
-    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
-    assert_eq!(fx.snapshot(), before);
-}
-
-// --- 4.7 ---------------------------------------------------------------------
-
-/// "Target checked out at the root with a dirty checkout".
-#[test]
-fn a_dirty_root_checkout_of_the_target_is_refused_naming_it() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    fs::write(fx.root().join("README.md"), "edited\n").expect("write");
-    let before = fx.snapshot();
-
-    let out = fx.finish(&["feat/x"]);
-
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = text(&out.stderr);
-    assert!(
-        stderr.contains(&fx.root().display().to_string()),
-        "{stderr}"
-    );
-    assert!(stderr.contains("README.md"), "{stderr}");
-    assert_eq!(fx.snapshot(), before);
-}
-
-/// "Target not checked out moves by compare-and-swap".
-#[test]
-fn a_target_checked_out_nowhere_moves_without_switching_any_checkout() {
-    let fx = Fixture::new();
-    git(&fx.root(), &["branch", "release", "main"]);
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    let tip = fx.tip("feat/x");
-    let main = fx.tip("main");
-
-    assert_ok(&fx.finish(&["feat/x", "--into", "release"]));
-
-    assert_eq!(fx.tip("release"), tip);
-    assert_eq!(git(&fx.root(), &["branch", "--show-current"]), "main");
-    assert_eq!(fx.tip("main"), main);
-}
-
-// --- 4.7a --------------------------------------------------------------------
-
-/// "Finishing an agent after the session was stopped".
-#[test]
-fn an_agent_of_a_stopped_session_is_integrated_and_torn_down() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    let tip = fx.tip("feat/x");
-
-    let out = fx.finish(&["feat/x"]);
-
-    assert_ok(&out);
-    assert_eq!(fx.tip("main"), tip);
-    assert!(!a.path.exists());
-    assert!(fx.session_branches().is_empty());
-    let stderr = text(&out.stderr).to_lowercase();
-    for word in ["tmux", "surface", "pane", "error"] {
-        assert!(
-            !stderr.contains(word),
-            "no surface complaint ({word}): {stderr}"
-        );
-    }
-}
-
-// --- 4.8 ---------------------------------------------------------------------
-
-/// "Unmanaged worktree is left in place".
-#[test]
-fn an_unmanaged_worktree_is_integrated_and_left_in_place() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/y", true);
-    let tip = fx.tip("feat/y");
-
-    let out = fx.finish(&["feat/y"]);
-
-    assert_ok(&out);
-    assert_eq!(fx.tip("main"), tip);
-    assert!(a.path.exists());
-    assert!(
-        text(&out.stderr).contains("left in place"),
-        "{}",
-        text(&out.stderr)
-    );
-}
-
-// --- 4.9 ---------------------------------------------------------------------
-
-fn json(out: &Output) -> Value {
-    serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {}", text(&out.stdout)))
-}
-
-/// "finish --json reports an integration".
-#[test]
-fn finish_json_reports_an_integration() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    let tip = fx.tip("feat/x");
-
-    let out = fx.finish(&["feat/x", "--json"]);
-
-    assert_ok(&out);
     let doc = json(&out);
     assert_eq!(doc["schema_version"], 1);
     assert_eq!(doc["target"], "main");
@@ -583,151 +320,33 @@ fn finish_json_reports_an_integration() {
     assert_eq!(b["branch_deleted"], true);
 }
 
-/// "A refused integration prints the document and exits 3".
+/// "Missing target is created at the branch tip", "Created branch is deleted
+/// after integration" and "Finishing an agent after the session was
+/// stopped".
 #[test]
-fn finish_json_prints_a_refusal_and_exits_3() {
+fn a_missing_target_is_created_and_the_created_branch_deleted() {
     let fx = Fixture::new();
     let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    advance_main(&fx, "main.txt", "main\n");
-
-    let out = fx.finish(&["feat/x", "--json"]);
-
-    assert_eq!(out.status.code(), Some(3));
-    let b = &json(&out)["branches"][0];
-    assert_eq!(b["outcome"], "refused");
-    assert!(b["reason"].is_string());
-}
-
-/// "A failed finish prints nothing on stdout".
-#[test]
-fn finish_json_with_a_dirty_worktree_leaves_stdout_empty() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    fs::write(a.path.join("dirty.txt"), "dirty\n").expect("write");
-
-    let out = fx.finish(&["feat/x", "--json"]);
-
-    assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty(), "stdout: {}", text(&out.stdout));
-    assert!(
-        text(&out.stderr).contains("dirty.txt"),
-        "{}",
-        text(&out.stderr)
-    );
-}
-
-// --- 4.10 --------------------------------------------------------------------
-
-fn spawn_broker() -> (BrokerHandle, String, u16) {
-    let mut attempts = 0;
-    loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("bind ephemeral port")
-            .local_addr()
-            .expect("local addr")
-            .port();
-        let config = BrokerConfig {
-            enabled: true,
-            port: Some(port),
-            bind: "127.0.0.1".to_string(),
-            ..Default::default()
-        };
-        match start_broker(&config, BrokerState::new(None), Vec::new()) {
-            Ok(handle) => return (handle, format!("http://127.0.0.1:{port}"), port),
-            Err(_) if attempts < 10 => attempts += 1,
-            Err(e) => panic!("failed to start test broker: {e}"),
-        }
-    }
-}
-
-/// "Live broker receives advanced-main".
-#[test]
-fn a_live_broker_receives_one_advanced_main() {
-    let fx = Fixture::new();
-    let (_broker, url, port) = spawn_broker();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("active", &[&a], Some(port));
+    fx.receipt("stopped", &[&a]);
     let tip = fx.tip("feat/x");
+    let main = fx.tip("main");
 
-    let out = fx.finish(&["feat/x", "--json"]);
-
-    assert_ok(&out);
-    assert_eq!(json(&out)["broker_notified"], true);
-    let page = git_paw::broker::client::BrokerClient::new(url)
-        .log_page(0, None)
-        .expect("read broker log");
-    let advanced: Vec<_> = page
-        .entries
-        .iter()
-        .filter_map(|e| match &e.message {
-            BrokerMessage::AdvancedMain { payload } => Some(payload),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(advanced.len(), 1, "exactly one advanced-main");
-    assert_eq!(advanced[0].merged_branch, "feat/x");
-    assert_eq!(advanced[0].base, "main");
-    assert_eq!(advanced[0].new_main_sha, tip[..12]);
-}
-
-/// "No broker does not fail finish".
-#[test]
-fn no_broker_is_one_warning_and_exit_0() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-
-    let out = fx.finish(&["feat/x"]);
+    let out = fx.finish(&["feat/x", "--into", "pr/export"]);
 
     assert_ok(&out);
-    let stderr = text(&out.stderr);
-    let warnings: Vec<&str> = stderr.lines().filter(|l| l.contains("broker")).collect();
-    assert_eq!(warnings.len(), 1, "{stderr}");
-}
-
-// --- teardown re-check -------------------------------------------------------
-
-/// Work the agent wrote after the precondition check — here by a
-/// `post-merge` hook that runs while the default branch is integrated — is
-/// never removed: the worktree and its session entry are kept and reported.
-#[test]
-fn work_written_after_the_check_keeps_the_worktree_and_session_entry() {
-    let fx = Fixture::new();
-    let a = fx.agent("feat/x", true);
-    fx.receipt("stopped", &[&a], None);
-    let common = git(
-        &fx.root(),
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    );
-    let hook = Path::new(&common).join("hooks/post-merge");
-    fs::create_dir_all(hook.parent().expect("hooks dir")).expect("mkdir");
-    fs::write(
-        &hook,
-        format!("#!/bin/sh\necho late > '{}/late.txt'\n", a.path.display()),
-    )
-    .expect("write hook");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
-    let tip = fx.tip("feat/x");
-
-    let out = fx.finish(&["feat/x", "--json"]);
-
-    assert_ok(&out);
-    assert_eq!(fx.tip("main"), tip, "the integration itself stands");
-    assert!(a.path.join("late.txt").exists(), "the late work is kept");
-    assert_eq!(fx.session_branches(), vec!["feat/x".to_string()]);
-    assert!(fx.branch_exists("feat/x"));
+    assert_eq!(fx.tip("pr/export"), tip);
+    assert_eq!(fx.tip("main"), main, "the default branch is untouched");
+    assert!(!a.path.exists());
+    assert!(fx.session_branches().is_empty());
     assert!(
-        text(&out.stderr).contains("late.txt"),
-        "{}",
-        text(&out.stderr)
+        !fx.branch_exists("feat/x"),
+        "contained in pr/export, so deleted"
     );
-    let b = &json(&out)["branches"][0];
-    assert_eq!(b["worktree_removed"], false);
-    assert_eq!(b["branch_deleted"], false);
+    let stderr = text(&out.stderr).to_lowercase();
+    for word in ["tmux", "surface", "pane", "error"] {
+        assert!(
+            !stderr.contains(word),
+            "no surface complaint ({word}): {stderr}"
+        );
+    }
 }

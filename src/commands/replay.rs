@@ -459,6 +459,53 @@ mod tests {
         assert_eq!(doc["records"].as_array().unwrap().len(), 2);
     }
 
+    // cli-machine-output / Scenario: Both replay documents carry the schema
+    // version, with the golden key sets of both documents.
+    #[test]
+    fn both_replay_documents_carry_the_schema_version_and_their_keys() {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path(),
+            "paw-x-20261018T100000Z",
+            &[(
+                "manifest.json",
+                manifest(&[("feat/a", "codex", None)]).as_bytes(),
+            )],
+        );
+
+        let timeline = timeline_of(run(tmp.path(), ReplayOptions::default()).unwrap());
+        let doc = serde_json::to_value(crate::output::TimelineDoc::from(&timeline)).unwrap();
+        assert_eq!(doc["schema_version"], 1);
+        for key in ["record", "session", "started_at"] {
+            assert!(doc[key].is_string(), "`{key}`: {doc}");
+        }
+        assert!(doc["notes"].is_array(), "{doc}");
+        let entries = doc["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "{doc}");
+        for entry in entries {
+            for key in ["at", "source", "kind", "summary"] {
+                assert!(entry[key].is_string(), "`{key}`: {entry}");
+            }
+            assert!(
+                entry["agent"].is_string() || entry["agent"].is_null(),
+                "{entry}"
+            );
+            assert!(entry["repeat"].is_u64(), "{entry}");
+        }
+
+        let records = records(run(tmp.path(), list()).unwrap());
+        let doc =
+            serde_json::to_value(crate::output::ReplayListDoc::from(records.as_slice())).unwrap();
+        assert_eq!(doc["schema_version"], 1);
+        let listed = &doc["records"][0];
+        for key in ["name", "session", "started_at"] {
+            assert!(listed[key].is_string(), "`{key}`: {listed}");
+        }
+        assert!(listed["legacy"].is_boolean(), "{listed}");
+        assert!(listed["sources"].is_object(), "{listed}");
+        assert!(listed["agents"].is_array(), "{listed}");
+    }
+
     #[test]
     fn no_sessions_available() {
         let tmp = TempDir::new().unwrap();

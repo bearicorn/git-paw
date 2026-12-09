@@ -65,7 +65,7 @@ Test: `tests/cli_setup_launch_guards.rs::a_settings_file_a_previous_version_wrot
 - **WHEN** `git paw init` runs
 - **THEN** no `.claude/` directory and no setup record SHALL exist afterwards
 
-Test: `tests/cli_setup_e2e.rs::init_creates_no_settings_directory_and_no_record`
+Test: `tests/cli_init_orchestrator_export.rs::init_installs_the_orchestrator_skill_in_a_fresh_repo`
 
 #### Scenario: Earlier setup is not extended by a later launch
 

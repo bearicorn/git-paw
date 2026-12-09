@@ -180,7 +180,7 @@ The command SHALL verify, for every package in the bundled package registry, tha
 - **WHEN** `git paw doctor` is run
 - **THEN** the Bundled-scripts group SHALL report ✗ for `sweep.sh` with a remedy to run `git paw init`
 
-Test: `doctor::tests::bundled_script_check_grades_each_on_disk_state`, `tests/doctor_e2e.rs::a_missing_package_helper_fails_naming_init`
+Test: `doctor::tests::bundled_script_check_grades_each_on_disk_state`, `doctor::tests::a_missing_package_helper_fails_naming_init`
 
 #### Scenario: A bundled script is stale
 
@@ -372,7 +372,7 @@ MUST follow the existing doctor conventions (grouped output, status glyph,
 remedy line), degrading gracefully like the tmux availability check rather than
 failing the command.
 
-**Test:** `tests/doctor_sandbox_check.rs`
+**Test:** `doctor::tests` (the sandbox-mode tests: `a_declared_wrapper_sandbox_in_config_is_reported_as_declared`, `unsandboxed_full_auto_in_config_warns_naming_the_cli_and_does_not_fail`, `a_native_sandbox_full_auto_would_disable_fails_doctor`)
 
 #### Scenario: Backend present reports pass
 - **WHEN** `git paw doctor` runs on a system where the OS sandbox backend (`sandbox-exec` on macOS or `bwrap` on Linux) is on `PATH`
@@ -422,7 +422,7 @@ The check SHALL NOT report ✗.
 - **WHEN** `git paw doctor` runs
 - **THEN** the CLIs group SHALL contain a ✓ setup check for `claude` whose detail names the allowlist item and its verification status
 
-Test: `cli_setup::doctor::tests::not_applied_reports_ok_with_the_items_and_their_verification_status, tests/doctor_e2e.rs::doctor_reports_setup_availability_before_anything_is_applied`
+Test: `cli_setup::doctor::tests::not_applied_reports_ok_with_the_items_and_their_verification_status`
 
 #### Scenario: A recorded entry was removed by hand
 
@@ -457,7 +457,7 @@ Test: `cli_setup::doctor::tests::an_entry_the_user_already_had_counts_as_applied
 - **THEN** `Bash(.git-paw/skills/coordination/scripts/broker.sh *)` SHALL still be present in `permissions.allow`
 - **AND** `git paw doctor` SHALL report the setup check ✓
 
-Test: `tests/doctor_e2e.rs::undo_and_reapply_converge_when_entries_pre_existed`
+Test: `commands::setup_cli::tests::doctor_over_a_real_apply::undo_and_reapply_converge_when_entries_pre_existed`
 
 #### Scenario: A recorded entry the binary no longer plans is reported
 
@@ -490,7 +490,7 @@ Test: `cli_setup::doctor::tests::a_modified_granted_helper_warns_naming_its_path
 - **WHEN** `git paw doctor` runs
 - **THEN** the setup check SHALL be ⚠ naming that preamble's path
 
-Test: `cli_setup::doctor::tests::a_tampered_preamble_beside_a_granted_helper_is_checked`, `cli_setup::doctor::tests::helper_paths_follow_the_applied_allow_entries`, `cli_setup::doctor::tests::granted_helper_path_normalises_the_spellings_a_grant_can_use`, `tests/doctor_e2e.rs::a_modified_preamble_beside_a_granted_helper_is_reported_at_both_paths`, `tests/doctor_e2e.rs::an_unplanned_allow_value_over_a_tampered_helper_is_reported`
+Test: `cli_setup::doctor::tests::a_tampered_preamble_beside_a_granted_helper_is_checked`, `cli_setup::doctor::tests::helper_paths_follow_the_applied_allow_entries`, `cli_setup::doctor::tests::granted_helper_path_normalises_the_spellings_a_grant_can_use`, `commands::setup_cli::tests::doctor_over_a_real_apply::a_modified_preamble_beside_a_granted_helper_is_reported_at_both_paths`, `commands::setup_cli::tests::doctor_over_a_real_apply::an_unplanned_allow_value_over_a_tampered_helper_is_reported`
 
 #### Scenario: Entries applied before the package move are out of date
 
@@ -508,7 +508,7 @@ Test: `cli_setup::doctor::tests::entries_applied_before_the_package_move_are_out
 - **THEN** the setup record and every file it names SHALL be byte-identical afterwards
 - **AND** no setup check SHALL be reported ✗
 
-Test: `cli_setup::doctor::tests::the_setup_check_never_reports_fail, tests/doctor_e2e.rs::doctor_leaves_the_record_the_settings_and_every_helper_byte_identical`
+Test: `cli_setup::doctor::tests::the_setup_check_never_reports_fail, tests/cli_setup_e2e.rs::yes_applies_the_plan_records_it_and_leaves_git_status_clean`
 
 #### Scenario: A CLI with nothing to report gets no setup check
 
@@ -540,7 +540,7 @@ The check SHALL be ⚠ when at least one entry matches, listing the file and eac
 - **THEN** the advisory check SHALL be ⚠ listing `Bash(git-paw purge:*)`, `Bash(git push:*)` and `Bash(cargo:*)`
 - **AND** it SHALL NOT list `Bash(npm run test:*)`
 
-Test: `cli_setup::doctor::tests::broad_grants_left_by_earlier_approvals_are_listed, tests/doctor_e2e.rs::doctor_lists_a_broad_grant_the_user_already_had`
+Test: `cli_setup::doctor::tests::broad_grants_left_by_earlier_approvals_are_listed, doctor::tests::doctor_lists_a_broad_grant_the_user_already_had`
 
 #### Scenario: A durable grant to finish a branch is listed
 
@@ -588,7 +588,7 @@ Test: `cli_setup::doctor::tests::a_wide_grant_at_the_package_path_is_listed_whol
 - **THEN** the file SHALL be byte-identical afterwards
 - **AND** no check SHALL be reported ✗ because of it
 
-Test: `cli_setup::doctor::tests::the_advisory_never_reports_fail, tests/doctor_e2e.rs::doctor_leaves_the_record_the_settings_and_every_helper_byte_identical`
+Test: `cli_setup::doctor::tests::the_advisory_never_reports_fail, tests/cli_setup_e2e.rs::yes_applies_the_plan_records_it_and_leaves_git_status_clean`
 
 #### Scenario: An unparseable file is reported, not inspected
 
@@ -632,7 +632,7 @@ Test: `doctor::tests::spec_workflow_check_warns_on_sibling_placement_with_an_unc
 - **WHEN** `git paw doctor` runs
 - **THEN** the spec-workflow check SHALL be `Warn`, because a new worktree is populated from a commit and would not carry it
 
-Test: `doctor::tests::a_staged_but_uncommitted_definition_does_not_reach_a_sibling_worktree, tests/doctor_e2e.rs::a_staged_but_uncommitted_definition_warns_under_sibling_placement`
+Test: `doctor::tests::a_staged_but_uncommitted_definition_does_not_reach_a_sibling_worktree, doctor::tests::a_staged_but_uncommitted_definition_warns_under_sibling_placement`
 
 #### Scenario: Child placement reaches the root definition
 
@@ -640,7 +640,7 @@ Test: `doctor::tests::a_staged_but_uncommitted_definition_does_not_reach_a_sibli
 - **WHEN** `git paw doctor` runs
 - **THEN** the spec-workflow check SHALL be `Ok`
 
-Test: `doctor::tests::spec_workflow_check_passes_on_child_placement_with_a_root_definition, tests/doctor_e2e.rs::the_same_uncommitted_definition_passes_under_child_placement, tests/doctor_e2e.rs::child_placement_still_passes_when_doctor_runs_inside_the_worktree`
+Test: `doctor::tests::spec_workflow_check_passes_on_child_placement_with_a_root_definition, tests/doctor_e2e.rs::the_same_uncommitted_definition_passes_under_child_placement, doctor::tests::child_placement_still_passes_when_doctor_runs_inside_the_worktree`
 
 #### Scenario: A committed definition is reachable under any placement
 
@@ -725,7 +725,7 @@ Test: `tests/doctor_e2e.rs::an_uncommitted_workflow_definition_warns_under_sibli
 - **WHEN** `git paw doctor` runs
 - **THEN** the spec-workflow check SHALL be `Ok` and name `claude-opus` as reachable
 
-Test: `tests/doctor_e2e.rs::a_family_variant_finds_its_familys_workflow_definitions`
+Test: `doctor::tests::a_family_variant_finds_its_familys_workflow_definitions`
 
 ### Requirement: Doctor warns about dangerous grant residue in the project's CLI settings
 
@@ -748,7 +748,7 @@ The remedy SHALL state that git-paw never rewrites grants it did not write and t
 - **THEN** the grant-residue check SHALL be ⚠ naming that file and that entry
 - **AND** its remedy SHALL say to remove the entry by hand and that git-paw does not rewrite it
 
-Test: `cli_setup::doctor::tests::a_durable_self_approval_grant_is_flagged, tests/doctor_e2e.rs::doctor_warns_about_grant_residue_in_both_settings_files_and_edits_neither`
+Test: `cli_setup::doctor::tests::a_durable_self_approval_grant_is_flagged, doctor::tests::doctor_warns_about_grant_residue_in_both_settings_files, tests/doctor_e2e.rs::doctor_does_not_mutate_the_repository`
 
 #### Scenario: A blanket curl grant is flagged
 
@@ -797,7 +797,7 @@ Test: `cli_setup::doctor::tests::the_inert_seed_in_the_shared_settings_file_is_f
 - **WHEN** `git paw doctor` runs
 - **THEN** the grant-residue check SHALL be ✓
 
-Test: `cli_setup::doctor::tests::git_paws_own_entries_are_not_residue, cli_setup::doctor::tests::a_granted_helper_invocation_is_not_residue, tests/doctor_e2e.rs::undo_and_reapply_converge_when_entries_pre_existed`
+Test: `cli_setup::doctor::tests::git_paws_own_entries_are_not_residue, cli_setup::doctor::tests::a_granted_helper_invocation_is_not_residue, commands::setup_cli::tests::doctor_over_a_real_apply::undo_and_reapply_converge_when_entries_pre_existed`
 
 #### Scenario: A loopback-scoped curl grant is not residue
 
@@ -822,7 +822,7 @@ Test: `cli_setup::doctor::tests::only_a_command_rule_can_be_residue`
 - **THEN** both files SHALL be byte-identical afterwards
 - **AND** no check SHALL be reported ✗ because of them
 
-Test: `cli_setup::doctor::tests::the_residue_check_never_reports_fail, tests/doctor_e2e.rs::doctor_warns_about_grant_residue_in_both_settings_files_and_edits_neither`
+Test: `cli_setup::doctor::tests::the_residue_check_never_reports_fail, doctor::tests::doctor_warns_about_grant_residue_in_both_settings_files, tests/doctor_e2e.rs::doctor_does_not_mutate_the_repository`
 
 ### Requirement: Doctor reports each worker CLI's declared sandbox mode
 

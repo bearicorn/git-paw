@@ -980,6 +980,25 @@ fn repo_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     (tmp, repo)
 }
 
+/// The repository's commit, refs and working-tree status. The file
+/// [`snapshot`] skips `.git`, so this is what shows a write to git itself.
+fn git_state(repo: &Path) -> [String; 3] {
+    let out = |args: &[&str]| {
+        let o = Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(o.status.success(), "git {args:?} failed");
+        String::from_utf8(o.stdout).expect("git output is UTF-8")
+    };
+    [
+        out(&["rev-parse", "HEAD"]),
+        out(&["for-each-ref"]),
+        out(&["status", "--porcelain"]),
+    ]
+}
+
 /// Every file under `dir`, recursively, with its length. `.git` is skipped:
 /// git can tidy it in the background after a commit, so files there come and
 /// go while the walk runs.
@@ -1078,6 +1097,7 @@ fn get_skill_with_no_override_reports_embedded_and_writes_nothing() {
     let (tmp, repo) = repo_fixture();
     let home = tempfile::tempdir().unwrap();
     let before = (snapshot(tmp.path()), snapshot(home.path()));
+    let git_before = git_state(&repo);
 
     let mut client = McpClient::spawn_with(&repo, home.path(), |_| {});
     client.initialize();
@@ -1086,6 +1106,7 @@ fn get_skill_with_no_override_reports_embedded_and_writes_nothing() {
     client.shutdown_and_assert_clean_exit(Duration::from_secs(10));
 
     assert_eq!(before, (snapshot(tmp.path()), snapshot(home.path())));
+    assert_eq!(git_before, git_state(&repo), "HEAD, refs or status changed");
 }
 
 /// skill-agent / *The cli-setup skill is not overridable*: served embedded

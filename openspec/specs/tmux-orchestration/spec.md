@@ -179,7 +179,7 @@ The system SHALL attach the current terminal to a named tmux session, returning 
 - **WHEN** `attach()` is called
 - **THEN** it SHALL return an error
 
-Test: `e2e_tests::attach_fails_for_nonexistent_session`
+Test: `e2e_tests::tmux_session_create_and_kill_lifecycle`
 
 ### Requirement: Session liveness check
 
@@ -244,7 +244,7 @@ Test: `e2e_tests::tmux_session_create_and_kill_lifecycle`
 - **WHEN** the session is executed
 - **THEN** tmux SHALL have 5 panes with correct titles
 
-Test: `e2e_tests::tmux_session_with_five_panes_and_different_clis`
+Test: `e2e_tests::tmux_session_create_and_kill_lifecycle`
 
 #### Scenario: Mouse mode enabled by default against live tmux
 - **GIVEN** a session built with default settings
@@ -258,7 +258,7 @@ Test: `e2e_tests::tmux_mouse_mode_enabled_by_default`
 - **WHEN** `is_session_alive()` is called
 - **THEN** it SHALL return `false`
 
-Test: `e2e_tests::tmux_is_session_alive_returns_false_for_nonexistent`
+Test: `e2e_tests::tmux_session_create_and_kill_lifecycle`
 
 #### Scenario: Attach succeeds for live session
 - **GIVEN** a live tmux session
@@ -290,35 +290,35 @@ Test: `e2e_tests::preset_not_found_returns_error`
 - **WHEN** `stop` is run
 - **THEN** it SHALL succeed with stdout mentioning "No active session"
 
-Test: `e2e_tests::stop_with_no_session`
+Test: `e2e_tests::stop_status_and_purge_with_no_session_say_so_and_succeed`
 
 #### Scenario: Purge with no session
 - **GIVEN** a git repo with no active session
 - **WHEN** `purge --force` is run
 - **THEN** it SHALL succeed with stdout mentioning "No session to purge"
 
-Test: `e2e_tests::purge_with_no_session`
+Test: `e2e_tests::stop_status_and_purge_with_no_session_say_so_and_succeed`
 
 #### Scenario: Status with no session
 - **GIVEN** a git repo with no active session
 - **WHEN** `status` is run
 - **THEN** it SHALL succeed with stdout mentioning "No session"
 
-Test: `e2e_tests::status_with_no_session`
+Test: `e2e_tests::stop_status_and_purge_with_no_session_say_so_and_succeed`
 
 #### Scenario: Stop from non-git directory fails
 - **GIVEN** a directory that is not a git repository
 - **WHEN** `stop` is run
 - **THEN** it SHALL fail with "Not a git repository"
 
-Test: `e2e_tests::stop_from_non_git_dir_fails`
+Test: `e2e_tests::repo_commands_outside_a_git_repo_exit_1_naming_it`
 
 #### Scenario: Status from non-git directory fails
 - **GIVEN** a directory that is not a git repository
 - **WHEN** `status` is run
 - **THEN** it SHALL fail with "Not a git repository"
 
-Test: `e2e_tests::status_from_non_git_dir_fails`
+Test: `e2e_tests::repo_commands_outside_a_git_repo_exit_1_naming_it`
 
 ### Requirement: TmuxSession supports pipe-pane command
 

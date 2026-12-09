@@ -371,6 +371,24 @@ pub fn render_root_packages(
     )>,
     PawError,
 > {
+    render_root_packages_with(repo_root, config, |name| {
+        crate::skills::resolve(name, repo_root)
+    })
+}
+
+/// [`render_root_packages`] with the skill lookup passed in, so a test can
+/// resolve from the embedded defaults alone.
+fn render_root_packages_with(
+    repo_root: &Path,
+    config: &config::PawConfig,
+    resolve: impl Fn(&str) -> Result<crate::skills::SkillTemplate, crate::skills::SkillError>,
+) -> Result<
+    Vec<(
+        &'static crate::skills::BundledPackage,
+        Vec<crate::skills::RenderedFile>,
+    )>,
+    PawError,
+> {
     let skill_err = |e: crate::skills::SkillError| PawError::InitError(e.to_string());
     let backends: Vec<crate::specs::SpecBackendKind> = crate::specs::resolved_spec_kind(config)
         .into_iter()
@@ -397,7 +415,7 @@ pub fn render_root_packages(
     crate::skills::bundled_packages()
         .iter()
         .map(|package| {
-            let template = crate::skills::resolve(package.name, repo_root).map_err(skill_err)?;
+            let template = resolve(package.name).map_err(skill_err)?;
             let resolved = crate::skills::ResolvedPackage { package, template };
             Ok((package, crate::skills::render_package(&resolved, &inputs)))
         })
@@ -2779,5 +2797,183 @@ test_command = "just check"
             tracked_generated_remedy(&tracked)
                 .contains("`git rm -r --cached .git-paw/scripts/ .git-paw/session-summary.md`")
         );
+    }
+
+    // --- root packages rendered from the embedded skills only ---
+
+    /// `render_root_packages` for `root`, resolving every skill from the
+    /// embedded defaults so no user override changes what a test sees.
+    fn embedded_root_packages(
+        root: &Path,
+        config: &config::PawConfig,
+    ) -> Vec<(
+        &'static crate::skills::BundledPackage,
+        Vec<crate::skills::RenderedFile>,
+    )> {
+        render_root_packages_with(root, config, |name| {
+            crate::skills::resolve_from(name, &crate::skills::SkillRoots::default())
+        })
+        .unwrap()
+    }
+
+    /// The rendered orchestrator `SKILL.md` followed by its spec-audit
+    /// reference: content requirements are satisfied package-wide.
+    fn orchestrator_package_text(config: &config::PawConfig) -> String {
+        let dir = TempDir::new().unwrap();
+        let rendered = embedded_root_packages(dir.path(), config);
+        let (_, files) = rendered
+            .iter()
+            .find(|(p, _)| p.name == "orchestrator")
+            .unwrap();
+        let file = |path: &str| {
+            files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("orchestrator renders {path}"))
+                .content
+                .clone()
+        };
+        format!(
+            "{}\n{}",
+            file("SKILL.md"),
+            file("references/gates/spec-audit.md")
+        )
+    }
+
+    // core-init / Scenario: Init renders without a session
+    #[test]
+    fn the_root_orchestrator_renders_without_a_session() {
+        let mut config = config::PawConfig::default();
+        config.specs = Some(config::SpecsConfig {
+            dir: None,
+            spec_type: Some("openspec".to_string()),
+            wave: None,
+        });
+        let md = orchestrator_package_text(&config);
+        let doctrine = include_str!("../assets/spec-path-doctrine/openspec.md");
+        assert!(md.contains(doctrine.trim()), "OpenSpec doctrine rendered");
+        assert!(!md.contains("{{GIT_PAW_BROKER_URL}}"));
+        assert!(!md.contains("http://"));
+        assert!(!md.contains("paw-"), "no session name");
+        assert!(md.contains("{{CHANGE_ID}}"));
+        assert_eq!(
+            md.matches("{{").count(),
+            md.matches("{{CHANGE_ID}}").count(),
+            "no other placeholder may remain"
+        );
+    }
+
+    // core-init / Scenario: No spec system renders the doctrine sentinel
+    #[test]
+    fn without_a_spec_system_the_root_orchestrator_renders_the_sentinel() {
+        let md = orchestrator_package_text(&config::PawConfig::default());
+        assert!(md.contains("no spec backend resolved for this session"));
+    }
+
+    // skill-packages / Scenario: The root-only skill exports come from the
+    // registry (superseded by *Init installs every package at the root*);
+    // skill-standardized / Scenario: Exported cli-setup skill passes
+    // standardized validation; skill-agent / Scenario: A headless hand-off
+    // that reads SKILL.md reaches the gates; core-init / Scenario: Skill
+    // directory is gitignored, and the exports stay out of `git add -A` even
+    // when the root `.gitignore` lacks that entry.
+    #[test]
+    fn the_root_install_holds_exactly_the_registered_packages_and_stays_untracked() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        install_packages(
+            root,
+            &embedded_root_packages(root, &config::PawConfig::default()),
+        )
+        .unwrap();
+
+        let mut expected: Vec<&str> = crate::skills::bundled_packages()
+            .iter()
+            .map(|p| p.name)
+            .collect();
+        let mut installed: Vec<String> = fs::read_dir(root.join(SKILLS_DIR))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().join("SKILL.md").is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        installed.sort();
+        expected.sort_unstable();
+        assert_eq!(installed, expected);
+
+        let orchestrator =
+            crate::skills::validate_skill_dir(&root.join(SKILLS_DIR).join("orchestrator"))
+                .expect("the installed orchestrator skill validates");
+        assert_eq!(orchestrator.name, "orchestrator");
+        let cli_setup = crate::skills::validate_skill_dir(&root.join(SKILLS_DIR).join("cli-setup"))
+            .expect("the installed cli-setup skill validates");
+        assert_eq!(cli_setup.name, "cli-setup");
+        let resolved =
+            crate::skills::resolve_from("cli-setup", &crate::skills::SkillRoots::default())
+                .unwrap();
+        assert_eq!(
+            cli_setup.description,
+            resolved.metadata.expect("frontmatter").description
+        );
+        let exported =
+            fs::read_to_string(root.join(SKILLS_DIR).join("cli-setup/SKILL.md")).unwrap();
+        let body = exported
+            .splitn(3, "---\n")
+            .nth(2)
+            .expect("body after frontmatter");
+        assert_eq!(
+            body.trim_end(),
+            resolved.content.trim_end(),
+            "the export carries the resolved skill body"
+        );
+
+        // Every reference path the installed SKILL.md names exists, the three
+        // gates among them.
+        let prefix = ".git-paw/skills/orchestrator/references/";
+        let md = fs::read_to_string(root.join(SKILLS_DIR).join("orchestrator/SKILL.md")).unwrap();
+        let mut named: Vec<&str> = md
+            .match_indices(prefix)
+            .map(|(at, _)| {
+                let rest = &md[at..];
+                let end = rest
+                    .find(|c: char| c == '`' || c.is_whitespace() || c == ')')
+                    .unwrap_or(rest.len());
+                &rest[..end]
+            })
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        for gate in ["spec-audit", "doc-audit", "security-audit"] {
+            let path = format!("{prefix}gates/{gate}.md");
+            assert!(
+                named.contains(&path.as_str()),
+                "SKILL.md names `{path}`; it names {named:?}"
+            );
+        }
+        for path in named {
+            // A path ending in `/` names the references directory itself.
+            let exists = if path.ends_with('/') {
+                root.join(path).is_dir()
+            } else {
+                root.join(path).is_file()
+            };
+            assert!(exists, "`{path}`, named by the installed SKILL.md, exists");
+        }
+
+        // No root `.gitignore` yet: the skills directory ignores itself.
+        let status = std::process::Command::new("git")
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let listing = String::from_utf8_lossy(&status.stdout);
+        assert!(
+            !listing.contains(".git-paw/skills"),
+            "exported skills must stay untracked:\n{listing}"
+        );
+        assert!(ensure_gitignore_entry(root).unwrap());
+        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
+        assert!(gitignore.lines().any(|l| l.trim() == ".git-paw/skills/"));
     }
 }

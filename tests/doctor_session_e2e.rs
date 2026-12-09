@@ -1,26 +1,25 @@
 //! E2E coverage for doctor's Session group and `git paw doctor --fix`
 //! (`preflight-diagnostics` + `session-state`, change
-//! `session-state-reconciliation`).
+//! `session-state-reconciliation`): a real session, killed, reported, repaired
+//! and recovered by `git paw start`.
 //!
-//! Every test runs the real binary under an isolated `HOME` and its own tmux
-//! socket ([`helpers::TmuxTestEnv`]). Sessions whose terminal must be gone are
-//! hand-written receipts on a socket with no server; sessions that must be
-//! live are real `git paw start` launches with `cat` as the stand-in CLI.
+//! The test runs the real binary under an isolated `HOME` and its own tmux
+//! socket ([`helpers::TmuxTestEnv`]), with `cat` as the stand-in CLI. Each
+//! drift kind and repair is unit-tested over a recorded session and a fake
+//! terminal in `src/doctor_tests.rs`.
 //!
-//! Skips the tmux-dependent tests when tmux is unavailable.
+//! Skips when tmux is unavailable.
 
 mod helpers;
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Output};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use assert_cmd::Command;
-use git_paw::session::{Session, SessionMode, SessionStatus, WorktreeEntry};
+use git_paw::session::{Session, SessionStatus};
 use serial_test::serial;
 use tempfile::TempDir;
 
@@ -118,17 +117,6 @@ impl Fixture {
         }
     }
 
-    fn session_file(&self) -> PathBuf {
-        self.sessions_dir()
-            .join(format!("{}.json", self.session_name))
-    }
-
-    fn discovery_file(&self) -> PathBuf {
-        self.repo
-            .join(".git-paw/sessions")
-            .join(format!("{}.json", self.session_name))
-    }
-
     /// Runs `git paw <args>` in the repository.
     fn paw(&self, args: &[&str]) -> Output {
         let mut command = Command::cargo_bin("git-paw").expect("binary exists");
@@ -153,88 +141,6 @@ impl Fixture {
         let doc = serde_json::from_str(&stdout)
             .unwrap_or_else(|e| panic!("doctor --json is one document ({e}):\n{stdout}"));
         (out.status.code().expect("exit code"), doc)
-    }
-
-    /// `git worktree add .git-paw/worktrees/<dir> -b <branch>`, returning the
-    /// worktree's path.
-    fn add_worktree(&self, branch: &str, dir: &str) -> PathBuf {
-        let path = self.repo.join(".git-paw/worktrees").join(dir);
-        git(
-            &self.repo,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                &path.to_string_lossy(),
-                "-b",
-                branch,
-            ],
-        );
-        canon(&path)
-    }
-
-    /// Saves a receipt recording `worktrees` with `status`, and a matching
-    /// discovery file.
-    fn write_receipt(
-        &self,
-        status: SessionStatus,
-        worktrees: &[(&str, &Path)],
-        broker_port: Option<u16>,
-    ) {
-        let session = Session {
-            session_name: git_paw::domain::SessionName::from_recorded(self.session_name.clone()),
-            repo_path: self.repo.clone(),
-            project_name: "ssr".to_string(),
-            created_at: SystemTime::now() - Duration::from_secs(600),
-            status,
-            worktrees: worktrees
-                .iter()
-                .map(|(branch, path)| WorktreeEntry {
-                    branch: (*branch).to_string(),
-                    worktree_path: git_paw::domain::WorktreePath::new(path.to_path_buf()),
-                    cli: "cat".to_string(),
-                    branch_created: true,
-                    base_branch: None,
-                    pending_boot_prompt: None,
-                    pending_entry_point: None,
-                    runtime_slot: None,
-                    profile: None,
-                    cli_session_id: None,
-                    conversation_started: None,
-                    spec_id: None,
-                    ..git_paw::session::test_support::worktree_entry()
-                })
-                .collect(),
-            broker_port,
-            broker_bind: broker_port.map(|_| "127.0.0.1".to_string()),
-            broker_log_path: None,
-            mode: SessionMode::Bare,
-            dashboard_pane: None,
-            layout: None,
-            broker_authority: None,
-            grid: None,
-            orchestrator_invocations: Vec::new(),
-            ..git_paw::session::test_support::session()
-        };
-        git_paw::session::save_session_in(&session, &self.sessions_dir()).expect("save receipt");
-        let file = git_paw::session::RepoSessionFile {
-            schema_version: git_paw::session::REPO_SESSION_SCHEMA_VERSION,
-            session_name: self.session_name.clone(),
-            agents: worktrees
-                .iter()
-                .enumerate()
-                .map(|(i, (branch, path))| git_paw::session::RepoAgentEntry {
-                    branch_id: git_paw::broker::messages::slugify_branch(branch),
-                    worktree_path: path.to_path_buf(),
-                    cli: "cat".to_string(),
-                    pane_index: i,
-                    ..git_paw::session::test_support::repo_agent_entry()
-                })
-                .collect(),
-            orchestrator: None,
-            ..git_paw::session::test_support::repo_session_file()
-        };
-        git_paw::session::write_repo_session_file(&self.repo, &file).expect("write discovery");
     }
 
     fn receipt(&self) -> Session {
@@ -304,52 +210,8 @@ fn check<'a>(doc: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
         .unwrap_or_else(|| panic!("no check {id} in {doc}"))
 }
 
-fn repairs(doc: &serde_json::Value) -> &Vec<serde_json::Value> {
-    doc["repairs"]
-        .as_array()
-        .unwrap_or_else(|| panic!("--fix --json carries a repairs array: {doc}"))
-}
-
-fn repair<'a>(doc: &'a serde_json::Value, action: &str) -> &'a serde_json::Value {
-    repairs(doc)
-        .iter()
-        .find(|r| r["action"] == action)
-        .unwrap_or_else(|| panic!("no {action} repair in {doc}"))
-}
-
 fn branch_exists(repo: &Path, branch: &str) -> bool {
     !git(repo, &["branch", "--list", branch]).trim().is_empty()
-}
-
-/// Every file under `root`, with its bytes.
-fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                out.insert(path.clone(), Vec::new());
-                walk(&path, out);
-            } else {
-                out.insert(path.clone(), fs::read(&path).unwrap_or_default());
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(root, &mut out);
-    out
-}
-
-/// Ages `path` past the leftover-temp-file threshold.
-fn make_old(path: &Path) {
-    let file = fs::File::options()
-        .write(true)
-        .open(path)
-        .expect("open temp file");
-    file.set_modified(SystemTime::now() - Duration::from_secs(3600))
-        .expect("age temp file");
 }
 
 /// Spec scenarios "A killed terminal session is reported with recovery
@@ -375,6 +237,15 @@ fn a_killed_session_is_reported_marked_stopped_and_recovered_by_start() {
     fx.kill_terminal_session();
 
     let (_, doc) = fx.doctor_json(&[]);
+    assert!(
+        doc["repairs"].is_null(),
+        "repairs is null without --fix: {doc}"
+    );
+    assert_eq!(
+        fx.receipt().status,
+        SessionStatus::Active,
+        "doctor without --fix repairs nothing"
+    );
     let gone = check(&doc, "session.gone");
     assert_eq!(gone["status"], "warn", "{doc}");
     assert_eq!(gone["group"], "Session");
@@ -447,234 +318,4 @@ fn a_killed_session_is_reported_marked_stopped_and_recovered_by_start() {
         assert!(path.is_dir(), "{} must survive recovery", path.display());
     }
     let _ = fx.paw(&["stop"]);
-}
-
-/// Spec scenarios "JSON lists repairs" and "A dead active record becomes
-/// stopped" (record-level), plus the leftover temp file repair.
-#[test]
-fn fix_json_lists_each_repair_with_the_five_keys() {
-    let fx = Fixture::new("json", false);
-    let wt = fx.add_worktree("feat/one", "one");
-    fx.write_receipt(SessionStatus::Active, &[("feat/one", &wt)], None);
-    let temp = fx
-        .sessions_dir()
-        .join(format!("{}.json.999.0.tmp", fx.session_name));
-    fs::write(&temp, "{}").expect("write temp file");
-    make_old(&temp);
-    let young = fx
-        .sessions_dir()
-        .join(format!("{}.json.999.1.tmp", fx.session_name));
-    fs::write(&young, "{}").expect("write young temp file");
-
-    let (_, doc) = fx.doctor_json(&["--fix"]);
-
-    for entry in repairs(&doc) {
-        for key in ["id", "action", "target", "outcome", "detail"] {
-            assert!(entry.get(key).is_some(), "repair lacks {key}: {entry}");
-        }
-    }
-    assert_eq!(repair(&doc, "mark-stopped")["outcome"], "applied", "{doc}");
-    assert_eq!(repair(&doc, "mark-stopped")["id"], "session.gone");
-    assert_eq!(repair(&doc, "delete-temp-file")["outcome"], "applied");
-    assert_eq!(
-        check(&doc, "session.gone")["status"],
-        "ok",
-        "re-check: {doc}"
-    );
-    assert_eq!(check(&doc, "session.temp-leftover")["status"], "ok");
-    assert_eq!(fx.receipt().status, SessionStatus::Stopped);
-    assert!(!temp.exists(), "the old temp file is deleted");
-    assert!(young.exists(), "a temp file younger than 60 s is kept");
-    assert!(wt.is_dir());
-}
-
-/// Spec scenario "A stale discovery file is rewritten for a live session".
-#[test]
-#[serial]
-fn a_live_sessions_deleted_discovery_file_is_rewritten() {
-    if !tmux_available() {
-        return;
-    }
-    let fx = Fixture::new("discovery", false);
-    fx.start("feat/a,feat/b");
-    fs::remove_file(fx.discovery_file()).expect("delete discovery file");
-
-    let (_, before) = fx.doctor_json(&[]);
-    assert_eq!(check(&before, "session.discovery-stale")["status"], "warn");
-
-    let (_, doc) = fx.doctor_json(&["--fix"]);
-    assert_eq!(repair(&doc, "rewrite-discovery")["outcome"], "applied");
-    let discovery: git_paw::session::RepoSessionFile =
-        serde_json::from_str(&fs::read_to_string(fx.discovery_file()).expect("rewritten"))
-            .expect("parses");
-    let receipt = fx.receipt();
-    assert_eq!(discovery.agents.len(), receipt.worktrees.len());
-    let panes = fx.panes();
-    for agent in &discovery.agents {
-        assert!(
-            receipt
-                .worktrees
-                .iter()
-                .any(|w| w.worktree_path == agent.worktree_path),
-            "{agent:?}"
-        );
-        let (_, _, pane_path) = panes
-            .iter()
-            .find(|(i, _, _)| *i == agent.pane_index)
-            .unwrap_or_else(|| panic!("no pane {} in {panes:?}", agent.pane_index));
-        assert_eq!(canon(pane_path), canon(&agent.worktree_path));
-    }
-    assert_eq!(check(&doc, "session.discovery-stale")["status"], "ok");
-    let _ = fx.paw(&["stop"]);
-}
-
-/// Spec scenario "No process is started or stopped".
-#[test]
-#[serial]
-fn fix_starts_and_signals_nothing_for_an_unreachable_broker() {
-    if !tmux_available() {
-        return;
-    }
-    let fx = Fixture::new("broker", false);
-    fx.start("feat/a");
-    let port = free_port();
-    let mut receipt: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(fx.session_file()).unwrap()).unwrap();
-    receipt["broker_port"] = port.into();
-    receipt["broker_bind"] = "127.0.0.1".into();
-    fs::write(fx.session_file(), receipt.to_string()).unwrap();
-    let panes_before = fx.panes();
-    assert!(!panes_before.is_empty());
-
-    let (_, doc) = fx.doctor_json(&["--fix"]);
-
-    assert_eq!(
-        fx.panes(),
-        panes_before,
-        "surfaces and their processes unchanged"
-    );
-    assert!(
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "no broker was started on the recorded port"
-    );
-    assert_eq!(fx.receipt().status, SessionStatus::Active);
-    let unreachable = check(&doc, "session.broker-unreachable");
-    assert_eq!(unreachable["status"], "warn", "{doc}");
-    let remedy = unreachable["remedy"].as_str().unwrap_or_default();
-    assert!(remedy.contains("git paw pause") && remedy.contains("git paw start"));
-    assert!(
-        repairs(&doc)
-            .iter()
-            .all(|r| r["id"] != "session.broker-unreachable"),
-        "the broker drift is report-only: {doc}"
-    );
-    let _ = fx.paw(&["stop"]);
-}
-
-/// Serves one `GET /status` answer claiming to be another repository's
-/// broker, on a fresh port, for as long as the test runs.
-fn foreign_broker() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut buf = [0u8; 1024];
-            let _ = stream.read(&mut buf);
-            let body = r#"{"git_paw":true,"repo_root":"/some/other/repository\u001b[2Kspoof"}"#;
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-    port
-}
-
-/// Spec scenarios "A broker serving another repository fails the check" and
-/// "No session is informational".
-#[test]
-fn a_foreign_broker_fails_and_no_session_is_informational() {
-    let fx = Fixture::new("foreign", false);
-
-    let (_, none) = fx.doctor_json(&[]);
-    let session_checks: Vec<&serde_json::Value> = none["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|c| c["group"] == "Session")
-        .collect();
-    assert_eq!(session_checks.len(), 1, "{none}");
-    assert_eq!(session_checks[0]["status"], "ok");
-    assert!(
-        session_checks[0]["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("no session"),
-        "{none}"
-    );
-
-    let wt = fx.add_worktree("feat/f", "f");
-    fx.write_receipt(
-        SessionStatus::Stopped,
-        &[("feat/f", &wt)],
-        Some(foreign_broker()),
-    );
-    let (code, doc) = fx.doctor_json(&[]);
-    let foreign = check(&doc, "session.broker-foreign");
-    assert_eq!(foreign["status"], "fail", "{doc}");
-    assert!(
-        foreign["remedy"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("[broker] port"),
-        "{foreign}"
-    );
-    let detail = foreign["detail"].as_str().unwrap_or_default();
-    assert!(
-        detail.contains("/some/other/repository") && !detail.contains('\u{1b}'),
-        "the reported repository is shown without control characters: {detail:?}"
-    );
-    assert_ne!(code, 0, "a ✗ exits non-zero");
-}
-
-/// Spec scenario "Doctor does not mutate state": without `--fix`, nothing
-/// under `.git-paw/`, no session file and no worktree registration changes.
-#[test]
-fn doctor_without_fix_is_read_only_over_a_drifted_session() {
-    let fx = Fixture::new("readonly", false);
-    let gone = fx.add_worktree("feat/x", "x");
-    fx.write_receipt(SessionStatus::Active, &[("feat/x", &gone)], None);
-    fs::remove_dir_all(&gone).expect("delete worktree");
-    let temp = fx
-        .sessions_dir()
-        .join(format!("{}.json.1.0.tmp", fx.session_name));
-    fs::write(&temp, "{}").unwrap();
-    make_old(&temp);
-    fs::remove_file(fx.discovery_file()).unwrap();
-
-    let paw_before = snapshot(&fx.repo.join(".git-paw"));
-    let sessions_before = snapshot(&fx.sessions_dir());
-    let worktrees_before = git(&fx.repo, &["worktree", "list", "--porcelain"]);
-
-    let _ = fx.paw(&["doctor"]);
-    let (_, doc) = fx.doctor_json(&[]);
-    assert_eq!(
-        check(&doc, "session.gone")["status"],
-        "warn",
-        "drift is present: {doc}"
-    );
-    assert!(
-        doc.get("repairs") == Some(&serde_json::Value::Null),
-        "repairs is null without --fix: {doc}"
-    );
-
-    assert_eq!(snapshot(&fx.repo.join(".git-paw")), paw_before);
-    assert_eq!(snapshot(&fx.sessions_dir()), sessions_before);
-    assert_eq!(
-        git(&fx.repo, &["worktree", "list", "--porcelain"]),
-        worktrees_before
-    );
 }

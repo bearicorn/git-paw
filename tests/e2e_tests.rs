@@ -147,27 +147,36 @@ fn preset_not_found_returns_error() {
         .env_remove("XDG_CONFIG_HOME")
         .args(["start", "--preset", "nonexistent"])
         .assert()
-        .failure()
+        .code(1)
         .stderr(predicate::str::contains("not found"));
 }
 
 // ---------------------------------------------------------------------------
-// Stop and purge from repo with no session
+// Stop, status and purge from a repo with no session
 // ---------------------------------------------------------------------------
 
+/// None of the three asks anything or fails: each says there is no session
+/// and exits 0 (`stop` never prompts; `purge --force` skips confirmation).
 #[test]
-fn stop_with_no_session() {
+fn stop_status_and_purge_with_no_session_say_so_and_succeed() {
     let tr = setup_test_repo();
+    let home = TempDir::new().expect("home tempdir");
 
-    cmd()
-        .current_dir(tr.path())
-        .arg("stop")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("No active session"));
+    for (args, expected) in [
+        (&["stop"][..], "No active session"),
+        (&["status"][..], "No session"),
+        (&["purge", "--force"][..], "No session to purge"),
+    ] {
+        cmd()
+            .current_dir(tr.path())
+            .env("HOME", home.path())
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .args(args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected));
+    }
 }
 
 /// Spec `supervisor-launch` — "Purge --force skips confirmation but retains
@@ -275,187 +284,9 @@ fn branch_tip(repo: &Path, branch: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-#[test]
-fn purge_with_no_session() {
-    let tr = setup_test_repo();
-    let home = TempDir::new().expect("home tempdir");
-
-    cmd()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["purge", "--force"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("No session to purge"));
-}
-
-// ---------------------------------------------------------------------------
-// Status
-// ---------------------------------------------------------------------------
-
-#[test]
-fn status_with_no_session() {
-    let tr = setup_test_repo();
-
-    cmd()
-        .current_dir(tr.path())
-        .arg("status")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("No session"));
-}
-
-// ---------------------------------------------------------------------------
-// Not-a-repo errors
-// ---------------------------------------------------------------------------
-
-#[test]
-fn stop_from_non_git_dir_fails() {
-    let tmp = TempDir::new().expect("create temp dir");
-
-    cmd()
-        .current_dir(tmp.path())
-        .arg("stop")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Not a git repository"));
-}
-
-#[test]
-fn status_from_non_git_dir_fails() {
-    let tmp = TempDir::new().expect("create temp dir");
-
-    cmd()
-        .current_dir(tmp.path())
-        .arg("status")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Not a git repository"));
-}
-
-// ---------------------------------------------------------------------------
-// Init
-// ---------------------------------------------------------------------------
-
-#[test]
-fn init_creates_git_paw_dir() {
-    let tr = setup_test_repo();
-
-    cmd()
-        .current_dir(tr.path())
-        .arg("init")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .assert()
-        .success()
-        .stdout(
-            predicate::str::contains("Created .git-paw/")
-                .and(predicate::str::contains("Initialized git-paw")),
-        );
-
-    assert!(tr.path().join(".git-paw").is_dir());
-    assert!(tr.path().join(".git-paw/config.toml").exists());
-    assert!(tr.path().join(".git-paw/logs").is_dir());
-    // core-init / *Init injects an orchestrator pointer section into the root
-    // AGENTS.md* (orchestrator-skill-export): init creates it when absent,
-    // holding only the pointer section.
-    let agents_md = std::fs::read_to_string(tr.path().join("AGENTS.md")).expect("AGENTS.md");
-    assert!(agents_md.contains("<!-- git-paw-orchestrator:start -->"));
-}
-
-#[test]
-fn init_outside_git_repo_fails() {
-    let tmp = TempDir::new().expect("create temp dir");
-
-    cmd()
-        .current_dir(tmp.path())
-        .arg("init")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Not a git repository"));
-}
-
 // ---------------------------------------------------------------------------
 // From-specs
 // ---------------------------------------------------------------------------
-
-#[test]
-fn from_specs_no_specs_config_returns_error() {
-    let tr = setup_test_repo();
-
-    // Create a .git-paw/config.toml without [specs] section
-    let config = tr.path().join(".git-paw").join("config.toml");
-    fs::create_dir_all(config.parent().unwrap()).expect("create config dir");
-    fs::write(&config, "# no specs section\n").expect("write config");
-
-    let home = TempDir::new().expect("home tempdir");
-    cmd()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--from-specs"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("[specs]"));
-}
-
-#[test]
-fn from_specs_dry_run_with_valid_specs_shows_plan() {
-    let tr = setup_test_repo();
-
-    // Create config with [specs] section pointing to openspec/changes
-    let paw_dir = tr.path().join(".git-paw");
-    fs::create_dir_all(&paw_dir).expect("create .git-paw");
-    fs::write(
-        paw_dir.join("config.toml"),
-        "[specs]\ndir = \"openspec/changes\"\ntype = \"openspec\"\n",
-    )
-    .expect("write config");
-
-    // Register "echo" as a custom CLI so detection finds it
-    let config_content = fs::read_to_string(paw_dir.join("config.toml")).unwrap();
-    fs::write(
-        paw_dir.join("config.toml"),
-        format!("{config_content}\n[clis.echo]\ncommand = \"/bin/echo\"\n"),
-    )
-    .expect("append cli");
-
-    // Create a spec with tasks.md
-    let spec_dir = tr.path().join("openspec/changes/add-auth");
-    fs::create_dir_all(&spec_dir).expect("create spec dir");
-    fs::write(spec_dir.join("tasks.md"), "Implement authentication\n").expect("write tasks.md");
-
-    let home = TempDir::new().expect("home tempdir");
-    cmd()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--from-specs", "--dry-run", "--cli", "echo"])
-        .assert()
-        .success()
-        .stdout(
-            predicate::str::contains("Dry run")
-                .and(predicate::str::contains("spec/add-auth"))
-                .and(predicate::str::contains("echo")),
-        );
-}
 
 #[test]
 fn from_specs_empty_specs_dir_prints_no_pending() {
@@ -486,39 +317,6 @@ fn from_specs_empty_specs_dir_prints_no_pending() {
 }
 
 // ---------------------------------------------------------------------------
-// Replay
-// ---------------------------------------------------------------------------
-
-#[test]
-fn replay_list_with_no_logs_shows_message() {
-    let tr = setup_test_repo();
-
-    cmd()
-        .current_dir(tr.path())
-        .args(["replay", "--list"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("No session records"));
-}
-
-#[test]
-fn replay_nonexistent_branch_shows_error() {
-    let tr = setup_test_repo();
-
-    // A legacy record with one capture, so a record is selected.
-    let log_dir = tr.path().join(".git-paw/logs/paw-test");
-    fs::create_dir_all(&log_dir).expect("create log dir");
-    fs::write(log_dir.join("main.log"), "some log content").expect("write log");
-
-    cmd()
-        .current_dir(tr.path())
-        .args(["replay", "nonexistent-branch", "--raw"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("nonexistent-branch"));
-}
-
-// ---------------------------------------------------------------------------
 // Tmux-dependent
 // ---------------------------------------------------------------------------
 
@@ -538,44 +336,14 @@ fn tmux_session_create_and_kill_lifecycle() {
     let session_name = "paw-e2e-lifecycle-test";
     cleanup_session(session_name);
 
-    let tmp = TempDir::new().expect("create temp dir");
-    let worktree_path = tmp.path().to_string_lossy().to_string();
-
-    let session = TmuxSessionBuilder::new("e2e-lifecycle-test")
-        .add_pane(PaneSpec {
-            branch: "feat/auth".into(),
-            worktree: worktree_path.clone(),
-            cli_command: "echo hello".into(),
-            ..Default::default()
-        })
-        .build()
-        .expect("build session");
-
-    session.execute().expect("execute session");
-
-    assert!(
-        is_session_alive(session_name).expect("check session"),
-        "session should be alive after creation"
-    );
-
-    kill_session(session_name).expect("kill session");
-
     assert!(
         !is_session_alive(session_name).expect("check session"),
-        "session should be dead after kill"
+        "no session should exist before creation"
     );
-}
-
-#[test]
-#[serial]
-fn tmux_session_with_five_panes_and_different_clis() {
-    ensure_tmux_installed().expect("tmux must be installed to run this test");
-
-    let tmux_env = helpers::tmux_test_env();
-    let _proc_env = tmux_env.apply_to_process();
-
-    let session_name = "paw-e2e-multipane-test";
-    cleanup_session(session_name);
+    assert!(
+        attach(session_name).is_err(),
+        "attach to a nonexistent session should fail"
+    );
 
     let tmp = TempDir::new().expect("create temp dir");
     let worktree = tmp.path().to_string_lossy().to_string();
@@ -588,7 +356,7 @@ fn tmux_session_with_five_panes_and_different_clis() {
         ("refactor/cache", "amp"),
     ];
 
-    let mut builder = TmuxSessionBuilder::new("e2e-multipane-test");
+    let mut builder = TmuxSessionBuilder::new("e2e-lifecycle-test");
     for (branch, cli) in &panes {
         builder = builder.add_pane(PaneSpec {
             branch: (*branch).into(),
@@ -603,10 +371,9 @@ fn tmux_session_with_five_panes_and_different_clis() {
 
     assert!(
         is_session_alive(session_name).expect("check session"),
-        "5-pane session should be alive"
+        "session should be alive after creation"
     );
 
-    // Verify pane count
     let output = std::process::Command::new("tmux")
         .args(["list-panes", "-t", session_name, "-F", "#{pane_index}"])
         .output()
@@ -614,7 +381,7 @@ fn tmux_session_with_five_panes_and_different_clis() {
     let pane_count = String::from_utf8_lossy(&output.stdout).lines().count();
     assert_eq!(pane_count, 5, "session should have 5 panes");
 
-    // Verify each pane's title is its branch id (the per-pane labelling from
+    // Each pane's title is its branch id (the per-pane labelling from
     // supervisor-pane-affordances — title is the branch only, not the CLI).
     let output = std::process::Command::new("tmux")
         .args(["list-panes", "-t", session_name, "-F", "#{pane_title}"])
@@ -635,150 +402,34 @@ fn tmux_session_with_five_panes_and_different_clis() {
         );
     }
 
-    cleanup_session(session_name);
-}
+    kill_session(session_name).expect("kill session");
 
-#[test]
-#[serial]
-fn tmux_is_session_alive_returns_false_for_nonexistent() {
-    ensure_tmux_installed().expect("tmux must be installed to run this test");
-
-    let tmux_env = helpers::tmux_test_env();
-    let _proc_env = tmux_env.apply_to_process();
-
-    let alive = is_session_alive("paw-definitely-does-not-exist-xyz").expect("check session");
-    assert!(!alive);
+    assert!(
+        !is_session_alive(session_name).expect("check session"),
+        "session should be dead after kill"
+    );
 }
 
 // ---------------------------------------------------------------------------
-// Exit code verification
+// Not-a-repo errors
 // ---------------------------------------------------------------------------
 
 #[test]
-fn error_exit_code_is_1_for_not_a_git_repo() {
+fn repo_commands_outside_a_git_repo_exit_1_naming_it() {
     let tmp = TempDir::new().expect("create temp dir");
-
-    cmd()
-        .current_dir(tmp.path())
-        .arg("start")
-        .env("HOME", tempfile::tempdir().unwrap().path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("Not a git repository"));
-}
-
-#[test]
-fn error_exit_code_is_1_for_preset_not_found() {
-    let tr = setup_test_repo();
     let home = TempDir::new().expect("home tempdir");
 
-    cmd()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--preset", "nonexistent"])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("not found"));
-}
-
-// ---------------------------------------------------------------------------
-// tmux::attach
-// ---------------------------------------------------------------------------
-
-#[test]
-#[serial]
-fn attach_fails_for_nonexistent_session() {
-    ensure_tmux_installed().expect("tmux must be installed to run this test");
-
-    let tmux_env = helpers::tmux_test_env();
-    let _proc_env = tmux_env.apply_to_process();
-
-    let result = attach("paw-e2e-attach-nonexistent-xyz");
-    assert!(result.is_err(), "attach to nonexistent session should fail");
-}
-
-// ---------------------------------------------------------------------------
-// From-specs — markdown format dry run
-// ---------------------------------------------------------------------------
-
-#[test]
-fn from_specs_markdown_format_dry_run() {
-    let tr = setup_test_repo();
-
-    // Create config with [specs] section using markdown type
-    let paw_dir = tr.path().join(".git-paw");
-    fs::create_dir_all(&paw_dir).expect("create .git-paw");
-    fs::write(
-        paw_dir.join("config.toml"),
-        "[specs]\ndir = \"specs\"\ntype = \"markdown\"\n\n[clis.echo]\ncommand = \"/bin/echo\"\n",
-    )
-    .expect("write config");
-
-    // Create a markdown spec file with paw_status: pending frontmatter
-    let specs_dir = tr.path().join("specs");
-    fs::create_dir_all(&specs_dir).expect("create specs dir");
-    fs::write(
-        specs_dir.join("add-auth.md"),
-        "---\npaw_status: pending\n---\nImplement authentication\n",
-    )
-    .expect("write spec");
-
-    let home = TempDir::new().expect("home tempdir");
-    cmd()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--from-specs", "--dry-run", "--cli", "echo"])
-        .assert()
-        .success()
-        .stdout(
-            predicate::str::contains("Dry run")
-                .and(predicate::str::contains("add-auth"))
-                .and(predicate::str::contains("echo")),
-        );
-}
-
-// ---------------------------------------------------------------------------
-// From-specs — skips done markdown specs
-// ---------------------------------------------------------------------------
-
-#[test]
-fn from_specs_skips_done_markdown_specs() {
-    let tr = setup_test_repo();
-
-    // Create config with [specs] section using markdown type
-    let paw_dir = tr.path().join(".git-paw");
-    fs::create_dir_all(&paw_dir).expect("create .git-paw");
-    fs::write(
-        paw_dir.join("config.toml"),
-        "[specs]\ndir = \"specs\"\ntype = \"markdown\"\n\n[clis.echo]\ncommand = \"/bin/echo\"\n",
-    )
-    .expect("write config");
-
-    // Create a markdown spec file with paw_status: done (not pending)
-    let specs_dir = tr.path().join("specs");
-    fs::create_dir_all(&specs_dir).expect("create specs dir");
-    fs::write(
-        specs_dir.join("add-auth.md"),
-        "---\npaw_status: done\n---\nAlready implemented\n",
-    )
-    .expect("write spec");
-
-    let home = TempDir::new().expect("home tempdir");
-    cmd()
-        .current_dir(tr.path())
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["start", "--from-specs"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("No pending specs"));
+    for command in ["start", "stop", "status", "init"] {
+        cmd()
+            .current_dir(tmp.path())
+            .arg(command)
+            .env("HOME", home.path())
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("Not a git repository"));
+    }
 }
 
 #[test]

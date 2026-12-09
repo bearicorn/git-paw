@@ -2795,7 +2795,8 @@ fn a_manual_worker_profile_is_evaluated_at_its_own_level() {
     assert_eq!(checks[0].status, CheckStatus::Ok, "{checks:?}");
 }
 
-/// Scenario "A spec's profile resolves to its CLI".
+/// Scenario "A spec's profile resolves to its CLI": the spec-worker row
+/// reports the profile's CLI, not `default_spec_cli`.
 #[test]
 fn a_specs_profile_resolves_to_its_cli() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -2807,6 +2808,7 @@ fn a_specs_profile_resolves_to_its_cli() {
     )
     .unwrap();
     let mut config = PawConfig::default();
+    config.default_spec_cli = Some("alpha".into());
     config.specs = Some(crate::config::SpecsConfig {
         wave: None,
         spec_type: Some("markdown".into()),
@@ -2818,6 +2820,8 @@ fn a_specs_profile_resolves_to_its_cli() {
     );
     let probe = probe_spec_cli(&config, tmp.path());
     assert_eq!(probe.resolved_clis, vec!["beta".to_string()]);
+    let row = check_spec_cli(&probe);
+    assert!(row.detail.contains("beta"), "{row:?}");
 }
 
 /// `--fix` re-probes the terminal under the session lock: a session observed
@@ -3261,4 +3265,808 @@ inherit_operator_config = true
         [user_settings_cli("claude", Claude, false)]
     );
     assert!(worker_user_settings_clis(&empty, || false).is_empty());
+}
+
+// -- Probes over real files: the probe layer feeding each check -------------
+//
+// These run a probe against a throwaway repository and feed its result to the
+// check, so a probe that reads the wrong file or path fails here too. Inputs
+// are passed in (config parsed from text, an explicit sessions directory, a
+// fake terminal), so nothing depends on this machine's own config or sessions.
+
+/// Runs `git` in `dir`, panicking with its stderr when it fails.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A git repository with one commit, at a canonical path.
+fn git_repo() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@e.st"],
+        &["config", "user.name", "Test"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        git(&root, args);
+    }
+    std::fs::write(root.join("README.md"), "# test").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-q", "-m", "initial"]);
+    (tmp, root)
+}
+
+/// Writes `.git-paw/config.toml` and installs the bundled packages the way
+/// `git paw init` does, returning the configuration they were rendered from.
+fn provision(root: &Path) -> PawConfig {
+    std::fs::create_dir_all(root.join(".git-paw")).unwrap();
+    std::fs::write(root.join(".git-paw/config.toml"), "").unwrap();
+    let config = PawConfig::default();
+    crate::init::refresh_root_scripts(root, &config).unwrap();
+    config
+}
+
+// -- Sandbox mode, from the config a user writes --------------------------
+
+/// The sandbox-mode rows doctor reports for repository config `text`.
+fn sandbox_rows_for(text: &str) -> Vec<CheckResult> {
+    let config: PawConfig = text.parse().expect("config parses");
+    check_sandbox_mode(&probe_sandbox_mode(&config, &SpecCliProbe::default()))
+}
+
+/// Scenario "A declared sandbox is reported".
+#[test]
+fn a_declared_wrapper_sandbox_in_config_is_reported_as_declared() {
+    let rows = sandbox_rows_for(
+        "default_cli = \"sbx\"\n\n[clis.sbx]\ncommand = \"/bin/sh\"\nsandbox = \"wrapper\"\n",
+    );
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].status, CheckStatus::Ok, "{rows:?}");
+    assert!(rows[0].detail.contains("wrapper (declared)"), "{rows:?}");
+    let human = render_human(&rows);
+    assert!(human.contains("sbx: wrapper (declared)"), "{human}");
+}
+
+/// Scenario "Unsandboxed full-auto warns".
+#[test]
+fn unsandboxed_full_auto_in_config_warns_naming_the_cli_and_does_not_fail() {
+    let rows = sandbox_rows_for(
+        "default_cli = \"claude\"\n\n[supervisor]\nagent_approval = \"full-auto\"\n",
+    );
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.status, CheckStatus::Warn, "{row:?}");
+    assert!(row.detail.contains("claude"), "{row:?}");
+    assert!(
+        row.remedy
+            .as_deref()
+            .is_some_and(|r| r.contains("sandbox guide")),
+        "the remedy must point at the sandbox documentation: {row:?}"
+    );
+}
+
+/// Scenario "A declared sandbox at full-auto is not shown as verified".
+#[test]
+fn a_declared_sandbox_at_full_auto_in_config_warns_declared_not_verified() {
+    let rows = sandbox_rows_for(
+        "default_cli = \"sbx\"\n\n[supervisor]\nagent_approval = \"full-auto\"\n\n\
+         [clis.sbx]\ncommand = \"/bin/sh\"\nsandbox = \"wrapper\"\n",
+    );
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].status, CheckStatus::Warn, "{rows:?}");
+    assert!(
+        rows[0].detail.contains("declared, not verified"),
+        "{rows:?}"
+    );
+}
+
+/// Scenario "A wrapper that is the agent CLI itself warns".
+#[test]
+fn a_wrapper_declared_in_config_on_the_agent_cli_itself_warns() {
+    let rows = sandbox_rows_for(
+        "default_cli = \"sbx\"\n\n[clis.sbx]\ncommand = \"claude\"\nfamily = \"claude\"\n\
+         sandbox = \"wrapper\"\n",
+    );
+    assert_eq!(rows[0].status, CheckStatus::Warn, "{rows:?}");
+    assert!(rows[0].detail.contains("`claude`"), "{rows:?}");
+}
+
+/// Scenario "Doctor reports a launch the sandbox rule would refuse".
+#[test]
+fn a_native_sandbox_full_auto_would_disable_fails_doctor() {
+    let config: PawConfig =
+        "default_cli = \"codex\"\n\n[supervisor]\nagent_approval = \"full-auto\"\n\n\
+         [clis.codex]\ncommand = \"codex\"\nsandbox = \"native\"\n"
+            .parse()
+            .expect("config parses");
+    let checks = run_checks(&Probes {
+        environment: healthy_environment(),
+        sandbox_mode: probe_sandbox_mode(&config, &SpecCliProbe::default()),
+        ..Probes::default()
+    });
+    let row = row_for(&checks, "codex");
+    assert_eq!(row.status, CheckStatus::Fail, "{row:?}");
+    assert!(row.detail.contains("[clis.codex].approval_args"), "{row:?}");
+    assert_ne!(exit_code(&checks), 0, "a ✗ fails doctor");
+}
+
+// -- Spec-workflow reachability over a real repository ---------------------
+
+/// The repo-relative path of the `/opsx:apply` definition doctor looks for.
+const OPSX_APPLY_DEFINITION: &str = ".claude/commands/opsx/apply.md";
+
+/// Provisions an `OpenSpec` repository with one discoverable change and the
+/// `/opsx:apply` definition at its root, either committed or left ignored, and
+/// returns `config` parsed.
+fn openspec_repo(root: &Path, config: &str, committed: bool) -> PawConfig {
+    std::fs::create_dir_all(root.join(".git-paw")).unwrap();
+    std::fs::write(root.join(".git-paw/config.toml"), config).unwrap();
+    let change = root.join("openspec/changes/demo-change");
+    std::fs::create_dir_all(&change).unwrap();
+    std::fs::write(change.join("tasks.md"), "## 1. Work\n\n- [ ] 1.1 do it\n").unwrap();
+    let definition = root.join(OPSX_APPLY_DEFINITION);
+    std::fs::create_dir_all(definition.parent().unwrap()).unwrap();
+    std::fs::write(&definition, "# /opsx:apply\n").unwrap();
+    if committed {
+        git(root, &["add", "--", OPSX_APPLY_DEFINITION]);
+        git(root, &["commit", "-q", "-m", "add the workflow definition"]);
+    } else {
+        // The GP-30 condition: the spec tool's directory is ignored, so the
+        // definition never travels into a worktree.
+        std::fs::write(root.join(".gitignore"), ".claude/\n").unwrap();
+    }
+    config.parse().expect("config parses")
+}
+
+/// An `OpenSpec` config whose only worker CLI is `claude`, under `placement`.
+fn claude_openspec_config(placement: &str) -> String {
+    format!(
+        "default_spec_cli = \"claude\"\nworktree_placement = \"{placement}\"\n\n\
+         [specs]\ntype = \"openspec\"\ndir = \"openspec/changes\"\n"
+    )
+}
+
+/// The spec-workflow check doctor reports when run from `root`.
+fn spec_workflow_from(config: &PawConfig, root: &Path) -> CheckResult {
+    let spec_cli = probe_spec_cli(config, root);
+    check_spec_workflow(&probe_spec_workflow(
+        config,
+        root,
+        config.worktree_placement(),
+        &spec_cli,
+    ))
+}
+
+/// Scenario "A family variant uses its family's locations": a `[clis.<name>]`
+/// entry declaring `family = "claude"` keeps its definitions where Claude
+/// Code does.
+#[test]
+fn a_family_variant_finds_its_familys_workflow_definitions() {
+    let (_tmp, root) = git_repo();
+    let config = openspec_repo(
+        &root,
+        "default_spec_cli = \"claude-opus\"\nworktree_placement = \"sibling\"\n\n\
+         [clis.claude-opus]\ncommand = \"claude\"\nfamily = \"claude\"\n\n\
+         [specs]\ntype = \"openspec\"\ndir = \"openspec/changes\"\n",
+        true,
+    );
+    let check = spec_workflow_from(&config, &root);
+    assert_eq!(check.status, CheckStatus::Ok, "{check:?}");
+    assert!(
+        check
+            .detail
+            .contains("is reachable from every worktree for claude-opus"),
+        "{check:?}"
+    );
+}
+
+/// `git worktree add` populates from a commit, so an index entry alone does
+/// not make the command reachable.
+#[test]
+fn a_staged_but_uncommitted_definition_warns_under_sibling_placement() {
+    let (_tmp, root) = git_repo();
+    let config = openspec_repo(&root, &claude_openspec_config("sibling"), false);
+    git(&root, &["add", "-f", "--", OPSX_APPLY_DEFINITION]);
+    let check = spec_workflow_from(&config, &root);
+    assert_eq!(check.status, CheckStatus::Warn, "{check:?}");
+}
+
+/// Agents run their gates from inside their own worktree, whose root never
+/// carries the ignored definition: presence is read at the main checkout.
+#[test]
+fn child_placement_still_passes_when_doctor_runs_inside_the_worktree() {
+    let (_tmp, root) = git_repo();
+    let config = openspec_repo(&root, &claude_openspec_config("child"), false);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "provision"]);
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "agent",
+            ".git-paw/worktrees/agent",
+        ],
+    );
+    let worktree = root.join(".git-paw/worktrees/agent");
+    assert!(
+        !worktree.join(OPSX_APPLY_DEFINITION).exists(),
+        "the ignored definition must not be in the worktree"
+    );
+
+    let check = spec_workflow_from(&config, &worktree);
+    assert_eq!(check.status, CheckStatus::Ok, "{check:?}");
+    assert!(
+        check.detail.contains("is reachable from every worktree"),
+        "{check:?}"
+    );
+}
+
+// -- Bundled scripts over an installed repository --------------------------
+
+/// The bundled-scripts checks doctor reports for `root`.
+fn bundled_checks(root: &Path, config: &PawConfig) -> Vec<CheckResult> {
+    check_bundled_scripts(&probe_bundled_scripts(root, Some(config)))
+}
+
+/// skill-packages: *A registered helper is installed by init and checked by
+/// doctor*, and provisioning leaves no bundled-script ✗ (a ⚠ alone exits 0).
+#[test]
+fn provisioning_installs_and_reports_every_registered_helper_with_no_failure() {
+    let (_tmp, root) = git_repo();
+    let config = provision(&root);
+    let checks = bundled_checks(&root, &config);
+
+    for check in &checks {
+        assert_ne!(
+            check.status,
+            CheckStatus::Fail,
+            "provisioning should resolve every bundled-script ✗: {check:?}"
+        );
+    }
+    assert_eq!(exit_code(&checks), 0, "⚠-only reports exit 0: {checks:#?}");
+
+    let helpers: Vec<&str> = crate::skills::bundled_packages()
+        .iter()
+        .flat_map(|p| p.scripts)
+        .map(crate::skills::BundledFile::file_name)
+        .collect();
+    assert!(!helpers.is_empty(), "the registry lists helper scripts");
+    for name in helpers {
+        assert!(
+            root.join(crate::init::COMPAT_SCRIPTS_DIR)
+                .join(name)
+                .is_file(),
+            "the compatibility copy of {name} should be installed"
+        );
+        assert!(
+            crate::skills::bundled_packages().iter().any(|p| root
+                .join(p.install_dir())
+                .join("scripts")
+                .join(name)
+                .is_file()),
+            "{name} should be installed in its package"
+        );
+        assert!(
+            checks.iter().any(|c| c.name == name),
+            "doctor should report {name}: {checks:#?}"
+        );
+    }
+}
+
+/// preflight-diagnostics / Scenario: A bundled script is missing — in an
+/// initialised repository, a missing package helper is ✗ naming `git paw init`.
+#[test]
+fn a_missing_package_helper_fails_naming_init() {
+    let (_tmp, root) = git_repo();
+    let config = provision(&root);
+    std::fs::remove_file(root.join(".git-paw/skills/orchestrator/scripts/sweep.sh")).unwrap();
+
+    let checks = bundled_checks(&root, &config);
+    let sweep = checks
+        .iter()
+        .find(|c| {
+            c.name == "sweep.sh"
+                && c.detail
+                    .contains(".git-paw/skills/orchestrator/scripts/sweep.sh")
+        })
+        .unwrap_or_else(|| panic!("sweep.sh should be checked: {checks:#?}"));
+    assert_eq!(sweep.status, CheckStatus::Fail, "{sweep:?}");
+    assert!(
+        sweep
+            .remedy
+            .as_deref()
+            .is_some_and(|r| r.contains("git paw init")),
+        "the remedy should point at `git paw init`: {sweep:?}"
+    );
+    assert_ne!(exit_code(&checks), 0);
+}
+
+/// The main checkout's `.claude/settings.local.json`.
+fn local_settings(root: &Path) -> PathBuf {
+    root.join(".claude/settings.local.json")
+}
+
+/// preflight-diagnostics: a durable broad grant already in the project's
+/// settings is listed; a specific one is not.
+#[test]
+fn doctor_lists_a_broad_grant_the_user_already_had() {
+    let (_tmp, root) = git_repo();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(
+        local_settings(&root),
+        r#"{"permissions":{"allow":["Bash(git push:*)","Bash(npm run test:*)"]}}"#,
+    )
+    .unwrap();
+
+    let checks = crate::cli_setup::doctor::check_broad_grants(&probe_broad_grants(&root));
+    let advisory = named(&checks, "project CLI grants");
+    assert_eq!(advisory.status, CheckStatus::Warn, "{advisory:?}");
+    assert!(advisory.detail.contains("Bash(git push:*)"), "{advisory:?}");
+    assert!(!advisory.detail.contains("npm run test"), "{advisory:?}");
+}
+
+/// preflight-diagnostics: grant residue is reported per file across both
+/// settings files, with a by-hand remedy, and never as a failure.
+#[test]
+fn doctor_warns_about_grant_residue_in_both_settings_files() {
+    let (_tmp, root) = git_repo();
+    let claude = root.join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    // The shared file carries the inert seed earlier versions wrote; the local
+    // one two durable grants from before the per-subcommand table.
+    std::fs::write(
+        claude.join("settings.json"),
+        r#"{"allowed_bash_prefixes":["git "]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        claude.join("settings.local.json"),
+        r#"{"permissions":{"allow":["Bash(curl *)","Bash(.git-paw/scripts/sweep.sh approve *)","Bash(.git-paw/scripts/broker.sh *)"]}}"#,
+    )
+    .unwrap();
+
+    let checks = crate::cli_setup::doctor::check_grant_residue(&probe_grant_residue(&root));
+    let residue = named(&checks, "project CLI grant residue");
+    assert_eq!(residue.status, CheckStatus::Warn, "{residue:?}");
+    let detail = &residue.detail;
+    assert!(detail.contains(".claude/settings.json"), "{detail}");
+    assert!(detail.contains(".claude/settings.local.json"), "{detail}");
+    assert!(detail.contains("allowed_bash_prefixes"), "{detail}");
+    assert!(detail.contains("Bash(curl *)"), "{detail}");
+    assert!(detail.contains("sweep.sh approve"), "{detail}");
+    assert!(
+        !detail.contains("broker.sh"),
+        "a helper the grant table grants whole is not residue: {detail}"
+    );
+    let remedy = residue.remedy.as_deref().unwrap_or_default();
+    assert!(remedy.contains("by hand"), "{remedy}");
+}
+
+// -- The Session group and `--fix` over a recorded session -----------------
+
+/// A repository with a recorded session: its own sessions directory, so
+/// nothing reads or writes this machine's session store.
+struct SessionRepo {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    sessions: tempfile::TempDir,
+    name: crate::domain::SessionName,
+}
+
+impl SessionRepo {
+    fn new() -> Self {
+        let (tmp, root) = git_repo();
+        std::fs::write(root.join(".gitignore"), ".git-paw/\n").unwrap();
+        git(&root, &["add", ".gitignore"]);
+        git(&root, &["commit", "-q", "-m", "ignore"]);
+        Self {
+            _tmp: tmp,
+            root,
+            sessions: tempfile::TempDir::new().unwrap(),
+            name: crate::domain::SessionName::from_recorded("paw-doctor-fix".to_string()),
+        }
+    }
+
+    fn sessions_dir(&self) -> &Path {
+        self.sessions.path()
+    }
+
+    /// `git worktree add .git-paw/worktrees/<dir> -b <branch>`.
+    fn add_worktree(&self, branch: &str, dir: &str) -> PathBuf {
+        let path = self.root.join(".git-paw/worktrees").join(dir);
+        git(
+            &self.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                &path.to_string_lossy(),
+                "-b",
+                branch,
+            ],
+        );
+        path.canonicalize().unwrap()
+    }
+
+    /// Saves a record of `worktrees` with `status`, and a matching discovery
+    /// file.
+    fn write_receipt(
+        &self,
+        status: crate::session::SessionStatus,
+        worktrees: &[(&str, &Path)],
+        broker_port: Option<u16>,
+    ) {
+        use crate::session::test_support;
+        let session = crate::session::Session {
+            session_name: self.name.clone(),
+            repo_path: self.root.clone(),
+            project_name: "doctor-fix".to_string(),
+            created_at: std::time::SystemTime::now() - std::time::Duration::from_secs(600),
+            status,
+            worktrees: worktrees
+                .iter()
+                .map(|(branch, path)| crate::session::WorktreeEntry {
+                    branch: (*branch).to_string(),
+                    worktree_path: crate::domain::WorktreePath::new(path.to_path_buf()),
+                    cli: "cat".to_string(),
+                    branch_created: true,
+                    ..test_support::worktree_entry()
+                })
+                .collect(),
+            broker_port,
+            broker_bind: broker_port.map(|_| "127.0.0.1".to_string()),
+            ..test_support::session()
+        };
+        crate::session::save_session_in(&session, self.sessions_dir()).unwrap();
+        let file = crate::session::RepoSessionFile {
+            schema_version: crate::session::REPO_SESSION_SCHEMA_VERSION,
+            session_name: self.name.to_string(),
+            agents: worktrees
+                .iter()
+                .enumerate()
+                .map(|(i, (branch, path))| crate::session::RepoAgentEntry {
+                    branch_id: crate::broker::messages::slugify_branch(branch),
+                    worktree_path: path.to_path_buf(),
+                    cli: "cat".to_string(),
+                    pane_index: i,
+                    ..test_support::repo_agent_entry()
+                })
+                .collect(),
+            ..test_support::repo_session_file()
+        };
+        crate::session::write_repo_session_file(&self.root, &file).unwrap();
+    }
+
+    fn receipt(&self) -> crate::session::Session {
+        crate::session::load_session_from(&self.name, self.sessions_dir())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn discovery_file(&self) -> PathBuf {
+        crate::session::repo_session_path(&self.root, &self.name)
+    }
+
+    /// A temp file of this session's record in the sessions directory,
+    /// `age` old.
+    fn temp_file(&self, tag: &str, age: std::time::Duration) -> PathBuf {
+        let path = self
+            .sessions_dir()
+            .join(format!("{}.json.{tag}.tmp", self.name));
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+        path
+    }
+
+    /// The Session group a plain `git paw doctor` reports.
+    fn session_checks(&self, backend: &crate::terminal::fake::FakeBackend) -> Vec<CheckResult> {
+        check_session(&session_probe_of(&observe_session(
+            &self.root,
+            self.sessions_dir(),
+            backend,
+        )))
+    }
+}
+
+/// The parsed `--json` document of `checks` and `repairs`.
+fn json_document(checks: &[CheckResult], repairs: Option<&[RepairReport]>) -> serde_json::Value {
+    serde_json::from_str(&render_json(checks, repairs).unwrap()).unwrap()
+}
+
+/// Every file and directory under `root`, with its bytes.
+fn tree_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.insert(path.clone(), Vec::new());
+                stack.push(path);
+            } else {
+                out.insert(path.clone(), std::fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    out
+}
+
+/// A port nothing listens on.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Spec scenarios "JSON lists repairs" and "A dead active record becomes
+/// stopped" (record-level), plus the leftover temp file repair.
+#[test]
+fn fix_json_lists_each_repair_with_the_five_keys() {
+    use crate::session::SessionStatus;
+    let fx = SessionRepo::new();
+    let wt = fx.add_worktree("feat/one", "one");
+    fx.write_receipt(SessionStatus::Active, &[("feat/one", &wt)], None);
+    let old = fx.temp_file("999.0", std::time::Duration::from_secs(3600));
+    let young = fx.temp_file("999.1", std::time::Duration::ZERO);
+    // No terminal session of that name: the session is gone.
+    let backend = crate::terminal::fake::FakeBackend::new();
+
+    let (repairs, recheck) = fix_session(&fx.root, fx.sessions_dir(), &backend);
+    let doc = json_document(&recheck, Some(&repairs));
+
+    let listed = doc["repairs"].as_array().expect("a repairs array");
+    let repair = |action: &str| {
+        listed
+            .iter()
+            .find(|r| r["action"] == action)
+            .unwrap_or_else(|| panic!("no {action} repair in {doc}"))
+    };
+    for entry in listed {
+        for key in ["id", "action", "target", "outcome", "detail"] {
+            assert!(entry.get(key).is_some(), "repair lacks {key}: {entry}");
+        }
+    }
+    assert_eq!(repair("mark-stopped")["outcome"], "applied", "{doc}");
+    assert_eq!(repair("mark-stopped")["id"], "session.gone");
+    assert_eq!(repair("delete-temp-file")["outcome"], "applied", "{doc}");
+    let status = |id: &str| {
+        recheck
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap_or_else(|| panic!("no {id} in {recheck:?}"))
+            .status
+    };
+    assert_eq!(status("session.gone"), CheckStatus::Ok, "re-check: {doc}");
+    assert_eq!(status("session.temp-leftover"), CheckStatus::Ok);
+    assert_eq!(fx.receipt().status, SessionStatus::Stopped);
+    assert!(!old.exists(), "the old temp file is deleted");
+    assert!(young.exists(), "a temp file younger than 60 s is kept");
+    assert!(wt.is_dir());
+}
+
+/// Spec scenario "A stale discovery file is rewritten for a live session":
+/// each agent's pane index comes from the surface its worktree owns.
+#[test]
+fn a_live_sessions_deleted_discovery_file_is_rewritten() {
+    use crate::session::SessionStatus;
+    let fx = SessionRepo::new();
+    let a = fx.add_worktree("feat/a", "a");
+    let b = fx.add_worktree("feat/b", "b");
+    fx.write_receipt(
+        SessionStatus::Active,
+        &[("feat/a", &a), ("feat/b", &b)],
+        None,
+    );
+    std::fs::remove_file(fx.discovery_file()).unwrap();
+    // Positions swapped from record order, so an index taken from the record
+    // instead of the surfaces is caught.
+    let backend = crate::terminal::fake::FakeBackend::new()
+        .with_surface(fx.name.as_str(), 0, Some(&b))
+        .with_surface(fx.name.as_str(), 1, Some(&a));
+    backend.script_session(
+        fx.name.as_str(),
+        true,
+        crate::terminal::SessionLiveness::Alive,
+    );
+
+    let before = fx.session_checks(&backend);
+    assert_eq!(
+        session_check_by_id(&before, "session.discovery-stale").status,
+        CheckStatus::Warn,
+        "{before:?}"
+    );
+
+    let (repairs, recheck) = fix_session(&fx.root, fx.sessions_dir(), &backend);
+    let rewrite = repairs
+        .iter()
+        .find(|r| r.action == "rewrite-discovery")
+        .unwrap_or_else(|| panic!("no rewrite-discovery repair in {repairs:?}"));
+    assert_eq!(rewrite.outcome, RepairOutcome::Applied, "{rewrite:?}");
+    let discovery: crate::session::RepoSessionFile =
+        serde_json::from_str(&std::fs::read_to_string(fx.discovery_file()).unwrap()).unwrap();
+    let receipt = fx.receipt();
+    assert_eq!(discovery.agents.len(), receipt.worktrees.len());
+    for agent in &discovery.agents {
+        assert!(
+            receipt
+                .worktrees
+                .iter()
+                .any(|w| w.worktree_path.as_path() == agent.worktree_path),
+            "{agent:?}"
+        );
+    }
+    let index_of = |path: &Path| {
+        discovery
+            .agents
+            .iter()
+            .find(|agent| agent.worktree_path == path)
+            .unwrap_or_else(|| panic!("no agent for {} in {discovery:?}", path.display()))
+            .pane_index
+    };
+    assert_eq!(index_of(&a), 1, "{discovery:?}");
+    assert_eq!(index_of(&b), 0, "{discovery:?}");
+    assert_eq!(
+        session_check_by_id(&recheck, "session.discovery-stale").status,
+        CheckStatus::Ok
+    );
+}
+
+/// Spec scenario "No process is started or stopped": an unreachable broker
+/// is reported only; `--fix` touches no surface and starts no broker.
+#[test]
+fn fix_starts_and_signals_nothing_for_an_unreachable_broker() {
+    use crate::session::SessionStatus;
+    let fx = SessionRepo::new();
+    let a = fx.add_worktree("feat/a", "a");
+    let port = free_port();
+    fx.write_receipt(SessionStatus::Active, &[("feat/a", &a)], Some(port));
+    let backend =
+        crate::terminal::fake::FakeBackend::new().with_surface(fx.name.as_str(), 0, Some(&a));
+    backend.script_session(
+        fx.name.as_str(),
+        true,
+        crate::terminal::SessionLiveness::Alive,
+    );
+
+    let (repairs, recheck) = fix_session(&fx.root, fx.sessions_dir(), &backend);
+
+    let ops = backend.operations();
+    assert!(
+        ops.iter()
+            .all(|op| matches!(op, crate::terminal::fake::Operation::ListSurfaces(_))),
+        "--fix only reads the surfaces: {ops:?}"
+    );
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+        "no broker was started on the recorded port"
+    );
+    assert_eq!(fx.receipt().status, SessionStatus::Active);
+    let unreachable = session_check_by_id(&recheck, "session.broker-unreachable");
+    assert_eq!(unreachable.status, CheckStatus::Warn, "{recheck:?}");
+    let remedy = unreachable.remedy.as_deref().unwrap_or_default();
+    assert!(
+        remedy.contains("git paw pause") && remedy.contains("git paw start"),
+        "{remedy}"
+    );
+    assert!(
+        repairs.iter().all(|r| r.id != "session.broker-unreachable"),
+        "the broker drift is report-only: {repairs:?}"
+    );
+}
+
+/// Serves `GET /status` claiming to be another repository's broker, with a
+/// control sequence in the reported root, for as long as the test runs.
+fn foreign_broker() -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"git_paw":true,"repo_root":"/some/other/repository\u001b[2Kspoof"}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+/// Spec scenarios "A broker serving another repository fails the check" and
+/// "No session is informational".
+#[test]
+fn a_foreign_broker_fails_and_no_session_is_informational() {
+    use crate::session::SessionStatus;
+    let fx = SessionRepo::new();
+    let backend = crate::terminal::fake::FakeBackend::new();
+
+    let none = fx.session_checks(&backend);
+    assert_eq!(none.len(), 1, "{none:?}");
+    assert_eq!(none[0].status, CheckStatus::Ok);
+    assert!(none[0].detail.contains("no session"), "{none:?}");
+
+    let wt = fx.add_worktree("feat/f", "f");
+    fx.write_receipt(
+        SessionStatus::Stopped,
+        &[("feat/f", &wt)],
+        Some(foreign_broker()),
+    );
+    let checks = fx.session_checks(&backend);
+    let foreign = session_check_by_id(&checks, "session.broker-foreign");
+    assert_eq!(foreign.status, CheckStatus::Fail, "{checks:?}");
+    assert!(
+        foreign
+            .remedy
+            .as_deref()
+            .is_some_and(|r| r.contains("[broker] port")),
+        "{foreign:?}"
+    );
+    assert!(
+        foreign.detail.contains("/some/other/repository") && !foreign.detail.contains('\u{1b}'),
+        "the reported repository is shown without control characters: {:?}",
+        foreign.detail
+    );
+    assert_ne!(exit_code(&checks), 0, "a ✗ exits non-zero");
+}
+
+/// Spec scenario "Doctor does not mutate state": observing a drifted session
+/// changes nothing under `.git-paw/`, no session file and no worktree
+/// registration, and the report carries no repairs.
+#[test]
+fn doctor_without_fix_is_read_only_over_a_drifted_session() {
+    use crate::session::SessionStatus;
+    let fx = SessionRepo::new();
+    let gone = fx.add_worktree("feat/x", "x");
+    fx.write_receipt(SessionStatus::Active, &[("feat/x", &gone)], None);
+    std::fs::remove_dir_all(&gone).unwrap();
+    fx.temp_file("1.0", std::time::Duration::from_secs(3600));
+    std::fs::remove_file(fx.discovery_file()).unwrap();
+
+    let paw_before = tree_bytes(&fx.root.join(".git-paw"));
+    let sessions_before = tree_bytes(fx.sessions_dir());
+    let worktrees_before = git(&fx.root, &["worktree", "list", "--porcelain"]);
+
+    let checks = fx.session_checks(&crate::terminal::fake::FakeBackend::new());
+    assert_eq!(
+        session_check_by_id(&checks, "session.gone").status,
+        CheckStatus::Warn,
+        "drift is present: {checks:?}"
+    );
+    let doc = json_document(&checks, None);
+    assert!(
+        doc.get("repairs") == Some(&serde_json::Value::Null),
+        "repairs is null without --fix: {doc}"
+    );
+
+    assert_eq!(tree_bytes(&fx.root.join(".git-paw")), paw_before);
+    assert_eq!(tree_bytes(fx.sessions_dir()), sessions_before);
+    assert_eq!(
+        git(&fx.root, &["worktree", "list", "--porcelain"]),
+        worktrees_before
+    );
 }

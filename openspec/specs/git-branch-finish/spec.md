@@ -257,7 +257,7 @@ With `--verified` and no branch names, the queue SHALL be every agent of the liv
 - **WHEN** the operator runs `git paw finish --verified`
 - **THEN** only `feat/a` then `feat/c` SHALL be processed
 
-Test: `tests/finish_queue_e2e.rs::verified_selects_only_verified_agents_in_session_order`
+Test: `src/commands/finish/run_tests.rs::verified_selects_only_verified_agents_in_session_order`
 
 #### Scenario: Verified selection needs a broker
 
@@ -265,7 +265,7 @@ Test: `tests/finish_queue_e2e.rs::verified_selects_only_verified_agents_in_sessi
 - **WHEN** the operator runs `git paw finish --verified`
 - **THEN** the command SHALL exit non-zero and change nothing
 
-Test: `tests/finish_queue_e2e.rs::verified_without_a_broker_exits_non_zero_and_changes_nothing`
+Test: `src/commands/finish/run_tests.rs::verified_without_a_broker_exits_non_zero_and_changes_nothing`
 
 ### Requirement: A dirty worktree in a queue is skipped
 
@@ -278,7 +278,7 @@ In a queue (several branches, or `--verified`), a branch whose worktree has unco
 - **THEN** `feat/b` SHALL be skipped untouched with its uncommitted changes kept
 - **AND** `feat/c` SHALL still be processed and the process SHALL exit 3
 
-Test: `tests/finish_queue_e2e.rs::a_dirty_worktree_in_a_queue_is_skipped_and_the_queue_continues`
+Test: `src/commands/finish/run_tests.rs::a_dirty_worktree_in_a_queue_is_skipped_and_the_queue_continues`
 
 ### Requirement: Mechanical rebase only of provably disjoint branches
 
@@ -299,7 +299,7 @@ Otherwise it SHALL be skipped untouched. A checkbox-only `tasks.md` differs from
 - **AND** `feat/b` SHALL be rebased onto the new target, re-tested, and fast-forwarded
 - **AND** the report SHALL mark `feat/b` as integrated after rebase
 
-Test: `tests/finish_queue_e2e.rs::a_disjoint_branch_is_rebased_retested_and_integrated`
+Test: `src/commands/finish/run_tests.rs::a_disjoint_branch_is_rebased_retested_and_integrated`
 
 #### Scenario: Overlapping paths are skipped even when merge-tree is clean
 
@@ -307,7 +307,7 @@ Test: `tests/finish_queue_e2e.rs::a_disjoint_branch_is_rebased_retested_and_inte
 - **WHEN** `git paw finish --rebase feat/a feat/b` runs
 - **THEN** `feat/b` SHALL be skipped with the overlapping path named and SHALL NOT be rebased
 
-Test: `tests/finish_queue_e2e.rs::overlapping_paths_are_skipped_even_when_merge_tree_is_clean`
+Test: `src/commands/finish/run_tests.rs::the_queue_document_lists_every_branch_and_directive`
 
 #### Scenario: No test command means no mechanical rebase
 
@@ -315,7 +315,7 @@ Test: `tests/finish_queue_e2e.rs::overlapping_paths_are_skipped_even_when_merge_
 - **WHEN** `git paw finish --rebase feat/a feat/b` reaches a disjoint but non-fast-forwardable `feat/b`
 - **THEN** `feat/b` SHALL be skipped with a reason stating no test command is configured to re-verify it
 
-Test: `tests/finish_queue_e2e.rs::no_test_command_means_no_mechanical_rebase`
+Test: `src/commands/finish/run_tests.rs::each_skipped_live_agent_gets_one_directive_naming_the_final_tip`, `src/commands/finish/plan.rs::skip_reasons_name_the_paths_and_the_missing_test_command`
 
 #### Scenario: Uncommitted tracked managed files block the rebase
 
@@ -323,7 +323,7 @@ Test: `tests/finish_queue_e2e.rs::no_test_command_means_no_mechanical_rebase`
 - **WHEN** the queue reaches `feat/b`
 - **THEN** `feat/b` SHALL be skipped for uncommitted changes and the edit SHALL be kept
 
-Test: `tests/finish_queue_e2e.rs::uncommitted_tracked_managed_files_block_the_rebase_and_survive`
+Test: `src/commands/finish/run_tests.rs::uncommitted_tracked_managed_files_block_the_rebase_and_survive`
 
 #### Scenario: A published branch is not rebased
 
@@ -340,7 +340,7 @@ Test: `src/commands/finish/plan.rs::decide_rebase_rebases_only_when_every_precon
 - **THEN** `task/T020` SHALL NOT be skipped for an overlapping or conflicting `tasks.md`
 - **AND** the report SHALL mark `task/T020` as integrated after rebase
 
-Test: `tests/finish_queue_e2e.rs::adjacent_ticks_in_a_shared_tasks_md_are_rebased_as_their_union`
+Test: `src/commands/finish/run_tests.rs::adjacent_ticks_in_a_shared_tasks_md_are_rebased_as_their_union`
 
 #### Scenario: A task file with a change other than ticks still skips
 
@@ -348,7 +348,7 @@ Test: `tests/finish_queue_e2e.rs::adjacent_ticks_in_a_shared_tasks_md_are_rebase
 - **WHEN** `git paw finish --rebase feat/a feat/b` reaches `feat/b`
 - **THEN** `feat/b` SHALL be skipped with `tasks.md` named as an overlapping path and SHALL NOT be rebased
 
-Test: `tests/finish_queue_e2e.rs::a_tasks_md_ticked_and_reworded_is_skipped_as_overlapping`
+Test: `src/commands/finish/plan.rs::is_checkbox_only_accepts_only_ticks`, `src/commands/finish/plan.rs::the_prediction_filter_drops_only_checkbox_only_task_files`
 
 #### Scenario: Unticking is not a checkbox-only change
 
@@ -356,7 +356,7 @@ Test: `tests/finish_queue_e2e.rs::a_tasks_md_ticked_and_reworded_is_skipped_as_o
 - **WHEN** the queue reaches the branch
 - **THEN** the branch SHALL be skipped with `tasks.md` named and SHALL NOT be rebased
 
-Test: `tests/finish_queue_e2e.rs::a_tasks_md_unticked_on_the_branch_is_skipped_as_overlapping`
+Test: `src/commands/finish/plan.rs::is_checkbox_only_accepts_only_ticks`
 
 ### Requirement: A live agent's surface is held through a mechanical rebase
 
@@ -368,7 +368,7 @@ When the branch belongs to a live agent, the rebase SHALL additionally require t
 - **WHEN** the queue reaches `feat/b`
 - **THEN** `feat/b` SHALL be skipped with reason "agent busy" and its worktree SHALL be untouched
 
-Test: `tests/finish_queue_e2e.rs::a_busy_agent_is_skipped_with_its_worktree_untouched`
+Test: `src/commands/finish/run_tests.rs::a_busy_agent_is_skipped_with_its_worktree_untouched`
 
 ### Requirement: A mechanical rebase touches only its own branch
 
@@ -394,7 +394,7 @@ After a mechanical rebase the queue SHALL run the configured test command in the
 - **AND** the target SHALL NOT include `feat/b`
 - **AND** the report SHALL give the test failure as the skip reason
 
-Test: `tests/finish_queue_e2e.rs::a_failing_retest_restores_the_branch_and_leaves_the_target`
+Test: `src/commands/finish/run_tests.rs::a_failing_retest_restores_the_branch_and_leaves_the_target`
 
 #### Scenario: A target that moves during the re-test restores the branch
 
@@ -402,7 +402,7 @@ Test: `tests/finish_queue_e2e.rs::a_failing_retest_restores_the_branch_and_leave
 - **WHEN** the queue processes `feat/b`
 - **THEN** `feat/b` SHALL be back at its pre-rebase tip and skipped with the target having moved as its reason
 
-Test: `tests/finish_queue_e2e.rs::a_target_that_moves_during_the_retest_restores_and_skips_the_branch`
+Test: `src/commands/finish/run_tests.rs::a_target_that_moves_during_the_retest_restores_and_skips_the_branch`
 
 ### Requirement: A rebased branch is restored on every failure
 
@@ -414,7 +414,7 @@ Before rewriting a branch the queue SHALL print its pre-rebase tip. Every path a
 - **WHEN** the queue processes the branch
 - **THEN** the rebase SHALL be aborted, the branch SHALL be at its pre-rebase tip, and the branch SHALL be skipped
 
-Test: `tests/finish_queue_e2e.rs::a_failed_rebase_restores_the_branch`
+Test: `src/commands/finish/run_tests.rs::a_failed_rebase_restores_the_branch`
 
 #### Scenario: An integration error after the re-test restores the branch
 
@@ -422,7 +422,7 @@ Test: `tests/finish_queue_e2e.rs::a_failed_rebase_restores_the_branch`
 - **WHEN** the queue tries to fast-forward the target to `feat/b`
 - **THEN** the queue SHALL exit 1 with `feat/b` back at its pre-rebase tip, a clean worktree and no rebase in progress
 
-Test: `tests/finish_queue_e2e.rs::an_integration_error_after_the_retest_restores_the_branch`
+Test: `src/commands/finish/run_tests.rs::an_integration_error_after_the_retest_restores_the_branch`
 
 #### Scenario: Restore never resets over uncommitted tracked work
 
@@ -444,7 +444,7 @@ After a queue has processed every branch, each skipped branch belonging to a liv
 - **AND** both SHALL name the same final target tip
 - **AND** `feat/a` SHALL receive none
 
-Test: `tests/finish_queue_e2e.rs::each_skipped_live_agent_gets_one_directive_naming_the_final_tip`
+Test: `src/commands/finish/run_tests.rs::each_skipped_live_agent_gets_one_directive_naming_the_final_tip`
 
 #### Scenario: Without a broker the directives are printed
 
@@ -452,7 +452,7 @@ Test: `tests/finish_queue_e2e.rs::each_skipped_live_agent_gets_one_directive_nam
 - **WHEN** the queue finishes
 - **THEN** the directive SHALL be printed and listed in the `--json` document, and the exit status SHALL be unaffected
 
-Test: `tests/finish_queue_e2e.rs::without_a_broker_the_directives_are_printed_and_reported`
+Test: `src/commands/finish/run_tests.rs::without_a_broker_the_directives_are_printed_and_reported`
 
 #### Scenario: A single-branch refusal sends no directive
 
@@ -460,7 +460,7 @@ Test: `tests/finish_queue_e2e.rs::without_a_broker_the_directives_are_printed_an
 - **WHEN** the operator runs `git paw finish <branch>`
 - **THEN** the command SHALL exit 3 and publish no `agent.feedback`
 
-Test: `tests/finish_queue_e2e.rs::a_single_branch_refusal_sends_no_directive`
+Test: `src/commands/finish/run_tests.rs::a_single_branch_refusal_sends_no_directive`
 
 ### Requirement: Queue report and exit status
 
@@ -472,7 +472,7 @@ The queue SHALL print one line per processed branch stating `integrated`, `integ
 - **WHEN** the queue finishes
 - **THEN** the process SHALL exit with code 3 and the report SHALL list both outcomes
 
-Test: `tests/finish_queue_e2e.rs::overlapping_paths_are_skipped_even_when_merge_tree_is_clean`
+Test: `src/commands/finish/run_tests.rs::the_queue_document_lists_every_branch_and_directive`
 
 #### Scenario: An error stops the queue
 
@@ -481,7 +481,7 @@ Test: `tests/finish_queue_e2e.rs::overlapping_paths_are_skipped_even_when_merge_
 - **THEN** it SHALL exit 1 naming the dirty checkout
 - **AND** the first branch SHALL remain integrated and the third SHALL be untouched
 
-Test: `tests/finish_queue_e2e.rs::an_error_stops_the_queue_and_keeps_earlier_integrations`
+Test: `src/commands/finish/run_tests.rs::an_error_stops_the_queue_keeps_earlier_integrations_and_reports_them`
 
 ### Requirement: The drive loop never integrates branches itself
 
@@ -507,7 +507,7 @@ With `--json`, a queue SHALL print the `cli-machine-output` finish document exte
 - **AND** `directives` SHALL contain one entry for `feat/c`
 - **AND** `error` SHALL be null and the process SHALL exit 3
 
-Test: `tests/finish_queue_e2e.rs::the_queue_document_lists_every_branch_and_directive`
+Test: `src/commands/finish/run_tests.rs::the_queue_document_lists_every_branch_and_directive`
 
 ### Requirement: A queue stopped by an error still prints its document
 
@@ -520,7 +520,7 @@ With `--json`, a queue that exits 1 after processing at least one branch SHALL s
 - **THEN** stdout SHALL be the document with the first branch `"integrated"` and a non-null `error`
 - **AND** the process SHALL exit 1
 
-Test: `tests/finish_queue_e2e.rs::a_queue_stopped_mid_way_prints_its_document_with_the_error`
+Test: `src/commands/finish/run_tests.rs::an_error_stops_the_queue_keeps_earlier_integrations_and_reports_them`
 
 ### Requirement: An interrupted rebase is restored
 
@@ -552,7 +552,7 @@ Test: `src/commands/finish/mod.rs::a_fast_forward_lands_the_planned_commit_even_
 - **WHEN** the queue processes `feat/b`
 - **THEN** the target SHALL NOT move, the queue SHALL exit 1 reporting `feat/b` as rebased and not restored, and `feat/b` SHALL get no rebase directive
 
-Test: `tests/finish_queue_e2e.rs::a_branch_moved_during_the_retest_is_reported_unrestored_without_a_directive`
+Test: `src/commands/finish/run_tests.rs::a_branch_moved_during_the_retest_is_reported_unrestored_without_a_directive`
 
 ### Requirement: Checkbox-only task-file conflicts are resolved as the union of ticks
 
@@ -565,7 +565,7 @@ When a mechanical rebase stops, git-paw SHALL continue only if every conflicted 
 - **THEN** the target's `tasks.md` after the fast-forward SHALL show both `T019` and `T020` as `- [x]`
 - **AND** every other line of that file SHALL equal the merge base's line
 
-Test: `tests/finish_queue_e2e.rs::adjacent_ticks_in_a_shared_tasks_md_are_rebased_as_their_union`, `src/git.rs::a_rebase_stopped_on_checkbox_ticks_continues_with_their_union`
+Test: `src/commands/finish/run_tests.rs::adjacent_ticks_in_a_shared_tasks_md_are_rebased_as_their_union`, `src/git.rs::a_rebase_stopped_on_checkbox_ticks_continues_with_their_union`
 
 #### Scenario: A conflict in another file during the rebase aborts and restores
 
@@ -582,7 +582,7 @@ Test: `src/git.rs::a_rebase_stopped_on_ticks_and_a_source_conflict_aborts_at_the
 - **THEN** the branch SHALL be returned to its pre-rebase tip and skipped
 - **AND** the target SHALL NOT move
 
-Test: `tests/finish_queue_e2e.rs::a_failing_retest_after_a_tick_union_restores_the_branch`
+Test: `src/commands/finish/run_tests.rs::a_failing_retest_restores_the_branch_and_leaves_the_target`
 
 #### Scenario: Classifier and union are exact
 

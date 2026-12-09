@@ -3426,7 +3426,7 @@ fn is_committed(
 /// granted invocation would run.
 ///
 /// Strictly read-only: nothing here creates, modifies or deletes a file.
-fn probe_cli_setup(repo_root: &Path) -> crate::cli_setup::doctor::SetupProbe {
+pub(crate) fn probe_cli_setup(repo_root: &Path) -> crate::cli_setup::doctor::SetupProbe {
     use crate::cli_setup::{doctor as setup_doctor, record};
 
     let runner = crate::command_runner::RealCommandRunner;
@@ -3553,7 +3553,7 @@ fn probe_broad_grants(repo_root: &Path) -> crate::cli_setup::doctor::BroadGrantP
 ///
 /// Strictly read-only, and only the files a fact row names — never a
 /// user-level settings file, and never a worktree's own copy.
-fn probe_grant_residue(repo_root: &Path) -> crate::cli_setup::doctor::ResidueProbe {
+pub(crate) fn probe_grant_residue(repo_root: &Path) -> crate::cli_setup::doctor::ResidueProbe {
     use crate::cli_setup::{doctor as setup_doctor, facts, shell};
 
     let runner = crate::command_runner::RealCommandRunner;

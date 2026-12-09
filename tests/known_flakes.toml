@@ -7,12 +7,6 @@
 # See CONTRIBUTING.md, "Known flaky tests". Checked by tests/flake_register.rs.
 
 [[flake]]
-test = "tests/session_lock_concurrency.rs::remove_preserves_a_pause_recorded_while_it_waits"
-symptom = "remove never took its lock within the test's wait under parallel load; passes alone"
-first_seen = "2026-11-18"
-tracking = "W2-10, v0.21.0 dogfood"
-
-[[flake]]
 test = "tests/helpers/selftest.rs::a_dead_owners_child_without_a_recorded_start_is_left_alone"
 symptom = "another test binary's reaper pass acts on the fixture's shared records dir mid-test, so the group is signalled; passes alone"
 first_seen = "2026-11-18"

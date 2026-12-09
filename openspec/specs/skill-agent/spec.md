@@ -2038,7 +2038,7 @@ Test: `tests/orchestrator_skill_content.rs::each_audit_gate_step_names_its_insta
 - **WHEN** the one-shot follows that `SKILL.md`
 - **THEN** each audit gate step SHALL lead it to an installed reference path that exists at the repository root
 
-Test: `tests/cli_init_orchestrator_export.rs::a_headless_hand_off_that_reads_skill_md_reaches_the_gates`
+Test: `init::tests::the_root_install_holds_exactly_the_registered_packages_and_stays_untracked`
 
 ### Requirement: The orchestrator skill delegates audit gates through a compressed-verdict contract
 
