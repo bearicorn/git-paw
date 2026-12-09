@@ -16,6 +16,8 @@ when the budget ends SHALL be an unresolved dialog.
 - **AND** no text SHALL be sent while the notice shows
 - **AND** the boot block SHALL be injected once, after the ready screen is read
 
+Test: `tmux::tests::startup_dialogs::a_notice_is_dismissed_then_ready`
+
 #### Scenario: A notice that does not clear fails the launch
 
 - **GIVEN** a pane still showing a provider-declared notice after its key was sent
@@ -23,11 +25,15 @@ when the budget ends SHALL be an unresolved dialog.
 - **THEN** the launch SHALL fail with an error naming the pane and the attach command
 - **AND** the key SHALL have been sent exactly once and no boot block typed
 
+Test: `tmux::tests::startup_dialogs::a_notice_that_does_not_clear_fails`
+
 #### Scenario: A notice drawn over the ready screen still comes first
 
 - **GIVEN** a pane showing both a provider-declared notice and one of the CLI's readiness markers
 - **WHEN** the launch gate polls the pane
 - **THEN** the gate SHALL dismiss the notice before it injects anything
+
+Test: `tmux::tests::startup_dialogs::a_notice_over_the_ready_screen_comes_first`
 
 #### Scenario: Another CLI's notice text is not acted on
 
@@ -35,6 +41,8 @@ when the budget ends SHALL be an unresolved dialog.
   provider's notice
 - **WHEN** the launch gate polls the pane
 - **THEN** no dismiss key SHALL be sent
+
+Test: `tmux::tests::startup_dialogs::notice_text_without_provider_data_is_not_acted_on`
 
 ### Requirement: The launch gate stops at a provider's blocking dialog
 
@@ -52,8 +60,12 @@ be compiled provider data that no profile or config file can read or override.
 - **AND** the launch SHALL fail with an error that says the CLI reports it is unavailable and quotes
   the recognised line
 
+Test: `tmux::tests::startup_dialogs::a_blocking_dialog_is_never_answered`
+
 #### Scenario: A profile cannot declare a notice
 
 - **GIVEN** a `[clis.<name>].prompt_profile` override with text shaped like a notice
 - **WHEN** the launch gate polls that CLI's pane showing that text
 - **THEN** no notice or blocking dialog SHALL be recognised and no key sent
+
+Test: `tmux::tests::startup_dialogs::notice_text_without_provider_data_is_not_acted_on`, `tests/escape_key_only_from_gate.rs::only_the_gate_sends_escape`

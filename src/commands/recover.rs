@@ -724,6 +724,7 @@ pub(crate) fn deliver_recovery_messages(
             tmux::ReadinessOutcome::DialogStuck => {
                 Some("blocked on a dialog git-paw cannot answer")
             }
+            tmux::ReadinessOutcome::Blocked(_) => Some("its CLI reports it is unavailable"),
             tmux::ReadinessOutcome::FellBack if still_a_shell(backend, session, pane, r) => {
                 Some("its CLI exited again and left a bare shell")
             }

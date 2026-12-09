@@ -36,6 +36,7 @@ pub mod attach;
 pub mod authority;
 pub mod broker_host;
 pub mod broker_url;
+pub mod capture_fixture;
 pub mod clis;
 pub mod completions;
 pub mod config;

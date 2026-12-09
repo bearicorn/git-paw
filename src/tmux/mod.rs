@@ -20,13 +20,14 @@ pub use command::{
 };
 pub use layout::{agent_row_widths, rebalance_agent_rows};
 pub use readiness::{
-    PaneReadiness, ReadinessBudget, ReadinessOutcome, classify_pane_readiness,
-    gate_pane_for_injection, gate_pane_reporting_relaunch, looks_like_bare_shell,
+    PaneReadiness, ReadinessBudget, ReadinessOutcome, blocking_line, classify_pane_readiness,
+    classify_pane_startup, gate_pane_for_injection, gate_pane_reporting_relaunch,
+    looks_like_bare_shell,
 };
 pub use session::{
     SessionLiveness, agents_without_live_pane, attach, detach_client, ensure_tmux_installed,
-    is_session_alive, is_shell_command, kill_pane, kill_pane_by_id, kill_session,
-    list_panes_with_indices, list_panes_with_paths, reconcile_agents_to_panes,
+    is_live_agent_process, is_session_alive, is_shell_command, kill_pane, kill_pane_by_id,
+    kill_session, list_panes_with_indices, list_panes_with_paths, reconcile_agents_to_panes,
     resolve_pane_id_for_worktree, resolve_session_name, session_liveness, session_liveness_for,
 };
 

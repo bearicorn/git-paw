@@ -45,6 +45,73 @@ impl TmuxBackend {
     }
 }
 
+/// A [`CommandRunner`] that sends every `tmux` invocation to a private
+/// server (`tmux -L <socket>`), so nothing it creates can touch the user's
+/// own sessions. Every other program runs unchanged.
+#[derive(Debug, Clone)]
+pub struct PrivateSocketRunner {
+    socket: String,
+}
+
+impl PrivateSocketRunner {
+    /// The `-L` prefix and `args`, for a `tmux` call.
+    fn with_socket<'a>(&'a self, program: &str, args: &[&'a str]) -> Vec<&'a str> {
+        if program == "tmux" {
+            let mut all = vec!["-L", self.socket.as_str()];
+            all.extend_from_slice(args);
+            all
+        } else {
+            args.to_vec()
+        }
+    }
+}
+
+impl CommandRunner for PrivateSocketRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<crate::command_runner::CommandOutput> {
+        RealCommandRunner.run(program, &self.with_socket(program, args))
+    }
+
+    fn run_inheriting_stdio(
+        &self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<crate::command_runner::CommandStatus> {
+        RealCommandRunner.run_inheriting_stdio(program, &self.with_socket(program, args))
+    }
+
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> std::io::Result<crate::command_runner::CommandOutput> {
+        RealCommandRunner.run_with_env(program, &self.with_socket(program, args), env)
+    }
+}
+
+impl TmuxBackend<PrivateSocketRunner> {
+    /// A backend on its own tmux server, named `socket`. Call
+    /// [`Self::kill_server`] when done.
+    #[must_use]
+    pub fn on_private_socket(socket: &str) -> Self {
+        Self {
+            runner: PrivateSocketRunner {
+                socket: socket.to_string(),
+            },
+            exe: || std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("git-paw")),
+        }
+    }
+
+    /// Stops the private server and everything running on it.
+    pub fn kill_server(&self) {
+        let _ = self.runner.run("tmux", &["kill-server"]);
+    }
+}
+
 impl Default for TmuxBackend {
     fn default() -> Self {
         Self::new()
@@ -402,6 +469,7 @@ impl<R: CommandRunner> TerminalBackend for TmuxBackend<R> {
         let name = match key {
             Key::Enter => "Enter",
             Key::ClearLine => "C-u",
+            Key::Escape => "Escape",
         };
         self.act(
             &["send-keys", "-t", surface.token(), name],

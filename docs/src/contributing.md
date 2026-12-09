@@ -190,6 +190,94 @@ Every per-format decision sits behind the `SpecBackend` trait in `src/specs/`, r
 Nothing else should change: code outside `src/specs/` never compares a spec-type string or
 matches on `SpecBackendKind`, and `tests/source_audit.rs` fails the build if it does.
 
+## Adding or re-verifying a CLI
+
+Every roster CLI has a row in the [support matrix](supported-clis.md#lifecycle-steps):
+one status per lifecycle step, the CLI version it was verified against, and
+the date. A step is `verified` only with evidence, and the tier is derived
+from the steps. To audit a CLI, or re-verify it after a release:
+
+1. **Install it and run the live smoke.** `git paw doctor --live --cli <name>`
+   launches it at `manual` with no prompt in a throwaway repository on a
+   private tmux server, and reports detection, launch, readiness, liveness and
+   exit. A ⚠ on readiness means its idle screen no longer matches its profile.
+2. **Capture each shape the step needs.** With a session running the CLI,
+   `git paw __capture-fixture --agent <branch> --case <name> --step <step>`
+   writes the pane's screen to `tests/fixtures/clis/<binary>/<version>/` and
+   appends an unreviewed case to `manifest.toml` with git-paw's current reading
+   as its `expect`. Text evidence (a `--version` banner, `--help`) goes in
+   through `--stdin`. Capture the idle screen, the input box before and after
+   submit, a working screen, each permission prompt, and every start-up
+   dialog or notice.
+3. **Review every case.** Check that `expect` is what the screen really
+   means, not just what git-paw read, and scrub secrets, account names and
+   paths the placeholders (`{{WORKTREE_ROOT}}`, `{{HOME}}`) did not catch.
+   Then set `reviewed = true`. An unreviewed case fails the suite.
+4. **Attest what only a live run shows.** Add an `[[attestation]]` (step,
+   outcome, note, date) for each step that needs one: the boot block acted on,
+   readiness, one per approval level for `native-modes`, resume, headless and
+   exit.
+5. **Record the row.** Set the CLI's `SupportRow` in `src/agent_cli/`:
+   version, date and each step's status. A step that does not work is a `gap`
+   with a one-line note.
+6. **Record findings, do not fix them here.** A shape git-paw misreads is a
+   case with `known_gap = "<why>"`, which keeps replaying and passes; file each
+   finding as its own change.
+
+`tests/cli_conformance.rs` replays every committed set offline;
+`tests/cli_support_matrix_parity.rs` checks the evidence rules. Older version
+directories stay and keep replaying, so a regression for users on an older
+release still shows.
+
+### Which step each built-in datum serves
+
+A provider ships a datum only when the step it serves is not `unverified`:
+
+| Built-in datum | Step |
+|----------------|------|
+| Approval flags, operator isolation | `launch` |
+| Prompt profile | `prompt-shapes` |
+| Start-up dialogs, notices, blocking dialogs, `setup-cli --trust` | `readiness` |
+| Native sandbox arguments, mode markers, `setup-cli --allowlist` and `--hooks` | `native-modes` |
+| Session-id and resume arguments, conversation lookup | `resume` |
+| Headless arguments | `headless` |
+| Usage source | `usage` |
+
+Restrict-only deny lists are exempt: they can only take permission away.
+Every marker literal a family ships must also appear in one of its reviewed
+screen captures.
+
+### Fixture format
+
+```toml
+format = 1                 # the manifest format; unknown keys are rejected
+cli = "claude"             # must match the directory
+version = "2.1.340"        # must match the directory
+captured_on = "2026-12-09"
+process_name = "claude"    # optional: the foreground process a live pane shows
+
+[[case]]
+name = "idle"              # kebab-case, unique in the set
+step = "readiness"         # a lifecycle step id
+kind = "screen"            # screen | text | process
+file = "idle.txt"          # every file is named by a case; none is orphaned
+reviewed = true
+expect = { readiness = "ready", live_prompt = "false" }
+# known_gap = "why git-paw misreads it"
+
+[[attestation]]
+step = "exit"
+outcome = "pass"
+note = "Ctrl-C then Ctrl-D exits; the pane reads as not alive"
+attested_on = "2026-12-09"
+```
+
+A `screen` case is read with the same detectors the gate and sweep use
+(`read_surface`); a `text` case checks the version banner, that each rendered
+flag appears in the help text, or the usage parse; a `process` case checks the
+liveness rule. Captures awaiting review may wait under
+`tests/fixtures/clis-pending/`, which counts as no evidence.
+
 ## Commit Format
 
 This project uses [Conventional Commits](https://www.conventionalcommits.org/):

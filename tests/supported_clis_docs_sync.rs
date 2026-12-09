@@ -160,3 +160,120 @@ fn readme_and_book_tables_match_known_cli_roster() {
         );
     }
 }
+
+/// The docs page's matrix rows, keyed by binary: `(tier, verified version,
+/// verified on)` as written.
+fn matrix_rows(content: &str) -> std::collections::BTreeMap<String, [String; 3]> {
+    let mut lines = content.lines().skip_while(|l| !l.contains("| Binary |"));
+    let header = cells(lines.next().expect("matrix header").trim());
+    let col = |name: &str| {
+        header
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("matrix has no `{name}` column"))
+    };
+    let (b, t, v, d) = (
+        col("Binary"),
+        col("Tier"),
+        col("Verified version"),
+        col("Verified on"),
+    );
+    lines
+        .skip(1)
+        .take_while(|l| l.trim().starts_with('|'))
+        .map(|l| {
+            let row = cells(l.trim());
+            (
+                row[b].trim_matches('`').to_string(),
+                [row[t].clone(), row[v].clone(), row[d].clone()],
+            )
+        })
+        .collect()
+}
+
+/// What the docs page must say for `row`.
+fn expected_cells(row: &git_paw::agent_cli::SupportRow) -> [String; 3] {
+    let tier = git_paw::agent_cli::derive_tier(row).map_or_else(
+        || {
+            if row.verified_version.is_some() {
+                "below launch-only"
+            } else {
+                "unaudited"
+            }
+        },
+        git_paw::agent_cli::Tier::word,
+    );
+    [
+        tier.to_string(),
+        row.verified_version.unwrap_or("—").to_string(),
+        row.verified_on.unwrap_or("—").to_string(),
+    ]
+}
+
+/// Spec scenarios *A wrong tier on the docs page fails* and *A binary
+/// missing from either side fails*: the page's matrix states each roster
+/// row's derived tier, version and date, for exactly the roster's binaries.
+#[test]
+fn docs_matrix_matches_the_roster_rows() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let page = std::fs::read_to_string(root.join("docs/src/supported-clis.md")).unwrap();
+    let failures = matrix_failures(
+        &page,
+        git_paw::agent_cli::ROSTER
+            .iter()
+            .map(|e| (e.name, e.support)),
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn matrix_failures<'a>(
+    page: &str,
+    roster: impl Iterator<Item = (&'a str, git_paw::agent_cli::SupportRow)>,
+) -> Vec<String> {
+    let mut documented = matrix_rows(page);
+    let mut failures = Vec::new();
+    for (name, row) in roster {
+        match documented.remove(name) {
+            None => failures.push(format!("`{name}` is in the roster but not the docs matrix")),
+            Some(cells) if cells != expected_cells(&row) => failures.push(format!(
+                "`{name}`: docs say {cells:?}, the roster derives {:?}",
+                expected_cells(&row)
+            )),
+            Some(_) => {}
+        }
+    }
+    failures.extend(
+        documented
+            .into_keys()
+            .map(|name| format!("`{name}` is in the docs matrix but not the roster")),
+    );
+    failures
+}
+
+#[test]
+fn a_wrong_tier_or_missing_binary_on_the_docs_page_fails() {
+    use git_paw::agent_cli::{StepStatus, SupportRow};
+    let page = "| CLI | Binary | Tier | Verified version | Verified on |\n|---|---|---|---|---|\n\
+                | Tool | `tool` | first-class | 1.0 | 2026-12-01 |\n\
+                | Gone | `gone` | unaudited | — | — |\n";
+    let mut steps = [StepStatus::Verified; 12];
+    steps[11] = StepStatus::Unverified;
+    let row = SupportRow {
+        verified_version: Some("1.0"),
+        verified_on: Some("2026-12-01"),
+        steps,
+        ..SupportRow::UNAUDITED
+    };
+    let failures = matrix_failures(
+        page,
+        [("tool", row), ("new", SupportRow::UNAUDITED)].into_iter(),
+    );
+    assert_eq!(failures.len(), 3, "{failures:?}");
+    let has = |needle: &str| failures.iter().any(|f| f.contains(needle));
+    assert!(
+        has("`tool`: docs say") && has("launch-only"),
+        "{failures:?}"
+    );
+    assert!(has("`new` is in the roster but not the docs matrix"));
+    assert!(has("`gone` is in the docs matrix but not the roster"));
+}

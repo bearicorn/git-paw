@@ -112,6 +112,14 @@ pub fn is_shell_command(command: &str) -> bool {
     SHELL_COMMAND_NAMES.contains(&command.trim())
 }
 
+/// The liveness rule: a pane whose foreground process is `command` runs a
+/// live agent exactly when that process is not a shell. Shared by the
+/// session liveness probe and the `exit` step's fixture replay.
+#[must_use]
+pub fn is_live_agent_process(command: &str) -> bool {
+    !is_shell_command(command)
+}
+
 /// Grace period after a session's `created_at` during which
 /// [`session_liveness_for`] treats the session as alive purely from tmux
 /// session existence, without yet requiring a live agent-pane process — the
@@ -258,7 +266,7 @@ pub(crate) fn has_live_agent_pane_with(
         } else {
             !NON_AGENT_PANE_ROLES.contains(&role)
         };
-        is_agent_pane && !SHELL_COMMAND_NAMES.contains(&command)
+        is_agent_pane && is_live_agent_process(command)
     })
 }
 

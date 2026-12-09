@@ -6,10 +6,10 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::agent_cli::{CliProfile, DialogMarker};
+use crate::agent_cli::{BlockingMarker, CliProfile, DialogMarker, NoticeMarker};
 use crate::command_runner::CommandRunner;
 use crate::config::{CliPromptProfile, CustomCli};
-use crate::terminal::TerminalBackend;
+use crate::terminal::{Key, TerminalBackend};
 
 // ---------------------------------------------------------------------------
 // Launch-readiness gate (design D1, G1)
@@ -77,13 +77,19 @@ pub enum PaneReadiness {
     /// or `None` when the digit could not be determined from the capture —
     /// the gate fails the launch loudly rather than guessing.
     Dialog(Option<u8>),
+    /// A provider-declared start-up notice is showing; carries its dismiss
+    /// key.
+    Notice(Key),
+    /// A provider-declared blocking dialog is showing: the CLI says it
+    /// cannot serve.
+    Blocking,
     /// Neither ready nor an obvious bare shell (e.g. a blank/clearing screen
     /// or an unrecognised CLI). Wait, then conservatively fall back.
     Indeterminate,
 }
 
 /// Outcome of gating a pane before boot-block injection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadinessOutcome {
     /// A CLI-readiness marker was observed; inject the boot block.
     Ready,
@@ -98,6 +104,10 @@ pub enum ReadinessOutcome {
     /// caller SHALL NOT relaunch into the dialog and SHALL NOT inject the
     /// boot block on top of it — the launch fails loudly instead.
     DialogStuck,
+    /// A provider-declared blocking dialog is showing; carries the
+    /// recognised line. Nothing was sent; the launch fails saying the CLI
+    /// reports it is unavailable.
+    Blocked(String),
 }
 
 /// Per-attempt timeout, poll interval, and relaunch budget for the gate.
@@ -172,6 +182,46 @@ pub fn classify_pane_readiness(
     }
 }
 
+/// [`classify_pane_readiness`] with the provider's start-up notices and
+/// blocking dialogs, which are checked first: a dialog drawn over the idle
+/// screen can leave its readiness markers visible.
+#[must_use]
+pub fn classify_pane_startup(
+    captured: &str,
+    profile: &CliPromptProfile,
+    dialogs: &[DialogMarker],
+    notices: &[NoticeMarker],
+    blocking: &[BlockingMarker],
+) -> PaneReadiness {
+    if blocking.iter().any(|b| captured.contains(b.heading)) {
+        return PaneReadiness::Blocking;
+    }
+    if let Some(notice) = notices.iter().find(|n| captured.contains(n.heading)) {
+        return PaneReadiness::Notice(notice.dismiss);
+    }
+    classify_pane_readiness(captured, profile, dialogs)
+}
+
+/// The trimmed line of `captured` that carries a blocking dialog's heading.
+#[must_use]
+pub fn blocking_line(captured: &str, blocking: &[BlockingMarker]) -> Option<String> {
+    captured.lines().find_map(|line| {
+        blocking
+            .iter()
+            .any(|b| line.contains(b.heading))
+            .then(|| line.trim().to_string())
+    })
+}
+
+/// A provider's compiled start-up data beyond its acceptance dialogs.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StartupData<'a> {
+    /// Notices to dismiss.
+    pub notices: &'a [NoticeMarker],
+    /// Dialogs never answered.
+    pub blocking: &'a [BlockingMarker],
+}
+
 /// Core readiness loop, generic over the capture, relaunch, sleep, and
 /// dialog-answer primitives so it is unit-testable without a live tmux server
 /// or wall-clock waits (design D1; dialog handling GP-03b).
@@ -189,14 +239,15 @@ pub fn classify_pane_readiness(
 /// answered but never reached `Ready` before the budget elapsed, returns
 /// [`ReadinessOutcome::DialogStuck`] immediately rather than falling back to
 /// injection.
+#[cfg(test)]
 pub(crate) fn gate_pane_generic<C, R, S, A>(
     budget: ReadinessBudget,
     profile: &CliPromptProfile,
     dialogs: &[DialogMarker],
-    mut capture: C,
-    mut relaunch: R,
-    mut sleep: S,
-    mut answer: A,
+    capture: C,
+    relaunch: R,
+    sleep: S,
+    answer: A,
 ) -> ReadinessOutcome
 where
     C: FnMut() -> Option<String>,
@@ -204,13 +255,76 @@ where
     S: FnMut(Duration),
     A: FnMut(u8),
 {
+    gate_pane_startup(
+        budget,
+        profile,
+        dialogs,
+        StartupData::default(),
+        capture,
+        relaunch,
+        sleep,
+        answer,
+        |_| {},
+    )
+}
+
+/// [`gate_pane_generic`] with the provider's start-up notices and blocking
+/// dialogs. A recognised notice's dismiss key goes through `dismiss` at most
+/// once per attempt, only after a read that recognised it; no text is sent
+/// while it shows. A notice still showing when the budget ends, like an
+/// answered dialog that never cleared, is [`ReadinessOutcome::DialogStuck`].
+/// A blocking dialog is never answered: the gate returns
+/// [`ReadinessOutcome::Blocked`] with its line at once.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gate_pane_startup<C, R, S, A, D>(
+    budget: ReadinessBudget,
+    profile: &CliPromptProfile,
+    dialogs: &[DialogMarker],
+    startup: StartupData<'_>,
+    mut capture: C,
+    mut relaunch: R,
+    mut sleep: S,
+    mut answer: A,
+    mut dismiss: D,
+) -> ReadinessOutcome
+where
+    C: FnMut() -> Option<String>,
+    R: FnMut(),
+    S: FnMut(Duration),
+    A: FnMut(u8),
+    D: FnMut(Key),
+{
+    let classify = |captured: &str| {
+        classify_pane_startup(
+            captured,
+            profile,
+            dialogs,
+            startup.notices,
+            startup.blocking,
+        )
+    };
     for attempt in 0..=budget.relaunch_attempts {
         let mut waited = Duration::ZERO;
         let mut answered = false;
+        let mut dismissed = false;
+        let mut notice_showing;
         loop {
             let captured = capture().unwrap_or_default();
-            match classify_pane_readiness(&captured, profile, dialogs) {
+            notice_showing = false;
+            match classify(&captured) {
                 PaneReadiness::Ready => return ReadinessOutcome::Ready,
+                PaneReadiness::Blocking => {
+                    return ReadinessOutcome::Blocked(
+                        blocking_line(&captured, startup.blocking).unwrap_or_default(),
+                    );
+                }
+                PaneReadiness::Notice(key) => {
+                    notice_showing = true;
+                    if !dismissed {
+                        dismiss(key);
+                        dismissed = true;
+                    }
+                }
                 PaneReadiness::Dialog(None) => return ReadinessOutcome::DialogStuck,
                 PaneReadiness::Dialog(Some(digit)) if !answered => {
                     answer(digit);
@@ -224,14 +338,14 @@ where
             sleep(budget.poll_interval);
             waited = waited.saturating_add(budget.poll_interval);
         }
-        if answered {
-            // Answered but never reached Ready: never relaunch into a dialog
-            // already progressed past — fail loudly instead.
+        if answered || dismissed || notice_showing {
+            // Answered or dismissed but never reached Ready: never relaunch
+            // into a dialog already progressed past — fail loudly instead.
             return ReadinessOutcome::DialogStuck;
         }
         // Attempt timed out. Relaunch only when the pane is positively a bare
         // shell AND a relaunch attempt remains; otherwise fall back.
-        let final_state = classify_pane_readiness(&capture().unwrap_or_default(), profile, dialogs);
+        let final_state = classify(&capture().unwrap_or_default());
         if final_state == PaneReadiness::BareShell && attempt < budget.relaunch_attempts {
             relaunch();
         } else {
@@ -255,6 +369,20 @@ pub(crate) struct PaneCli<'a, S> {
     pub cli_command: &'a str,
     /// The merged `[clis]` table the profile is resolved against.
     pub clis: &'a HashMap<String, CustomCli, S>,
+}
+
+/// A pane's CLI identity, launch command and `[clis]` table.
+#[cfg(test)]
+pub(crate) fn pane_cli<'a, S>(
+    cli_id: &'a str,
+    cli_command: &'a str,
+    clis: &'a HashMap<String, CustomCli, S>,
+) -> PaneCli<'a, S> {
+    PaneCli {
+        cli_id,
+        cli_command,
+        clis,
+    }
 }
 
 /// Gate an agent pane before boot-block injection (design D1, G1; dialog
@@ -314,7 +442,7 @@ pub fn gate_pane_reporting_relaunch<S: std::hash::BuildHasher>(
     // depends on no supervisor code and the gate runs on any backend.
     let surface = backend.surface_at(session_name, pane_index);
     let relaunched = std::cell::Cell::new(false);
-    let outcome = gate_pane_with(
+    let outcome = gate_pane_with_dismiss(
         ReadinessBudget::default(),
         &PaneCli {
             cli_id,
@@ -330,6 +458,9 @@ pub fn gate_pane_reporting_relaunch<S: std::hash::BuildHasher>(
         |digit| {
             let _ = backend.answer_dialog(&surface, digit);
         },
+        |key| {
+            let _ = backend.send_key(&surface, key);
+        },
     );
     (outcome, relaunched.get())
 }
@@ -343,11 +474,12 @@ pub fn gate_pane_reporting_relaunch<S: std::hash::BuildHasher>(
 /// [`gate_pane_generic`] directly cannot, because the caller would have to
 /// pick the profile and the relaunch argument itself and would merely be
 /// re-asserting its own fixture.
+#[cfg(test)]
 pub(crate) fn gate_pane_with<C, R, Sl, A, S>(
     budget: ReadinessBudget,
     cli: &PaneCli<'_, S>,
     capture: C,
-    mut relaunch: R,
+    relaunch: R,
     sleep: Sl,
     answer: A,
 ) -> ReadinessOutcome
@@ -358,15 +490,42 @@ where
     A: FnMut(u8),
     S: std::hash::BuildHasher,
 {
+    gate_pane_with_dismiss(budget, cli, capture, relaunch, sleep, answer, |_| {})
+}
+
+/// [`gate_pane_with`] that also dismisses the resolved family's start-up
+/// notices through `dismiss`.
+pub(crate) fn gate_pane_with_dismiss<C, R, Sl, A, D, S>(
+    budget: ReadinessBudget,
+    cli: &PaneCli<'_, S>,
+    capture: C,
+    mut relaunch: R,
+    sleep: Sl,
+    answer: A,
+    dismiss: D,
+) -> ReadinessOutcome
+where
+    C: FnMut() -> Option<String>,
+    R: FnMut(&str),
+    Sl: FnMut(Duration),
+    A: FnMut(u8),
+    D: FnMut(Key),
+    S: std::hash::BuildHasher,
+{
     let resolved = CliProfile::resolve(cli.cli_id, cli.clis);
-    gate_pane_generic(
+    gate_pane_startup(
         budget,
         &resolved.prompt_profile(),
         resolved.dialog_markers(),
+        StartupData {
+            notices: resolved.notice_markers(),
+            blocking: resolved.blocking_markers(),
+        },
         capture,
         || relaunch(cli.cli_command),
         sleep,
         answer,
+        dismiss,
     )
 }
 

@@ -184,6 +184,9 @@ struct State {
     surfaces: HashMap<String, Vec<(usize, Option<PathBuf>)>>,
     screens: HashMap<SurfaceId, VecDeque<Option<String>>>,
     processes: HashMap<SurfaceId, Option<String>>,
+    /// Scripted foreground-process readings, consumed one per read (the last
+    /// repeats); they take precedence over `processes`.
+    process_readings: HashMap<SurfaceId, VecDeque<Option<String>>>,
     alive: HashMap<String, bool>,
     liveness: HashMap<String, SessionLiveness>,
     /// Scripted liveness readings, consumed one per read (the last repeats);
@@ -282,6 +285,15 @@ impl FakeBackend {
             .borrow_mut()
             .processes
             .insert(surface.clone(), process.map(str::to_string));
+    }
+
+    /// Scripts `surface`'s foreground process on successive reads: each read
+    /// consumes one reading, and the last repeats.
+    pub fn script_foreground_readings(&self, surface: &SurfaceId, readings: &[Option<&str>]) {
+        self.state.borrow_mut().process_readings.insert(
+            surface.clone(),
+            readings.iter().map(|r| r.map(str::to_string)).collect(),
+        );
     }
 
     /// Scripts whether `session` is alive and what liveness it reports.
@@ -560,6 +572,13 @@ impl TerminalBackend for FakeBackend {
 
     fn foreground_process(&self, surface: &SurfaceId) -> Option<String> {
         self.record(Operation::ForegroundProcess(surface.clone()));
+        if let Some(queue) = self.state.borrow_mut().process_readings.get_mut(surface) {
+            return if queue.len() > 1 {
+                queue.pop_front().flatten()
+            } else {
+                queue.front().cloned().flatten()
+            };
+        }
         self.state
             .borrow()
             .processes

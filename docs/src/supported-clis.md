@@ -1,36 +1,80 @@
 # Supported AI CLIs
 
-git-paw auto-detects these AI coding CLIs on your PATH:
+git-paw auto-detects these AI coding CLIs on your PATH. Each row of the
+**support matrix** below says how much of git-paw's worker lifecycle has been
+checked against a real install of that CLI, at which version, and on which
+date:
 
-| CLI | Binary | Description | Install | Cold resume |
-|-----|--------|-------------|---------|-------------|
-| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | `claude` | Anthropic's AI coding assistant | `npm i -g @anthropic-ai/claude-code` | Yes (built-in) |
-| [Codex](https://github.com/openai/codex) | `codex` | OpenAI's coding agent | `npm i -g @openai/codex` | No |
-| Antigravity CLI | `agy` | Google's agentic coding CLI (replaces the retired Gemini CLI) | See project docs | No |
-| [Aider](https://aider.chat) | `aider` | AI pair programming in the terminal | `pip install aider-chat` | No |
-| [Vibe](https://docs.mistral.ai/capabilities/vibe/) | `vibe` | Mistral AI's coding CLI | See project docs | No |
-| [Qwen](https://github.com/QwenLM) | `qwen` | Alibaba's Qwen coding CLI | See project docs | No |
-| [Amp](https://ampcode.com) | `amp` | Sourcegraph's AI coding agent | See project docs | No |
-| opencode | `opencode` | Open-source terminal coding agent | See project docs | No |
-| Cline | `cline` | Cline's coding agent CLI | See project docs | No |
-| Droid | `droid` | Factory's coding agent CLI | See project docs | No |
-| Pi | `pi` | Terminal coding agent | See project docs | No |
-| Junie | `junie` | JetBrains' coding agent CLI | See project docs | No |
-| Cursor Agent | `cursor-agent` | Cursor's agent CLI | See project docs | No |
-| GitHub Copilot CLI | `copilot` | GitHub Copilot in the terminal | See project docs | No |
-| cn | `cn` | Continue's coding agent CLI | See project docs | No |
-| Kilo Code | `kilo` | Kilo Code's coding agent CLI | See project docs | No |
-| Kimi | `kimi` | Moonshot AI's coding agent CLI | See project docs | No |
+| CLI | Binary | Description | Install | Tier | Verified version | Verified on |
+|-----|--------|-------------|---------|------|------------------|-------------|
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | `claude` | Anthropic's AI coding assistant | `npm i -g @anthropic-ai/claude-code` | unaudited | — | — |
+| [Codex](https://github.com/openai/codex) | `codex` | OpenAI's coding agent | `npm i -g @openai/codex` | unaudited | — | — |
+| Antigravity CLI | `agy` | Google's agentic coding CLI (replaces the retired Gemini CLI) | See project docs | unaudited | — | — |
+| [Aider](https://aider.chat) | `aider` | AI pair programming in the terminal | `pip install aider-chat` | unaudited | — | — |
+| [Vibe](https://docs.mistral.ai/capabilities/vibe/) | `vibe` | Mistral AI's coding CLI | See project docs | unaudited | — | — |
+| [Qwen](https://github.com/QwenLM) | `qwen` | Alibaba's Qwen coding CLI | See project docs | unaudited | — | — |
+| [Amp](https://ampcode.com) | `amp` | Sourcegraph's AI coding agent | See project docs | unaudited | — | — |
+| opencode | `opencode` | Open-source terminal coding agent | See project docs | unaudited | — | — |
+| Cline | `cline` | Cline's coding agent CLI | See project docs | unaudited | — | — |
+| Droid | `droid` | Factory's coding agent CLI | See project docs | unaudited | — | — |
+| Pi | `pi` | Terminal coding agent | See project docs | unaudited | — | — |
+| Junie | `junie` | JetBrains' coding agent CLI | See project docs | unaudited | — | — |
+| Cursor Agent | `cursor-agent` | Cursor's agent CLI | See project docs | unaudited | — | — |
+| GitHub Copilot CLI | `copilot` | GitHub Copilot in the terminal | See project docs | unaudited | — | — |
+| cn | `cn` | Continue's coding agent CLI | See project docs | unaudited | — | — |
+| Kilo Code | `kilo` | Kilo Code's coding agent CLI | See project docs | unaudited | — | — |
+| Kimi | `kimi` | Moonshot AI's coding agent CLI | See project docs | unaudited | — | — |
 
-"Cold resume" means git-paw can restore the CLI's prior conversation
-when recovering a stopped session or relaunching a dead pane, rather
-than starting it fresh — see [Per-CLI cold
-resume](user-guide/pause.md#per-cli-cold-resume). A "No" here reflects
-the CLI having no known session-assignment/resume flags, not a defect
-in it; add `session_id_args` / `resume_args` to a `[clis.<name>]`
-override (see [Custom CLIs](configuration/README.md#custom-clis)) to
-enable resume for a CLI that supports it but isn't in git-paw's
-built-in table yet.
+`unaudited` means no step has been checked against a real install yet: git-paw
+launches the CLI and reads it with the embedded default profile, as it always
+has. Rows gain a tier as each CLI is captured (see
+[Adding or re-verifying a CLI](contributing.md#adding-or-re-verifying-a-cli)).
+`git paw doctor` prints the same tier for each CLI on your PATH, and
+`git paw doctor --live --cli <name>` checks one against your installed copy.
+
+### Lifecycle steps
+
+Every row states one status per step: **verified** (backed by a reviewed
+capture at the recorded version, plus a hands-on attestation where the step
+cannot be captured), **gap** (checked and found missing, with a note), or
+**unverified** (not yet checked).
+
+| Step | What is checked |
+|------|-----------------|
+| `detection` | The binary is found and its `--version` banner parses |
+| `launch` | The launch line's flags exist in the CLI's help at that version |
+| `readiness` | The launch gate recognises the idle screen and its start-up dialogs |
+| `boot-block` | The boot block is delivered and acted on (attested) |
+| `prompt-shapes` | Approval, live-prompt, mid-response and stuck shapes read correctly |
+| `approval` | A live approval prompt is answered with the right keys |
+| `send-submit` | Text sent to the input box is submitted, not left buffered |
+| `native-modes` | Each approval level's flags put the CLI in that mode |
+| `resume` | Session-id and resume flags restore the conversation |
+| `headless` | The one-shot form runs a turn from stdin |
+| `usage` | Token usage is read from the CLI's own records |
+| `exit` | Interrupt and end-of-input stop it, and the pane reads as not alive |
+
+### Tiers
+
+A tier is derived from the steps, never written by hand:
+
+| Tier | Needs |
+|------|-------|
+| `launch-only` | `detection` and `launch` verified; some step still unverified |
+| `supported` | no step unverified: every step verified or a gap with a note |
+| `first-class` | every step verified |
+
+A CLI below `launch-only` once audited leaves the roster; you can still run it
+through a [`[clis.<name>]` entry](configuration/README.md#custom-clis). No CLI
+has been removed so far.
+
+Cold resume — restoring a CLI's prior conversation when recovering a stopped
+session or relaunching a dead pane — is the `resume` step: only `claude` has
+built-in session-id and resume flags. See [Per-CLI cold
+resume](user-guide/pause.md#per-cli-cold-resume); add `session_id_args` /
+`resume_args` to a `[clis.<name>]` override (see [Custom
+CLIs](configuration/README.md#custom-clis)) to enable resume for a CLI that
+supports it.
 
 The Cursor row names `cursor-agent`, Cursor's agent CLI. The bare `cursor`
 binary is the Cursor *editor* launcher on most installations, so git-paw no

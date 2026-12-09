@@ -180,6 +180,30 @@ instead of an obvious fallback to Claude's markers. If you author a profile
 for another CLI, verify it against that CLI's actual terminal output before
 relying on it, and expect to iterate.
 
+### Built-in literals come from captures
+
+Every marker literal a provider family ships — its profile's markers, its
+start-up dialogs, notices and blocking dialogs, and its mode markers — must
+appear in a reviewed capture of that CLI under `tests/fixtures/clis/`; the
+conformance suite fails otherwise. Which CLIs have been captured, and at which
+version, is in the [support matrix](../supported-clis.md).
+
+### Notices and blocking dialogs
+
+Besides the acceptance and trust dialogs it answers, the launch gate knows two
+more kinds of start-up screen, both compiled into the provider family and
+never read from a profile:
+
+- a **notice** (a post-update banner) is dismissed with the key the provider
+  declares, at most once per launch attempt; a notice that does not clear
+  fails the launch;
+- a **blocking dialog** (a usage limit) is never answered: the launch fails
+  saying the CLI reports it is unavailable, quoting its line.
+
+Both are checked before the readiness markers, since a dialog drawn over the
+idle screen can leave those markers visible. No profile can declare either,
+for the same reason a profile cannot add an acceptance dialog.
+
 ## `sweep.sh` reads the same profile
 
 The bundled orchestrator helper (`sweep.sh`) resolves its stuck-shape and

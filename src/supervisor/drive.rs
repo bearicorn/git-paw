@@ -2403,12 +2403,12 @@ impl<'r> Shell<'r> {
 }
 
 /// A CLI-unavailability marker found in a pane's capture.
-struct CliUnavailableMatch {
+pub(crate) struct CliUnavailableMatch {
     /// The configured marker string that matched (stable across sweeps, even
     /// when the matching line itself carries a reset time or countdown).
-    marker: String,
+    pub(crate) marker: String,
     /// The matching line, verbatim (trimmed), for quoting in the exit summary.
-    line: String,
+    pub(crate) line: String,
 }
 
 /// Tail-only scan for a CLI-unavailability marker — a usage/session limit or
@@ -2429,7 +2429,10 @@ struct CliUnavailableMatch {
 ///
 /// [`CliPromptProfile::cli_unavailable_markers`]: crate::config::CliPromptProfile::cli_unavailable_markers
 #[must_use]
-fn cli_unavailable_line(capture: &str, markers: &[String]) -> Option<CliUnavailableMatch> {
+pub(crate) fn cli_unavailable_line(
+    capture: &str,
+    markers: &[String],
+) -> Option<CliUnavailableMatch> {
     let nonblank: Vec<&str> = capture.lines().filter(|l| !l.trim().is_empty()).collect();
     let mut found: Option<CliUnavailableMatch> = None;
     anchor_on_trailing_region(&nonblank, |lines, _offset| {
@@ -3089,7 +3092,7 @@ pub(crate) fn input_box_shows_placeholder(capture: &str, profile: &CompiledPromp
 /// pane is invisible to the approval sweep (there is no prompt to classify) and
 /// to the long stuck detector (it never reports itself stalled), so nothing else
 /// in the loop would surface it.
-fn pane_has_buffered_input(capture: &str, profile: &CompiledPromptProfile) -> bool {
+pub(crate) fn pane_has_buffered_input(capture: &str, profile: &CompiledPromptProfile) -> bool {
     pane_is_responsive(capture, profile) && input_box_text(capture, profile).is_some()
 }
 

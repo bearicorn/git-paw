@@ -2599,6 +2599,85 @@ pub fn check_live_smoke(probe: &LiveSmokeProbe) -> Vec<CheckResult> {
     }]
 }
 
+/// One detected CLI's place in the support matrix, as `--json` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SupportEntry {
+    /// The binary name.
+    pub binary: String,
+    /// The derived tier, or `null` without one (no row, or a row below
+    /// launch-only).
+    pub tier: Option<&'static str>,
+    /// The CLI version the row was verified against, or `null`.
+    pub verified_version: Option<&'static str>,
+    /// The date the row was verified on, or `null`.
+    pub verified_on: Option<&'static str>,
+    /// Whether the CLI came from a `[clis.*]` entry rather than the roster.
+    pub custom: bool,
+}
+
+/// The support-matrix entry of each detected CLI. Reads only the compiled
+/// rows: nothing is run.
+#[must_use]
+pub fn support_entries(clis: &[CliProbe]) -> Vec<SupportEntry> {
+    support_entries_with(clis, |name| {
+        crate::agent_cli::roster_entry(name).map(|e| e.support)
+    })
+}
+
+/// [`support_entries`] over the rows `row_of` returns.
+#[must_use]
+pub fn support_entries_with(
+    clis: &[CliProbe],
+    row_of: impl Fn(&str) -> Option<crate::agent_cli::SupportRow>,
+) -> Vec<SupportEntry> {
+    clis.iter()
+        .map(|cli| {
+            let row = (!cli.custom).then(|| row_of(&cli.name)).flatten();
+            SupportEntry {
+                binary: cli.name.clone(),
+                tier: row
+                    .as_ref()
+                    .and_then(crate::agent_cli::derive_tier)
+                    .map(crate::agent_cli::Tier::word),
+                verified_version: row.and_then(|r| r.verified_version),
+                verified_on: row.and_then(|r| r.verified_on),
+                custom: cli.custom,
+            }
+        })
+        .collect()
+}
+
+/// One informational ✓ per detected CLI, id `clis.support-<cli>`, naming
+/// its tier, verified version and date, or that it is not in the matrix.
+#[must_use]
+pub fn check_support(clis: &[CliProbe]) -> Vec<CheckResult> {
+    check_support_entries(support_entries(clis))
+}
+
+/// The `clis.support-<cli>` checks for `entries`.
+#[must_use]
+pub fn check_support_entries(entries: Vec<SupportEntry>) -> Vec<CheckResult> {
+    entries
+        .into_iter()
+        .map(|entry| {
+            let detail = match (entry.custom, entry.tier, entry.verified_version) {
+                (true, _, _) => "custom CLI: not in the support matrix".to_string(),
+                (false, Some(tier), Some(version)) => format!(
+                    "{tier} \u{00b7} verified {version} ({})",
+                    entry.verified_on.unwrap_or("undated")
+                ),
+                (false, None, Some(version)) => format!(
+                    "below launch-only \u{00b7} verified {version} ({})",
+                    entry.verified_on.unwrap_or("undated")
+                ),
+                (false, _, None) => "not yet audited: no tier in the support matrix".to_string(),
+            };
+            CheckResult::ok(GROUP_CLIS, format!("{} support", entry.binary), detail)
+                .with_id(format!("clis.support-{}", id_slug(&entry.binary)))
+        })
+        .collect()
+}
+
 /// Runs every check function over `probes`, in report order.
 #[must_use]
 pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
@@ -2608,6 +2687,7 @@ pub fn run_checks(probes: &Probes) -> Vec<CheckResult> {
     let mut checks = check_environment(&probes.environment);
     checks.push(check_sandbox(&probes.sandbox));
     checks.extend(check_clis(&probes.clis));
+    checks.extend(check_support(&probes.clis));
     if loaded {
         checks.extend(check_configured_clis(&probes.configured_clis));
         checks.extend(check_cli_identities(&probes.cli_identities));
@@ -2751,12 +2831,14 @@ pub fn render_human(checks: &[CheckResult]) -> String {
 pub fn render_json(
     checks: &[CheckResult],
     repairs: Option<&[RepairReport]>,
+    support: &[SupportEntry],
 ) -> Result<String, PawError> {
     let report = crate::output::DoctorOutput {
         schema_version: crate::output::SCHEMA_VERSION,
         status: worst_status(checks),
         checks,
         repairs,
+        support,
     };
     crate::output::render_json(&report, true)
 }
@@ -4388,6 +4470,55 @@ fn probe_live_smoke(quiet: bool) -> LiveSmokeProbe {
     }
 }
 
+/// Runs the per-CLI live smoke for each of `names`, one at a time, on a
+/// private tmux server, with each throwaway tree under the repository's
+/// `.git-paw/tmp/`. Outside a repository each name gets one ✗.
+fn probe_and_check_live_clis(repo_root: Option<&Path>, names: &[String]) -> Vec<CheckResult> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let Some(root) = repo_root else {
+        return names
+            .iter()
+            .map(|name| {
+                CheckResult::fail(
+                    GROUP_LIVE_SMOKE,
+                    format!("{name} launch"),
+                    "not run: the per-CLI live smoke needs a git repository for its \
+                     `.git-paw/tmp/` sandbox",
+                    "run `git paw doctor --live --cli` from inside a repository",
+                )
+                .with_id(format!("live-smoke.cli-{}-launch", id_slug(name)))
+            })
+            .collect();
+    };
+    let clis = crate::config::load_config(root, None)
+        .map(|loaded| loaded.discard_warnings().clis)
+        .unwrap_or_default();
+    let sandbox = root.join(".git-paw").join("tmp");
+    let backend = crate::terminal::tmux::TmuxBackend::on_private_socket(&format!(
+        "paw-live-cli-{}",
+        std::process::id()
+    ));
+    let mut checks = Vec::new();
+    for name in names {
+        let probe = crate::live_cli::probe_live_cli(
+            &backend,
+            name,
+            &clis,
+            &sandbox,
+            &|exe, args| {
+                crate::live_cli::probe_version(exe, args, crate::live_cli::VERSION_DEADLINE)
+            },
+            &std::thread::sleep,
+        );
+        let row = crate::agent_cli::roster_entry(name).map(|e| e.support);
+        checks.extend(crate::live_cli::check_live_cli(&probe, row.as_ref()));
+    }
+    backend.kill_server();
+    checks
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
@@ -4417,7 +4548,7 @@ fn probe_live_smoke(quiet: bool) -> LiveSmokeProbe {
 /// Returns [`PawError::DoctorFailed`] when any check is ✗, or
 /// [`PawError::SessionError`] when the current directory or the JSON document
 /// cannot be read/serialised.
-pub fn run(json: bool, live: bool, fix: bool) -> Result<(), PawError> {
+pub fn run(json: bool, live: bool, live_clis: &[String], fix: bool) -> Result<(), PawError> {
     let cwd = std::env::current_dir()
         .map_err(|e| PawError::SessionError(format!("cannot read current directory: {e}")))?;
     let repo_root = crate::git::validate_repo(&cwd).ok();
@@ -4428,21 +4559,27 @@ pub fn run(json: bool, live: bool, fix: bool) -> Result<(), PawError> {
         in_repo: repo_root.is_some(),
     };
 
+    let support;
     let mut checks = if let Some(root) = &repo_root {
         let (probes, config_warnings) = collect_probes(root, environment);
         for warning in &config_warnings {
             eprintln!("{warning}");
         }
+        support = support_entries(&probes.clis);
         run_checks(&probes)
     } else {
         let mut checks = check_environment(&environment);
         checks.push(check_sandbox(&probe_sandbox()));
-        checks.extend(check_clis(&probe_clis(&PawConfig::default())));
+        let clis = probe_clis(&PawConfig::default());
+        checks.extend(check_clis(&clis));
+        checks.extend(check_support(&clis));
+        support = support_entries(&clis);
         checks
     };
 
     if live {
         checks.extend(check_live_smoke(&probe_live_smoke(json)));
+        checks.extend(probe_and_check_live_clis(repo_root.as_deref(), live_clis));
     }
 
     let repairs = match (&repo_root, fix) {
@@ -4460,7 +4597,7 @@ pub fn run(json: bool, live: bool, fix: bool) -> Result<(), PawError> {
     };
 
     if json {
-        println!("{}", render_json(&checks, repairs.as_deref())?);
+        println!("{}", render_json(&checks, repairs.as_deref(), &support)?);
     } else {
         if let Some(repairs) = &repairs {
             print!("{}", render_repairs(repairs));

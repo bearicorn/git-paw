@@ -584,7 +584,14 @@ pub(crate) fn gate_pane_or_fail_on_dialog<S: std::hash::BuildHasher>(
     clis: &std::collections::HashMap<String, config::CustomCli, S>,
 ) -> Result<(), PawError> {
     dialog_stuck_result(
-        tmux::gate_pane_for_injection(backend, session_name, pane_index, cli_id, cli_command, clis),
+        &tmux::gate_pane_for_injection(
+            backend,
+            session_name,
+            pane_index,
+            cli_id,
+            cli_command,
+            clis,
+        ),
         session_name,
         pane_index,
         cli_command,
@@ -592,15 +599,22 @@ pub(crate) fn gate_pane_or_fail_on_dialog<S: std::hash::BuildHasher>(
 }
 
 /// The pure decision behind [`gate_pane_or_fail_on_dialog`]: `Err` exactly
-/// when `outcome` is [`tmux::ReadinessOutcome::DialogStuck`], `Ok(())`
+/// when `outcome` is [`tmux::ReadinessOutcome::DialogStuck`] or
+/// [`tmux::ReadinessOutcome::Blocked`] (quoting the line), `Ok(())`
 /// otherwise (`Ready` or `FellBack` proceed exactly as before). Split out so
 /// the loud-failure wiring is unit-testable without a live tmux pane.
 pub(crate) fn dialog_stuck_result(
-    outcome: tmux::ReadinessOutcome,
+    outcome: &tmux::ReadinessOutcome,
     session_name: &SessionName,
     pane_index: usize,
     cli_command: &str,
 ) -> Result<(), PawError> {
+    if let tmux::ReadinessOutcome::Blocked(line) = outcome {
+        return Err(PawError::TmuxError(format!(
+            "pane {pane_index} ({cli_command}): the CLI reports it is unavailable: \"{line}\"; \
+             attach with `tmux attach -t {session_name}` to see it, resolve it, then retry"
+        )));
+    }
     if matches!(outcome, tmux::ReadinessOutcome::DialogStuck) {
         return Err(PawError::TmuxError(format!(
             "pane {pane_index} ({cli_command}) is blocked on an unanswered first-run \
@@ -1327,7 +1341,7 @@ mod tests {
     #[test]
     fn dialog_stuck_result_fails_loudly_only_for_dialog_stuck() {
         let err = dialog_stuck_result(
-            crate::tmux::ReadinessOutcome::DialogStuck,
+            &crate::tmux::ReadinessOutcome::DialogStuck,
             &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
             2,
             "claude --dangerously-skip-permissions",
@@ -1340,7 +1354,7 @@ mod tests {
 
         assert!(
             dialog_stuck_result(
-                crate::tmux::ReadinessOutcome::Ready,
+                &crate::tmux::ReadinessOutcome::Ready,
                 &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
                 2,
                 "claude"
@@ -1349,7 +1363,7 @@ mod tests {
         );
         assert!(
             dialog_stuck_result(
-                crate::tmux::ReadinessOutcome::FellBack,
+                &crate::tmux::ReadinessOutcome::FellBack,
                 &crate::domain::SessionName::from_recorded("paw-proj".to_string()),
                 2,
                 "claude"

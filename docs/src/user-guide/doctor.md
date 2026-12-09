@@ -239,6 +239,14 @@ It reads the configuration and `PATH` only and runs no CLI and no sandbox. It
 covers configured CLIs only; a CLI chosen with `--cli` is warned about at
 launch instead.
 
+### The support tier checks
+
+One `✓` per detected CLI, id `clis.support-<cli>`, says where it stands in the
+[support matrix](../supported-clis.md): its tier, the version it was verified
+against and the date (`supported · verified 1.4.0 (2026-12-01)`), or `not yet
+audited`, or `custom CLI: not in the support matrix`. These lines are
+informational and never change the exit code; nothing is run to produce them.
+
 ### The per-CLI setup checks
 
 Three checks report on [`git paw setup-cli`](cli-setup.md). All are strictly
@@ -480,6 +488,19 @@ git paw doctor --json
 }
 ```
 
+The document also carries a `support` array, one entry per CLI detected on
+your PATH or declared in `[clis.*]`:
+
+```json
+"support": [
+  { "binary": "claude", "tier": null, "verified_version": null, "verified_on": null, "custom": false },
+  { "binary": "my-agent", "tier": null, "verified_version": null, "verified_on": null, "custom": true }
+]
+```
+
+`tier` is `launch-only`, `supported`, `first-class`, or `null` (not audited, or
+a custom CLI); see the [support matrix](../supported-clis.md).
+
 Every entry carries `id`, `group`, `name`, `status` (`"ok"` / `"warn"` /
 `"fail"` / `"skipped"`), `detail`, and `remedy` (`null` on a ✓). `id` is a stable
 `<group>.<check>` identifier that scripts can match on; rewording a check never
@@ -504,6 +525,33 @@ tmux, and it is the only arm of doctor that writes anything: strictly inside its
 own `.git-paw/tmp/` sandbox, which it removes again on both the success and
 failure paths. A skip (no tmux) is ⚠, not ✗ — the Environment group already
 reports a missing tmux as the hard failure.
+
+### Checking one CLI against your install
+
+```bash
+git paw doctor --live --cli claude
+```
+
+`--cli` (repeatable, only with `--live`) launches the named CLI at `manual`, with
+no prompt, in a throwaway repository on a private tmux server, then stops it
+with interrupt and end-of-input and removes the repository. It runs the CLI
+with your environment, so the CLI may write its own state as on any start.
+Five checks follow, ids `live-smoke.cli-<name>-<check>`:
+
+| Check | ✓ | ⚠ | ✗ |
+|-------|---|---|---|
+| `detection` | the version parses; the line names the matrix's verified version beside it | the banner named no version | not on PATH |
+| `launch` | started | | the launch failed |
+| `readiness` | its readiness marker showed | the marker did not show: its idle screen may have changed | a start-up dialog git-paw cannot answer, or the CLI reports it is unavailable (the line is quoted) |
+| `liveness` | the foreground process reads as alive | the process could not be read | it read as a shell |
+| `exit` | it exited and reads as not alive | it kept running | |
+
+A CLI with no prompt profile of its own reports `readiness` as ✓ with the note
+that readiness was not verified, since the embedded default is not evidence
+for it. Compare the installed and verified versions on the `detection` line.
+A ⚠ is a reason to re-capture that CLI (see
+[Adding or re-verifying a CLI](../contributing.md#adding-or-re-verifying-a-cli)),
+not a reason to stop using it.
 
 ## Configuration
 
