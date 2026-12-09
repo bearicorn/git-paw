@@ -25,8 +25,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "1.1.2"
 # Edits a config file in place for `git paw config migrate`, keeping its
-# comments and layout. Pinned to a release at least two weeks old.
-# MIT OR Apache-2.0; no advisory from cargo deny or cargo audit.
+# comments and layout. Pinned to a release at least two weeks old, so a
+# version published hours ago is not picked up.
 toml_edit = "=0.25.19"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "process"] }
 axum = "0.8"

@@ -3145,6 +3145,16 @@ fn worker_user_settings_check_covers_every_scenario() {
         assert_eq!(check.group, GROUP_CLIS, "{label}");
         assert_eq!(check.status, expected, "{label}: {check:?}");
     }
+
+    // The mixed case must blame the CLI that skips the folder, not the
+    // wrapper entry that inherits it.
+    let check = check_worker_user_settings(&WorkerUserSettingsProbe {
+        config_dir: Some(DIR.into()),
+        settings_exists: true,
+        clis: mixed(),
+    });
+    let named = check.detail.split(" launch").next().unwrap_or_default();
+    assert_eq!(named, "workers on claude", "{}", check.detail);
 }
 
 /// Scenario "A worker config folder that workers ignore is flagged": the
