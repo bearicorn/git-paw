@@ -15,9 +15,11 @@ Commands:
   start        Launch a new session or reattach to an existing one
   add          Attach a new worktree + agent pane to a running session
   remove       Detach a single agent from a running session
+  finish       Integrate branches into a target branch in order, then tear their agents down
   pause        Pause the session (detaches client, stops broker, leaves CLIs running)
   stop         Stop the session (kills tmux, keeps worktrees and state)
   purge        Remove all worktrees and session state; keeps branches with unmerged commits
+  forget       Drop a stopped session's record once it lists no agents; deletes no worktree or branch
   status       Show session state for the current repo
   attach       Reattach the current terminal to the running session for this repo
   list-clis    List detected and custom AI CLIs
@@ -669,6 +671,10 @@ liveness probe — or whose liveness cannot be positively confirmed (e.g. the
 `tmux` binary is unavailable) — is never purged by `--stale`, in the current
 repository or any other.
 
+A session stopped with `git paw stop` is never stale, so `--stale` leaves it
+alone. Once `git paw remove` has emptied such a session, drop its record with
+[`git paw forget`](#git-paw-forget), which keeps every worktree and branch.
+
 **Examples:**
 ```bash
 git paw purge
@@ -677,6 +683,52 @@ git paw purge --stale               # current repository only
 git paw purge --stale --force       # also stale sessions with uncommitted work
 git paw purge --stale --all-repos   # every repository on the machine
 ```
+
+## `git paw forget`
+
+Drops the current repository's session record when its tmux session is gone
+and it lists no agents. It is the last step of ending a session without
+`git paw purge`:
+
+```bash
+git paw stop              # end the tmux session
+git paw remove feat/a     # once per agent; refuses a worktree with uncommitted changes
+git paw forget            # drop the emptied session's record
+```
+
+```
+Drop a stopped session's record once it lists no agents; deletes no worktree or branch
+
+Usage: git-paw forget
+
+Options:
+  -h, --help  Print help (see more with '--help')
+```
+
+**What it removes:** the session file, the per-repo discovery file
+(`.git-paw/sessions/<session>.json`), the session's broker log, the session
+boot block in `AGENTS.md` and git-paw's post-rewrite hook block — the same
+session state a purge removes.
+
+**What it keeps:** every worktree and every branch, including any that an
+earlier `git paw remove` kept. It signals no process and never prompts.
+
+**Refusals:** `forget` changes nothing and exits non-zero when:
+
+- the session's tmux session is running, or its liveness cannot be confirmed
+  (for example, the `tmux` binary is unavailable) — the error names
+  `git paw stop`;
+- the session still records agents — the error lists `git paw remove <branch>`
+  for each one.
+
+**Exit codes:**
+
+| Code | Meaning |
+|------|---------|
+| `0` | The session's record was dropped, or the repository has no session (`No session to forget for this repo.`). |
+| `1` | Refused, or the session state could not be read or deleted. |
+
+On success it prints `Forgot session '<name>'.`
 
 ## `git paw status`
 

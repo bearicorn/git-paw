@@ -286,6 +286,10 @@ fn run(command: Command) -> Result<(), PawError> {
             stale,
             all_repos,
         } => purge(force, stale, all_repos),
+        Command::Forget => {
+            commands::forget::forget(&repo_context()?, &mut CliOutput)?;
+            Ok(())
+        }
         Command::Status { json } => {
             let opts = commands::status::StatusOptions { json };
             commands::status::status(&repo_context()?, opts, &mut CliOutput)?;

@@ -343,6 +343,10 @@ To discard a stale session instead of recovering it:
 - `git paw purge --stale` — never asks, so it skips any stale session with
   uncommitted work and says so; add `--force` to purge those too.
 
+A session stopped with `git paw stop` is never stale, so `purge --stale` leaves
+it alone. Once `git paw remove` has emptied it, `git paw forget` drops its
+record without touching worktrees or branches.
+
 ### Crash recovery: `git paw doctor --fix`, then `git paw start`
 
 If the terminal was killed or the machine crashed and you want the session
@@ -649,6 +653,12 @@ So a stopped empty session needs no `git paw purge`: `git paw start --specs …`
 (or `--branches`, `--from-all-specs`) replaces it. That helps when an agent's
 own permission check refuses `git paw purge --force`, a destructive command it
 is right to be wary of.
+
+When no new wave follows, end the session without `purge`: run `git paw stop`,
+then `git paw remove <branch>` for each agent, then `git paw forget`. `git paw
+forget` drops a stopped session that records no agents and keeps every
+worktree and branch; it refuses a running session (naming `git paw stop`) and
+one that still records agents (naming `git paw remove <branch>` for each).
 
 Without a selection flag, or on a session that still has agents, `start`
 behaves as before: it reattaches, restarts or recovers. When it does that
