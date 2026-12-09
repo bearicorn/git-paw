@@ -186,8 +186,11 @@ fn a_stub_cli_reaches_readiness_on_a_private_server() {
     let sb = Sandbox::new();
     let claude_log = sb.recording_claude();
     sb.stub_cli();
+    // The stub is a python3 script; under a loaded parallel run it can take
+    // longer than the 2 s production readiness wait to draw its prompt.
     let out = sb
         .paw(&["doctor", "--json", "--live", "--cli", "stub"])
+        .env("GIT_PAW_READINESS_TIMEOUT_MS", "20000")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);

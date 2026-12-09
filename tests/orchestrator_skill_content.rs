@@ -1350,7 +1350,10 @@ fn delivery_guidance_explains_pane_delivered_feedback() {
     let start = skill
         .find("**`[delivery]` questions.**")
         .expect("a `[delivery]` paragraph");
-    let delivery = &skill[start..start + skill[start..].find("**escalated").unwrap_or(1200)];
+    let end = skill[start..]
+        .find("**escalated")
+        .expect("the paragraph after `[delivery]` starts with **escalated");
+    let delivery = &skill[start..start + end];
     assert!(
         delivery.contains(
             "feedback typed with `feedback-gate --tell` and reported `delivered` before the commit is not flagged"
@@ -1363,6 +1366,6 @@ fn delivery_guidance_explains_pane_delivered_feedback() {
     );
     assert!(
         skill.contains("`delivered (pane)`"),
-        "the check-delivery paragraph names `delivered (pane)`"
+        "the skill names `delivered (pane)`"
     );
 }
