@@ -931,3 +931,154 @@ fn an_interrupt_during_the_retest_kills_the_test_and_restores_the_branch() {
         .expect("kill -0");
     assert!(!alive.success(), "the test command was killed");
 }
+
+// --- shared paths and checkbox-only task files --------------------------------
+
+/// "Overlapping paths are skipped even when merge-tree is clean".
+#[test]
+fn overlapping_paths_are_skipped_even_when_merge_tree_is_clean() {
+    let fx = Fixture::new();
+    fx.config(Some("true"));
+    let (a, b, c) = wave(&fx);
+    fx.receipt(&[&a, &b, &c], None);
+    let tip_c = fx.tip("feat/c");
+
+    let out = fx.finish(&["--rebase", "feat/a", "feat/c"]);
+
+    assert_eq!(out.status.code(), Some(3), "{}", describe(&out));
+    assert!(
+        text(&out.stdout)
+            .contains("feat/c: skipped: overlapping paths changed on both sides: CHANGELOG.md"),
+        "{}",
+        describe(&out)
+    );
+    assert_eq!(fx.tip("feat/c"), tip_c, "not rebased");
+}
+
+const TASKS_PATH: &str = "specs/002-feature/tasks.md";
+const TASKS: &str = "# Tasks\n\n- [ ] T019 first\n- [ ] T020 second\n";
+
+/// A shared task file on `main`, then `feat/a` ticking T019 and `feat/b`
+/// writing `b_tasks` to it, each also committing its own source file.
+fn ticking_pair(fx: &Fixture, b_tasks: &str) -> (Agent, Agent) {
+    fs::create_dir_all(fx.root().join("specs/002-feature")).expect("mkdir");
+    commit(&fx.root(), TASKS_PATH, TASKS);
+    let a = fx.agent("feat/a");
+    commit(
+        &a.path,
+        TASKS_PATH,
+        "# Tasks\n\n- [x] T019 first\n- [ ] T020 second\n",
+    );
+    let b = fx.agent("feat/b");
+    commit(&b.path, TASKS_PATH, b_tasks);
+    fx.receipt(&[&a, &b], None);
+    (a, b)
+}
+
+/// "Ticks on adjacent lines of a shared tasks.md do not block the rebase"
+/// and "The rebased task file carries both sides' ticks".
+#[test]
+fn adjacent_ticks_in_a_shared_tasks_md_are_rebased_as_their_union() {
+    let fx = Fixture::new();
+    fx.config(Some("test -f feat-b.txt"));
+    let (_a, _b) = ticking_pair(&fx, "# Tasks\n\n- [ ] T019 first\n- [x] T020 second\n");
+
+    let out = fx.finish(&["--rebase", "feat/a", "feat/b"]);
+
+    assert!(out.status.success(), "{}", describe(&out));
+    assert!(
+        text(&out.stdout).contains("feat/b: integrated after rebase"),
+        "{}",
+        describe(&out)
+    );
+    assert_eq!(
+        git(&fx.root(), &["show", &format!("main:{TASKS_PATH}")]),
+        "# Tasks\n\n- [x] T019 first\n- [x] T020 second"
+    );
+    assert!(fx.root().join("feat-a.txt").exists() && fx.root().join("feat-b.txt").exists());
+}
+
+/// "A task file with a change other than ticks still skips".
+#[test]
+fn a_tasks_md_ticked_and_reworded_is_skipped_as_overlapping() {
+    let fx = Fixture::new();
+    fx.config(Some("true"));
+    let (_a, _b) = ticking_pair(
+        &fx,
+        "# Tasks\n\n- [ ] T019 first\n- [x] T020 second, reworded\n",
+    );
+    let tip_b = fx.tip("feat/b");
+
+    let out = fx.finish(&["--rebase", "feat/a", "feat/b"]);
+
+    assert_eq!(out.status.code(), Some(3), "{}", describe(&out));
+    let line = text(&out.stdout)
+        .lines()
+        .find(|l| l.starts_with("feat/b:"))
+        .map(str::to_string)
+        .unwrap_or_default();
+    assert!(
+        line.contains("overlapping paths") && line.contains(TASKS_PATH),
+        "{line}"
+    );
+    assert_eq!(fx.tip("feat/b"), tip_b, "not rebased");
+}
+
+/// "Unticking is not a checkbox-only change".
+#[test]
+fn a_tasks_md_unticked_on_the_branch_is_skipped_as_overlapping() {
+    let fx = Fixture::new();
+    fx.config(Some("true"));
+    fs::create_dir_all(fx.root().join("specs/002-feature")).expect("mkdir");
+    commit(
+        &fx.root(),
+        TASKS_PATH,
+        "# Tasks\n\n- [x] T019 first\n- [ ] T020 second\n",
+    );
+    let a = fx.agent("feat/a");
+    commit(
+        &a.path,
+        TASKS_PATH,
+        "# Tasks\n\n- [x] T019 first\n- [x] T020 second\n",
+    );
+    let b = fx.agent("feat/b");
+    commit(
+        &b.path,
+        TASKS_PATH,
+        "# Tasks\n\n- [ ] T019 first\n- [ ] T020 second\n",
+    );
+    fx.receipt(&[&a, &b], None);
+    let tip_b = fx.tip("feat/b");
+
+    let out = fx.finish(&["--rebase", "feat/a", "feat/b"]);
+
+    assert_eq!(out.status.code(), Some(3), "{}", describe(&out));
+    assert!(
+        text(&out.stdout).contains(&format!(
+            "feat/b: skipped: overlapping paths changed on both sides: {TASKS_PATH}"
+        )),
+        "{}",
+        describe(&out)
+    );
+    assert_eq!(fx.tip("feat/b"), tip_b, "not rebased");
+}
+
+/// "A failing re-test after a union restores the branch".
+#[test]
+fn a_failing_retest_after_a_tick_union_restores_the_branch() {
+    let fx = Fixture::new();
+    fx.config(Some("echo boom; exit 1"));
+    let (_a, b) = ticking_pair(&fx, "# Tasks\n\n- [ ] T019 first\n- [x] T020 second\n");
+    let (tip_a, tip_b) = (fx.tip("feat/a"), fx.tip("feat/b"));
+
+    let out = fx.finish(&["--rebase", "feat/a", "feat/b"]);
+
+    assert_eq!(out.status.code(), Some(3), "{}", describe(&out));
+    assert_restored(&fx, &b, &tip_b);
+    assert_eq!(fx.tip("main"), tip_a, "the target does not include feat/b");
+    assert!(
+        text(&out.stdout).contains("feat/b: skipped: tests failed after rebase"),
+        "{}",
+        describe(&out)
+    );
+}

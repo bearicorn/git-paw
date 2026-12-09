@@ -23,7 +23,8 @@ use crate::supervisor::claim::{PaneClaim, claim_idle_surface};
 use crate::terminal::TerminalBackend;
 
 use super::plan::{
-    IntegrationPlan, RebaseFacts, RebasePlan, decide_integration, decide_rebase, overlapping_paths,
+    IntegrationPlan, RebaseFacts, RebasePlan, TaskFileVersions, decide_integration, decide_rebase,
+    overlapping_paths, resolve_checkbox_conflict, without_checkbox_only_task_files,
 };
 use super::{Checkout, Env, Output, RUNNER, Stopped, fast_forward, observe_integration};
 
@@ -180,9 +181,24 @@ pub(super) fn rebase_and_integrate<B: TerminalBackend>(
         Some(SurfaceState::Unreadable) => Err(()),
         Some(SurfaceState::NotLive) | None => Ok(None),
     };
+    // A `tasks.md` each side changed only by ticking boxes does not block
+    // the rebase; its expected content is checked after the rebase.
+    let versions = |path: &str| {
+        let at = |rev: &str| git::file_at_with(&RUNNER, repo_root, rev, path);
+        Some(TaskFileVersions {
+            base: at(&base)?,
+            branch: at(&format!("refs/heads/{branch}"))?,
+            target: at(&format!("refs/heads/{target}"))?,
+        })
+    };
+    let shared = without_checkbox_only_task_files(
+        &overlapping_paths(&branch_paths, &target_paths),
+        &conflicts,
+        &versions,
+    );
     let facts = RebaseFacts {
-        overlap: overlapping_paths(&branch_paths, &target_paths),
-        conflicts,
+        overlap: shared.overlap,
+        conflicts: shared.conflicts,
         has_worktree: checkout.is_some(),
         dirty,
         agent_busy: claim.is_err(),
@@ -213,7 +229,8 @@ pub(super) fn rebase_and_integrate<B: TerminalBackend>(
         after: None,
         test_group: None,
     });
-    let work = |out: &mut dyn Output| land(env, branch, worktree, test_command, out);
+    let exempt = shared.exempt;
+    let work = |out: &mut dyn Output| land(env, branch, worktree, test_command, &exempt, out);
     let result = match &claim {
         Some(claim) => claim.hold_while(|| work(out)),
         None => work(out),
@@ -225,17 +242,22 @@ pub(super) fn rebase_and_integrate<B: TerminalBackend>(
 
 /// Rebases the branch in `worktree`, re-tests it and fast-forwards the
 /// target to the tested tip, restoring the branch on every other way out.
+/// Each `(path, content)` in `exempt` is a checkbox-only task file the
+/// rebased tip must carry exactly as `content`.
 fn land<B: TerminalBackend>(
     env: &Env<'_, B>,
     branch: &str,
     worktree: &Path,
     test_command: &str,
+    exempt: &[(String, String)],
     out: &mut dyn Output,
 ) -> Result<Rebased, Stopped> {
     let repo_root = env.repo_root.as_path();
     let target = env.target.as_str();
     let _panic = PanicRestore;
-    if let Err(e) = git::rebase_worktree_onto_with(&RUNNER, worktree, target) {
+    if let Err(e) =
+        git::rebase_worktree_onto_with(&RUNNER, worktree, target, &resolve_checkbox_conflict)
+    {
         restore()?;
         return Ok(Rebased::Skipped(format!("rebase failed: {e}")));
     }
@@ -249,6 +271,14 @@ fn land<B: TerminalBackend>(
     };
     if let Some(state) = in_flight().as_mut() {
         state.after = Some(after.clone());
+    }
+    if let Some((path, _)) = exempt.iter().find(|(path, union)| {
+        git::file_at_with(&RUNNER, repo_root, &after, path).as_ref() != Some(union)
+    }) {
+        restore()?;
+        return Ok(Rebased::Skipped(format!(
+            "rebase failed: {path} does not carry exactly the ticks of both sides"
+        )));
     }
     let log = env.repo_root.join(".git-paw").join("tmp");
     let on_spawn = |group: Option<u32>| {

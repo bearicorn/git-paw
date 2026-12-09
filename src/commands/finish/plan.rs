@@ -382,6 +382,144 @@ pub fn overlapping_paths(branch_paths: &[String], target_paths: &[String]) -> Ve
         .collect()
 }
 
+/// Whether `path` names a shared task file: its file name is `tasks.md`,
+/// the same test the broker uses to leave the file out of overlap
+/// detection, since every worker ticks its own box in it.
+#[must_use]
+pub fn is_task_file(path: &str) -> bool {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|f| f.to_str())
+        == Some("tasks.md")
+}
+
+/// Lines with their line endings, so a line-ending change is a change.
+fn lines_of(text: &str) -> Vec<&str> {
+    text.split_inclusive('\n').collect()
+}
+
+/// Whether `new` is `old` with a `- [ ]` (or `* [ ]`) checklist box ticked
+/// as `[x]` or `[X]`, and nothing else changed.
+fn is_tick(old: &str, new: &str) -> bool {
+    let indent = old.len() - old.trim_start_matches([' ', '\t']).len();
+    let (lead, body) = old.split_at(indent);
+    let Some(bullet) = body.get(..2).filter(|b| *b == "- " || *b == "* ") else {
+        return false;
+    };
+    let Some(rest) = body[2..].strip_prefix("[ ]") else {
+        return false;
+    };
+    ["[x]", "[X]"]
+        .iter()
+        .any(|tick| new == format!("{lead}{bullet}{tick}{rest}"))
+}
+
+/// Whether `side` differs from `base` only by ticked checklist boxes: the
+/// same number of lines, and every line that differs turns `[ ]` into `[x]`
+/// or `[X]` on a `- ` or `* ` checklist line. Unticking, rewording, adding,
+/// removing or reordering a line, or changing a line ending, is not.
+#[must_use]
+pub fn is_checkbox_only(base: &str, side: &str) -> bool {
+    let (base, side) = (lines_of(base), lines_of(side));
+    base.len() == side.len() && base.iter().zip(&side).all(|(b, s)| b == s || is_tick(b, s))
+}
+
+/// The union of two checkbox-only versions of `base`: the base with every
+/// line ticked that either side ticked. Line endings and the final newline
+/// are the base's. Both sides must be [`is_checkbox_only`] against `base`.
+#[must_use]
+pub fn union_ticks(base: &str, ours: &str, theirs: &str) -> String {
+    let (ours, theirs) = (lines_of(ours), lines_of(theirs));
+    lines_of(base)
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            [ours.get(i), theirs.get(i)]
+                .into_iter()
+                .flatten()
+                .find(|side| *side != line)
+                .unwrap_or(line)
+        })
+        .copied()
+        .collect()
+}
+
+/// The merged content for a path a rebase stopped on, when it is a task
+/// file whose two sides each differ from their common version `base` only
+/// by ticked boxes; `None` for any other conflict.
+#[must_use]
+pub fn resolve_checkbox_conflict(
+    path: &str,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+) -> Option<String> {
+    (is_task_file(path) && is_checkbox_only(base, ours) && is_checkbox_only(base, theirs))
+        .then(|| union_ticks(base, ours, theirs))
+}
+
+/// A task file's content at the merge base, the branch tip and the target
+/// tip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskFileVersions {
+    /// At the merge base.
+    pub base: String,
+    /// At the branch tip.
+    pub branch: String,
+    /// At the target tip.
+    pub target: String,
+}
+
+/// The shared paths that still block a mechanical rebase, and the
+/// checkbox-only task files that no longer do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedPaths {
+    /// Overlapping paths other than checkbox-only task files.
+    pub overlap: Vec<String>,
+    /// Conflicting paths other than checkbox-only task files.
+    pub conflicts: Vec<String>,
+    /// Each exempted task file with the content the rebased branch must
+    /// carry: the union of the branch's and the target's ticks.
+    pub exempt: Vec<(String, String)>,
+}
+
+/// Drops from `overlap` and `conflicts` every task file that is
+/// checkbox-only from the merge base to both the branch tip and the target
+/// tip; `versions` reads a path's three versions, `None` when one is
+/// missing or unreadable. Every other path, `CHANGELOG.md` and lockfiles
+/// included, is kept.
+#[must_use]
+pub fn without_checkbox_only_task_files(
+    overlap: &[String],
+    conflicts: &[String],
+    versions: &dyn Fn(&str) -> Option<TaskFileVersions>,
+) -> SharedPaths {
+    let mut exempt: Vec<(String, String)> = Vec::new();
+    for path in overlap.iter().chain(conflicts) {
+        if !is_task_file(path) || exempt.iter().any(|(p, _)| p == path) {
+            continue;
+        }
+        if let Some(v) = versions(path)
+            && is_checkbox_only(&v.base, &v.branch)
+            && is_checkbox_only(&v.base, &v.target)
+        {
+            exempt.push((path.clone(), union_ticks(&v.base, &v.branch, &v.target)));
+        }
+    }
+    let keep = |paths: &[String]| -> Vec<String> {
+        paths
+            .iter()
+            .filter(|p| !exempt.iter().any(|(e, _)| e == *p))
+            .cloned()
+            .collect()
+    };
+    SharedPaths {
+        overlap: keep(overlap),
+        conflicts: keep(conflicts),
+        exempt,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -737,5 +875,172 @@ mod tests {
         let target = vec!["CHANGELOG.md".to_string(), "b.rs".to_string()];
         assert_eq!(overlapping_paths(&branch, &target), vec!["CHANGELOG.md"]);
         assert!(overlapping_paths(&branch, &[]).is_empty());
+    }
+
+    const BASE: &str = "# Tasks\n\n- [ ] 1.1 first\n- [ ] 1.2 second\n  * [ ] 1.3 nested\n";
+
+    #[test]
+    fn is_checkbox_only_accepts_only_ticks() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("unchanged", BASE, true),
+            (
+                "tick",
+                "# Tasks\n\n- [x] 1.1 first\n- [ ] 1.2 second\n  * [ ] 1.3 nested\n",
+                true,
+            ),
+            (
+                "[X] tick on a nested * line",
+                "# Tasks\n\n- [ ] 1.1 first\n- [ ] 1.2 second\n  * [X] 1.3 nested\n",
+                true,
+            ),
+            (
+                "reword",
+                "# Tasks\n\n- [x] 1.1 first, reworded\n- [ ] 1.2 second\n  * [ ] 1.3 nested\n",
+                false,
+            ),
+            (
+                "added line",
+                "# Tasks\n\n- [ ] 1.1 first\n- [ ] 1.2 second\n  * [ ] 1.3 nested\n- [ ] 1.4\n",
+                false,
+            ),
+            (
+                "removed line",
+                "# Tasks\n\n- [ ] 1.1 first\n- [ ] 1.2 second\n",
+                false,
+            ),
+            (
+                "reordered lines",
+                "# Tasks\n\n- [ ] 1.2 second\n- [ ] 1.1 first\n  * [ ] 1.3 nested\n",
+                false,
+            ),
+            (
+                "line-ending change",
+                "# Tasks\n\n- [x] 1.1 first\r\n- [ ] 1.2 second\n  * [ ] 1.3 nested\n",
+                false,
+            ),
+            (
+                "final newline dropped",
+                "# Tasks\n\n- [ ] 1.1 first\n- [ ] 1.2 second\n  * [ ] 1.3 nested",
+                false,
+            ),
+        ];
+        for (name, side, expected) in cases {
+            assert_eq!(is_checkbox_only(BASE, side), *expected, "{name}");
+        }
+        // Unticking: the base holds the tick, the side clears it.
+        let ticked = "- [x] 1.1 first\n- [ ] 1.2 second\n";
+        assert!(!is_checkbox_only(
+            ticked,
+            "- [ ] 1.1 first\n- [ ] 1.2 second\n"
+        ));
+        // A `[ ]` that does not follow a `- ` or `* ` bullet is not a box.
+        assert!(!is_checkbox_only("text [ ] here\n", "text [x] here\n"));
+        assert!(!is_checkbox_only("1. [ ] numbered\n", "1. [x] numbered\n"));
+    }
+
+    #[test]
+    fn union_ticks_keeps_every_tick_and_the_base_layout() {
+        let base = "- [ ] T019\n- [ ] T020\n- [ ] T021\n";
+        assert_eq!(
+            union_ticks(
+                base,
+                "- [x] T019\n- [ ] T020\n- [ ] T021\n",
+                "- [ ] T019\n- [x] T020\n- [ ] T021\n"
+            ),
+            "- [x] T019\n- [x] T020\n- [ ] T021\n",
+            "adjacent ticks"
+        );
+        assert_eq!(
+            union_ticks(
+                base,
+                "- [x] T019\n- [ ] T020\n- [ ] T021\n",
+                "- [X] T019\n- [ ] T020\n- [ ] T021\n"
+            ),
+            "- [x] T019\n- [ ] T020\n- [ ] T021\n",
+            "the same line ticked on both sides"
+        );
+        assert_eq!(
+            union_ticks(
+                "- [ ] a\r\n- [ ] b",
+                "- [x] a\r\n- [ ] b",
+                "- [ ] a\r\n- [x] b"
+            ),
+            "- [x] a\r\n- [x] b",
+            "no final newline, CRLF endings kept"
+        );
+    }
+
+    #[test]
+    fn a_conflict_is_resolved_only_for_a_checkbox_only_task_file() {
+        let (base, ours, theirs) = (
+            "- [ ] a\n- [ ] b\n",
+            "- [x] a\n- [ ] b\n",
+            "- [ ] a\n- [x] b\n",
+        );
+        assert_eq!(
+            resolve_checkbox_conflict("specs/002/tasks.md", base, ours, theirs).as_deref(),
+            Some("- [x] a\n- [x] b\n")
+        );
+        assert_eq!(
+            resolve_checkbox_conflict("notes.md", base, ours, theirs),
+            None
+        );
+        assert_eq!(
+            resolve_checkbox_conflict("tasks.md", base, "- [x] a, reworded\n- [ ] b\n", theirs),
+            None
+        );
+    }
+
+    #[test]
+    fn the_prediction_filter_drops_only_checkbox_only_task_files() {
+        let paths = |ps: &[&str]| ps.iter().map(|p| (*p).to_string()).collect::<Vec<_>>();
+        let versions = |path: &str| -> Option<TaskFileVersions> {
+            let base = "- [ ] a\n- [ ] b\n".to_string();
+            let target = "- [ ] a\n- [x] b\n".to_string();
+            let branch = match path {
+                "specs/ok/tasks.md" => "- [x] a\n- [ ] b\n",
+                "specs/reworded/tasks.md" => "- [x] a, reworded\n- [ ] b\n",
+                _ => return None,
+            };
+            Some(TaskFileVersions {
+                base,
+                branch: branch.to_string(),
+                target,
+            })
+        };
+        let shared = without_checkbox_only_task_files(
+            &paths(&[
+                "CHANGELOG.md",
+                "specs/ok/tasks.md",
+                "specs/reworded/tasks.md",
+                "specs/gone/tasks.md",
+            ]),
+            &paths(&["specs/ok/tasks.md", "Cargo.lock"]),
+            &versions,
+        );
+        assert_eq!(
+            shared.overlap,
+            paths(&[
+                "CHANGELOG.md",
+                "specs/reworded/tasks.md",
+                "specs/gone/tasks.md"
+            ])
+        );
+        assert_eq!(shared.conflicts, paths(&["Cargo.lock"]));
+        assert_eq!(
+            shared.exempt,
+            vec![(
+                "specs/ok/tasks.md".to_string(),
+                "- [x] a\n- [x] b\n".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn task_files_are_named_tasks_md_at_any_depth() {
+        assert!(is_task_file("tasks.md"));
+        assert!(is_task_file("specs/002-feature/tasks.md"));
+        assert!(!is_task_file("tasks.md.bak"));
+        assert!(!is_task_file("docs/my-tasks.md"));
     }
 }
