@@ -881,7 +881,7 @@ HTTP protocol, and it is distinct from the `/status` `version` key, which is
 the git-paw package version:
 
 ```json
-{ "git_paw": true, "version": "0.22.0", "schema_version": 1, "uptime_seconds": 42, "agents": [ ... ], ... }
+{ "git_paw": true, "version": "0.23.0", "schema_version": 1, "uptime_seconds": 42, "agents": [ ... ], ... }
 ```
 
 Within one schema version the protocol only grows: new keys may appear and

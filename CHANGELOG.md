@@ -5,21 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.23.0] - 2026-12-10
 
 ### Features
 
+- *(config)* `git paw config migrate` rewrites a version-1 config file in the version-2 layout: each `[supervisor]` key moves to `default_mode`, `[orchestrator]`, `[orchestrator.gates]`, `[workers]` or `[drive]`, the deprecated auto-approval tables are dropped, `"auto"` is written as `"accept-edits"`, the implied `[dashboard] enabled = true` is written and `version = 2` is set. The file keeps its comments and layout and loads to the same configuration. `--dry-run` prints the diff and writes nothing; `--path` migrates another file, such as the user-level config. `git paw init`, `git paw config check` and `git paw doctor` now point at it for a version-1 file — see [Upgrading a version-1 file](https://bearicorn.github.io/git-paw/configuration/index.html#upgrading-a-version-1-file)
+- *(specs)* Spec Kit worker prompts name every parallel neighbour: the phase worker lists the phase's `[P]` tasks and must not build what they own, and each `[P]` prompt names the phase worker, so parallel workers stop duplicating each other's work
+- *(cli)* A per-CLI support matrix: each roster CLI has a support tier and verified version, `git paw doctor` reports them, recorded prompt shapes replay offline in CI, and `git paw doctor --live --cli <name>` checks an installed CLI end to end — see [Supported CLIs](https://bearicorn.github.io/git-paw/supported-clis.html). Only Claude is audited so far; the other CLIs follow in 0.24
 - *(supervisor)* The unattended drive loop no longer exits on its heartbeat: after about 25 minutes without progress it publishes a `[drive] heartbeat:` question from `orchestrator` on the broker, naming each unmerged agent with its phase and tip and each unanswered verify-now, and keeps driving. Every exit is announced with a `[drive] loop exited: <outcome>` question before the summary, and `SIGINT`, `SIGTERM` or `SIGHUP` ends the loop through its summary with the new outcome `interrupted` (exit status 1), releasing its binding so a re-run binds at once **BREAKING**: `git paw start --unattended` no longer returns after an idle interval and the `heartbeat` outcome is gone; a script that relied on that exit must stop the loop with `SIGTERM` — see [Unattended mode](https://bearicorn.github.io/git-paw/user-guide/supervisor.html#unattended-mode---unattended)
 - *(doctor)* A `clis.worker-user-settings` check warns when `CLAUDE_CONFIG_DIR` names a worker config folder whose `settings.json` claude-family workers will not read, because they launch with `--setting-sources project,local`; the remedy is a `[clis.<name>]` wrapper entry with `inherit_operator_config = true` — see [Customising Workers](https://bearicorn.github.io/git-paw/user-guide/customising-workers.html#when-doctor-flags-a-worker-folder)
 - *(session)* `git paw forget` drops a stopped session's record once it lists no agents, without touching worktrees or branches, so an agent can end a session with `git paw stop`, `git paw remove <branch>` for each agent and `git paw forget` instead of `purge`. It refuses a running session or one that still records agents — see [`git paw forget`](https://bearicorn.github.io/git-paw/cli-reference.html#git-paw-forget)
 - *(sweep)* `sweep.sh feedback-gate --tell` publishes feedback and types the same text into the worker's pane; when typing reports `delivered`, it records the seq at the broker's new `POST /pane-delivered` endpoint (authority credential required). A commit after that raises no `[delivery]` question for it, `GET /status` lists such seqs as `pane_delivered` apart from `unread`, and `sweep.sh delivery` prints `delivered (pane)`. A plain `sweep.sh tell` records nothing. The orchestrator skill now types feedback with `feedback-gate --tell` — see [Typing feedback into a worker](https://bearicorn.github.io/git-paw/user-guide/supervisor.html#typing-feedback-into-a-worker--feedback-gate---tell)
+
 ### Bug Fixes
 
 - *(finish)* `git paw finish --rebase` no longer skips a branch for a shared `tasks.md` when each side only ticked boxes in it: the file is merged as the union of both sides' ticks, including ticks on adjacent lines that git reports as a conflict, and the branch is re-tested as before. Any other change to the file, `CHANGELOG.md` and lockfiles still skip the branch — see [finish](https://bearicorn.github.io/git-paw/cli-reference.html#git-paw-finish)
 - *(boot)* Workers are told to publish `done` once after their final commit, code changes included: both boot-block forms and the coordination skill now agree, where the boot block used to say code-change tasks publish nothing. The MCP form of the boot block is used only when the worker's launch attaches git-paw's MCP server, which no launch does yet, so `family = "claude"` and `mcp = true` workers now get the `broker.sh` form; when the MCP form is used, each event names its `broker.sh` fallback — see [MCP tool form](https://bearicorn.github.io/git-paw/user-guide/coordination.html#mcp-tool-form)
 - *(supervisor)* The `--unattended` drive loop nudges a worker that is committed, clean and idle with an unchanged tip for `[drive] committed_idle_seconds` (default 300, `0` off) to publish `done` if it is finished, and records one `committed-idle` escalation per commit; it never publishes `done` for the worker — see [Drive](https://bearicorn.github.io/git-paw/configuration/index.html#drive)
 - *(sweep)* `sweep.sh detect-stuck` no longer flags a finished worker as `no-progress`: a worker at `done` or `verified` prints `not-stuck: <agent> (finished)`, and a committed worker idle at its input box is published once as `finished-idle`, keeping its `committed` status. A repeated detection prints nothing (`--verbose` shows it on stderr), and progress snapshots of agents from earlier sessions are dropped
-- *(config)* `git paw config migrate` rewrites a version-1 config file in the version-2 layout: each `[supervisor]` key moves to `default_mode`, `[orchestrator]`, `[orchestrator.gates]`, `[workers]` or `[drive]`, the deprecated auto-approval tables are dropped, `"auto"` is written as `"accept-edits"`, the implied `[dashboard] enabled = true` is written and `version = 2` is set. The file keeps its comments and layout and loads to the same configuration. `--dry-run` prints the diff and writes nothing; `--path` migrates another file, such as the user-level config. `git paw init`, `git paw config check` and `git paw doctor` now point at it for a version-1 file — see [Upgrading a version-1 file](https://bearicorn.github.io/git-paw/configuration/index.html#upgrading-a-version-1-file)
+
+### Testing
+
+- The doctor, finish and single-command end-to-end checks run as unit tests; a CI test checks every suite run uses cargo nextest; the remove-pause lock test no longer races and leaves the flake register
+
+### Miscellaneous
+
+- *(deps)* Update pin-project-lite to 0.2.19 (0.2.17 was yanked)
 
 ## [0.22.0] - 2026-12-08
 
@@ -663,6 +674,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features
 
 - Add CLI tool for parallel AI coding sessions across git worktrees
+[0.23.0]: https://github.com/bearicorn/git-paw/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/bearicorn/git-paw/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/bearicorn/git-paw/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/bearicorn/git-paw/compare/v0.19.0...v0.20.0
