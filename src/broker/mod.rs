@@ -219,6 +219,11 @@ pub struct BrokerStateInner {
     /// question named, so a later commit over the same unread set is not
     /// flagged again.
     pub delivery_flagged: HashMap<String, Vec<u64>>,
+    /// Orchestrator instruction `seq`s typed into each agent's pane and
+    /// reported `delivered` (`POST /pane-delivered`), ascending. The
+    /// `[delivery]` check treats them as read. Kept in memory only, like
+    /// the read cursors.
+    pub pane_delivered: HashMap<String, Vec<u64>>,
 }
 
 /// A running watcher's per-target cancel token and task, kept so
@@ -392,6 +397,7 @@ impl BrokerState {
                 frozen: HashMap::new(),
                 read_through: HashMap::new(),
                 delivery_flagged: HashMap::new(),
+                pane_delivered: HashMap::new(),
             }),
             next_seq: AtomicU64::new(0),
             log_path,

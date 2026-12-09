@@ -1239,6 +1239,45 @@ rule, so your CLI asks before every call — see
 in a setup without the `ask` rule; `git paw doctor` lists such a rule as grant
 residue.
 
+### Typing feedback into a worker — `feedback-gate --tell`
+
+A worker counts a broker message as read only when it polls its inbox past
+it, so feedback the orchestrator also types into the worker's pane would
+otherwise look unread: a worker that reads it in the pane, fixes the problem
+and commits without polling first draws a false `[delivery]` question (see
+[Coordination](coordination.md)). To publish feedback and type it in one
+step, use `--tell`:
+
+```bash
+.git-paw/skills/orchestrator/scripts/sweep.sh feedback-gate --tell feat-auth testing "rebase onto main"
+```
+
+It publishes the feedback as `feedback-gate` does and prints its
+`(seq <N>)`. It then types the same gate-prefixed text, `[testing] rebase onto
+main`, through the `sweep.sh tell` path and prints that result. When the result
+is `delivered`, it records the seq at the broker with
+`POST /pane-delivered`, carrying the session's authority credential from
+`git paw __authority`. A commit after that raises no `[delivery]` question for
+that feedback. If the publish fails, nothing is typed. If the result is
+`wedged` or `refused`, or `git paw __send` fails, the feedback stays published,
+nothing is recorded, and the helper exits with the status `tell` gives.
+
+A plain `sweep.sh tell` records nothing, whatever it types: the text might be
+only a nudge such as "poll your inbox", which does not prove the feedback
+arrived. Never publish with `feedback-gate` and then type the same text with
+a separate `tell`.
+
+`sweep.sh delivery <agent> <seq>` prints `delivered (pane)` (exit `0`) for a
+pane-delivered seq, as well as `read` (exit `0`) and `unread` (exit `1`).
+Without a seq it lists each pane-delivered message as
+`seq <N> delivered (pane)` after the unread ones.
+
+`POST /pane-delivered` takes `{"agent_id": "<id>", "seq": <N>}`. It answers
+`403` without a valid `X-Paw-Authority` credential and `404` when the seq is
+not an orchestrator `agent.feedback` or `orchestrator.freeze` in that agent's
+inbox, and `204` once recorded. The record is not logged as a message and lives
+only in broker memory: a broker restart loses it, as it loses read cursors.
+
 ## Spec audit governance sub-step
 
 When a project's `.git-paw/config.toml` lists governance documents under

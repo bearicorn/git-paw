@@ -734,7 +734,12 @@ orchestrator above it that the agent has not read yet:
 `unread` counts every message the orchestrator sent the agent — feedback, a
 freeze, an answer, a verdict, an advanced-main — while the `[delivery]` question
 below looks only at unread feedback and freezes, the two that change what the
-agent should commit. With nothing unread, `unread` is `{ "count": 0 }`. A
+agent should commit. With nothing unread, `unread` is `{ "count": 0 }`.
+Feedback the orchestrator typed into the agent's pane with
+`sweep.sh feedback-gate --tell`, and recorded with `POST /pane-delivered`, is
+left out of `unread` and listed apart as `"pane_delivered": [42]` while it is
+above the cursor — see
+[Typing feedback into a worker](supervisor.md#typing-feedback-into-a-worker--feedback-gate---tell). A
 `since` above the highest sequence number the running broker has assigned is a
 cursor kept from an earlier broker, whose numbering a restart began again: it
 records nothing, and the broker answers it as `since=0` — the whole inbox, with
@@ -751,7 +756,9 @@ the `202` body keep working, and every refusal keeps its status and body.
 `orchestrator.freeze` sits unread in its inbox, the broker puts one
 `agent.question` into the orchestrator inbox, tagged `[delivery]`. It names the
 agent, the commit's `sha` and each unread `seq`, so an instruction the agent never
-read — "rebase onto main", say — cannot pass unnoticed. The question is raised
+read — "rebase onto main", say — cannot pass unnoticed. Feedback recorded as
+pane-delivered before the commit does not count as unread, and when nothing
+unread remains no question is raised. The question is raised
 once per unread set: a second commit over the same unread messages raises
 nothing new. It is sent as the broker's own `delivery-check` identity, which
 `/publish` refuses from anyone else. The cursor is the `since` an agent polls
