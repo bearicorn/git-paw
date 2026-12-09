@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Bug Fixes
 
 - *(sweep)* `sweep.sh detect-stuck` no longer flags a finished worker as `no-progress`: a worker at `done` or `verified` prints `not-stuck: <agent> (finished)`, and a committed worker idle at its input box is published once as `finished-idle`, keeping its `committed` status. A repeated detection prints nothing (`--verbose` shows it on stderr), and progress snapshots of agents from earlier sessions are dropped
+- *(config)* `git paw config migrate` rewrites a version-1 config file in the version-2 layout: each `[supervisor]` key moves to `default_mode`, `[orchestrator]`, `[orchestrator.gates]`, `[workers]` or `[drive]`, the deprecated auto-approval tables are dropped, `"auto"` is written as `"accept-edits"`, the implied `[dashboard] enabled = true` is written and `version = 2` is set. The file keeps its comments and layout and loads to the same configuration. `--dry-run` prints the diff and writes nothing; `--path` migrates another file, such as the user-level config. `git paw init`, `git paw config check` and `git paw doctor` now point at it for a version-1 file — see [Upgrading a version-1 file](https://bearicorn.github.io/git-paw/configuration/index.html#upgrading-a-version-1-file)
 
 ## [0.22.0] - 2026-12-08
 

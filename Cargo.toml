@@ -24,6 +24,10 @@ serde = { version = "1", features = ["derive"] }
 # reordering keys git-paw never touched would churn their diff.
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "1.1.2"
+# Edits a config file in place for `git paw config migrate`, keeping its
+# comments and layout. Pinned to a release at least two weeks old.
+# MIT OR Apache-2.0; no advisory from cargo deny or cargo audit.
+toml_edit = "=0.25.19"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "process"] }
 axum = "0.8"
 ratatui = "0.29"

@@ -81,7 +81,8 @@ coordinated mode by default?", writing `default_mode` (and, on yes, the test
 command as `[orchestrator.gates] test_command`). A non-interactive run writes a
 commented `[specs]` template and `default_mode = "bare"` instead. Init never
 stamps `version = 2` onto a file that still has a version-1 `[supervisor]`
-table; it prints one line pointing at `git paw config check` instead. Re-running init
+table; it prints one line pointing at [`git paw config migrate`](#git-paw-config-migrate)
+instead, which rewrites the file in the version-2 layout. Re-running init
 on an existing config is the upgrade path after a version bump — see
 [Upgrading an Existing Config](configuration/README.md#upgrading-an-existing-config).
 
@@ -1366,6 +1367,62 @@ git paw config check --strict
 git paw config check --json
 ```
 
+## `git paw config migrate`
+
+Rewrites a version-1 config file — one that declares `version = 1` or no
+version — in the version-2 layout, so it stops warning on every load. By
+default it migrates the repository's `.git-paw/config.toml`; `--path` names
+another file, such as the user-level config
+(`~/.config/git-paw/config.toml` on Linux,
+`~/Library/Application Support/git-paw/config.toml` on macOS).
+
+```
+Usage: git-paw config migrate [OPTIONS]
+
+Options:
+      --dry-run      Print the change as a unified diff and write nothing; same exit codes
+      --path <FILE>  Migrate this file instead of the repository's .git-paw/config.toml, e.g. the user-level config
+  -h, --help         Print help
+```
+
+The rewrite applies the same mapping git-paw applies in memory on every load
+(see [Migrating from `[supervisor]`](configuration/README.md#migrating-from-supervisor)):
+
+- each `[supervisor]` key and sub-table moves to `default_mode`,
+  `[orchestrator]`, `[orchestrator.gates]`, `[workers]` or `[drive]`;
+- the deprecated `[supervisor.auto_approve]` and
+  `[supervisor.common_dev_allowlist]` tables are dropped;
+- an approval value `"auto"` is written as `"accept-edits"`, which is what
+  version 1 meant by it, and an `approval_args` key `auto` is copied to
+  `accept-edits`;
+- `[dashboard] enabled = true` is written where version 1 implied it;
+- `version = 2` is set at the top of the file.
+
+The rewritten file loads to the same configuration as the original. Comments,
+blank lines and the order of untouched keys are kept; a comment above a moved
+key or table moves with it, and a comment inside a dropped table goes with
+the table. The file is replaced atomically. Loading a config never rewrites
+it: only this command does.
+
+**Output:** one line naming the file and each path it moved, dropped or
+rewrote. A file that already declares `version = 2` gets one line saying so
+and is left untouched, so a second run changes nothing. With `--dry-run` the
+command prints a unified diff between the file as it is and as it would be
+written, labelled with the file path, and writes nothing.
+
+**Exit behaviour:** `0` when the file was migrated or there was nothing to do;
+`1`, with the reason on stderr and nothing written, when the file is missing,
+does not parse, declares a version this git-paw cannot read, sets a version-1
+key together with its version-2 key, or has a `[supervisor]` table in a
+version-2 file. `--dry-run` uses the same exit codes.
+
+**Examples:**
+```bash
+git paw config migrate --dry-run
+git paw config migrate
+git paw config migrate --path ~/.config/git-paw/config.toml
+```
+
 ## `git paw completions`
 
 Generates a shell-completion script from the clap command definition and prints it to stdout, for installation through the shell's standard completion mechanism.
@@ -1692,7 +1749,8 @@ configuration file keeps loading for the life of config version 2: see
 | `[supervisor] blocked_on_supervisor_window_seconds` | configuration key | 0.21.0 | `[drive] blocked_on_orchestrator_window_seconds` | read through migration |
 
 `git paw config check` lists every deprecated configuration key in a file, with
-its replacement.
+its replacement; [`git paw config migrate`](#git-paw-config-migrate) rewrites a
+version-1 file with the replacements.
 
 ## Exit Codes
 

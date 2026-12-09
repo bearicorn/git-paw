@@ -28,6 +28,8 @@ pub(crate) mod wire;
 #[cfg(test)]
 mod approval_level_tests;
 #[cfg(test)]
+mod rewrite_tests;
+#[cfg(test)]
 mod tests;
 
 pub use broker::{BrokerConfig, PortSource, WatcherConfig, client_host, derived_port};

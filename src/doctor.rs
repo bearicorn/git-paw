@@ -1378,7 +1378,13 @@ fn file_warning_checks(probe: &ConfigProbe) -> Vec<CheckResult> {
             .iter()
             .filter(|x| x.severity == Severity::Warning)
             .collect();
-        let Some(first) = warnings.first() else {
+        // A version-1 key's remedy, `git paw config migrate`, fixes the most,
+        // so it leads when the file has one.
+        let Some(first) = warnings
+            .iter()
+            .find(|w| w.remedy.contains(crate::config::validate::MIGRATE_COMMAND))
+            .or(warnings.first())
+        else {
             continue;
         };
         let messages: Vec<&str> = warnings.iter().map(|w| w.message.as_str()).collect();

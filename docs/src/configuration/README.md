@@ -210,8 +210,8 @@ defaults. The migration is **strictly additive** — it appends
   and the schema [`version`](#version)). A key you already declared is never
   changed. `version = 2` is added only to a file with no `[supervisor]`
   table: a version-1 file is left unversioned and byte-identical, and init
-  prints one line pointing at `git paw config check`, which lists each key's
-  version-2 name (see [Migrating from `[supervisor]`](#migrating-from-supervisor)).
+  prints one line pointing at `git paw config migrate`, which rewrites the
+  file with the version-2 names (see [Migrating from `[supervisor]`](#migrating-from-supervisor)).
   When the stamped file is a version-1 file that implied the dashboard, init
   writes `[dashboard] enabled = true` with it (see
   [Version-1 configs keep their dashboard](#version-1-configs-keep-their-dashboard)).
@@ -1503,8 +1503,10 @@ Config version 1 kept every coordinated-mode setting in one `[supervisor]`
 table. Version 2 splits it into `default_mode`, `[orchestrator]`, `[workers]`
 and `[drive]`. A version-1 file keeps working:
 
-- **It is migrated in memory, never rewritten.** Loading reads each
+- **It is migrated in memory, never rewritten on load.** Loading reads each
   version-1 key at its version-2 path below; the file on disk is not touched.
+  Only `git paw config migrate` rewrites it, when you ask (see
+  [Upgrading a version-1 file](#upgrading-a-version-1-file)).
 - **It warns once per key family.** Each file prints one deprecation warning
   per process for each family it uses — `default_mode`, `[orchestrator]`,
   `[orchestrator.gates]`, `[workers]` and `[drive]` — naming every version-1
@@ -1517,7 +1519,8 @@ and `[drive]`. A version-1 file keeps working:
 - **`version = 2` with a `[supervisor]` table is an error.** Move its keys
   first, then declare the version.
 - `git paw config check` lists each version-1 key in a file with its version-2
-  name, and `git paw doctor` shows the same findings.
+  name, and `git paw doctor` shows the same findings; both point at
+  `git paw config migrate`.
 - `git paw add-cli` / `git paw remove-cli` rewrite the global file they edit
   with the version-2 names and print one line saying so, naming each
   version-1 `"auto"` they wrote as `"accept-edits"`; an unset worker approval
@@ -1563,6 +1566,38 @@ and `[drive]`. A version-1 file keeps working:
 
 A sub-table row moves the whole table with its keys unchanged.
 
+### Upgrading a version-1 file
+
+`git paw config migrate` rewrites a version-1 file with every row of the table
+above, keeping its comments and layout, so it stops warning on load:
+
+1. Preview the change. Nothing is written:
+
+   ```bash
+   git paw config migrate --dry-run
+   ```
+
+2. Rewrite the repository's `.git-paw/config.toml`:
+
+   ```bash
+   git paw config migrate
+   ```
+
+3. Rewrite the user-level file the same way, naming it with `--path`:
+
+   ```bash
+   git paw config migrate --path ~/.config/git-paw/config.toml
+   ```
+
+   On macOS the file is `~/Library/Application Support/git-paw/config.toml`.
+
+The rewritten file loads to the same configuration, including the `"auto"`
+and dashboard rules below. A file that sets a version-1 key together with its
+version-2 key is refused, with nothing written: keep one of the two, then run
+the command again. A second run reports that the file is already version 2.
+See [`git paw config migrate`](../cli-reference.md#git-paw-config-migrate)
+for the output and exit codes.
+
 ### Version-1 configs keep their dashboard
 
 Before `[dashboard] enabled` existed, every session that ran the broker had a
@@ -1580,9 +1615,10 @@ unreachable". To get the dashboard, enable the broker and the dashboard
 (`[dashboard] enabled = true` in a version-2 file, or `git paw start --dashboard`).
 
 When git-paw stamps such a file, it writes the key so the file keeps its
-meaning: `git paw init`'s `version = 2` backfill and the `git paw add-cli` /
-`git paw remove-cli` rewrite add `[dashboard] enabled = true` (under the
-existing `[dashboard]` header, or as a new table).
+meaning: `git paw init`'s `version = 2` backfill, the `git paw add-cli` /
+`git paw remove-cli` rewrite and `git paw config migrate` add
+`[dashboard] enabled = true` (under the existing `[dashboard]` header, or as a
+new table).
 
 | Version-1 file | Read as |
 |---|---|

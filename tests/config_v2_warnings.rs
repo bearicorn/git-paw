@@ -252,7 +252,7 @@ fn init_leaves_a_version1_file_unstamped_with_a_hint() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let hints: Vec<_> = stdout
         .lines()
-        .filter(|l| l.contains("git paw config check"))
+        .filter(|l| l.contains("git paw config migrate"))
         .collect();
     assert_eq!(hints.len(), 1, "{stdout}");
 }

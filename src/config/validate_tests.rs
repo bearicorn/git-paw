@@ -448,3 +448,34 @@ fn every_wire_field_is_a_known_key() {
         );
     }
 }
+
+/// Scenarios: Each old key is a finding with its new name; A user-level
+/// version-1 file names its path.
+#[test]
+fn a_version1_key_names_the_migrate_command_with_the_path_for_a_non_repo_file() {
+    let raw = "[supervisor]\ntest_command = \"just check\"\nagent_approval = \"manual\"\n";
+    for (kind, command) in [
+        (ConfigKind::Repo, "`git paw config migrate`"),
+        (
+            ConfigKind::Global,
+            "`git paw config migrate --path /home/u/.config/git-paw/config.toml`",
+        ),
+    ] {
+        let findings = validate_file(kind, &path_for(kind), raw);
+        for (key, new) in [
+            (
+                "supervisor.test_command",
+                "[orchestrator.gates] test_command",
+            ),
+            ("supervisor.agent_approval", "[workers] approval"),
+        ] {
+            let f = findings
+                .iter()
+                .find(|f| f.key_path.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{kind}: no finding for {key}: {findings:?}"));
+            assert_eq!(f.severity, Severity::Warning, "{kind} {key}");
+            assert!(f.message.contains(new), "{kind}: {}", f.message);
+            assert!(f.remedy.contains(command), "{kind}: {}", f.remedy);
+        }
+    }
+}

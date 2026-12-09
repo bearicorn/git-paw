@@ -1365,11 +1365,13 @@ pub enum Command {
     #[command(
         about = "Validate git-paw's configuration files",
         long_about = "Configuration-file commands. `git paw config check` validates the global \
-                      and the repository config files; `git paw doctor` diagnoses the \
+                      and the repository config files; `git paw config migrate` rewrites a \
+                      version-1 file in the version-2 layout; `git paw doctor` diagnoses the \
                       environment.\n\n\
                       Examples:\n  \
                       git paw config check\n  \
-                      git paw config check --strict --json"
+                      git paw config check --strict --json\n  \
+                      git paw config migrate --dry-run"
     )]
     Config {
         /// The config action to run.
@@ -1457,6 +1459,50 @@ pub enum ConfigAction {
         /// Emit machine-readable JSON.
         #[arg(long, help = "Emit machine-readable JSON")]
         json: bool,
+    },
+
+    /// Rewrite a version-1 config file in the version-2 layout
+    #[command(
+        about = "Rewrite a version-1 config file in the version-2 layout",
+        long_about = "Rewrites a config file that declares `version = 1`, or no version, in the \
+                      version-2 layout: each [supervisor] key moves to default_mode, \
+                      [orchestrator], [orchestrator.gates], [workers] or [drive]; the \
+                      deprecated [supervisor.auto_approve] and [supervisor.common_dev_allowlist] \
+                      tables are dropped; an approval value \"auto\" is written as \
+                      \"accept-edits\", which is what version 1 meant by it; [dashboard] \
+                      enabled = true is written where version 1 implied it; and `version = 2` \
+                      is set. The rewritten file loads to the same configuration. Comments, \
+                      blank lines and the order of untouched keys are kept.\n\n\
+                      By default it migrates the repository's .git-paw/config.toml. --path \
+                      names another file, such as the user-level config \
+                      (~/.config/git-paw/config.toml on Linux, ~/Library/Application \
+                      Support/git-paw/config.toml on macOS).\n\n\
+                      A file that already declares `version = 2` is left as it is. Exits 0 \
+                      when the file was migrated or there was nothing to do, and 1, writing \
+                      nothing, when the file is missing, does not parse, declares a version \
+                      this git-paw cannot read, sets a version-1 key together with its \
+                      version-2 key, or has [supervisor] in a version-2 file.\n\n\
+                      Examples:\n  \
+                      git paw config migrate --dry-run\n  \
+                      git paw config migrate\n  \
+                      git paw config migrate --path ~/.config/git-paw/config.toml"
+    )]
+    Migrate {
+        /// Print the change as a diff and write nothing.
+        #[arg(
+            long,
+            help = "Print the change as a unified diff and write nothing; same exit codes"
+        )]
+        dry_run: bool,
+
+        /// The file to migrate instead of the repository's config.
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Migrate this file instead of the repository's .git-paw/config.toml, \
+                    e.g. the user-level config"
+        )]
+        path: Option<PathBuf>,
     },
 }
 
@@ -3052,6 +3098,45 @@ mod tests {
                 } => assert_eq!((strict, json), expected, "args: {args:?}"),
                 other => panic!("expected Config Check for {args:?}, got: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn config_migrate_parses_its_flags() {
+        for (args, expected) in [
+            (vec!["config", "migrate"], (false, None)),
+            (vec!["config", "migrate", "--dry-run"], (true, None)),
+            (
+                vec!["config", "migrate", "--path", "/tmp/c.toml"],
+                (false, Some(PathBuf::from("/tmp/c.toml"))),
+            ),
+            (
+                vec!["config", "migrate", "--dry-run", "--path", "c.toml"],
+                (true, Some(PathBuf::from("c.toml"))),
+            ),
+        ] {
+            match parse(&args).command.unwrap() {
+                Command::Config {
+                    action: ConfigAction::Migrate { dry_run, path },
+                } => assert_eq!((dry_run, path), expected, "args: {args:?}"),
+                other => panic!("expected Config Migrate for {args:?}, got: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn config_migrate_help_names_the_default_file_and_the_path_flag() {
+        let err = Cli::try_parse_from(["git-paw", "config", "migrate", "--help"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
+        let help = err.to_string();
+        for needle in [
+            ".git-paw/config.toml",
+            "--dry-run",
+            "--path",
+            "Examples:",
+            "git paw config migrate --path ~/.config/git-paw/config.toml",
+        ] {
+            assert!(help.contains(needle), "missing {needle:?} in: {help}");
         }
     }
 

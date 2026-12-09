@@ -127,7 +127,7 @@ pub fn validate_file(kind: ConfigKind, path: &Path, raw: &str) -> Vec<ConfigFind
         out.extend(
             migrate::v1_paths_in(&doc)
                 .into_iter()
-                .filter_map(|m| version1_finding(path, m)),
+                .filter_map(|m| version1_finding(kind, path, m)),
         );
         out.extend(
             migrate::v1_auto_paths(&doc)
@@ -174,16 +174,29 @@ pub fn validate_file(kind: ConfigKind, path: &Path, raw: &str) -> Vec<ConfigFind
     out
 }
 
+/// The command that rewrites a version-1 file, which version-1 findings and
+/// doctor's version-1 row name as their remedy.
+pub const MIGRATE_COMMAND: &str = "git paw config migrate";
+
+/// `git paw config migrate` for the repository file, with `--path <file>`
+/// for any other file.
+fn migrate_command(kind: ConfigKind, path: &Path) -> String {
+    match kind {
+        ConfigKind::Repo => MIGRATE_COMMAND.to_string(),
+        ConfigKind::Global => format!("{MIGRATE_COMMAND} --path {}", path.display()),
+    }
+}
+
 /// The finding for one version-1 location, worded from its registry entry.
-fn version1_finding(path: &Path, m: &migrate::KeyMove) -> Option<ConfigFinding> {
+fn version1_finding(kind: ConfigKind, path: &Path, m: &migrate::KeyMove) -> Option<ConfigFinding> {
     let old = m.from.to_string();
     let dep = crate::deprecation::lookup(&old)?;
     let (message, remedy) = match dep.replacement {
         crate::deprecation::Replacement::Use(new) => (
             format!("{old} is deprecated since {}; it is now {new}", dep.since),
             format!(
-                "rename {old} to {new} in {} (`git paw config check` lists every \
-                 version-1 key with its version-2 name)",
+                "run `{}` to rewrite every version-1 key in {} with its version-2 name",
+                migrate_command(kind, path),
                 path.display()
             ),
         ),
