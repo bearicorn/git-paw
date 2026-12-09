@@ -152,3 +152,23 @@ fn coordination_context_budget_notes_proactive_bloat_flagging() {
         "the proactive-bloat note must tie back to the commit-before-compact discipline"
     );
 }
+
+/// The "Detecting stuck agents" section names `finished-idle`, says it is not
+/// a stall, and says what the orchestrator does next.
+#[test]
+fn skill_explains_finished_idle() {
+    let s = supervisor_md();
+    let start = s
+        .find("### Detecting stuck agents")
+        .expect("Detecting stuck agents section");
+    let section = &s[start..];
+    let section = &section[..section[4..].find("\n### ").map_or(section.len(), |i| i + 4)];
+    assert!(
+        section.contains("`finished-idle` is not a stall"),
+        "{section}"
+    );
+    assert!(
+        section.contains("verify the committed work or ask the worker whether it is finished"),
+        "{section}"
+    );
+}

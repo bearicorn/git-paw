@@ -87,6 +87,7 @@ const STALL_ALERT_PHASE_PREFIX: &str = "stuck";
 const STALL_ALERT_PHASES: &[&str] = &[
     "context-bloat",
     "no-progress",
+    "finished-idle",
     "blocked-on-orchestrator",
     "blocked-on-supervisor",
 ];
@@ -1356,6 +1357,7 @@ mod tests {
         "stuck-stream-timeout",
         "context-bloat",
         "no-progress",
+        "finished-idle",
         "blocked-on-orchestrator",
         "blocked-on-supervisor",
     ];
@@ -1386,6 +1388,23 @@ mod tests {
             1_000,
             "detecting the stall must not reset the stall clock"
         );
+    }
+
+    /// `broker-runtime` scenario "A finished-idle alert is not progress": a
+    /// worker that committed and went idle is reported, not advanced, and the
+    /// report leaves its recorded `committed` status alone.
+    #[test]
+    fn a_finished_idle_alert_is_not_progress() {
+        let state = fresh_state();
+        publish_message(&state, &make_status("feat-a", "committed"));
+        state.set_last_progress_unix_secs(1_000);
+
+        let alert = make_status_with_phase("feat-a", "committed", Some("finished-idle"));
+        assert!(!message_is_progress(&state.read(), &alert));
+        publish_message(&state, &alert);
+
+        assert_eq!(state.wave_status().last_progress_unix_secs, 1_000);
+        assert_eq!(state.read().agents["feat-a"].status, "committed");
     }
 
     /// The exclusion set is exactly the helper's alert phases, and

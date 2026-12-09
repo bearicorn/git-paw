@@ -403,13 +403,9 @@ fn repeated_detection_is_deduped() {
     let fx = setup();
     let cap = "Do you want to proceed?\n";
     run_stuck_eval(&fx, "feat-x", 45, cap);
-    let second = run_stuck_eval(&fx, "feat-x", 50, cap);
+    run_stuck_eval(&fx, "feat-x", 50, cap);
     wait_for_bodies(&fx, 1, Duration::from_secs(5));
     fx.stop.store(true, Ordering::SeqCst);
-    assert!(
-        second.contains("deduped"),
-        "second identical detection must be deduped, got: {second}"
-    );
     assert_eq!(
         fx.bodies.lock().unwrap().len(),
         1,
@@ -671,21 +667,13 @@ fn each_shape_dedups_per_agent_and_shape() {
     // Stream-timeout: two identical sweeps → one publish, second deduped.
     let cap_st = "compiling\nRequest timed out\n";
     run_stuck_eval_full(&fx, "feat-d", 60, "", "", "", cap_st);
-    let second_st = run_stuck_eval_full(&fx, "feat-d", 60, "", "", "", cap_st);
-    assert!(
-        second_st.contains("deduped"),
-        "second stream-timeout detection must be deduped, got: {second_st}"
-    );
+    run_stuck_eval_full(&fx, "feat-d", 60, "", "", "", cap_st);
 
     // No-progress: two identical sweeps (prior snapshot pinned old) → one
     // publish, second deduped. Different agent so the shape keys are isolated.
     seed_progress(&fx, "feat-d2", "7", "2", 0);
     run_stuck_eval_full(&fx, "feat-d2", 60, "7", "2", "", "thinking\n");
-    let second_np = run_stuck_eval_full(&fx, "feat-d2", 60, "7", "2", "", "thinking\n");
-    assert!(
-        second_np.contains("deduped"),
-        "second no-progress detection must be deduped, got: {second_np}"
-    );
+    run_stuck_eval_full(&fx, "feat-d2", 60, "7", "2", "", "thinking\n");
 
     wait_for_bodies(&fx, 2, Duration::from_secs(5));
     fx.stop.store(true, Ordering::SeqCst);
@@ -694,4 +682,264 @@ fn each_shape_dedups_per_agent_and_shape() {
         2,
         "each shape publishes exactly once per window: one stream-timeout + one no-progress"
     );
+}
+
+// ---------------------------------------------------------------------------
+// stuck-detection-finished-idle: finished workers, silent dedup, pruning.
+// ---------------------------------------------------------------------------
+
+/// A Claude Code pane that finished its turn: the reply, then the idle input
+/// box (rule, bare sigil line, rule) and the mode strip.
+const IDLE_PANE: &str = "\u{23fa} Done. Final report written.\n\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n> \n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n  ? for shortcuts\n";
+
+/// The same CLI mid-turn: the spinner line sits above an input box that is
+/// still drawn.
+const BUSY_PANE: &str = "\u{273b} Thinking\u{2026} (esc to interrupt)\n\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n> \n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n  ? for shortcuts\n";
+
+/// Output of one helper run.
+struct Run {
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs `sweep.sh <args>` with the built binary on `PATH`, `capture` on
+/// stdin, and no inherited `$TMUX`, so a run inside a live session never
+/// reads that session's panes.
+fn run_sweep(fx: &Fixture, args: &[&str], capture: &str) -> Run {
+    let mut child = script_cmd::bash()
+        .arg(&fx.sweep)
+        .args(args)
+        .current_dir(&fx.root)
+        .env("PATH", resolved_path(true))
+        .env_remove("TMUX")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sweep.sh");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(capture.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().expect("wait");
+    Run {
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+    }
+}
+
+/// `stuck-eval` for an agent whose counters (5 checkboxes, 3 commits) match
+/// a snapshot seeded long ago, so the no-progress window has passed.
+fn eval_unchanged(fx: &Fixture, flags: &[&str], agent: &str, status: &str, capture: &str) -> Run {
+    let mut args = vec!["stuck-eval"];
+    args.extend_from_slice(flags);
+    args.extend_from_slice(&[agent, "600", "5", "3", "", status]);
+    run_sweep(fx, &args, capture)
+}
+
+/// The recorded publishes, parsed.
+fn published(fx: &Fixture) -> Vec<serde_json::Value> {
+    fx.bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|b| serde_json::from_str(b).expect("valid json"))
+        .collect()
+}
+
+/// Settles the recorder: waits for `expected` publishes (or a short grace
+/// period when none are expected), then stops it.
+fn settle(fx: &Fixture, expected: usize) {
+    if expected == 0 {
+        thread::sleep(Duration::from_millis(200));
+    } else {
+        wait_for_bodies(fx, expected, Duration::from_secs(5));
+    }
+    fx.stop.store(true, Ordering::SeqCst);
+}
+
+/// Rewrites every `.sweep-stuck-dedup` timestamp to 0, as if each recorded
+/// publish happened long before the current dedup window.
+fn age_dedup_entries(fx: &Fixture) {
+    let path = fx.root.join(".git-paw/.sweep-stuck-dedup");
+    let mut aged = String::new();
+    for line in fs::read_to_string(&path).expect("dedup file").lines() {
+        let (key, _) = line.rsplit_once('\t').expect("agent, shape, time");
+        aged.push_str(key);
+        aged.push_str("\t0\n");
+    }
+    fs::write(&path, aged).expect("age dedup file");
+}
+
+#[test]
+#[serial]
+fn finished_agent_is_not_no_progress() {
+    for status in ["done", "verified"] {
+        let fx = setup();
+        seed_progress(&fx, "feat-fin", "5", "3", 0);
+        let run = eval_unchanged(&fx, &[], "feat-fin", status, IDLE_PANE);
+        settle(&fx, 0);
+        assert_eq!(
+            run.stdout.trim(),
+            "not-stuck: feat-fin (finished)",
+            "{status}"
+        );
+        assert!(published(&fx).is_empty(), "{status}: nothing is published");
+    }
+}
+
+#[test]
+#[serial]
+fn committed_idle_agent_is_finished_idle() {
+    let fx = setup();
+    seed_progress(&fx, "feat-ci", "5", "3", 0);
+    eval_unchanged(&fx, &[], "feat-ci", "committed", IDLE_PANE);
+    settle(&fx, 1);
+    let bodies = published(&fx);
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert_eq!(bodies[0]["payload"]["phase"], "finished-idle");
+    assert_eq!(bodies[0]["payload"]["status"], "committed");
+}
+
+#[test]
+#[serial]
+fn prompt_marker_wins_over_finished_idle() {
+    let fx = setup();
+    seed_progress(&fx, "feat-pm", "5", "3", 0);
+    let capture = format!("Do you want to proceed?\n{IDLE_PANE}");
+    eval_unchanged(&fx, &[], "feat-pm", "committed", &capture);
+    settle(&fx, 1);
+    let bodies = published(&fx);
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert_eq!(bodies[0]["payload"]["phase"], "stuck-on-prompt");
+}
+
+#[test]
+#[serial]
+fn committed_busy_agent_is_not_finished_idle() {
+    let fx = setup();
+    seed_progress(&fx, "feat-cb", "5", "3", 0);
+    eval_unchanged(&fx, &[], "feat-cb", "committed", BUSY_PANE);
+    settle(&fx, 1);
+    let bodies = published(&fx);
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert_eq!(bodies[0]["payload"]["phase"], "no-progress");
+}
+
+#[test]
+#[serial]
+fn finished_idle_is_published_once() {
+    let fx = setup();
+    seed_progress(&fx, "feat-once", "5", "3", 0);
+    eval_unchanged(&fx, &[], "feat-once", "committed", IDLE_PANE);
+    wait_for_bodies(&fx, 1, Duration::from_secs(5));
+    age_dedup_entries(&fx);
+    eval_unchanged(&fx, &[], "feat-once", "committed", IDLE_PANE);
+    settle(&fx, 0);
+    assert_eq!(published(&fx).len(), 1, "one publish while nothing changes");
+}
+
+#[test]
+#[serial]
+fn finished_idle_rearms_after_counter_moves() {
+    let fx = setup();
+    seed_progress(&fx, "feat-re", "5", "2", 0);
+    run_sweep(
+        &fx,
+        &["stuck-eval", "feat-re", "600", "5", "2", "", "committed"],
+        IDLE_PANE,
+    );
+    wait_for_bodies(&fx, 1, Duration::from_secs(5));
+    // A new commit (2 -> 3) ends the state; the snapshot restarts from it.
+    eval_unchanged(&fx, &[], "feat-re", "committed", IDLE_PANE);
+    // The new counts then sit unchanged past the window.
+    seed_progress(&fx, "feat-re", "5", "3", 0);
+    eval_unchanged(&fx, &[], "feat-re", "committed", IDLE_PANE);
+    settle(&fx, 2);
+    let phases: Vec<_> = published(&fx)
+        .iter()
+        .map(|b| b["payload"]["phase"].clone())
+        .collect();
+    assert_eq!(phases, ["finished-idle", "finished-idle"]);
+}
+
+#[test]
+#[serial]
+fn deduped_detection_prints_nothing() {
+    let fx = setup();
+    seed_progress(&fx, "feat-quiet", "5", "3", 0);
+    eval_unchanged(&fx, &[], "feat-quiet", "", "thinking\n");
+    let second = eval_unchanged(&fx, &[], "feat-quiet", "", "thinking\n");
+    settle(&fx, 1);
+    assert_eq!(published(&fx).len(), 1);
+    assert!(
+        !second.stdout.contains("feat-quiet"),
+        "a deduped detection prints nothing, got: {}",
+        second.stdout
+    );
+}
+
+#[test]
+#[serial]
+fn verbose_reports_deduped_detection_on_stderr() {
+    let fx = setup();
+    seed_progress(&fx, "feat-loud", "5", "3", 0);
+    eval_unchanged(&fx, &[], "feat-loud", "", "thinking\n");
+    let second = eval_unchanged(&fx, &["--verbose"], "feat-loud", "", "thinking\n");
+    settle(&fx, 1);
+    assert!(!second.stdout.contains("feat-loud"), "{}", second.stdout);
+    let lines: Vec<_> = second
+        .stderr
+        .lines()
+        .filter(|l| l.contains("feat-loud"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{}", second.stderr);
+    assert!(lines[0].contains("no-progress"), "{}", lines[0]);
+}
+
+/// Writes a discovery file for a session no tmux server runs, listing
+/// `agents` as its roster, so `detect-stuck` prunes and then finds no panes.
+fn write_roster(fx: &Fixture, agents: &[&str]) {
+    let roster: Vec<_> = agents
+        .iter()
+        .map(|a| serde_json::json!({ "branch_id": a, "worktree_path": fx.root.join(a) }))
+        .collect();
+    let dir = fx.root.join(".git-paw/sessions");
+    fs::create_dir_all(&dir).expect("sessions dir");
+    fs::write(
+        dir.join("paw-fixture.json"),
+        serde_json::json!({ "session_name": "paw-fixture-no-such-session", "agents": roster })
+            .to_string(),
+    )
+    .expect("write roster");
+}
+
+#[test]
+#[serial]
+fn detect_stuck_prunes_progress_of_agents_not_in_roster() {
+    let fx = setup();
+    let progress = fx.root.join(".git-paw/.sweep-progress");
+    fs::write(&progress, "feat-a\t1\t2\t100\nold-agent\t3\t4\t200\n").expect("seed");
+    write_roster(&fx, &["feat-a"]);
+    run_sweep(&fx, &["detect-stuck"], "");
+    fx.stop.store(true, Ordering::SeqCst);
+    assert_eq!(
+        fs::read_to_string(&progress).expect("progress"),
+        "feat-a\t1\t2\t100\n"
+    );
+}
+
+#[test]
+#[serial]
+fn detect_stuck_keeps_progress_without_roster() {
+    let fx = setup();
+    let progress = fx.root.join(".git-paw/.sweep-progress");
+    let before = "feat-a\t1\t2\t100\nold-agent\t3\t4\t200\n";
+    fs::write(&progress, before).expect("seed");
+    write_roster(&fx, &[]);
+    run_sweep(&fx, &["detect-stuck"], "");
+    fx.stop.store(true, Ordering::SeqCst);
+    assert_eq!(fs::read_to_string(&progress).expect("progress"), before);
 }
