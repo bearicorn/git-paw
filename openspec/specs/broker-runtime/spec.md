@@ -1170,7 +1170,7 @@ A cursor reader SHALL remember the epoch it last saw and, whenever the epoch it 
 
 ### Requirement: GET /status reports wave staleness
 
-The broker SHALL record the time the wave last made progress and SHALL include in every `GET /status` response a `wave` object with `last_progress_unix_secs`, `idle_seconds`, `stall_threshold_seconds`, and `stalled` (true when the threshold is non-zero and `idle_seconds` exceeds it). Progress SHALL be a wave phase advancing or a branch tip moving, and nothing else. A wave phase advances when the broker accepts an `agent.status` whose status or phase differs from that agent's previously recorded values, an `agent.artifact`, an `agent.verified`, an `agent.feedback`, or an `agent.advanced-main`. The bundled stuck-detection helper's synthetic phases are the exception: a status whose `phase` begins `stuck` (`stuck-on-prompt`, `stuck-stream-timeout`) or is `context-bloat`, `no-progress` or `blocked-on-supervisor` is a report *about* a wave that is not moving, not a wave that is. Treating any of them as a phase advance would let the very detection of a stall reset the stall clock — plainest for `no-progress`, which says in its own name that nothing is progressing. A status that moves an agent *out* of one of those phases is an ordinary phase advance and does count. A branch tip moves when the watcher observes that an agent's worktree `HEAD` commit differs from the one it last observed. Every other accepted message or observation SHALL NOT be progress — in particular an `agent.status` that repeats the agent's recorded status and phase (whatever its modified-file set), an `agent.question` (including the drive loop's escalation of a live permission prompt and its re-escalation of a prompt it already escalated), an `agent.learning` (including the learnings the drive loop records for its own escalations), and a change to an agent's uncommitted modified-file set. A broker that has accepted no message SHALL report its start time as the last progress. Every other field of the `/status` response SHALL be unchanged.
+The broker SHALL record the time the wave last made progress and SHALL include in every `GET /status` response a `wave` object with `last_progress_unix_secs`, `idle_seconds`, `stall_threshold_seconds`, and `stalled` (true when the threshold is non-zero and `idle_seconds` exceeds it). Progress SHALL be a wave phase advancing or a branch tip moving, and nothing else. A wave phase advances when the broker accepts an `agent.status` whose status or phase differs from that agent's previously recorded values, an `agent.artifact`, an `agent.verified`, an `agent.feedback`, or an `agent.advanced-main`. The bundled stuck-detection helper's synthetic phases are the exception: a status whose `phase` begins `stuck` (`stuck-on-prompt`, `stuck-stream-timeout`) or is `context-bloat`, `no-progress`, `finished-idle` or `blocked-on-supervisor` is a report *about* a wave that is not moving, not a wave that is. Treating any of them as a phase advance would let the very detection of a stall reset the stall clock — plainest for `no-progress`, which says in its own name that nothing is progressing. A status that moves an agent *out* of one of those phases is an ordinary phase advance and does count. A branch tip moves when the watcher observes that an agent's worktree `HEAD` commit differs from the one it last observed. Every other accepted message or observation SHALL NOT be progress — in particular an `agent.status` that repeats the agent's recorded status and phase (whatever its modified-file set), an `agent.question` (including the drive loop's escalation of a live permission prompt and its re-escalation of a prompt it already escalated), an `agent.learning` (including the learnings the drive loop records for its own escalations), and a change to an agent's uncommitted modified-file set. A broker that has accepted no message SHALL report its start time as the last progress. Every other field of the `/status` response SHALL be unchanged.
 
 #### Scenario: Repeated identical heartbeats are not progress
 
@@ -1205,7 +1205,7 @@ The broker SHALL record the time the wave last made progress and SHALL include i
 #### Scenario: A stuck-detection alert is not progress
 
 - **GIVEN** an agent recorded as `working` with no phase, and a stall threshold of 60 seconds
-- **WHEN** over 2 minutes the stuck-detection helper publishes synthetic `agent.status` messages for it carrying each of its alert phases — `stuck-on-prompt`, `stuck-stream-timeout`, `context-bloat`, `no-progress` and `blocked-on-supervisor` — and nothing else happens
+- **WHEN** over 2 minutes the stuck-detection helper publishes synthetic `agent.status` messages for it carrying each of its alert phases — `stuck-on-prompt`, `stuck-stream-timeout`, `context-bloat`, `no-progress`, `finished-idle` and `blocked-on-supervisor` — and nothing else happens
 - **THEN** `/status` SHALL report `stalled = true` and an `idle_seconds` of at least 120
 
 #### Scenario: An ordinary phase is still progress
@@ -1225,6 +1225,15 @@ The broker SHALL record the time the wave last made progress and SHALL include i
 - **GIVEN** `[broker] wave_stall_minutes = 0`
 - **WHEN** the wave has been idle for an hour
 - **THEN** `/status` SHALL report `stalled = false` and SHALL still report `idle_seconds`
+
+#### Scenario: A finished-idle alert is not progress
+
+- **GIVEN** an agent recorded as `committed` with no phase, and a stall threshold of 60 seconds
+- **WHEN** the stuck-detection helper publishes an `agent.status` for it with status `committed` and phase `finished-idle`, and nothing else happens for 2 minutes
+- **THEN** `/status` SHALL report `stalled = true` and an `idle_seconds` of at least 120
+- **AND** the agent's recorded status SHALL stay `committed`
+
+Test: `broker::delivery::tests::a_finished_idle_alert_is_not_progress`
 
 ### Requirement: Wave stall threshold is configurable
 

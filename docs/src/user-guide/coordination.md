@@ -913,11 +913,14 @@ for days with every pane alive and every agent reporting `working`. So
   broker's own `orchestrator.verify-now` nudge;
 - an `agent.status` carrying one of the stuck-detection helper's synthetic
   alert phases — `stuck-on-prompt`, `stuck-stream-timeout`,
-  `context-bloat`, `no-progress` or `blocked-on-orchestrator`. Each is a
+  `context-bloat`, `no-progress`, `finished-idle` or `blocked-on-orchestrator`. Each is a
   report *about* a wave that is not moving, so counting it would let the
   detection of a stall reset the stall clock; `no-progress` says as much in
   its own name. A status moving an agent back *out* of one of those phases
-  is an ordinary phase advance and does count.
+  is an ordinary phase advance and does count. `finished-idle` marks a worker
+  that committed and went idle without publishing `done`; the helper
+  publishes it once with status `committed`, which the broker keeps as the
+  worker's recorded status.
 
 That exclusion list is the point: those are precisely the messages that keep
 arriving while a wave sits on an unanswered prompt, so counting them would

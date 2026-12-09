@@ -592,6 +592,15 @@ five shapes are:
   blocked on the orchestrator for 1054 minutes — this shape exists so that cannot
   recur.)
 
+**`finished-idle` is not a stall.** It names a worker whose broker status is
+`committed`, whose pane ends at an idle input box, and whose counters have not
+moved across the no-progress window: it committed and went idle without
+publishing `done`. The helper publishes it once, with status `committed`, and
+again only after a counter or the status changes. Read the pane, then either
+verify the committed work or ask the worker whether it is finished. A worker
+already at `done` or `verified` is never flagged at all: `detect-stuck` prints
+`not-stuck: <agent> (finished)` for it.
+
 **Read the live pane before you classify.** The detector inspects each agent's
 pane capture and evaluates the pane-marker shapes (stuck-on-prompt,
 stuck-stream-timeout, context-bloat) BEFORE the no-progress heuristic — so an
@@ -608,6 +617,7 @@ per shape, and a new publish only when the evidence changes or the agent
 recovers and stalls again. For `stuck-on-prompt` the shape is the
 **prompt-shape** — a hash of the prompt text, so two genuinely different prompts
 each publish; for the other four shapes the shape is the phase name itself.
+A suppressed repeat prints nothing; pass `--verbose` to see it on stderr.
 
 Do NOT hand-roll an inline-bash monitor that runs `tmux capture-pane` and hashes
 the output for its own dedup. Ad-hoc signature dedup eats repeat-pattern prompts

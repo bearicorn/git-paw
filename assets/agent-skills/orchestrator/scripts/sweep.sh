@@ -386,6 +386,10 @@ CONTEXT_BLOAT_MARKER_REGEX='/?(clear|compact) to save ([0-9]+)k tokens'
 # A paste-aware CLI's own "N lines pasted" acknowledgement, e.g. `Pasted text
 # #1`; also sourced from the resolved profile.
 PASTE_BUFFER_MARKER_REGEX='Pasted text #[0-9]'
+# Text a CLI draws only while a turn is running (e.g. `esc to interrupt`).
+# Mirrors pane_is_mid_response in src/supervisor/drive.rs: a pane showing one
+# is busy even when its input box is drawn, so it is never finished-idle.
+MID_RESPONSE_MARKERS_REGEX='esc to interrupt|ctrl\+c to interrupt'
 
 # --- Per-pane profile (cli-profile-threading) --------------------------------
 # Every field above resolves for the session CLI. A pane whose roster entry
@@ -398,7 +402,7 @@ PROFILE_VARS=(STUCK_MARKERS_REGEX LIVE_PROMPT_MARKERS_REGEX MENU_CURSOR_GLYPHS_R
   LIVE_PROMPT_FOOTER_LINE_REGEX LIVE_PROMPT_OPTION_REGEX
   LIVE_PROMPT_OPTION_ONE_REGEX BROAD_GRANT_MARKER_REGEX INPUT_SIGILS_REGEX
   INPUT_BOX_LINE_REGEX STREAM_TIMEOUT_MARKERS_REGEX CONTEXT_BLOAT_MARKER_REGEX
-  PASTE_BUFFER_MARKER_REGEX)
+  PASTE_BUFFER_MARKER_REGEX MID_RESPONSE_MARKERS_REGEX)
 
 # Saves (save) or restores (load) every PROFILE_VARS value under <key>.
 profile_set() {
@@ -429,6 +433,7 @@ resolve_profile_fields() {
   paw_profile_field_into STREAM_TIMEOUT_MARKERS_REGEX stream_error_markers
   paw_profile_field_into CONTEXT_BLOAT_MARKER_REGEX context_bloat_pattern
   paw_profile_field_into PASTE_BUFFER_MARKER_REGEX paste_buffer_pattern
+  paw_profile_field_into MID_RESPONSE_MARKERS_REGEX mid_response_markers
   derive_footer_regex
   derive_option_regexes "${option_line}"
   INPUT_BOX_LINE_REGEX="^[[:space:]]*│?[[:space:]]*(${INPUT_SIGILS_REGEX})"
@@ -557,9 +562,13 @@ usage() {
                                       refuses a live permission prompt, a selection menu,
                                       a busy or mid-response pane, text already in the
                                       input line, a non-agent target and a linked worktree
-  detect-stuck                        flag stuck agents (prompt/stream-timeout/bloat/no-progress/blocked)
-  stuck-eval <agent> <last_seen> [checkbox_count] [commit_count] [blocked_age]
-                                      (stdin: capture) run the stuck decision for one agent
+  detect-stuck [--verbose]            flag stuck agents (prompt/stream-timeout/bloat/no-progress/
+                                      finished-idle/blocked); a repeat of a detection already
+                                      published prints nothing, or one stderr line with --verbose.
+                                      finished-idle: committed, idle input box, counters unchanged
+  stuck-eval [--verbose] <agent> <last_seen> [checkbox_count] [commit_count] [blocked_age] [status]
+                                      (stdin: capture) run the stuck decision for one agent;
+                                      status is its broker status (done, verified, committed, ...)
   status [--all]                      broker /status, one line per agent (phantoms filtered)
   events <since> [wait]               long-poll broker /log from the <since> cursor (default
                                       wait 30s) and print one JSON object
@@ -2070,6 +2079,25 @@ PY
 )"
 }
 
+# Print the broker status (working, committed, done, ...) for an agent from a
+# broker /status JSON blob; nothing when the agent is not listed.
+agent_status() {
+  local json=$1 agent=$2
+  printf '%s' "${json}" | AGENT="${agent}" "${PY}" -c "$(cat <<'PY'
+import json, os, sys
+agent = os.environ["AGENT"]
+try:
+    d = json.load(sys.stdin)
+except Exception:  # noqa: BLE001
+    raise SystemExit(0)
+for a in d.get("agents", []):
+    if a.get("agent_id") == agent:
+        print(a.get("status", ""))
+        break
+PY
+)"
+}
+
 # Count completed task checkboxes (`- [x]`) across tasks.md files in an agent
 # worktree. Used by the no-progress heartbeat. Prints 0 when the worktree has
 # no tasks.md (grep -r degrades gracefully to empty output on no match).
@@ -2140,17 +2168,26 @@ stuck_eval() {
   ensure_broker
   ensure_drive_tunables
   ensure_session_profile
-  local agent=${1:-} last_seen=${2:-0} checkbox=${3:-} commit=${4:-} blocked_age=${5:-}
+  local agent=${1:-} last_seen=${2:-0} checkbox=${3:-} commit=${4:-} blocked_age=${5:-} status=${6:-}
   if [[ -z "${agent}" ]]; then
-    echo "usage: $0 stuck-eval <agent-id> <last_seen_seconds> [checkbox_count] [commit_count] [blocked_age_seconds]" >&2
+    echo "usage: $0 stuck-eval [--verbose] <agent-id> <last_seen_seconds> [checkbox_count] [commit_count] [blocked_age_seconds] [status]" >&2
     exit 2
   fi
+  # Read the capture once here so the idle-box check (bash) and the decision
+  # (Python) see the same text.
+  local cap idle=0
+  cap=$(cat)
+  if pane_ends_idle "${cap}"; then
+    idle=1
+  fi
+  printf '%s' "${cap}" | \
   AGENT="${agent}" LAST_SEEN="${last_seen}" THRESHOLD="${STUCK_THRESHOLD_SECONDS}" \
     MARKERS="${STUCK_MARKERS_REGEX}" STREAM_MARKERS="${STREAM_TIMEOUT_MARKERS_REGEX}" \
     PASTE_MARKER="${PASTE_BUFFER_MARKER_REGEX}" \
     BLOAT_MARKER="${CONTEXT_BLOAT_MARKER_REGEX}" BLOAT_THRESHOLD_K="${CONTEXT_BLOAT_THRESHOLD_K}" \
     NO_PROGRESS_WINDOW="${NO_PROGRESS_WINDOW_SECONDS}" BLOCKED_WINDOW="${BLOCKED_ON_ORCHESTRATOR_WINDOW_SECONDS}" \
     PROGRESS="${SWEEP_PROGRESS_FILE}" CHECKBOX="${checkbox}" COMMIT="${commit}" BLOCKED_AGE="${blocked_age}" \
+    STATUS="${status}" IDLE="${idle}" VERBOSE="${STUCK_VERBOSE}" \
     BROKER="${BROKER}" DEDUP="${STUCK_DEDUP_FILE}" WINDOW="${STUCK_DEDUP_WINDOW_SECONDS}" \
     "${PY}" -c "$(cat <<'PY'
 import hashlib, json, os, re, sys, time, urllib.request
@@ -2170,6 +2207,9 @@ progress_path = os.environ.get("PROGRESS", "")
 checkbox_raw = os.environ.get("CHECKBOX", "").strip()
 commit_raw = os.environ.get("COMMIT", "").strip()
 blocked_age_raw = os.environ.get("BLOCKED_AGE", "").strip()
+status = os.environ.get("STATUS", "").strip()
+idle = os.environ.get("IDLE") == "1"
+verbose = os.environ.get("VERBOSE") == "1"
 broker = os.environ["BROKER"]
 dedup_path = os.environ["DEDUP"]
 window = int(os.environ["WINDOW"])
@@ -2238,20 +2278,29 @@ def save_progress(prog):
     os.replace(tmp, progress_path)
 
 
+# finished-idle is a state, not a stall that recurs: its dedup entry never
+# expires and is dropped only when a counter moves or the status changes.
+FINISHED_IDLE = "finished-idle"
+
+
 def publish(phase, message, detail, shape_key):
     # Dedup per (agent, shape) within the detection window: one publish per
-    # window per shape. A persistently-stuck agent emits exactly once.
+    # window per shape. A persistently-stuck agent emits exactly once. A
+    # suppressed repeat prints nothing on stdout, so a sweep loop stays quiet.
     entries = load_entries()
     key = (agent, shape_key)
     last = entries.get(key)
-    if last is not None and now - last < window:
-        print(f"stuck: {agent} ({phase}, deduped)")
+    if last is not None and (shape_key == FINISHED_IDLE or now - last < window):
+        if verbose:
+            print(f"stuck: {agent} ({phase}, deduped)", file=sys.stderr)
         return
+    # A committed agent stays committed: publishing working would erase the
+    # very status that tells the orchestrator its work landed.
     payload = json.dumps({
         "type": "agent.status",
         "agent_id": agent,
         "payload": {
-            "status": "working",
+            "status": "committed" if status == "committed" else "working",
             "modified_files": [],
             "phase": phase,
             "message": message,
@@ -2272,6 +2321,12 @@ def publish(phase, message, detail, shape_key):
     save_entries(entries)
     print(f"stuck: {agent} published (phase={phase})")
 
+
+# Leaving committed ends a finished-idle state: re-arm its publish.
+if status != "committed":
+    entries = load_entries()
+    if entries.pop((agent, FINISHED_IDLE), None) is not None:
+        save_entries(entries)
 
 # Classification order (Decision 2): read LIVE pane state first. Pane-marker
 # shapes are evaluated BEFORE the no-progress heuristic so an agent sitting on
@@ -2339,6 +2394,13 @@ if bloat_marker:
             )
             raise SystemExit(0)
 
+# A finished agent (done, or verified by the orchestrator) has counters that
+# no longer move by design; it is waiting, not stalled.
+if status in ("done", "verified"):
+    clear_dedup_for_agent()
+    print(f"not-stuck: {agent} (finished)")
+    raise SystemExit(0)
+
 # 4. Blocked-on-orchestrator: an unanswered orchestrator-targeted block whose wait
 #    exceeds the window. blocked_age is computed by detect-stuck from the
 #    broker agent.blocked stream (passed here as an arg for fixture testing).
@@ -2377,6 +2439,17 @@ if checkbox_raw != "" and commit_raw != "":
         print(f"not-stuck: {agent} (no-progress: counters moved)")
         raise SystemExit(0)
     unchanged_for = now - prev_ts
+    if no_progress_window and unchanged_for >= no_progress_window and status == "committed" and idle:
+        # Committed, then went idle without publishing done: a worker that is
+        # probably finished, not a stall. Reported once per state change.
+        publish(
+            FINISHED_IDLE,
+            f"committed and idle for {unchanged_for}s without publishing done",
+            {"unchanged_for_seconds": unchanged_for,
+             "checkbox_count": checkbox_raw, "commit_count": commit_raw},
+            FINISHED_IDLE,
+        )
+        raise SystemExit(0)
     if no_progress_window and unchanged_for >= no_progress_window:
         # Keep prev_ts so unchanged_for keeps growing across sweeps; dedup keeps
         # the publish to one per detection window.
@@ -2400,10 +2473,12 @@ PY
 }
 
 cmd_detect_stuck() {
+  parse_stuck_flags "$@"
   ensure_broker
   ensure_drive_tunables
   ensure_session_profile
   require_session
+  prune_progress_to_roster
   if [[ ${PANE_COUNT} -eq 0 ]]; then
     echo "no coding panes discovered in session '${SESSION}'" >&2
     return 0
@@ -2412,7 +2487,7 @@ cmd_detect_stuck() {
   status_json=$(curl -s "${PAW_BROKER_CURL_BOUNDS[@]}" "${BROKER}/status")
   log_json=$(curl -s "${PAW_BROKER_CURL_BOUNDS[@]}" "${BROKER}/log?since=0")
   for p in "${PANES[@]}"; do
-    local cap path agent ls wt cb ci bage
+    local cap path agent ls wt cb ci bage st
     use_pane_profile "${p}"
     cap=$(tmux capture-pane -t "${SESSION}:0.${p}" -p -S -50 2>/dev/null | tail -50)
     path=$(tmux display-message -p -t "${SESSION}:0.${p}" '#{pane_current_path}' 2>/dev/null)
@@ -2426,8 +2501,49 @@ cmd_detect_stuck() {
     cb=$(agent_checkbox_count "${wt}")
     ci=$(agent_commit_count "${wt}")
     bage=$(agent_blocked_age "${log_json}" "${agent}")
-    printf '%s' "${cap}" | stuck_eval "${agent}" "${ls}" "${cb}" "${ci}" "${bage}"
+    st=$(agent_status "${status_json}" "${agent}")
+    printf '%s' "${cap}" | stuck_eval "${agent}" "${ls}" "${cb}" "${ci}" "${bage}" "${st}"
   done
+}
+
+# Set by --verbose on detect-stuck / stuck-eval: report a suppressed (deduped)
+# detection on stderr instead of staying silent.
+STUCK_VERBOSE=0
+STUCK_ARGS=()
+parse_stuck_flags() {
+  STUCK_ARGS=()
+  local a
+  for a in "$@"; do
+    if [[ "${a}" == "--verbose" ]]; then
+      STUCK_VERBOSE=1
+    else
+      STUCK_ARGS+=("${a}")
+    fi
+  done
+}
+
+# Drop .sweep-progress entries for agents the current session roster does not
+# list, so snapshots from earlier sessions do not pile up. With no readable
+# roster (or an empty one) the file is left as it is: pruning against nothing
+# would wipe every live agent snapshot.
+prune_progress_to_roster() {
+  local roster
+  roster=$(roster_agent_ids)
+  [[ -z "${roster}" || ! -f "${SWEEP_PROGRESS_FILE}" ]] && return 0
+  ROSTER="${roster}" PROGRESS="${SWEEP_PROGRESS_FILE}" "${PY}" -c "$(cat <<'PY'
+import os
+roster = set(line.strip() for line in os.environ["ROSTER"].splitlines() if line.strip())
+path = os.environ["PROGRESS"]
+with open(path) as f:
+    lines = f.readlines()
+kept = [line for line in lines if line.split("\t", 1)[0] in roster]
+if len(kept) != len(lines):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.writelines(kept)
+    os.replace(tmp, path)
+PY
+)"
 }
 
 # Read a pane capture from stdin and run the stuck decision for one agent.
@@ -2435,13 +2551,13 @@ cmd_detect_stuck() {
 # the no-progress and blocked-on-orchestrator branches be driven from fixtures
 # without tmux or a live broker.
 cmd_stuck_eval() {
+  parse_stuck_flags "$@"
+  set -- "${STUCK_ARGS[@]+"${STUCK_ARGS[@]}"}"
   ensure_broker
   ensure_drive_tunables
   ensure_session_profile
-  local agent=${1:-} last_seen=${2:-0} checkbox=${3:-} commit=${4:-} blocked_age=${5:-}
-  local cap
-  cap=$(cat)
-  printf '%s' "${cap}" | stuck_eval "${agent}" "${last_seen}" "${checkbox}" "${commit}" "${blocked_age}"
+  local agent=${1:-} last_seen=${2:-0} checkbox=${3:-} commit=${4:-} blocked_age=${5:-} status=${6:-}
+  stuck_eval "${agent}" "${last_seen}" "${checkbox}" "${commit}" "${blocked_age}" "${status}"
 }
 
 # Live-prompt gate (arg 1: the pane capture). Structural mirror of
@@ -2499,6 +2615,32 @@ is_idle_input_box_line() {
   local trimmed_preceding
   trimmed_preceding=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' <<<"${preceding}")
   grep -Eq "${RULE_LINE_REGEX}" <<<"${trimmed_preceding}"
+}
+
+# Whether a pane capture ($1) ends at the CLI idle input box: an input-box
+# line among the last IDLE_BOX_TAIL_LINES non-blank lines, and no
+# mid-response marker there (a busy CLI still draws its input box below the
+# spinner).
+IDLE_BOX_TAIL_LINES=6
+pane_ends_idle() {
+  local -a nonblank
+  local line total start i
+  while IFS= read -r line; do
+    [[ -n "${line//[[:space:]]/}" ]] && nonblank+=("${line}")
+  done <<<"${1}"
+  total=${#nonblank[@]}
+  ((total == 0)) && return 1
+  start=$((total > IDLE_BOX_TAIL_LINES ? total - IDLE_BOX_TAIL_LINES : 0))
+  for ((i = start; i < total; i++)); do
+    grep -Eqi "${MID_RESPONSE_MARKERS_REGEX}" <<<"${nonblank[i]}" && return 1
+  done
+  local preceding
+  for ((i = start; i < total; i++)); do
+    preceding=""
+    ((i > 0)) && preceding=${nonblank[i - 1]}
+    is_idle_input_box_line "${nonblank[i]}" "${preceding}" && return 0
+  done
+  return 1
 }
 
 is_live_capture() {
