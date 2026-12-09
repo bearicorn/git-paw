@@ -2877,6 +2877,7 @@ mod tests {
         assert_eq!(content.matches(ORCHESTRATOR_POINTER_END).count(), 1);
         assert!(content.contains(".git-paw/skills/orchestrator/SKILL.md"));
         assert!(content.contains(".git-paw/AGENTS.local.md"));
+        assert!(!content.contains("http://"), "no broker URL in the pointer");
     }
 
     #[test]

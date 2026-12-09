@@ -10,6 +10,8 @@
 
 pub mod plan;
 mod rebase;
+#[cfg(test)]
+mod run_tests;
 
 use std::path::{Path, PathBuf};
 
@@ -38,6 +40,9 @@ use plan::{
 pub use rebase::guard_interrupts;
 
 const RUNNER: RealCommandRunner = RealCommandRunner;
+
+/// Finds the git-paw session recorded for a repository root.
+type FindSession = dyn Fn(&Path) -> Result<Option<Session>, PawError>;
 
 /// Options for [`finish`]: the `git paw finish` arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -181,12 +186,29 @@ pub fn finish_with<B: TerminalBackend>(
     backend: &B,
     out: &mut dyn Output,
 ) -> Result<FinishOutcome, PawError> {
+    finish_for(ctx, opts, backend, &session::find_session_for_repo, out)
+}
+
+/// [`finish_with`], with the repository's session found by `find_session`.
+fn finish_for<B: TerminalBackend>(
+    ctx: &CommandContext,
+    opts: FinishOptions,
+    backend: &B,
+    find_session: &FindSession,
+    out: &mut dyn Output,
+) -> Result<FinishOutcome, PawError> {
     let json = opts.json;
     let queue = opts.is_queue();
     let (outcome, error) = if json {
-        run(ctx, opts, backend, &mut output::ProgressToStderr(out))?
+        run(
+            ctx,
+            opts,
+            backend,
+            find_session,
+            &mut output::ProgressToStderr(out),
+        )?
     } else {
-        run(ctx, opts, backend, out)?
+        run(ctx, opts, backend, find_session, out)?
     };
     if let Some(e) = error {
         if !outcome.branches.is_empty() {
@@ -277,6 +299,7 @@ fn run<B: TerminalBackend>(
     ctx: &CommandContext,
     opts: FinishOptions,
     backend: &B,
+    find_session: &FindSession,
     out: &mut dyn Output,
 ) -> Result<(FinishOutcome, Option<PawError>), PawError> {
     let queue = opts.is_queue();
@@ -313,7 +336,7 @@ fn run<B: TerminalBackend>(
         })?;
     }
 
-    let existing = session::find_session_for_repo(&repo_root)?;
+    let existing = find_session(&repo_root)?;
     let branches = if verified {
         verified_branches(existing.as_ref())?
     } else {

@@ -143,3 +143,52 @@ pub fn remove_cli(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::CaptureOutput;
+
+    // cli-machine-output: `list-clis --json` lists a configured CLI as
+    // `custom`, with its display name and resolved absolute path.
+    #[test]
+    fn json_lists_a_custom_cli_as_custom() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(".git-paw")).unwrap();
+        std::fs::write(
+            repo.path().join(".git-paw/config.toml"),
+            "[clis.my-agent]\ncommand = \"cat\"\ndisplay_name = \"My Agent\"\n",
+        )
+        .unwrap();
+        let config = config::load_config_from(&repo.path().join("no-global.toml"), repo.path())
+            .unwrap()
+            .config;
+        let mut out = CaptureOutput::default();
+        let listed = list_clis(
+            &CommandContext::with_config(repo.path().to_path_buf(), config),
+            ListClisOptions { json: true },
+            &mut out,
+        )
+        .unwrap();
+
+        let doc: serde_json::Value = serde_json::from_str(&out.lines.concat()).unwrap();
+        assert_eq!(doc["schema_version"], 1);
+        let clis = doc["clis"].as_array().unwrap();
+        assert_eq!(clis.len(), listed.len());
+        for entry in clis {
+            for key in ["name", "display_name", "source", "path"] {
+                assert!(entry[key].is_string(), "`{key}` is a string: {entry}");
+            }
+        }
+        let mine = clis
+            .iter()
+            .find(|c| c["name"] == "my-agent")
+            .unwrap_or_else(|| panic!("my-agent is listed: {doc}"));
+        assert_eq!(mine["source"], "custom");
+        assert_eq!(mine["display_name"], "My Agent");
+        assert!(
+            std::path::Path::new(mine["path"].as_str().unwrap()).is_absolute(),
+            "{mine}"
+        );
+    }
+}

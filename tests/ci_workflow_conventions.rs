@@ -458,3 +458,69 @@ fn ci_runs_the_suite_once_on_headless_linux_and_once_on_macos() {
     let problems = ci_matrix_problems(&ci);
     assert!(problems.is_empty(), "{problems:#?}");
 }
+
+/// Every command in `ci` that runs the suite without nextest. A `cargo test`
+/// must be the doctest run (`--doc`); a `cargo llvm-cov` must run under
+/// `nextest` or only build a `report`, which runs no tests.
+fn non_nextest_suite_runs(ci: &str) -> Vec<String> {
+    ci.lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches("- ")
+                .trim_start_matches("run:")
+                .trim()
+        })
+        .filter(|cmd| !cmd.starts_with('#'))
+        .filter(|cmd| {
+            let words: Vec<&str> = cmd.split_whitespace().collect();
+            match words.as_slice() {
+                ["cargo", "test", ..] => !words.contains(&"--doc"),
+                ["cargo", "llvm-cov", sub, ..] => !matches!(*sub, "nextest" | "report"),
+                ["cargo", "llvm-cov"] => true,
+                _ => false,
+            }
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Spec: "The docs job's coverage step runs under nextest". The suite is
+/// written for one process per test; plain `cargo test` runs a binary's tests
+/// as threads of one process.
+#[test]
+fn every_ci_suite_run_uses_nextest_or_runs_doctests() {
+    for (cmd, flagged) in [
+        ("run: cargo nextest run --workspace --all-targets", false),
+        ("          cargo test --workspace --doc", false),
+        (
+            "          cargo llvm-cov nextest --no-report --workspace",
+            false,
+        ),
+        (
+            "          cargo llvm-cov report --html --output-dir x",
+            false,
+        ),
+        ("        run: cargo test --workspace", true),
+        ("          cargo test", true),
+        (
+            "          cargo llvm-cov --no-report --workspace --all-targets",
+            true,
+        ),
+        ("          # cargo test --workspace", false),
+    ] {
+        assert_eq!(
+            non_nextest_suite_runs(cmd).len(),
+            usize::from(flagged),
+            "command: {cmd}"
+        );
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
+    let offenders = non_nextest_suite_runs(&ci);
+    assert!(
+        offenders.is_empty(),
+        "these ci.yml commands run the suite without nextest (use `cargo nextest run`, \
+         `cargo llvm-cov nextest`, or `cargo test --doc` for doctests): {offenders:#?}"
+    );
+}

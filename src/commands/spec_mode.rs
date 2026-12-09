@@ -197,4 +197,64 @@ mod tests {
             SpecMode::Narrow(names)
         );
     }
+
+    /// `--from-specs` discovery (`SpecMode::All`): no `[specs]` section is an
+    /// error naming it; an empty directory or only finished markdown specs
+    /// discover nothing (`start` then says "No pending specs found."); a
+    /// pending spec of either format is discovered under its id, with the
+    /// `spec/` branch.
+    #[test]
+    fn from_specs_discovery_per_config_and_spec_state() {
+        use crate::commands::CaptureOutput;
+        use crate::config::{PawConfig, SpecsConfig};
+
+        let specs = |dir: &str, ty: &str| PawConfig {
+            specs: Some(SpecsConfig {
+                dir: Some(dir.to_string()),
+                spec_type: Some(ty.to_string()),
+                wave: None,
+            }),
+            ..PawConfig::default()
+        };
+        let discover = |config: &PawConfig, root: &std::path::Path| {
+            discover_specs(
+                &SpecMode::All,
+                config,
+                root,
+                None,
+                &mut CaptureOutput::default(),
+            )
+        };
+
+        let repo = tempfile::tempdir().unwrap();
+        let err = discover(&PawConfig::default(), repo.path()).unwrap_err();
+        assert!(err.to_string().contains("[specs]"), "{err}");
+
+        let openspec = specs("openspec/changes", "openspec");
+        std::fs::create_dir_all(repo.path().join("openspec/changes")).unwrap();
+        assert!(discover(&openspec, repo.path()).unwrap().is_empty());
+        let change = repo.path().join("openspec/changes/add-auth");
+        std::fs::create_dir_all(&change).unwrap();
+        std::fs::write(change.join("tasks.md"), "Implement authentication\n").unwrap();
+        let found = discover(&openspec, repo.path()).unwrap();
+        let ids: Vec<_> = found
+            .iter()
+            .map(|e| (e.id.as_str(), e.branch.as_str()))
+            .collect();
+        assert_eq!(ids, [("add-auth", "spec/add-auth")]);
+
+        let markdown = specs("specs", "markdown");
+        let md = repo.path().join("specs/add-auth.md");
+        std::fs::create_dir_all(repo.path().join("specs")).unwrap();
+        std::fs::write(&md, "---\npaw_status: done\n---\nAlready implemented\n").unwrap();
+        assert!(discover(&markdown, repo.path()).unwrap().is_empty());
+        std::fs::write(
+            &md,
+            "---\npaw_status: pending\n---\nImplement authentication\n",
+        )
+        .unwrap();
+        let found = discover(&markdown, repo.path()).unwrap();
+        let ids: Vec<_> = found.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["add-auth"]);
+    }
 }

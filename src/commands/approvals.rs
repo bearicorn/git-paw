@@ -154,3 +154,75 @@ pub fn approvals(
     }
     Ok(outcome)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::CaptureOutput;
+    use crate::supervisor::manual_approvals::{self, ManualApproval};
+
+    /// Runs `approvals --session <session> --json` in `repo` and returns the
+    /// one document it printed.
+    fn json_report(repo: &Path, session: &str) -> serde_json::Value {
+        let mut out = CaptureOutput::default();
+        approvals(
+            &CommandContext::new(repo.to_path_buf()),
+            ApprovalsOptions {
+                session: Some(session.to_string()),
+                json: true,
+                ..ApprovalsOptions::default()
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        serde_json::from_str(&out.lines.concat()).unwrap()
+    }
+
+    // cli-machine-output: the approvals document is versioned and each entry
+    // carries pattern, count, suggested_target, first_seen and last_seen.
+    #[test]
+    fn json_aggregates_the_log_into_versioned_entries() {
+        let repo = tempfile::tempdir().unwrap();
+        let session = "paw-approvals";
+        let log = manual_approvals::log_path(
+            repo.path(),
+            &crate::domain::SessionName::from_recorded(session.to_string()),
+        );
+        for ts in ["2026-11-01T10:00:00Z", "2026-11-02T09:00:00Z"] {
+            manual_approvals::append_line(
+                &ManualApproval {
+                    timestamp: ts.to_string(),
+                    agent_id: "feat-x".to_string(),
+                    pattern: "cargo test".to_string(),
+                    first_seen: true,
+                    ..manual_approvals::test_support::manual_approval()
+                },
+                &log,
+            )
+            .unwrap();
+        }
+
+        let doc = json_report(repo.path(), session);
+        assert_eq!(doc["schema_version"], 1);
+        assert_eq!(doc["session"], session);
+        let entries = doc["approvals"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{doc}");
+        let entry = &entries[0];
+        assert_eq!(entry["pattern"], "cargo test");
+        assert_eq!(entry["count"], 2);
+        for key in ["suggested_target", "first_seen", "last_seen"] {
+            assert!(entry[key].is_string(), "`{key}` is a string: {entry}");
+        }
+    }
+
+    #[test]
+    fn json_with_no_log_is_an_empty_array() {
+        let repo = tempfile::tempdir().unwrap();
+        let doc = json_report(repo.path(), "paw-quiet");
+        assert_eq!(
+            doc,
+            serde_json::json!({"schema_version": 1, "session": "paw-quiet", "approvals": []})
+        );
+    }
+}

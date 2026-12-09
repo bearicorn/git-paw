@@ -403,7 +403,7 @@ Test: `cli_setup::facts::tests::allow_entries_are_exactly_the_grant_table`
 - **WHEN** `git paw doctor` runs
 - **THEN** the grant-residue check SHALL report that entry
 
-Test: `cli_setup::doctor::tests::a_durable_self_approval_grant_is_flagged`, `tests/doctor_e2e.rs::doctor_warns_about_grant_residue_in_both_settings_files_and_edits_neither`
+Test: `cli_setup::doctor::tests::a_durable_self_approval_grant_is_flagged`, `doctor::tests::doctor_warns_about_grant_residue_in_both_settings_files`, `tests/doctor_e2e.rs::doctor_does_not_mutate_the_repository`
 
 ### Requirement: Bundled delegate role packages
 

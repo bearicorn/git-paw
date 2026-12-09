@@ -6,8 +6,9 @@
 //!
 //! The shipped `claude` fact row is verified (see the change's fact gate), so
 //! the writing paths are exercised here through the binary itself. The pure
-//! planning, undo and apply layers have their own unit tests in
-//! `src/cli_setup/`.
+//! planning, rendering, undo and apply layers have their own unit tests in
+//! `src/cli_setup/` and `src/commands/setup_cli.rs`; `init` writing no CLI
+//! settings is checked in `tests/cli_init_orchestrator_export.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -135,148 +136,32 @@ fn byte_snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
 }
 
 // ---------------------------------------------------------------------------
-// Usage and identity (cli-setup: "The setup-cli command applies named setup
-// items for one agent CLI")
-// ---------------------------------------------------------------------------
-
-#[test]
-fn an_item_flag_is_required() {
-    let sandbox = Sandbox::new();
-    let (code, _out, err) = sandbox.setup(&["claude"]);
-    assert_eq!(code, 2, "{err}");
-    for flag in ["--allowlist", "--trust", "--hooks"] {
-        assert!(err.contains(flag), "usage error should name {flag}: {err}");
-    }
-    sandbox.assert_wrote_nothing();
-}
-
-// ---------------------------------------------------------------------------
-// Unsupported items (cli-setup: "Setup items are declared per CLI by a
-// compiled fact table")
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// The plan (cli-setup: "The plan is printed before anything is written",
-// "The allowlist target is the main checkout's project-local settings file")
-// ---------------------------------------------------------------------------
-
-#[test]
-fn the_plan_names_no_worktree_path() {
-    let sandbox = Sandbox::new();
-    let wt = sandbox.repo.join(".git-paw/worktrees/feat-x");
-    std::fs::create_dir_all(wt.parent().expect("parent")).expect("mkdir");
-    Command::new("git")
-        .current_dir(&sandbox.repo)
-        .args([
-            "worktree",
-            "add",
-            "-q",
-            &wt.to_string_lossy(),
-            "-b",
-            "feat/x",
-        ])
-        .output()
-        .expect("git worktree add");
-
-    let (_code, out, _err) = sandbox.setup(&["claude", "--allowlist", "--dry-run"]);
-    assert!(
-        !out.contains(".git-paw/worktrees"),
-        "a worktree is never a settings target: {out}"
-    );
-}
-
-#[test]
-fn the_configured_settings_path_is_never_a_target() {
-    let sandbox = Sandbox::new();
-    let config_dir = sandbox.repo.join(".git-paw");
-    std::fs::create_dir_all(&config_dir).expect("mkdir");
-    std::fs::write(
-        config_dir.join("config.toml"),
-        "[clis.claude]\ncommand = \"claude\"\nsettings_path = \"~/.claude/settings.json\"\n",
-    )
-    .expect("write config");
-
-    let (_code, out, _err) = sandbox.setup(&["claude", "--allowlist", "--dry-run"]);
-    assert!(
-        !out.contains("settings.json"),
-        "the configured settings_path is never written: {out}"
-    );
-    assert!(
-        !out.contains(&sandbox.home.display().to_string()),
-        "no path under the home directory is a target: {out}"
-    );
-}
-
-#[test]
-fn the_plan_never_echoes_an_existing_secret() {
-    let sandbox = Sandbox::new();
-    sandbox.write_settings(r#"{"env":{"API_TOKEN":"s3cret"},"permissions":{}}"#);
-    let (code, out, err) = sandbox.setup(&["claude", "--allowlist", "--dry-run"]);
-    assert_eq!(code, 0, "{err}");
-    assert!(!out.contains("s3cret"), "stdout leaked the secret: {out}");
-    assert!(!err.contains("s3cret"), "stderr leaked the secret: {err}");
-}
-
-#[test]
-fn a_dry_run_writes_nothing_even_with_yes() {
-    let sandbox = Sandbox::new();
-    let (code, _out, err) = sandbox.setup(&["claude", "--allowlist", "--dry-run", "--yes"]);
-    assert_eq!(code, 0, "{err}");
-    sandbox.assert_wrote_nothing();
-}
-
-// ---------------------------------------------------------------------------
-// The confirmation gate (cli-setup: "Writing requires confirmation on a
-// terminal or an explicit --yes")
-// ---------------------------------------------------------------------------
-
-#[test]
-fn no_terminal_and_no_yes_writes_nothing_and_says_what_to_do() {
-    let sandbox = Sandbox::new();
-    let (code, _out, err) = sandbox.setup(&["claude", "--allowlist"]);
-    assert_eq!(code, 2, "{err}");
-    assert!(err.contains("--yes"), "stderr must name --yes: {err}");
-    assert_ne!(
-        err.trim(),
-        "error: Cancelled.",
-        "a bare cancellation leaves the user with nothing to act on"
-    );
-    assert!(!err.contains("Cancelled."), "{err}");
-    sandbox.assert_wrote_nothing();
-}
-
-#[test]
-fn undo_is_gated_the_same_way() {
-    let sandbox = Sandbox::new();
-    sandbox
-        .paw(&["setup-cli", "claude", "--allowlist", "--yes"])
-        .assert()
-        .success();
-    let before = std::fs::read_to_string(sandbox.settings()).expect("settings");
-
-    let (code, _out, err) = sandbox.setup(&["claude", "--undo"]);
-    assert_eq!(code, 2, "{err}");
-    assert!(err.contains("--yes"), "{err}");
-    assert_eq!(
-        std::fs::read_to_string(sandbox.settings()).expect("settings"),
-        before,
-        "every recorded entry stays in place"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Refusals (cli-setup: "Unsafe targets are refused")
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Writing, recording and undo (cli-setup: "Writes add only the planned
-// entries", "Every write is recorded", "Undo removes exactly what git-paw
-// added")
+// Writing, recording and undo (cli-setup: "Writing requires confirmation on
+// a terminal or an explicit --yes", "Writes add only the planned entries",
+// "Every write is recorded", "Undo removes exactly what git-paw added";
+// approval-command-safety: "No permission grants are seeded into agent CLI
+// settings files")
 // ---------------------------------------------------------------------------
 
 #[test]
 fn yes_applies_the_plan_records_it_and_leaves_git_status_clean() {
     let sandbox = Sandbox::new();
+
+    // A dry run writes nothing, even with --yes.
+    let (code, _out, err) = sandbox.setup(&["claude", "--allowlist", "--dry-run", "--yes"]);
+    assert_eq!(code, 0, "{err}");
+    sandbox.assert_wrote_nothing();
+
+    // No terminal and no --yes: nothing attempted, and stderr says what to do.
+    let (code, _out, err) = sandbox.setup(&["claude", "--allowlist"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--yes"), "stderr must name --yes: {err}");
+    assert!(
+        !err.contains("Cancelled."),
+        "a bare cancellation leaves the user with nothing to act on: {err}"
+    );
+    sandbox.assert_wrote_nothing();
+
     let (code, out, err) = sandbox.setup(&["claude", "--allowlist", "--yes"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("Applied"), "{out}");
@@ -321,6 +206,55 @@ fn yes_applies_the_plan_records_it_and_leaves_git_status_clean() {
         "",
         "the created file is excluded, so the working tree stays clean"
     );
+
+    // A worktree added later is not extended: no settings directory there,
+    // and the main checkout's file and the record stay byte-identical.
+    let settings_before = std::fs::read(sandbox.settings()).expect("settings");
+    let record_before = std::fs::read(sandbox.record()).expect("record");
+    let wt = sandbox.repo.join(".git-paw/worktrees/feat-x");
+    std::fs::create_dir_all(wt.parent().expect("parent")).expect("mkdir");
+    let added = Command::new("git")
+        .current_dir(&sandbox.repo)
+        .args([
+            "worktree",
+            "add",
+            "-q",
+            &wt.to_string_lossy(),
+            "-b",
+            "feat/x",
+        ])
+        .output()
+        .expect("git worktree add");
+    assert!(added.status.success(), "git worktree add");
+    assert!(
+        !wt.join(".claude").exists(),
+        "no settings directory is created in a worktree"
+    );
+    assert_eq!(
+        std::fs::read(sandbox.settings()).expect("settings"),
+        settings_before
+    );
+    assert_eq!(
+        std::fs::read(sandbox.record()).expect("record"),
+        record_before
+    );
+
+    // Read-only commands leave the record and the files it names untouched.
+    sandbox.paw(&["init"]).assert().success();
+    let before = byte_snapshot(&sandbox.repo);
+    for args in [
+        vec!["status"],
+        vec!["list-clis"],
+        vec!["doctor"],
+        vec!["setup-cli", "claude", "--allowlist", "--dry-run"],
+    ] {
+        let _ = sandbox.paw(&args).output();
+    }
+    assert_eq!(
+        byte_snapshot(&sandbox.repo),
+        before,
+        "no read-only command may touch the setup record or the files it names"
+    );
 }
 
 #[test]
@@ -331,6 +265,17 @@ fn undo_removes_what_was_added_and_keeps_what_the_user_had() {
         .paw(&["setup-cli", "claude", "--allowlist", "--yes"])
         .assert()
         .success();
+
+    // Undo is gated like setup: no terminal and no --yes removes nothing.
+    let before = std::fs::read_to_string(sandbox.settings()).expect("settings");
+    let (code, _out, err) = sandbox.setup(&["claude", "--undo"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--yes"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(sandbox.settings()).expect("settings"),
+        before,
+        "every recorded entry stays in place"
+    );
 
     let (code, out, err) = sandbox.setup(&["claude", "--undo", "--yes"]);
     assert_eq!(code, 0, "{err}");
@@ -346,95 +291,6 @@ fn undo_removes_what_was_added_and_keeps_what_the_user_had() {
         .filter_map(serde_json::Value::as_str)
         .collect();
     assert_eq!(allow, vec!["Bash(make test *)"]);
-}
-
-// ---------------------------------------------------------------------------
-// Non-invocation guards (approval-command-safety: "No permission grants are
-// seeded into agent CLI settings files")
-// ---------------------------------------------------------------------------
-
-#[test]
-fn init_creates_no_settings_directory_and_no_record() {
-    let sandbox = Sandbox::new();
-    sandbox.paw(&["init"]).assert().success();
-    assert!(
-        !sandbox.repo.join(".claude").exists(),
-        "init must create no vendor settings directory"
-    );
-    assert!(
-        !sandbox.record().exists(),
-        "init must write no setup record"
-    );
-}
-
-#[test]
-fn adding_a_worktree_does_not_extend_an_earlier_setup() {
-    let sandbox = Sandbox::new();
-    sandbox.paw(&["init"]).assert().success();
-    sandbox
-        .paw(&["setup-cli", "claude", "--allowlist", "--yes"])
-        .assert()
-        .success();
-
-    let settings_before = std::fs::read(sandbox.settings()).expect("settings");
-    let record_before = std::fs::read(sandbox.record()).expect("record");
-
-    // `add` needs a live session, so it fails here — the point is that even
-    // the attempt writes no settings anywhere.
-    let wt = sandbox.repo.join(".git-paw/worktrees/feat-x");
-    std::fs::create_dir_all(wt.parent().expect("parent")).expect("mkdir");
-    Command::new("git")
-        .current_dir(&sandbox.repo)
-        .args([
-            "worktree",
-            "add",
-            "-q",
-            &wt.to_string_lossy(),
-            "-b",
-            "feat/x",
-        ])
-        .output()
-        .expect("git worktree add");
-
-    assert!(
-        !wt.join(".claude").exists(),
-        "no settings directory is created in a worktree"
-    );
-    assert_eq!(
-        std::fs::read(sandbox.settings()).expect("settings"),
-        settings_before,
-        "the main checkout's file is byte-identical"
-    );
-    assert_eq!(
-        std::fs::read(sandbox.record()).expect("record"),
-        record_before,
-        "the record is byte-identical"
-    );
-}
-
-#[test]
-fn read_only_commands_leave_the_record_and_its_files_byte_identical() {
-    let sandbox = Sandbox::new();
-    sandbox.paw(&["init"]).assert().success();
-    sandbox
-        .paw(&["setup-cli", "claude", "--allowlist", "--yes"])
-        .assert()
-        .success();
-
-    let before = byte_snapshot(&sandbox.repo);
-    for args in [
-        vec!["status"],
-        vec!["list-clis"],
-        vec!["doctor"],
-        vec!["setup-cli", "claude", "--allowlist", "--dry-run"],
-    ] {
-        let _ = sandbox.paw(&args).output();
-    }
-    assert_eq!(
-        byte_snapshot(&sandbox.repo),
-        before,
-        "no read-only command may touch the setup record or the files it names"
-    );
 }
 
 // The MCP surface is guarded where it is actually defined, over the live

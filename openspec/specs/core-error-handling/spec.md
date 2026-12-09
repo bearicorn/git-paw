@@ -119,14 +119,14 @@ Test: `error::tests::test_general_errors_exit_code`
 - **WHEN** the error propagates to `exit()`
 - **THEN** the process SHALL exit with code 1 and stderr SHALL contain the error message
 
-Test: `e2e_tests::error_exit_code_is_1_for_not_a_git_repo`
+Test: `e2e_tests::repo_commands_outside_a_git_repo_exit_1_naming_it`
 
 #### Scenario: ConfigError exits with code 1
 - **GIVEN** a nonexistent preset is requested
 - **WHEN** the error propagates to `exit()`
 - **THEN** the process SHALL exit with code 1 and stderr SHALL mention "not found"
 
-Test: `e2e_tests::error_exit_code_is_1_for_preset_not_found`
+Test: `e2e_tests::preset_not_found_returns_error`
 
 ### Requirement: Debug representation is derivable
 

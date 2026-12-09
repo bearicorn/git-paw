@@ -32,7 +32,7 @@ A run that is refused or rejected SHALL write nothing.
 - **THEN** it SHALL exit `2` with a usage error naming `--allowlist`, `--trust` and `--hooks`
 - **AND** no file SHALL be created or modified
 
-Test: `tests/cli_setup_e2e.rs::an_item_flag_is_required, tests/cli_tests.rs::setup_cli_requires_an_item_flag_or_undo`
+Test: `tests/cli_tests.rs::setup_cli_requires_an_item_flag_or_undo`
 
 #### Scenario: An unknown CLI is rejected
 
@@ -177,7 +177,7 @@ Test: `tests/cli_setup_e2e.rs::the_plan_names_the_main_checkout_file_and_its_ent
 - **WHEN** `git paw setup-cli claude --allowlist --dry-run` is run
 - **THEN** stdout and stderr SHALL NOT contain `s3cret`
 
-Test: `tests/cli_setup_e2e.rs::the_plan_never_echoes_an_existing_secret, cli_setup::render::tests::a_secret_in_the_target_file_never_reaches_the_rendered_plan`
+Test: `cli_setup::render::tests::a_secret_in_the_target_file_never_reaches_the_rendered_plan`
 
 #### Scenario: Dry run writes nothing
 
@@ -185,7 +185,7 @@ Test: `tests/cli_setup_e2e.rs::the_plan_never_echoes_an_existing_secret, cli_set
 - **THEN** it SHALL exit `0`
 - **AND** no target file and no setup record SHALL be created or modified
 
-Test: `tests/cli_setup_e2e.rs::a_dry_run_writes_nothing_even_with_yes`
+Test: `tests/cli_setup_e2e.rs::yes_applies_the_plan_records_it_and_leaves_git_status_clean`
 
 #### Scenario: Nothing to do
 
@@ -223,7 +223,7 @@ Test: `error::tests::test_not_attempted_exit_code_and_message`
 - **AND** stderr SHALL NOT read only `Cancelled.`
 - **AND** no target file and no setup record SHALL be created or modified
 
-Test: `tests/cli_setup_e2e.rs::no_terminal_and_no_yes_writes_nothing_and_says_what_to_do`
+Test: `tests/cli_setup_e2e.rs::yes_applies_the_plan_records_it_and_leaves_git_status_clean`
 
 #### Scenario: --yes applies without prompting
 
@@ -239,7 +239,7 @@ Test: `tests/cli_setup_e2e.rs::yes_applies_the_plan_records_it_and_leaves_git_st
 - **WHEN** `git paw setup-cli claude --undo` is run without `--yes`
 - **THEN** it SHALL exit `2` and leave every recorded entry in place
 
-Test: `tests/cli_setup_e2e.rs::undo_is_gated_the_same_way`
+Test: `tests/cli_setup_e2e.rs::undo_removes_what_was_added_and_keeps_what_the_user_had`
 
 ### Requirement: The allowlist target is the main checkout's project-local settings file
 
@@ -259,7 +259,7 @@ repository's shared `info/exclude` file.
 - **THEN** the plan SHALL name `<repo>/.claude/settings.local.json` as its only settings target
 - **AND** it SHALL name no path inside `.git-paw/worktrees/`
 
-Test: `tests/cli_setup_e2e.rs::the_plan_names_no_worktree_path, cli_setup::plan::tests::the_only_settings_target_is_the_main_checkouts_file`
+Test: `cli_setup::plan::tests::the_only_settings_target_is_the_main_checkouts_file`
 
 #### Scenario: The settings_path and user-level files are never targets
 
@@ -267,7 +267,7 @@ Test: `tests/cli_setup_e2e.rs::the_plan_names_no_worktree_path, cli_setup::plan:
 - **WHEN** `git paw setup-cli claude --allowlist --dry-run` is run
 - **THEN** the plan SHALL NOT name `~/.claude/settings.json` or any path under the home directory outside the repository
 
-Test: `tests/cli_setup_e2e.rs::the_configured_settings_path_is_never_a_target`
+Test: `commands::setup_cli::tests::the_configured_settings_path_is_never_a_target`
 
 #### Scenario: A new file is kept out of version control
 
