@@ -328,6 +328,10 @@ pub struct AgentStatus {
     /// Orchestrator messages in the agent's inbox above its read cursor.
     #[serde(default)]
     pub unread: UnreadSummary,
+    /// Orchestrator instructions above the read cursor that were typed into
+    /// the agent's pane and reported delivered, ascending. Not in `unread`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pane_delivered: Vec<u64>,
 }
 
 /// The orchestrator messages an agent has not read yet.
@@ -417,6 +421,7 @@ impl From<&AgentStatusEntry> for AgentStatus {
             modified_files: e.modified_files.clone(),
             read_through: 0,
             unread: UnreadSummary::default(),
+            pane_delivered: Vec::new(),
         }
     }
 }

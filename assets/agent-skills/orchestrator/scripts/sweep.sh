@@ -26,7 +26,11 @@
 #   status [--all]                      — broker /status, phantoms filtered by default
 #   worktrees-status                    — uncommitted-file count per agent worktree
 #   inbox                               — agent.question/feedback/blocked from the orchestrator inbox
-#   feedback-gate <agent> <gate> <msg…> — publish agent.feedback with bracketed gate prefix
+#   feedback-gate [--tell] <agent> <gate> <msg…>
+#                                       — publish agent.feedback with bracketed gate prefix;
+#                                         --tell also types it into the agent's pane and,
+#                                         when that reports delivered, records the seq at
+#                                         the broker as pane-delivered
 #   verified [--sha <sha>] <agent> <msg…>
 #                                       — publish agent.verified with the verified tip
 #                                         (the agent worktree's HEAD unless --sha)
@@ -579,7 +583,14 @@ usage() {
                                       prints {"no_session": true} and exits 0
   worktrees-status                    uncommitted-file count per agent worktree
   inbox                               orchestrator inbox payloads (question/feedback/blocked)
-  feedback-gate <agent> <gate> <msg…> publish agent.feedback with bracketed gate prefix
+  feedback-gate [--tell] <agent> <gate> <msg…>
+                                      publish agent.feedback with bracketed gate prefix.
+                                      --tell then types the same text into the agent's
+                                      pane as tell does, prints its result, and on
+                                      delivered records the seq at the broker as
+                                      pane-delivered (a later commit raises no
+                                      [delivery] question for it); exits as tell does.
+                                      A plain tell records nothing
   verified [--sha <sha>] <agent> <msg…>
                                       publish agent.verified carrying the verified
                                       tip (the agent worktree's HEAD unless --sha);
@@ -601,9 +612,11 @@ usage() {
   answer <agent> <text> [re]          publish agent.answer from the orchestrator to <agent>
                                       (the asking agent); [re] names the question
   delivery <agent|pane> [<seq>]       has the agent read orchestrator message <seq>
-                                      (its broker read cursor)? prints read / unread and
-                                      exits 0 / 1; without <seq> lists each unread
-                                      orchestrator message as `seq <N> age <age>`
+                                      (its broker read cursor)? prints read /
+                                      delivered (pane) / unread and exits 0 / 0 / 1;
+                                      without <seq> lists each unread orchestrator
+                                      message as `seq <N> age <age>` and each
+                                      pane-delivered one as `seq <N> delivered (pane)`
 
   feedback-gate, verified, freeze, conflict-ack and answer end their success
   line with `(seq <N>)`, the broker sequence number of each message published,
@@ -670,9 +683,11 @@ publish() {
 # `git paw __authority` (root checkout only; never read from a file here) and
 # reaches curl as a header on STDIN (`-H @-`), so it is never on any argv,
 # never in the JSON body, and never printed. A missing credential or a
-# rejected publish exits non-zero.
+# rejected publish exits non-zero. An optional second argument names another
+# root-only broker path to POST the payload to (`/pane-delivered`); the
+# default is `/publish`.
 publish_verdict() {
-  local payload=$1 authority body status rc
+  local payload=$1 path=${2:-/publish} authority body status rc
   ensure_broker
   if ! authority=$(git paw __authority); then
     echo "sweep.sh: cannot read the broker authority credential; run this from the" \
@@ -684,12 +699,12 @@ publish_verdict() {
     return 1
   }
   status=$(printf 'X-Paw-Authority: %s\n' "${authority}" | \
-    curl -sS "${PAW_BROKER_CURL_BOUNDS[@]}" -o "${body}" -w '%{http_code}' -X POST "${BROKER}/publish" \
+    curl -sS "${PAW_BROKER_CURL_BOUNDS[@]}" -o "${body}" -w '%{http_code}' -X POST "${BROKER}${path}" \
       -H "Content-Type: application/json" -H @- \
       -d "${payload}" 2>>"${body}")
   rc=$?
   if [[ ${rc} -ne 0 || -z "${status}" || "${status}" == "000" ]]; then
-    echo "sweep.sh: publish to ${BROKER}/publish failed — no response from the broker" >&2
+    echo "sweep.sh: publish to ${BROKER}${path} failed — no response from the broker" >&2
     cat "${body}" >&2
     rm -f "${body}"
     return 1
@@ -719,6 +734,15 @@ if isinstance(seq, int) and not isinstance(seq, bool):
     print(f" (seq {seq})", end="")
 PY
 )"
+}
+
+# Prints the bare sequence number a /publish response body $1 carries, and
+# nothing when it carries none.
+published_seq() {
+  local note
+  note=$(seq_note "$1")
+  note=${note# (seq }
+  printf '%s' "${note%)}"
 }
 
 cmd_snapshot() {
@@ -1276,10 +1300,13 @@ PY
 
 # Reports whether agent $1 has read orchestrator message <seq> $2, from the
 # read cursor broker /status records (the highest `since` the agent has
-# polled its inbox with). With a seq: prints `read` or `unread`. Without one:
-# lists the agent's unread orchestrator messages, one `seq <N> age <age>`
-# line each, or `read` when there are none. Exits 0 when everything asked
-# about is read, 1 otherwise (an agent /status does not list included).
+# polled its inbox with). With a seq: prints `read`, `delivered (pane)` (typed
+# into its pane by feedback-gate --tell and reported delivered) or `unread`.
+# Without one: lists the agent's unread orchestrator messages, one
+# `seq <N> age <age>` line each, then each pane-delivered one as
+# `seq <N> delivered (pane)`, or `read` when there are none. Exits 0 when
+# everything asked about is read or pane-delivered, 1 otherwise (an agent
+# /status does not list included).
 cmd_delivery() {
   local agent=${1:-} seq=${2:-}
   if [[ -z "${agent}" || ( -n "${seq}" && ! "${seq}" =~ ^[0-9]+$ ) ]]; then
@@ -1318,13 +1345,22 @@ if row is None:
 if "read_through" not in row:
     print("unknown: this broker does not report read cursors (it predates them)")
     sys.exit(1)
+pane = [int(s) for s in row.get("pane_delivered") or []]
 if seq:
-    read = int(seq) <= int(row.get("read_through", 0))
-    print("read" if read else "unread")
-    sys.exit(0 if read else 1)
+    if int(seq) <= int(row.get("read_through", 0)):
+        print("read")
+        sys.exit(0)
+    if int(seq) in pane:
+        print("delivered (pane)")
+        sys.exit(0)
+    print("unread")
+    sys.exit(1)
 unread = (row.get("unread") or {}).get("messages", [])
 if not unread:
-    print("read")
+    for s in pane:
+        print(f"seq {s} delivered (pane)")
+    if not pane:
+        print("read")
     sys.exit(0)
 def age(s):
     m, s = divmod(int(s), 60)
@@ -1332,6 +1368,8 @@ def age(s):
     return f"{h}h{m}m" if h else (f"{m}m{s}s" if m else f"{s}s")
 for m in unread:
     print(f"seq {m.get('seq')} age {age(m.get('age_seconds', 0))}")
+for s in pane:
+    print(f"seq {s} delivered (pane)")
 sys.exit(1)
 PY
 )"
@@ -1449,13 +1487,23 @@ cmd_unfreeze() {
   echo "unfrozen: ${target}"
 }
 
+# With --tell, the published feedback is also typed into the agent's pane
+# through cmd_tell. Only a `delivered` result records the seq at the broker
+# as pane-delivered, so a commit made after reading it in the pane raises no
+# [delivery] question; a failed publish types nothing, and wedged, refused
+# or a failed __send record nothing and exit with tell's status.
 cmd_feedback_gate() {
+  local tell=0
+  if [[ "${1:-}" == "--tell" ]]; then
+    tell=1
+    shift
+  fi
   local target=${1:-}
   local gate=${2:-}
   shift 2 || true
   local msg=$*
   if [[ -z "${target}" || -z "${gate}" || -z "${msg}" ]]; then
-    echo "usage: $0 feedback-gate <agent-id> <gate> <message>" >&2
+    echo "usage: $0 feedback-gate [--tell] <agent-id> <gate> <message>" >&2
     echo "  gates: testing | regression | spec audit | doc audit | security audit | scope" >&2
     exit 2
   fi
@@ -1476,6 +1524,31 @@ PY
   resp=$(publish_verdict "${payload}") || exit 1
   lift_freeze "${target}" "${frozen}"
   echo "feedback (${gate}) -> ${target}$(seq_note "${resp}")"
+  [[ ${tell} -eq 1 ]] || return 0
+
+  # The text goes on stdin, so it stays out of every argv.
+  local out rc=0
+  out=$(printf '[%s] %s' "${gate}" "${msg}" | cmd_tell "${target}") || rc=$?
+  [[ -n "${out}" ]] && printf '%s\n' "${out}"
+  if [[ ${rc} -ne 0 || "${out}" != "delivered" ]]; then
+    exit "${rc}"
+  fi
+  local seq
+  seq=$(published_seq "${resp}")
+  if [[ -z "${seq}" ]]; then
+    echo "sweep.sh: the broker answered with no seq; the pane delivery is not recorded" >&2
+    exit 1
+  fi
+  local record
+  record=$("${PY}" - "${target}" "${seq}" <<'PY'
+import json, sys
+print(json.dumps({"agent_id": sys.argv[1], "seq": int(sys.argv[2])}))
+PY
+)
+  if ! publish_verdict "${record}" /pane-delivered >/dev/null; then
+    echo "sweep.sh: the feedback reached the pane, but recording seq ${seq} as pane-delivered failed" >&2
+    exit 1
+  fi
 }
 
 cmd_verified() {

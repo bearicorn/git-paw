@@ -216,6 +216,7 @@ pub fn router(state: Arc<BrokerState>, bind_is_loopback: bool) -> Router {
     Router::new()
         .route("/publish", post(publish))
         .route("/watch", post(watch).delete(unwatch))
+        .route("/pane-delivered", post(pane_delivered))
         .route("/messages/{agent_id}", get(messages))
         .route("/status", get(status))
         .route("/log", get(log))
@@ -577,6 +578,73 @@ async fn unwatch(
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// Body of `POST /pane-delivered`.
+#[derive(Debug, Deserialize)]
+struct PaneDeliveredRequest {
+    /// The agent whose pane the instruction was typed into.
+    agent_id: String,
+    /// The instruction's sequence number.
+    seq: u64,
+}
+
+/// `POST /pane-delivered` — records that orchestrator instruction `seq` was
+/// typed into `agent_id`'s pane and reported delivered, so a commit after it
+/// raises no `[delivery]` question for it. Not logged as a message.
+///
+/// Root-side only: a record silences a delivery check, so the session's
+/// authority credential is required, as for a verdict.
+///
+/// - 403 without a valid `X-Paw-Authority` credential (nothing changes)
+/// - 415 if `Content-Type` is missing or not `application/json`
+/// - 400 if the body is empty or malformed
+/// - 404 if `seq` is not an orchestrator `agent.feedback` or
+///   `orchestrator.freeze` in that agent's inbox (nothing changes)
+/// - 204 otherwise
+async fn pane_delivered(
+    State(state): State<Arc<BrokerState>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !state.authorizes(headers.get(AUTHORITY_HEADER).and_then(|v| v.to_str().ok())) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(ErrorBody::new("authority required")),
+        )
+            .into_response();
+    }
+    let content_type = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !content_type.starts_with("application/json") {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            axum::Json(ErrorBody::new("Content-Type must be application/json")),
+        )
+            .into_response();
+    }
+    let req: PaneDeliveredRequest = match serde_json::from_str(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(ErrorBody::new(e.to_string())),
+            )
+                .into_response();
+        }
+    };
+    if !delivery::record_pane_delivered(&state, &req.agent_id, req.seq) {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(ErrorBody::new(
+                "seq is not an orchestrator instruction for that agent",
+            )),
+        )
+            .into_response();
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 /// `GET /messages/:agent_id?since=N` — polls for messages destined to the given agent.
 ///
 /// - 400 if `agent_id` contains invalid characters
@@ -768,6 +836,7 @@ async fn status(State(state): State<Arc<BrokerState>>) -> Response {
                 AgentStatus {
                     read_through,
                     unread: super::wire::UnreadSummary::from_unread(&unread, now),
+                    pane_delivered: delivery::pane_delivered_unread(&inner, &entry.agent_id),
                     ..AgentStatus::from(entry)
                 }
             })
@@ -3321,5 +3390,156 @@ mod tests {
         );
         let nudge = position(&|m| matches!(m, BrokerMessage::VerifyNow { .. }));
         assert!(question < nudge, "{inbox:?}");
+    }
+    /// POSTs `{"agent_id": agent, "seq": seq}` to `/pane-delivered`.
+    async fn mark_pane_delivered(
+        state: &Arc<BrokerState>,
+        agent: &str,
+        seq: u64,
+        authority: Option<&str>,
+    ) -> StatusCode {
+        let body = format!(r#"{{"agent_id":"{agent}","seq":{seq}}}"#);
+        send_as(state, "POST", "/pane-delivered", body, authority).await
+    }
+
+    /// Scenarios: A credentialed record of orchestrator feedback is accepted;
+    /// a commit after pane-delivered feedback is not flagged; a record is not
+    /// logged.
+    #[tokio::test]
+    async fn a_commit_after_pane_delivered_feedback_raises_no_question() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let seq = send_rebase_feedback(&state).await;
+
+        assert_eq!(
+            mark_pane_delivered(&state, "feat-xx", seq, Some(AUTHORITY)).await,
+            StatusCode::NO_CONTENT
+        );
+        let log = get_json(&state, &format!("/log?since={seq}")).await;
+        assert!(log["entries"].as_array().unwrap().is_empty(), "{log}");
+
+        assert_eq!(
+            post_authority(&state, COMMIT, None).await.0,
+            StatusCode::ACCEPTED
+        );
+        assert!(delivery_questions(&state).is_empty());
+    }
+
+    /// Scenario: Only the instructions not pane-delivered are named.
+    #[tokio::test]
+    async fn the_delivery_question_names_only_feedback_not_pane_delivered() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let typed = send_rebase_feedback(&state).await;
+        let untyped = send_rebase_feedback(&state).await;
+        assert_eq!(
+            mark_pane_delivered(&state, "feat-xx", typed, Some(AUTHORITY)).await,
+            StatusCode::NO_CONTENT
+        );
+
+        post_authority(&state, COMMIT, None).await;
+
+        let questions = delivery_questions(&state);
+        assert_eq!(questions.len(), 1, "{questions:?}");
+        let named = &questions[0];
+        assert!(named.contains(&untyped.to_string()), "{named}");
+        assert!(!named.contains(&typed.to_string()), "{named}");
+    }
+
+    /// Scenario: A pane-delivered record made after the commit does not clear
+    /// the question.
+    #[tokio::test]
+    async fn a_pane_delivered_record_after_the_commit_keeps_the_question() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let seq = send_rebase_feedback(&state).await;
+
+        post_authority(&state, COMMIT, None).await;
+        assert_eq!(
+            mark_pane_delivered(&state, "feat-xx", seq, Some(AUTHORITY)).await,
+            StatusCode::NO_CONTENT
+        );
+
+        let questions = delivery_questions(&state);
+        assert_eq!(questions.len(), 1, "{questions:?}");
+        assert!(questions[0].contains(&seq.to_string()), "{}", questions[0]);
+    }
+
+    /// Scenario: A pane-delivered message is listed apart from unread ones.
+    #[tokio::test]
+    async fn status_lists_pane_delivered_feedback_apart_from_unread() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        let typed = send_rebase_feedback(&state).await;
+        let untyped = send_rebase_feedback(&state).await;
+        mark_pane_delivered(&state, "feat-xx", typed, Some(AUTHORITY)).await;
+
+        let row = status_row(&state, "feat-xx").await;
+        assert_eq!(row["unread"]["count"], 1, "{row}");
+        assert_eq!(row["unread"]["oldest_seq"], untyped, "{row}");
+        assert_eq!(row["pane_delivered"], serde_json::json!([typed]), "{row}");
+
+        // Polling past it drops it from the list as well.
+        get_json(&state, &format!("/messages/feat-xx?since={untyped}")).await;
+        let row = status_row(&state, "feat-xx").await;
+        assert!(row.get("pane_delivered").is_none(), "{row}");
+    }
+
+    /// Scenarios: A record without the credential is refused; a seq that is
+    /// not an orchestrator instruction for that agent is refused.
+    #[tokio::test]
+    async fn pane_delivered_refuses_a_missing_credential_and_a_foreign_seq() {
+        let state = authority_state();
+        register(&state, "feat-xx").await;
+        register(&state, "feat-yy").await;
+        let peer_status = state.read().message_log.last().unwrap().0;
+        let seq = send_rebase_feedback(&state).await;
+        let guard = r#"{"type":"agent.feedback","agent_id":"feat-xx","payload":{"from":"branch-guard","errors":["wrong branch"]}}"#;
+        let (status, body) = post_authority(&state, guard, None).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let guard_seq = state.read().message_log.last().unwrap().0;
+
+        assert_eq!(
+            mark_pane_delivered(&state, "feat-xx", seq, None).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            mark_pane_delivered(&state, "feat-xx", seq, Some("not-the-credential")).await,
+            StatusCode::FORBIDDEN
+        );
+        for foreign in [peer_status, guard_seq] {
+            assert_eq!(
+                mark_pane_delivered(&state, "feat-xx", foreign, Some(AUTHORITY)).await,
+                StatusCode::NOT_FOUND,
+                "seq {foreign}"
+            );
+        }
+        assert_eq!(
+            mark_pane_delivered(&state, "feat-yy", seq, Some(AUTHORITY)).await,
+            StatusCode::NOT_FOUND
+        );
+        assert!(state.read().pane_delivered.is_empty());
+        assert!(
+            status_row(&state, "feat-xx")
+                .await
+                .get("pane_delivered")
+                .is_none()
+        );
+    }
+
+    /// Scenario: A restart loses the record — a fresh broker starts with no
+    /// pane-delivered seqs, whatever an earlier one held.
+    #[tokio::test]
+    async fn a_restarted_broker_holds_no_pane_delivered_record() {
+        let before = authority_state();
+        register(&before, "feat-xx").await;
+        let seq = send_rebase_feedback(&before).await;
+        mark_pane_delivered(&before, "feat-xx", seq, Some(AUTHORITY)).await;
+
+        let after = authority_state();
+        register(&after, "feat-xx").await;
+        send_rebase_feedback(&after).await;
+        let row = status_row(&after, "feat-xx").await;
+        assert!(row.get("pane_delivered").is_none(), "{row}");
     }
 }

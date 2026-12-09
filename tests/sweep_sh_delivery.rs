@@ -482,3 +482,199 @@ fn delivery_for_an_unknown_agent_is_not_read() {
         combined(&out)
     );
 }
+
+/// What a `sweep.sh` run under a stubbed `git paw __send` did.
+struct StubbedRun {
+    out: Output,
+    /// Each text `__send` was handed, one per line; empty when it never ran.
+    sent: String,
+}
+
+impl Fixture {
+    /// Runs `sweep.sh args` with a `git` stub first on `PATH`: `git paw
+    /// __send` records its stdin and answers `line` with exit status `exit`;
+    /// with `no_authority`, `git paw __authority` fails as outside a session.
+    /// Every other git call reaches the real git (and the built git-paw).
+    fn sweep_stubbed(
+        &self,
+        args: &[&str],
+        line: &str,
+        exit: i32,
+        no_authority: bool,
+    ) -> StubbedRun {
+        use std::os::unix::fs::PermissionsExt as _;
+        let stub_dir = self.home.path().join("stub-bin");
+        fs::create_dir_all(&stub_dir).expect("mk stub dir");
+        let real_git = which::which("git").expect("git on PATH");
+        let stub = stub_dir.join("git");
+        fs::write(
+            &stub,
+            format!(
+                "#!/usr/bin/env bash\n\
+                 if [[ \"$1\" == paw && \"$2\" == __send ]]; then\n\
+                 \x20 cat >> \"$STUB_SENT\"; echo >> \"$STUB_SENT\"\n\
+                 \x20 echo \"$STUB_LINE\"; exit \"$STUB_EXIT\"\n\
+                 fi\n\
+                 if [[ \"$1\" == paw && \"$2\" == __authority && -n \"$STUB_NO_AUTHORITY\" ]]; then exit 1; fi\n\
+                 exec {} \"$@\"\n",
+                real_git.display()
+            ),
+        )
+        .expect("write stub");
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+        let sent = self.home.path().join("sent");
+        let _ = fs::remove_file(&sent);
+        let bin_dir = Path::new(env!("CARGO_BIN_EXE_git-paw"))
+            .parent()
+            .expect("binary dir")
+            .to_path_buf();
+        let path = format!(
+            "{}:{}:{}",
+            stub_dir.display(),
+            bin_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = script_cmd::bash()
+            .arg(".git-paw/scripts/sweep.sh")
+            .args(args)
+            .current_dir(&self.repo)
+            .env("HOME", self.home.path())
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env("PATH", path)
+            .env("STUB_SENT", &sent)
+            .env("STUB_LINE", line)
+            .env("STUB_EXIT", exit.to_string())
+            .env("STUB_NO_AUTHORITY", if no_authority { "1" } else { "" })
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run sweep.sh");
+        StubbedRun {
+            out,
+            sent: fs::read_to_string(&sent).unwrap_or_default(),
+        }
+    }
+
+    /// The `pane_delivered` seqs `/status` lists for `agent`.
+    fn pane_delivered(&self, agent: &str) -> Vec<u64> {
+        let out = Command::new("curl")
+            .args(["-sS", &format!("{}/status", self.url)])
+            .output()
+            .expect("curl");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("status is JSON");
+        json["agents"]
+            .as_array()
+            .expect("agents")
+            .iter()
+            .find(|row| row["agent_id"] == agent)
+            .and_then(|row| row["pane_delivered"].as_array())
+            .map(|seqs| seqs.iter().filter_map(serde_json::Value::as_u64).collect())
+            .unwrap_or_default()
+    }
+}
+
+const TELL_FEEDBACK: [&str; 5] = [
+    "feedback-gate",
+    "--tell",
+    "feat-xx",
+    "testing",
+    "rebase onto main",
+];
+
+/// Scenarios: Delivered feedback is recorded as pane-delivered; pane-delivered
+/// feedback is reported as `delivered (pane)`, alone and in the list.
+#[test]
+fn feedback_gate_tell_records_delivered_feedback_as_pane_delivered() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let fx = Fixture::new();
+    let run = fx.sweep_stubbed(&TELL_FEEDBACK, "delivered", 0, false);
+    assert_eq!(run.out.status.code(), Some(0), "{}", combined(&run.out));
+    let seq = last_logged_seq(&fx.url);
+    let stdout = String::from_utf8_lossy(&run.out.stdout);
+    assert!(stdout.contains(&format!("seq {seq}")), "{stdout}");
+    assert!(stdout.lines().any(|l| l == "delivered"), "{stdout}");
+    assert_eq!(run.sent.trim(), "[testing] rebase onto main");
+    assert_eq!(fx.pane_delivered("feat-xx"), vec![seq]);
+
+    let out = fx.sweep(&["delivery", "feat-xx", &seq.to_string()]);
+    assert_eq!(out.status.code(), Some(0), "{}", combined(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "delivered (pane)"
+    );
+
+    let out = fx.sweep(&["delivery", "feat-xx"]);
+    assert_eq!(out.status.code(), Some(0), "{}", combined(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("seq {seq} delivered (pane)")
+    );
+}
+
+/// Scenario: Wedged typing records nothing — and neither do refused typing
+/// nor a failing `__send`; each exits with the status `tell` gives.
+#[test]
+fn feedback_gate_tell_records_nothing_unless_delivered() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let fx = Fixture::new();
+    for (line, exit, want) in [
+        ("wedged", 2, 2),
+        ("refused: a permission prompt is live", 3, 3),
+        ("boom", 1, 4),
+    ] {
+        let run = fx.sweep_stubbed(&TELL_FEEDBACK, line, exit, false);
+        assert_eq!(
+            run.out.status.code(),
+            Some(want),
+            "{line}: {}",
+            combined(&run.out)
+        );
+        assert!(!run.sent.is_empty(), "{line}: __send never ran");
+        assert!(fx.pane_delivered("feat-xx").is_empty(), "{line}");
+    }
+    let out = fx.sweep(&["delivery", "feat-xx", &last_logged_seq(&fx.url).to_string()]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "unread");
+}
+
+/// Scenario: A failed publish types nothing.
+#[test]
+fn feedback_gate_tell_types_nothing_when_the_publish_fails() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let fx = Fixture::new();
+    let run = fx.sweep_stubbed(&TELL_FEEDBACK, "delivered", 0, true);
+    assert_ne!(run.out.status.code(), Some(0), "{}", combined(&run.out));
+    assert!(run.sent.is_empty(), "__send ran: {}", run.sent);
+}
+
+/// Scenario: A plain tell records nothing.
+#[test]
+fn a_plain_tell_records_nothing() {
+    if !shell_tools_available() {
+        eprintln!("skipping: bash/curl/git/python3 not all on PATH");
+        return;
+    }
+    let fx = Fixture::new();
+    let seq = fx.send_feedback();
+    let run = fx.sweep_stubbed(
+        &["tell", "feat-xx", "poll your inbox"],
+        "delivered",
+        0,
+        false,
+    );
+    assert_eq!(run.out.status.code(), Some(0), "{}", combined(&run.out));
+    assert!(fx.pane_delivered("feat-xx").is_empty());
+    let out = fx.sweep(&["delivery", "feat-xx", &seq.to_string()]);
+    assert_eq!(out.status.code(), Some(1), "{}", combined(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "unread");
+}

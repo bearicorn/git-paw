@@ -455,9 +455,18 @@ fn is_orchestrator_instruction(msg: &BrokerMessage) -> bool {
     }
 }
 
+/// Whether `seq` is recorded as typed into `agent_id`'s pane.
+fn is_pane_delivered(inner: &BrokerStateInner, agent_id: &str, seq: u64) -> bool {
+    inner
+        .pane_delivered
+        .get(agent_id)
+        .is_some_and(|seqs| seqs.contains(&seq))
+}
+
 /// The `seq`s of `agent_id`'s unread orchestrator instructions, when that
 /// set is non-empty and differs from the set its last `[delivery]` question
-/// named. Records the returned set as flagged.
+/// named. Records the returned set as flagged. An instruction already typed
+/// into the agent's pane counts as read.
 fn take_unflagged_unread(state: &Arc<BrokerState>, agent_id: &str) -> Option<Vec<u64>> {
     let mut inner = state.write();
     let cursor = inner.read_through.get(agent_id).copied().unwrap_or(0);
@@ -465,7 +474,11 @@ fn take_unflagged_unread(state: &Arc<BrokerState>, agent_id: &str) -> Option<Vec
         .queues
         .get(agent_id)?
         .iter()
-        .filter(|(seq, m)| *seq > cursor && is_orchestrator_instruction(m))
+        .filter(|(seq, m)| {
+            *seq > cursor
+                && is_orchestrator_instruction(m)
+                && !is_pane_delivered(&inner, agent_id, *seq)
+        })
         .map(|(seq, _)| *seq)
         .collect();
     if unread.is_empty() || inner.delivery_flagged.get(agent_id) == Some(&unread) {
@@ -475,6 +488,41 @@ fn take_unflagged_unread(state: &Arc<BrokerState>, agent_id: &str) -> Option<Vec
         .delivery_flagged
         .insert(agent_id.to_string(), unread.clone());
     Some(unread)
+}
+
+/// Records orchestrator instruction `seq` as typed into `agent_id`'s pane.
+/// Returns `false`, recording nothing, when `seq` is not an orchestrator
+/// `agent.feedback` or `orchestrator.freeze` in that agent's inbox.
+pub fn record_pane_delivered(state: &Arc<BrokerState>, agent_id: &str, seq: u64) -> bool {
+    let mut inner = state.write();
+    let is_instruction = inner.queues.get(agent_id).is_some_and(|q| {
+        q.iter()
+            .any(|(s, m)| *s == seq && is_orchestrator_instruction(m))
+    });
+    if !is_instruction {
+        return false;
+    }
+    let seqs = inner
+        .pane_delivered
+        .entry(agent_id.to_string())
+        .or_default();
+    if let Err(at) = seqs.binary_search(&seq) {
+        seqs.insert(at, seq);
+    }
+    true
+}
+
+/// The pane-delivered `seq`s above `agent_id`'s read cursor, ascending.
+pub fn pane_delivered_unread(inner: &BrokerStateInner, agent_id: &str) -> Vec<u64> {
+    let cursor = inner.read_through.get(agent_id).copied().unwrap_or(0);
+    inner
+        .pane_delivered
+        .get(agent_id)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|seq| *seq > cursor)
+        .collect()
 }
 
 /// Records that `agent_id` polled its inbox from `since`, advancing its read
@@ -499,6 +547,8 @@ pub fn record_read(state: &Arc<BrokerState>, agent_id: &str, since: u64) {
 
 /// One agent's read state: its cursor and the messages from the
 /// orchestrator in its inbox above it, as `(seq, logged_at)`, oldest first.
+/// Messages typed into the agent's pane are left out; see
+/// [`pane_delivered_unread`].
 pub fn unread_orchestrator_messages(
     inner: &BrokerStateInner,
     agent_id: &str,
@@ -509,7 +559,11 @@ pub fn unread_orchestrator_messages(
         .get(agent_id)
         .into_iter()
         .flatten()
-        .filter(|(seq, m)| *seq > cursor && sender_id(m) == ROOT_AGENT_ID)
+        .filter(|(seq, m)| {
+            *seq > cursor
+                && sender_id(m) == ROOT_AGENT_ID
+                && !is_pane_delivered(inner, agent_id, *seq)
+        })
         .map(|(seq, _)| {
             let logged_at = inner
                 .message_log

@@ -182,17 +182,26 @@ after feedback as stuck or as disregard, ask whether it read the message:
 {{SWEEP_HELPER}} delivery __FILL_IN_AGENT_ID__ __FILL_IN_SEQ__
 ```
 
-It prints `read` (exit 0) or `unread` (exit 1); without a seq it lists every unread
-orchestrator message as `seq <N> age <age>`. An agent reads its inbox by polling it,
-so `unread` means the agent has not polled since you sent it: tell it to poll its inbox
+It prints `read` (exit 0), `delivered (pane)` (exit 0) or `unread` (exit 1); without a
+seq it lists every unread orchestrator message as `seq <N> age <age>` and every
+pane-delivered one as `seq <N> delivered (pane)`. `delivered (pane)` means you typed the
+feedback into the agent's pane with `feedback-gate --tell` and the typing reported
+`delivered`, so the agent has seen it even though it has not polled. A plain
+`{{SWEEP_HELPER}} tell` marks nothing delivered, whatever text it types. An agent reads
+its inbox by polling it, so `unread` means the agent has not polled since you sent it
+and the feedback never reached its pane: tell it to poll its inbox
 (`{{SWEEP_HELPER}} tell`) rather than repeating the feedback.
 
 **`[delivery]` questions.** When an agent commits while orchestrator feedback or a
 freeze sits unread in its inbox, the broker puts one `agent.question` into your inbox,
-starting `[delivery]` and naming the agent, the commit's SHA and each unread seq. The
-commit was made without the instruction — a requested rebase, say — so do not verify
-it as though it followed it: tell the agent to poll its inbox and act on the feedback,
-and verify the commit that does. The question comes once per unread set.
+starting `[delivery]` and naming the agent, the commit's SHA and each unread seq. It
+names only instructions that were neither read nor pane-delivered: feedback typed with
+`feedback-gate --tell` and reported `delivered` before the commit is not flagged, while
+a plain `sweep.sh tell` marks nothing delivered, so feedback you only nudged about is
+still flagged. The commit was made without the instruction — a requested rebase, say —
+so do not verify it as though it followed it: tell the agent to poll its inbox and act
+on the feedback, and verify the commit that does. The question comes once per unread
+set.
 
 **Escalated prompts arrive as events.** When the in-process drive loop is running it
 escalates every live permission prompt to the broker and approves none. Relay each
@@ -296,6 +305,20 @@ without the root-session authority credential the helper attaches:
 ```bash
 {{SWEEP_HELPER}} feedback-gate __FILL_IN_AGENT_ID__ __FILL_IN_GATE__ __FILL_IN_MESSAGE__
 ```
+
+When you also want the feedback typed into the agent's pane, so it acts without
+polling first, pass `--tell`. Never publish with `feedback-gate` and then type the same
+text with a separate `sweep.sh tell`:
+
+```bash
+{{SWEEP_HELPER}} feedback-gate --tell __FILL_IN_AGENT_ID__ __FILL_IN_GATE__ __FILL_IN_MESSAGE__
+```
+
+It publishes the feedback, prints its `(seq <N>)`, then types the same gate-prefixed
+text as `sweep.sh tell` does and prints the result. On `delivered` it records the seq
+at the broker as pane-delivered, so a commit after it raises no `[delivery]` question.
+On `wedged` or `refused` the feedback stays published, nothing is recorded, and it
+exits as `tell` does; act on the result as for `tell`. A failed publish types nothing.
 
 Equivalent wire-format payload (for reference — the helper emits this):
 

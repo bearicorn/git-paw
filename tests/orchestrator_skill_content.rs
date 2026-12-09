@@ -1278,3 +1278,47 @@ fn independent_p_tasks_keep_the_existing_merge_order() {
         "{s}"
     );
 }
+
+// supervisor-skill-discipline / Scenario: The skill names feedback-gate --tell
+// for typed feedback
+#[test]
+fn typed_feedback_goes_through_feedback_gate_tell() {
+    for (label, text) in every_rendering() {
+        let text = collapse(&text);
+        assert!(
+            text.contains("feedback-gate --tell"),
+            "{label}: no `feedback-gate --tell`"
+        );
+        assert!(
+            text.contains(
+                "never publish with `feedback-gate` and then type the same text with a separate `sweep.sh tell`"
+            ),
+            "{label}: no ban on a separate tell of the same feedback"
+        );
+    }
+}
+
+// supervisor-skill-discipline / Scenario: The skill explains what counts as
+// pane-delivered
+#[test]
+fn delivery_guidance_explains_pane_delivered_feedback() {
+    let skill = collapse(&template());
+    let start = skill
+        .find("**`[delivery]` questions.**")
+        .expect("a `[delivery]` paragraph");
+    let delivery = &skill[start..start + skill[start..].find("**escalated").unwrap_or(1200)];
+    assert!(
+        delivery.contains(
+            "feedback typed with `feedback-gate --tell` and reported `delivered` before the commit is not flagged"
+        ),
+        "{delivery}"
+    );
+    assert!(
+        delivery.contains("a plain `sweep.sh tell` marks nothing delivered"),
+        "{delivery}"
+    );
+    assert!(
+        skill.contains("`delivered (pane)`"),
+        "the check-delivery paragraph names `delivered (pane)`"
+    );
+}
