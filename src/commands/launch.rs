@@ -200,6 +200,8 @@ pub(crate) struct AttachContext<'a> {
     pub(crate) profile_args: Option<&'a str>,
     /// The worker profile's role skill, written after the coordination skill.
     pub(crate) role_skill: Option<&'a str>,
+    /// Whether this launch attaches git-paw's MCP server to the worker's CLI.
+    pub(crate) mcp_attached: bool,
     /// The worktree package selection with resolved templates
     /// ([`crate::skills::resolve_worktree_packages`]): provisioned into the
     /// worktree and injected into its managed block alike.
@@ -240,6 +242,7 @@ impl AttachContext<'_> {
             profile_args: self.profile_args.map(str::to_string),
             approval: *self.approval,
             role_skill: self.role_skill.map(str::to_string),
+            mcp_attached: self.mcp_attached,
         }
     }
 }
@@ -550,6 +553,7 @@ pub(crate) fn compose_agent_launch(
         branch,
         &ctx.broker_config.url(),
         &CliProfile::resolve(ctx.agent_cli, ctx.clis).with_profile_args(ctx.profile_args),
+        ctx.mcp_attached,
     );
     let task_prompt = build_task_prompt(spec_entry);
     (
@@ -1635,6 +1639,7 @@ mod tests {
                 } else {
                     CliFamily::Generic
                 }),
+                mcp_capable,
             );
             assert!(
                 !block.contains("--agent supervisor "),
@@ -1645,6 +1650,7 @@ mod tests {
             "supervisor",
             broker_url,
             &CliProfile::for_family(CliFamily::Generic),
+            false,
         );
         assert!(
             helper_form
@@ -2081,6 +2087,7 @@ mod permission_seeding_removed_tests {
             profile: None,
             profile_args: None,
             role_skill: None,
+            mcp_attached: false,
             packages: &[],
             gate_commands,
             session_backends: &[],
@@ -2092,6 +2099,104 @@ mod permission_seeding_removed_tests {
             clis,
             warnings: Box::leak(Box::default()),
         }
+    }
+
+    /// The first message `compose_agent_launch` builds for a `paw-stub`
+    /// worker configured by `stub`, with the MCP server attached or not.
+    fn paw_stub_launch_prompt(stub: CustomCli, mcp_attached: bool) -> String {
+        let repo = Path::new("/tmp/repo");
+        let gate_commands = GateCommands::default();
+        let broker_config = BrokerConfig::default();
+        let worktree_runtime = WorktreeConfig::default();
+        let clis = std::collections::HashMap::from([("paw-stub".to_string(), stub)]);
+        let ctx = AttachContext {
+            agent_cli: "paw-stub",
+            mcp_attached,
+            ..attach_ctx(
+                repo,
+                &gate_commands,
+                &broker_config,
+                &worktree_runtime,
+                &clis,
+            )
+        };
+        super::compose_agent_launch(&ctx, "feat/a", None, Path::new("/tmp/wt-feat-a")).0
+    }
+
+    const PAW_STUB_HELPER_REGISTER: &str =
+        ".git-paw/skills/coordination/scripts/broker.sh --agent feat-a status booting";
+
+    /// `boot-block` "Launch path renders the opted-in form": an `mcp = true`
+    /// CLI whose launch attaches the server gets the publish tools.
+    #[test]
+    fn mcp_opt_in_with_attached_server_renders_tool_form() {
+        let prompt = paw_stub_launch_prompt(
+            CustomCli {
+                command: "paw-stub".to_string(),
+                mcp: Some(true),
+                ..CustomCli::default()
+            },
+            true,
+        );
+        assert!(
+            prompt.contains("Call the `publish_status` tool"),
+            "an attached, opted-in CLI gets the MCP form:\n{prompt}"
+        );
+    }
+
+    /// `boot-block` "An opted-in CLI without an attached server reaches the
+    /// worker in the helper form": every launch path today attaches nothing.
+    #[test]
+    fn mcp_opt_in_without_attached_server_reaches_worker_as_helper_form() {
+        let prompt = paw_stub_launch_prompt(
+            CustomCli {
+                command: "paw-stub".to_string(),
+                mcp: Some(true),
+                ..CustomCli::default()
+            },
+            false,
+        );
+        assert!(prompt.contains(PAW_STUB_HELPER_REGISTER), "{prompt}");
+        assert!(
+            !prompt.contains("publish_status"),
+            "no MCP tool is named without the server:\n{prompt}"
+        );
+    }
+
+    /// `cli-provider` "A declared family reaches the worker's boot prompt end
+    /// to end": a `family = "claude"` CLI without the server gets the helper
+    /// form.
+    #[test]
+    fn declared_family_without_attached_server_reaches_worker_as_helper_form() {
+        let prompt = paw_stub_launch_prompt(
+            CustomCli {
+                command: "paw-stub".to_string(),
+                family: Some("claude".to_string()),
+                ..CustomCli::default()
+            },
+            false,
+        );
+        assert!(prompt.contains(PAW_STUB_HELPER_REGISTER), "{prompt}");
+        assert!(
+            !prompt.contains("publish_status"),
+            "no MCP tool is named without the server:\n{prompt}"
+        );
+    }
+
+    /// No launch path attaches git-paw's MCP server yet.
+    #[test]
+    fn every_worker_launch_builder_leaves_the_mcp_server_unattached() {
+        let config = crate::config::PawConfig::default();
+        assert!(!crate::worker::WorkerLaunch::plain("claude", ApprovalLevel::Auto).mcp_attached);
+        assert!(
+            !crate::worker::WorkerLaunch::resolve(
+                &crate::worker::WorkerChoice::cli("claude"),
+                &config,
+                ApprovalLevel::Auto,
+            )
+            .expect("a plain CLI resolves")
+            .mcp_attached
+        );
     }
 
     /// Scenario "No vendor settings directory is created in a worktree": a
@@ -2327,6 +2432,7 @@ mod permission_seeding_removed_tests {
             profile: None,
             profile_args: None,
             role_skill: None,
+            mcp_attached: false,
             packages: &[],
             gate_commands: &gate_commands,
             session_backends: &[],
@@ -2426,6 +2532,7 @@ mod permission_seeding_removed_tests {
             profile: None,
             profile_args: None,
             role_skill: None,
+            mcp_attached: false,
             packages: &[],
             gate_commands: &gate_commands,
             session_backends: &[],

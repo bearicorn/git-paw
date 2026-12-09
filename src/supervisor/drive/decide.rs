@@ -610,6 +610,121 @@ pub(super) fn wedged_escalation(agent_id: &str, text: &str) -> Escalation {
 }
 
 // ---------------------------------------------------------------------------
+// Committed-idle decision (`supervisor-unattended-operation`)
+// ---------------------------------------------------------------------------
+
+/// Escalation verdict for a worker that committed and went idle without
+/// publishing `done`.
+pub const COMMITTED_IDLE_VERDICT: &str = "committed-idle";
+
+/// What the committed-idle decision remembers between ticks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct CommittedIdleState {
+    /// Per agent, the tip last seen and when its wait began: the later of
+    /// the last `committed` artifact and the last tip change.
+    since: HashMap<String, (String, Instant)>,
+    /// The (agent, tip) pairs already nudged, so a tip is nudged once and a
+    /// new commit re-arms the check.
+    nudged: std::collections::HashSet<(String, String)>,
+}
+
+/// One coding agent as the shell observed it this tick.
+pub(super) struct CommittedIdleAgent<'a> {
+    /// The agent's broker id.
+    pub(super) agent_id: &'a str,
+    /// Its branch tip, or `None` when git could not read it.
+    pub(super) tip: Option<&'a str>,
+    /// Its surface, when one resolved this sweep.
+    pub(super) pane_index: Option<usize>,
+    /// Whether the surface shows an empty idle input box with no live prompt
+    /// and no turn in progress.
+    pub(super) idle: bool,
+    /// Whether it published a `committed` artifact since the last tick.
+    pub(super) committed_now: bool,
+    /// The worker CLI's settle delay between keystrokes.
+    pub(super) settle_delay: Duration,
+}
+
+/// The configuration the committed-idle decision reads.
+pub(super) struct CommittedIdlePolicy<'a> {
+    /// `[drive] committed_idle_seconds`; `None` turns the check off.
+    pub(super) window: Option<Duration>,
+    /// The nudge text, with `{{AGENT_ID}}` still to fill in.
+    pub(super) nudge: &'a str,
+}
+
+/// Decides which workers sat committed, clean and idle for the whole window
+/// without publishing `done`, returning the next state and the effects.
+///
+/// A worker qualifies when its broker status is `committed`, its record
+/// lists no modified files, its surface is idle with an empty input box, no
+/// correction for it is pending, and its tip has not moved for the window.
+/// Each one gets, once per (agent, tip), a nudge asking it to publish `done`
+/// if its work is finished, and one `committed-idle` escalation. Only the
+/// worker can say its change is complete, so no effect publishes `done`, a
+/// verdict or a status for it, and none starts a headless orchestrator.
+pub(super) fn decide_committed_idle(
+    state: &CommittedIdleState,
+    agents: &[CommittedIdleAgent<'_>],
+    status: &[AgentStatusRow],
+    correction: &CorrectionState,
+    policy: &CommittedIdlePolicy<'_>,
+    now: Instant,
+) -> (CommittedIdleState, Vec<DriveEffect>) {
+    let mut next = state.clone();
+    let mut effects = Vec::new();
+    let Some(window) = policy.window else {
+        return (next, effects);
+    };
+    let pending: Vec<String> = correction.pending().into_iter().map(|(id, _)| id).collect();
+    for agent in agents {
+        let Some(tip) = agent.tip else {
+            continue;
+        };
+        let since = match next.since.get(agent.agent_id) {
+            Some((seen, at)) if seen == tip && !agent.committed_now => *at,
+            _ => {
+                next.since
+                    .insert(agent.agent_id.to_string(), (tip.to_string(), now));
+                now
+            }
+        };
+        let clean_commit = status.iter().any(|r| {
+            r.agent_id == agent.agent_id && r.status == "committed" && r.modified_files.is_empty()
+        });
+        let Some(pane_index) = agent.pane_index else {
+            continue;
+        };
+        let key = (agent.agent_id.to_string(), tip.to_string());
+        if !clean_commit
+            || !agent.idle
+            || pending.iter().any(|id| id == agent.agent_id)
+            || now.saturating_duration_since(since) < window
+            || next.nudged.contains(&key)
+        {
+            continue;
+        }
+        next.nudged.insert(key);
+        effects.push(DriveEffect::Reengage {
+            agent_id: agent.agent_id.to_string(),
+            pane_index,
+            text: policy.nudge.replace("{{AGENT_ID}}", agent.agent_id),
+            settle_delay: agent.settle_delay,
+        });
+        effects.push(DriveEffect::PublishEscalation(Escalation {
+            agent_id: agent.agent_id.to_string(),
+            verdict: COMMITTED_IDLE_VERDICT.to_string(),
+            command: format!(
+                "committed tip {} and idle for {} min without publishing done; nudged once",
+                short_sha(tip),
+                now.saturating_duration_since(since).as_secs() / 60
+            ),
+        }));
+    }
+    (next, effects)
+}
+
+// ---------------------------------------------------------------------------
 // Exit summary
 // ---------------------------------------------------------------------------
 
@@ -2062,6 +2177,304 @@ mod tests {
             true,
         );
         assert!(invocations(&effects).is_empty(), "{effects:?}");
+    }
+
+    // --- decide_committed_idle (worker-done-signal) ------------------------
+
+    const IDLE_NUDGE: &str = "publish with broker.sh --agent {{AGENT_ID}} artifact";
+
+    /// `feat-a` as the shell observes it: at `tip`, on surface 1, idle unless
+    /// changed.
+    fn idle_agent(tip: &str) -> CommittedIdleAgent<'_> {
+        CommittedIdleAgent {
+            agent_id: "feat-a",
+            tip: Some(tip),
+            pane_index: Some(1),
+            idle: true,
+            committed_now: false,
+            settle_delay: Duration::from_millis(5),
+        }
+    }
+
+    fn idle_policy(window: Option<Duration>) -> CommittedIdlePolicy<'static> {
+        CommittedIdlePolicy {
+            window,
+            nudge: IDLE_NUDGE,
+        }
+    }
+
+    const DEFAULT_IDLE_WINDOW: Option<Duration> = Some(Duration::from_secs(300));
+
+    /// Runs one tick for `feat-a` at `at` seconds after `t0`.
+    fn idle_tick(
+        state: &CommittedIdleState,
+        agent: &CommittedIdleAgent<'_>,
+        status: &[AgentStatusRow],
+        correction: &CorrectionState,
+        window: Option<Duration>,
+        t0: Instant,
+        at: u64,
+    ) -> (CommittedIdleState, Vec<DriveEffect>) {
+        decide_committed_idle(
+            state,
+            std::slice::from_ref(agent),
+            status,
+            correction,
+            &idle_policy(window),
+            t0 + Duration::from_secs(at),
+        )
+    }
+
+    /// Ticks at 0 s and then at each of `later`, collecting every effect.
+    fn idle_run(
+        agent: &CommittedIdleAgent<'_>,
+        status: &[AgentStatusRow],
+        correction: &CorrectionState,
+        window: Option<Duration>,
+        later: &[u64],
+    ) -> Vec<DriveEffect> {
+        let t0 = Instant::now();
+        let (mut state, mut all) = idle_tick(
+            &CommittedIdleState::default(),
+            agent,
+            status,
+            correction,
+            window,
+            t0,
+            0,
+        );
+        for &at in later {
+            let (next, effects) = idle_tick(&state, agent, status, correction, window, t0, at);
+            state = next;
+            all.extend(effects);
+        }
+        all
+    }
+
+    fn committed_idle_escalations(effects: &[DriveEffect]) -> usize {
+        effects
+            .iter()
+            .filter(|e| {
+                matches!(e, DriveEffect::PublishEscalation(x) if x.verdict == COMMITTED_IDLE_VERDICT)
+            })
+            .count()
+    }
+
+    fn reengagements(effects: &[DriveEffect]) -> Vec<&str> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                DriveEffect::Reengage { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `supervisor-unattended-operation` "A committed, clean, idle worker is
+    /// nudged once and escalated once".
+    #[test]
+    fn committed_idle_worker_is_nudged_and_escalated_once() {
+        let effects = idle_run(
+            &idle_agent("abc1234def"),
+            &[row("feat-a", "committed")],
+            &CorrectionState::new(),
+            DEFAULT_IDLE_WINDOW,
+            &[301, 311, 321, 331],
+        );
+        assert_eq!(
+            reengagements(&effects),
+            vec!["publish with broker.sh --agent feat-a artifact"],
+            "{effects:?}"
+        );
+        assert_eq!(committed_idle_escalations(&effects), 1, "{effects:?}");
+        assert_eq!(effects.len(), 2, "{effects:?}");
+        assert!(
+            matches!(&effects[1], DriveEffect::PublishEscalation(x)
+                if x.agent_id == "feat-a" && x.command.contains("abc1234")),
+            "{effects:?}"
+        );
+    }
+
+    /// `supervisor-unattended-operation` "The loop never infers done": a
+    /// nudged worker idle for many more ticks gets only the nudge and the
+    /// escalation, never a published status, verdict or hand-off.
+    #[test]
+    fn committed_idle_never_publishes_on_the_workers_behalf() {
+        let later: Vec<u64> = (1..=50).map(|i| 290 + i * 60).collect();
+        let effects = idle_run(
+            &idle_agent("abc1234"),
+            &[row("feat-a", "committed")],
+            &CorrectionState::new(),
+            DEFAULT_IDLE_WINDOW,
+            &later,
+        );
+        for effect in &effects {
+            assert!(
+                matches!(
+                    effect,
+                    DriveEffect::Reengage { .. } | DriveEffect::PublishEscalation(_)
+                ),
+                "the loop only nudges and escalates: {effect:?}"
+            );
+        }
+        assert_eq!(effects.len(), 2, "{effects:?}");
+    }
+
+    /// `supervisor-unattended-operation` "A worker that is not
+    /// committed-idle gets no nudge".
+    #[test]
+    fn committed_idle_requires_every_condition() {
+        let mut dirty = row("feat-a", "committed");
+        dirty.modified_files = vec!["src/lib.rs".to_string()];
+        let busy = CommittedIdleAgent {
+            idle: false,
+            ..idle_agent("abc1234")
+        };
+        let no_surface = CommittedIdleAgent {
+            pane_index: None,
+            ..idle_agent("abc1234")
+        };
+        let no_tip = CommittedIdleAgent {
+            tip: None,
+            ..idle_agent("abc1234")
+        };
+        let pending = marked(0);
+        let none = CorrectionState::new();
+        for (agent, status, correction, later, case) in [
+            (idle_agent("abc1234"), dirty, &none, 400, "modified files"),
+            (
+                busy,
+                row("feat-a", "committed"),
+                &none,
+                400,
+                "live prompt or turn",
+            ),
+            (
+                idle_agent("abc1234"),
+                row("feat-a", "committed"),
+                &none,
+                120,
+                "120 s",
+            ),
+            (
+                idle_agent("abc1234"),
+                row("feat-a", "committed"),
+                &pending,
+                400,
+                "pending correction",
+            ),
+            (
+                idle_agent("abc1234"),
+                row("feat-a", "done"),
+                &none,
+                400,
+                "done",
+            ),
+            (
+                no_surface,
+                row("feat-a", "committed"),
+                &none,
+                400,
+                "no surface",
+            ),
+            (
+                no_tip,
+                row("feat-a", "committed"),
+                &none,
+                400,
+                "unreadable tip",
+            ),
+        ] {
+            let effects = idle_run(&agent, &[status], correction, DEFAULT_IDLE_WINDOW, &[later]);
+            assert!(effects.is_empty(), "{case}: {effects:?}");
+        }
+
+        // A fresh `committed` artifact restarts the wait even on the same tip.
+        let t0 = Instant::now();
+        let status = [row("feat-a", "committed")];
+        let none = CorrectionState::new();
+        let agent = idle_agent("abc1234");
+        let (state, _) = idle_tick(
+            &CommittedIdleState::default(),
+            &agent,
+            &status,
+            &none,
+            DEFAULT_IDLE_WINDOW,
+            t0,
+            0,
+        );
+        let recommitted = CommittedIdleAgent {
+            committed_now: true,
+            ..idle_agent("abc1234")
+        };
+        let (state, effects) = idle_tick(
+            &state,
+            &recommitted,
+            &status,
+            &none,
+            DEFAULT_IDLE_WINDOW,
+            t0,
+            200,
+        );
+        assert!(effects.is_empty(), "{effects:?}");
+        let (_, effects) = idle_tick(&state, &agent, &status, &none, DEFAULT_IDLE_WINDOW, t0, 400);
+        assert!(effects.is_empty(), "200 s after the artifact: {effects:?}");
+    }
+
+    /// `supervisor-unattended-operation` "A new commit re-arms the check".
+    #[test]
+    fn committed_idle_rearms_on_new_tip() {
+        let t0 = Instant::now();
+        let status = [row("feat-a", "committed")];
+        let none = CorrectionState::new();
+        let mut state = CommittedIdleState::default();
+        let mut all = Vec::new();
+        for (tip, at) in [
+            ("aaaaaaa", 0),
+            ("aaaaaaa", 301),
+            ("aaaaaaa", 400),
+            ("bbbbbbb", 500),
+            ("bbbbbbb", 801),
+            ("bbbbbbb", 900),
+        ] {
+            let (next, effects) = idle_tick(
+                &state,
+                &idle_agent(tip),
+                &status,
+                &none,
+                DEFAULT_IDLE_WINDOW,
+                t0,
+                at,
+            );
+            state = next;
+            all.extend(effects);
+        }
+        assert_eq!(reengagements(&all).len(), 2, "{all:?}");
+        assert_eq!(committed_idle_escalations(&all), 2, "{all:?}");
+        let commands: Vec<&str> = all
+            .iter()
+            .filter_map(|e| match e {
+                DriveEffect::PublishEscalation(x) => Some(x.command.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            commands[0].contains("aaaaaaa") && commands[1].contains("bbbbbbb"),
+            "{commands:?}"
+        );
+    }
+
+    /// `supervisor-unattended-operation` "A zero window turns the check off".
+    #[test]
+    fn committed_idle_zero_window_disables() {
+        let effects = idle_run(
+            &idle_agent("abc1234"),
+            &[row("feat-a", "committed")],
+            &CorrectionState::new(),
+            None,
+            &[3600],
+        );
+        assert!(effects.is_empty(), "{effects:?}");
     }
 
     fn decide_recovery_step(verify: &str, text: &str, attempts_made: u8) -> RecoveryStep {

@@ -58,6 +58,9 @@ pub(crate) struct WorkerRelaunch {
     /// The approval level the worker relaunches at, which decides whether
     /// the mode it starts in is checked.
     pub(crate) approval: ApprovalLevel,
+    /// Whether the relaunch attaches git-paw's MCP server, which picks the
+    /// boot block's form.
+    pub(crate) mcp_attached: bool,
 }
 
 impl WorkerRelaunch {
@@ -136,6 +139,7 @@ fn cli_command_for_recovery<S: std::hash::BuildHasher>(
         assigned_id,
         fallback,
         approval: worker.approval,
+        mcp_attached: worker.mcp_attached,
     })
 }
 
@@ -598,6 +602,7 @@ impl RecoveryMessages {
         &self,
         entry: &WorktreeEntry,
         profile: &CliProfile,
+        mcp_attached: bool,
     ) -> LaunchPrompt {
         if let Some(held) = &entry.pending_boot_prompt {
             return LaunchPrompt {
@@ -609,7 +614,7 @@ impl RecoveryMessages {
         let boot_block = self
             .broker_url
             .as_deref()
-            .map(|url| crate::skills::build_boot_block(&entry.branch, url, profile));
+            .map(|url| crate::skills::build_boot_block(&entry.branch, url, profile, mcp_attached));
         let root = entry.worktree_path.as_path();
         if self.bare && entry.spec_id.is_none() {
             return LaunchPrompt {
@@ -675,7 +680,7 @@ pub(crate) fn deliver_recovery_messages(
     let mut mode_check = super::launch::AutoModeCheck::with_budget(messages.mode_budget);
 
     for (entry, r) in entries.iter().zip(relaunches) {
-        let launch = messages.launch_prompt(entry, &r.profile);
+        let launch = messages.launch_prompt(entry, &r.profile, r.mcp_attached);
         let keep_held = |record: &mut DeliveryRecord| {
             if entry.pending_boot_prompt.is_none() && !launch.prefill {
                 record.held.push((
@@ -1632,7 +1637,7 @@ mod tests {
             bare,
             mode_budget: std::time::Duration::ZERO,
         };
-        let boot = crate::skills::build_boot_block("feat/x", url, &profile);
+        let boot = crate::skills::build_boot_block("feat/x", url, &profile, false);
         let root = Path::new("/tmp/wt-feat-x");
         let prose = super::super::launch::build_task_prompt(None).prose;
         let with_task =
@@ -1669,7 +1674,7 @@ mod tests {
             (false, &held, prompt("HELD", Some("/go"), false), "held"),
         ] {
             assert_eq!(
-                messages(bare).launch_prompt(e, &profile),
+                messages(bare).launch_prompt(e, &profile, false),
                 expected,
                 "{case}"
             );

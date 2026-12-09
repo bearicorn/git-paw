@@ -385,6 +385,23 @@ fn mcp_capability_is_the_explicit_key_else_the_family_default() {
     assert!(CliProfile::resolve("undeclared-on", &map).mcp_capable());
 }
 
+/// `cli-provider` "A declared Claude variant receives the MCP form" and "An
+/// MCP-capable worker without an attached server receives the helper form":
+/// capability alone never picks the MCP form.
+#[test]
+fn boot_form_needs_capability_and_attached_server() {
+    let mut declared = entry("claude");
+    declared.family = Some("claude".to_string());
+    let map = clis(&[("claude-oss", declared), ("plain", entry("plain"))]);
+    let capable = CliProfile::resolve("claude-oss", &map);
+    let incapable = CliProfile::resolve("plain", &map);
+
+    assert_eq!(BootForm::for_launch(&capable, true), BootForm::Mcp);
+    assert_eq!(BootForm::for_launch(&capable, false), BootForm::Helper);
+    assert_eq!(BootForm::for_launch(&incapable, true), BootForm::Helper);
+    assert_eq!(BootForm::for_launch(&incapable, false), BootForm::Helper);
+}
+
 #[test]
 fn display_name_prefers_entry_then_product_name_then_capitalised_id() {
     let mut named = entry("x");

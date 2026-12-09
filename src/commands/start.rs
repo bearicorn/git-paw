@@ -649,7 +649,12 @@ pub fn start(
         {
             continue;
         }
-        let boot_block = crate::skills::build_boot_block(branch, &broker_config.url(), profile);
+        let boot_block = crate::skills::build_boot_block(
+            branch,
+            &broker_config.url(),
+            profile,
+            worker.mcp_attached,
+        );
         let prefill = compose_launch_prompt(
             Some(&boot_block),
             None,
@@ -1272,9 +1277,14 @@ fn launch_spec_session(
             continue;
         }
         let task_prompt = build_task_prompt(spec_by_branch.get(branch.as_str()).copied());
-        let boot_block = broker_config
-            .enabled
-            .then(|| crate::skills::build_boot_block(branch, &broker_config.url(), profile));
+        let boot_block = broker_config.enabled.then(|| {
+            crate::skills::build_boot_block(
+                branch,
+                &broker_config.url(),
+                profile,
+                worker.mcp_attached,
+            )
+        });
         let prompt = compose_launch_prompt(
             boot_block.as_deref(),
             Some(&task_prompt.prose),

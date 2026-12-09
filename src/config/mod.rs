@@ -51,9 +51,10 @@ pub(crate) use prompt_profile::{default_compiled_prompt_profile, merge_prompt_pr
 pub use specs::{SpecsConfig, WaveMode};
 pub use supervisor::{
     ApprovalLevel, ApprovalLevelPreset, BrokerPublish, BudgetCost, ConflictConfig,
-    CorrectionConfig, DEFAULT_WAKE_GAP_SECONDS, DefaultMode, EscalationConfig, LearningsConfig,
-    OnExhausted, SESSION_ID_PLACEHOLDER, SupervisorConfig, TellConfig, TellMode, approval_flags,
-    resolve_approval_flags, resolve_resume_args, resolve_session_id_args,
+    CorrectionConfig, DEFAULT_COMMITTED_IDLE_SECONDS, DEFAULT_WAKE_GAP_SECONDS, DefaultMode,
+    EscalationConfig, LearningsConfig, OnExhausted, SESSION_ID_PLACEHOLDER, SupervisorConfig,
+    TellConfig, TellMode, approval_flags, resolve_approval_flags, resolve_resume_args,
+    resolve_session_id_args,
 };
 
 /// Governance document paths.
@@ -1731,6 +1732,7 @@ worktree_placement = "child"
 # manual_approvals_log = true   # record manual approvals for `git paw approvals` (default true)
 # branch_refresh = false        # rebase idle, clean worker branches after a merge (default false)
 # wake_gap_seconds = 120        # --unattended: a wall-clock jump beyond this many seconds is a host sleep (0 turns it off)
+# committed_idle_seconds = 300  # --unattended: nudge a worker committed, clean and idle this long to publish done (0 turns it off)
 #
 # Stuck/bloat detection thresholds, read by .git-paw/skills/orchestrator/scripts/sweep.sh. Each is
 # optional; omit to use the documented default shown.

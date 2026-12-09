@@ -1360,6 +1360,10 @@ pub struct DriveConfig {
     /// The message an idle worker receives after a host sleep; `None` when
     /// `[workers] resume_nudge = false`.
     pub wake_message: Option<String>,
+    /// How long a worker may sit committed, clean and idle before it is
+    /// nudged to publish `done` (`[drive] committed_idle_seconds`); `None`
+    /// turns the check off.
+    pub committed_idle_window: Option<Duration>,
     /// Relaunches a worker whose CLI exited while the host slept. `None` (the
     /// default) leaves an exited worker for the orchestrator.
     pub relauncher: Option<std::sync::Arc<dyn WorkerRelauncher + Send + Sync>>,
@@ -1395,6 +1399,9 @@ impl Default for DriveConfig {
             usage: None,
             wake_gap: Some(Duration::from_secs(crate::config::DEFAULT_WAKE_GAP_SECONDS)),
             wake_message: Some(WAKE_NUDGE.trim_end().to_string()),
+            committed_idle_window: Some(Duration::from_secs(
+                crate::config::DEFAULT_COMMITTED_IDLE_SECONDS,
+            )),
             relauncher: None,
             notices: None,
             interrupt: None,
@@ -1618,6 +1625,9 @@ pub fn drive_loop_logged(
     shell.notices.clone_from(&config.notices);
     // The previous tick's clock reading, for the host-sleep check.
     let mut last_reading: Option<decide::TimeReading> = None;
+    // Each worker's committed-idle wait, and the tips already nudged.
+    let mut committed_idle = decide::CommittedIdleState::default();
+    let committed_idle_text = committed_idle_nudge();
 
     // --- Budget guardrail (worker-usage-budget) -----------------------------
     // With a cap set, say up front what the cap cannot see.
@@ -1718,6 +1728,8 @@ pub fn drive_loop_logged(
         // typed into (GP-46): the dashboard and an unowned surface are skipped
         // before any capture, so nothing drawn there can drive a decision.
         let mut pane_by_agent: HashMap<String, usize> = HashMap::new();
+        // The coding agents whose surface showed an empty idle input box.
+        let mut idle_agents: std::collections::HashSet<String> = std::collections::HashSet::new();
         for pane in listed {
             let role = resolve_pane_agent(layout, pane.pane_index, &pane.owner, &agents);
             let Some(agent_id) = role.coding_agent() else {
@@ -1731,7 +1743,9 @@ pub fn drive_loop_logged(
                 status: &status_for_sweep,
                 profiles: &profiles,
             };
-            sweep_surface(&mut shell, deps, &view, &mut dedup, &pane, &role);
+            if sweep_surface(&mut shell, deps, &view, &mut dedup, &pane, &role) {
+                idle_agents.insert(agent_id.to_string());
+            }
         }
 
         // --- Fetch status once this tick, BEFORE dispatching any nudge -------
@@ -1846,6 +1860,45 @@ pub fn drive_loop_logged(
         if tick_made_progress(&branch_tips, &tips, phase_advanced) {
             last_progress = deps.clock.now();
             heartbeat_deferred = false;
+        }
+
+        // --- Committed-idle check (worker-done-signal) -----------------------
+        // A worker that committed and went quiet without publishing `done` is
+        // nudged once per tip; the loop never publishes `done` for it.
+        let committed_now: Vec<&str> = messages
+            .iter()
+            .filter_map(|m| match m {
+                BrokerMessage::Artifact { agent_id, payload } if payload.status == "committed" => {
+                    Some(agent_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        let observed: Vec<decide::CommittedIdleAgent<'_>> = agents
+            .iter()
+            .map(|a| decide::CommittedIdleAgent {
+                agent_id: &a.agent_id,
+                tip: tips.get(&a.branch).map(String::as_str),
+                pane_index: pane_by_agent.get(&a.agent_id).copied(),
+                idle: idle_agents.contains(&a.agent_id),
+                committed_now: committed_now.contains(&a.agent_id.as_str()),
+                settle_delay: Duration::from_millis(profiles.get(&a.agent_id).submit_delay_ms),
+            })
+            .collect();
+        let (next, idle_effects) = decide::decide_committed_idle(
+            &committed_idle,
+            &observed,
+            &latest_status,
+            &correction,
+            &decide::CommittedIdlePolicy {
+                window: config.committed_idle_window,
+                nudge: &committed_idle_text,
+            },
+            deps.clock.now(),
+        );
+        committed_idle = next;
+        for effect in idle_effects {
+            shell.apply(deps, &view, effect);
         }
         branch_tips.extend(tips);
 
@@ -2505,6 +2558,9 @@ fn wake_pane_state(
 /// One coding surface's sweep: captures it, asks
 /// `decide::decide_prompt` what to do, and applies the effects through
 /// `shell`. A surface that is not a coding agent's is never captured.
+///
+/// Returns whether the capture showed an empty idle input box with no live
+/// prompt and no turn in progress.
 fn sweep_surface(
     shell: &mut Shell<'_>,
     deps: &mut DriveDeps<'_>,
@@ -2512,9 +2568,9 @@ fn sweep_surface(
     dedup: &mut DedupWindow,
     pane: &PaneInfo,
     role: &SurfaceRole,
-) {
+) -> bool {
     let Some(agent_id) = role.coding_agent() else {
-        return;
+        return false;
     };
     let capture = deps.capturer.capture(shell.ctx.session, pane.pane_index);
 
@@ -2531,9 +2587,11 @@ fn sweep_surface(
     };
     let (next, effects) = decide::decide_prompt(dedup, &observation, deps.clock.now());
     *dedup = next;
+    let acted = !effects.is_empty();
     for effect in effects {
         shell.apply(deps, view, effect);
     }
+    !acted && wake_pane_state(&capture, &agent_cli.prompt) == Some(decide::WakePaneState::Idle)
 }
 
 /// Drives one sweep of the correction loop: asks `decide::decide_nudge`
@@ -2626,6 +2684,16 @@ pub const HOST_WAKE_VERDICT: &str = "host-wake";
 
 /// The bundled message an idle worker receives after a host sleep.
 pub const WAKE_NUDGE: &str = include_str!("../../assets/wake-nudge.md");
+
+/// The bundled message a committed, clean, idle worker receives, asking it to
+/// publish `done` if its work is finished. Its `{{AGENT_ID}}` is filled per
+/// worker; the broker helper's path is rendered by [`committed_idle_nudge`].
+const COMMITTED_IDLE_NUDGE: &str = include_str!("../../assets/committed-idle-nudge.md");
+
+/// [`COMMITTED_IDLE_NUDGE`] with the broker helper's package path.
+fn committed_idle_nudge() -> String {
+    crate::skills::substitute_helper_paths(COMMITTED_IDLE_NUDGE.trim_end())
+}
 
 /// Escalation verdict label for a nudge whose text was still sitting
 /// unsubmitted on a pane's input line after every recovery attempt (GP-15).
@@ -3958,6 +4026,8 @@ pub struct DriveRunOptions {
     /// The message an idle worker receives after a host sleep; `None` when
     /// `[workers] resume_nudge = false`.
     pub wake_message: Option<String>,
+    /// `[drive] committed_idle_seconds`, resolved; `None` turns the check off.
+    pub committed_idle_window: Option<Duration>,
 }
 
 /// Appends `invocation` to `session`'s recorded orchestrator invocations
@@ -4077,6 +4147,7 @@ pub fn run_drive_loop(
         budget,
         wake_gap,
         wake_message,
+        committed_idle_window,
     } = options;
 
     let usage_clis = clis.clone();
@@ -4162,6 +4233,7 @@ pub fn run_drive_loop(
         usage: Some(budget::session_usage(budget, repo_root, &usage_clis)),
         wake_gap,
         wake_message,
+        committed_idle_window,
         relauncher: Some(std::sync::Arc::new(RecoveryRelauncher::new(repo_root))),
         notices: Some(std::sync::Arc::new(notices)),
         interrupt: Some(install_interrupt_handler() as std::sync::Arc<dyn InterruptFlag>),

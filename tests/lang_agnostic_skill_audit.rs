@@ -1136,7 +1136,7 @@ fn boot_blocks_for_family(family: CliFamily) -> Vec<(bool, String)> {
             let profile = CliProfile::resolve("probe", &clis);
             (
                 mcp,
-                build_boot_block("feat/audit", "http://127.0.0.1:9119", &profile),
+                build_boot_block("feat/audit", "http://127.0.0.1:9119", &profile, mcp),
             )
         })
         .collect()

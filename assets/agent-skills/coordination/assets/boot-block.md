@@ -24,11 +24,11 @@ This makes you visible to the orchestrator and in `git paw status` immediately.
 
 ### 2. DONE: Task completion reporting
 
-When you finish your task, commit your work via `git commit`. The git-paw post-commit hook auto-publishes `agent.artifact { status: "committed" }` with the committed files attached, so you SHALL NOT publish anything manually for tasks that produce code changes.
+When you finish your task, commit your work via `git commit`. The git-paw post-commit hook auto-publishes `agent.artifact { status: "committed" }` with the committed files attached, on every commit. That event is not the change-complete signal.
 
-**WARNING: Do NOT publish manual `done` while your worktree has uncommitted changes — commit instead.** The post-commit hook will publish on your behalf with the authoritative `modified_files` list derived from the commit.
+After your final commit, publish `agent.artifact { status: "done" }` exactly once. This applies to tasks that produce code changes as well as to code-less tasks. Add `--exports a,b` to list public API items exposed by this artifact, and `--files a,b` to list the files touched.
 
-**Fallback for code-less tasks only:** if your task produces no code changes (docs-only updates handled outside this worktree, planning notes, exploration tasks where the artifact is information reported to the broker), publish `agent.artifact { status: "done" }` manually with the helper below. Add `--exports a,b` to list public API items exposed by this artifact, and `--files a,b` to list the files touched.
+**WARNING: Do NOT publish `done` while your worktree has uncommitted changes — commit first.** The post-commit hook records the authoritative `modified_files` list from the commit.
 
 ```bash
 {{BROKER_HELPER}} --agent {{BRANCH_ID}} artifact --exports "" --files ""

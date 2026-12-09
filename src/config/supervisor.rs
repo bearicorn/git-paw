@@ -85,6 +85,9 @@ impl<'de> Deserialize<'de> for DefaultMode {
 /// The default `[drive] wake_gap_seconds`.
 pub const DEFAULT_WAKE_GAP_SECONDS: u64 = 120;
 
+/// The default `[drive] committed_idle_seconds`.
+pub const DEFAULT_COMMITTED_IDLE_SECONDS: u64 = 300;
+
 /// Coordinated-mode configuration, loaded from the `[orchestrator]`,
 /// `[workers]` and `[drive]` tables.
 ///
@@ -333,6 +336,11 @@ pub struct SupervisorConfig {
     /// host sleep (`[drive] wake_gap_seconds`). `None` resolves to 120 via
     /// [`Self::wake_gap`]; `0` turns the check off.
     pub wake_gap_seconds: Option<u64>,
+    /// How long, in seconds, a worker may sit committed, clean and idle with
+    /// an unchanged tip before the drive loop nudges it to publish `done`
+    /// (`[drive] committed_idle_seconds`). `None` resolves to 300 via
+    /// [`Self::committed_idle_window`]; `0` turns the check off.
+    pub committed_idle_seconds: Option<u64>,
 }
 
 /// A positive, finite cost cap (`[drive] budget_max_cost`).
@@ -615,6 +623,20 @@ impl SupervisorConfig {
     #[must_use]
     pub fn wake_gap(&self) -> Option<std::time::Duration> {
         match self.wake_gap_seconds.unwrap_or(DEFAULT_WAKE_GAP_SECONDS) {
+            0 => None,
+            secs => Some(std::time::Duration::from_secs(secs)),
+        }
+    }
+
+    /// How long a committed, clean, idle worker waits before the drive loop
+    /// nudges it, or `None` when the check is off
+    /// (`committed_idle_seconds = 0`). Defaults to 300 seconds.
+    #[must_use]
+    pub fn committed_idle_window(&self) -> Option<std::time::Duration> {
+        match self
+            .committed_idle_seconds
+            .unwrap_or(DEFAULT_COMMITTED_IDLE_SECONDS)
+        {
             0 => None,
             secs => Some(std::time::Duration::from_secs(secs)),
         }

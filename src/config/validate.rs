@@ -655,6 +655,7 @@ const ROOT: Node = Table(&[
             ("budget_max_cost", Leaf),
             ("budget_on_exhausted", Leaf),
             ("wake_gap_seconds", Leaf),
+            ("committed_idle_seconds", Leaf),
             (
                 "correction",
                 Table(&[
