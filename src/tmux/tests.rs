@@ -4488,3 +4488,176 @@ fn a_very_wide_row_sizes_every_split_in_columns() {
         "each split leaves the split pane one 3-column share and a separator"
     );
 }
+
+/// The liveness rule: a foreground process outside the shell names is a live
+/// agent; a shell (with or without surrounding whitespace) is not.
+#[test]
+fn liveness_rule_reads_process_names() {
+    let cases = [
+        ("claude", true),
+        ("node", true),
+        ("opencode", true),
+        ("python3", true),
+        ("bash", false),
+        ("zsh", false),
+        ("sh", false),
+        ("dash", false),
+        ("fish", false),
+        ("ksh", false),
+        ("csh", false),
+        ("tcsh", false),
+        (" zsh ", false),
+    ];
+    for (name, live) in cases {
+        assert_eq!(super::is_live_agent_process(name), live, "{name:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Start-up notices and blocking dialogs (tmux-orchestration, synthetic data)
+// ---------------------------------------------------------------------------
+
+mod startup_dialogs {
+    use super::*;
+    use crate::agent_cli::{BlockingMarker, NoticeMarker};
+    use crate::terminal::Key;
+    use crate::tmux::readiness::{StartupData, gate_pane_startup};
+    use std::cell::RefCell;
+
+    const NOTICE: &[NoticeMarker] = &[NoticeMarker {
+        heading: "What's new in 9.9",
+        dismiss: Key::Escape,
+    }];
+    const BLOCKING: &[BlockingMarker] = &[BlockingMarker {
+        heading: "Free usage limit reached",
+    }];
+
+    #[derive(Default)]
+    struct Log {
+        keys: Vec<Key>,
+        answers: Vec<u8>,
+        relaunches: usize,
+    }
+
+    /// Runs the gate over `screens` (the last repeats) with the synthetic
+    /// notice and blocking dialog, recording every action.
+    fn gate(screens: &[&str]) -> (ReadinessOutcome, Log) {
+        let log = RefCell::new(Log::default());
+        let queue = RefCell::new(screens.iter().map(ToString::to_string).collect::<Vec<_>>());
+        let outcome = gate_pane_startup(
+            test_budget(),
+            claude_prompt_profile(),
+            DEFAULT_DIALOG_MARKERS,
+            StartupData {
+                notices: NOTICE,
+                blocking: BLOCKING,
+            },
+            || {
+                let mut q = queue.borrow_mut();
+                Some(if q.len() > 1 {
+                    q.remove(0)
+                } else {
+                    q[0].clone()
+                })
+            },
+            || log.borrow_mut().relaunches += 1,
+            |_| {},
+            |d| log.borrow_mut().answers.push(d),
+            |k| log.borrow_mut().keys.push(k),
+        );
+        (outcome, log.into_inner())
+    }
+
+    /// Spec scenario "A notice is dismissed and the boot block follows": the
+    /// key goes once, nothing else is sent, and readiness follows (the caller
+    /// injects the boot block only on `Ready`).
+    #[test]
+    fn a_notice_is_dismissed_then_ready() {
+        let (outcome, log) = gate(&["What's new in 9.9\n  press esc", "? for shortcuts"]);
+        assert_eq!(outcome, ReadinessOutcome::Ready);
+        assert_eq!(log.keys, [Key::Escape]);
+        assert!(log.answers.is_empty() && log.relaunches == 0);
+    }
+
+    /// Spec scenario "A notice that does not clear fails the launch".
+    #[test]
+    fn a_notice_that_does_not_clear_fails() {
+        let (outcome, log) = gate(&["What's new in 9.9"]);
+        assert_eq!(outcome, ReadinessOutcome::DialogStuck);
+        assert_eq!(log.keys, [Key::Escape], "sent exactly once");
+        let err = crate::commands::launch::dialog_stuck_result(
+            &outcome,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            2,
+            "opencode",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("pane 2") && err.contains("tmux attach -t paw-x"),
+            "{err}"
+        );
+    }
+
+    /// Spec scenario "A notice drawn over the ready screen still comes first".
+    #[test]
+    fn a_notice_over_the_ready_screen_comes_first() {
+        let (outcome, log) = gate(&["? for shortcuts\nWhat's new in 9.9", "? for shortcuts"]);
+        assert_eq!(outcome, ReadinessOutcome::Ready);
+        assert_eq!(log.keys, [Key::Escape]);
+    }
+
+    /// Spec scenario "A blocking dialog is never answered".
+    #[test]
+    fn a_blocking_dialog_is_never_answered() {
+        let (outcome, log) =
+            gate(&["  Free usage limit reached. Upgrade to continue.\n? for shortcuts"]);
+        let line = "Free usage limit reached. Upgrade to continue.";
+        assert_eq!(outcome, ReadinessOutcome::Blocked(line.to_string()));
+        assert!(log.keys.is_empty() && log.answers.is_empty() && log.relaunches == 0);
+        let err = crate::commands::launch::dialog_stuck_result(
+            &outcome,
+            &crate::domain::SessionName::from_recorded("paw-x".to_string()),
+            1,
+            "opencode",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("reports it is unavailable") && err.contains(line),
+            "{err}"
+        );
+    }
+
+    /// Spec scenarios "Another CLI's notice text is not acted on" and "A
+    /// profile cannot declare a notice": a family that declares no notice,
+    /// even with a profile override carrying the notice's text, gets no key.
+    #[test]
+    fn notice_text_without_provider_data_is_not_acted_on() {
+        let mut clis = std::collections::HashMap::new();
+        clis.insert(
+            "claude-oss".to_string(),
+            crate::config::CustomCli {
+                command: "claude".to_string(),
+                prompt_profile: Some(crate::config::CliPromptProfileOverride {
+                    readiness_markers: Some(vec!["What's new in 9.9".to_string()]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        for cli_id in ["claude", "claude-oss", "aider"] {
+            let keys = RefCell::new(Vec::new());
+            let _ = crate::tmux::readiness::gate_pane_with_dismiss(
+                test_budget(),
+                &crate::tmux::readiness::pane_cli(cli_id, cli_id, &clis),
+                || Some("What's new in 9.9\nFree usage limit reached".to_string()),
+                |_| {},
+                |_| {},
+                |_| {},
+                |k| keys.borrow_mut().push(k),
+            );
+            assert!(keys.borrow().is_empty(), "{cli_id}: {:?}", keys.borrow());
+        }
+    }
+}

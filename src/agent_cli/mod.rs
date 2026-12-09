@@ -19,6 +19,7 @@
 //! new family is decided in one place.
 
 mod profile;
+mod support;
 pub mod usage;
 
 use std::fmt;
@@ -30,6 +31,10 @@ use crate::error::PawError;
 pub use profile::{
     AgentCli, AgentProfiles, CliProfile, LaunchSession, Resolved, anchor_command,
     resolve_for_launch,
+};
+pub use support::{
+    LifecycleStep, RequiredEvidence, StepStatus, SupportRow, Tier, derive_tier, parse_cli_version,
+    required_evidence,
 };
 pub use usage::{UsageCache, UsageQuery, UsageReport, UsageSummary, UsageTotals};
 
@@ -285,6 +290,19 @@ pub trait CliProvider: Sync {
         DEFAULT_DIALOG_MARKERS
     }
 
+    /// Start-up notices the launch gate dismisses for this family, each with
+    /// the key that dismissed it in a capture. Compiled data only: no profile
+    /// or config file can declare one.
+    fn notice_markers(&self) -> &'static [NoticeMarker] {
+        &[]
+    }
+
+    /// Start-up dialogs the launch gate never answers: the launch fails
+    /// saying the CLI is unavailable. Compiled data only.
+    fn blocking_markers(&self) -> &'static [BlockingMarker] {
+        &[]
+    }
+
     /// The status-line phrases naming the permission mode a launched worker
     /// got, or `None` when the family declares none — such a family's launch
     /// mode is not checked. Fixed in code, like the dialogs, because the
@@ -413,6 +431,26 @@ pub struct DialogMarker {
     pub heading: &'static str,
     /// Case-insensitive substring of the option line to select.
     pub affirmative: &'static str,
+}
+
+/// A start-up notice (for example a post-update "what's new" screen) that
+/// takes input until dismissed with `dismiss`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoticeMarker {
+    /// Substring identifying the notice in a pane capture, copied from a
+    /// reviewed capture.
+    pub heading: &'static str,
+    /// The key that dismissed it, as attested in the CLI's fixtures.
+    pub dismiss: crate::terminal::Key,
+}
+
+/// A start-up dialog that means the CLI cannot serve (for example a usage
+/// limit). The launch gate never answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockingMarker {
+    /// Substring identifying the dialog in a pane capture, copied from a
+    /// reviewed capture.
+    pub heading: &'static str,
 }
 
 /// The embedded default first-run dialogs (Claude Code's). A dialog whose
@@ -690,6 +728,8 @@ pub struct RosterEntry {
     pub display_name: Option<&'static str>,
     /// The provider family this CLI resolves.
     pub family: CliFamily,
+    /// The CLI's row in the support matrix (`cli-support-matrix`).
+    pub support: SupportRow,
 }
 
 const fn known(name: &'static str, family: CliFamily) -> RosterEntry {
@@ -697,6 +737,7 @@ const fn known(name: &'static str, family: CliFamily) -> RosterEntry {
         name,
         display_name: None,
         family,
+        support: SupportRow::UNAUDITED,
     }
 }
 
@@ -711,6 +752,7 @@ pub const ROSTER: &[RosterEntry] = &[
         name: "agy",
         display_name: Some("Antigravity"),
         family: CliFamily::Antigravity,
+        support: SupportRow::UNAUDITED,
     },
     known("aider", CliFamily::Generic),
     known("vibe", CliFamily::Generic),
@@ -725,6 +767,7 @@ pub const ROSTER: &[RosterEntry] = &[
         name: "cursor-agent",
         display_name: Some("Cursor Agent"),
         family: CliFamily::Cursor,
+        support: SupportRow::UNAUDITED,
     },
     known("copilot", CliFamily::Generic),
     known("cn", CliFamily::Generic),

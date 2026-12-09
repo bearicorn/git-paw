@@ -738,7 +738,7 @@ Displays the current session status, branches, CLIs, and worktree paths for the 
 Usage: git-paw status [OPTIONS]
 
 Options:
-      --json  Emit machine-readable JSON
+      --json        Emit machine-readable JSON
   -h, --help  Print help
 ```
 
@@ -1278,9 +1278,10 @@ Usage: git-paw doctor [OPTIONS]
 
 Options:
       --json  Emit machine-readable JSON
-      --live  Also run the live session-lifecycle smoke check (slower; needs tmux)
-      --fix   Repair git-paw's own session records (session file, discovery file, stale git-paw worktree registrations, leftover temp files); never deletes worktrees or branches or touches processes
-  -h, --help  Print help
+      --live        Also run the live session-lifecycle smoke check (slower; needs tmux)
+      --cli <NAME>  With --live, also launch this AI CLI at manual in a throwaway repository and check its version, readiness, liveness and exit (repeatable; runs the CLI with your environment, so it may write its own state)
+      --fix         Repair git-paw's own session records (session file, discovery file, stale git-paw worktree registrations, leftover temp files); never deletes worktrees or branches or touches processes
+  -h, --help        Print help
 ```
 
 Checks are grouped under **Environment**, **CLIs**, **Config**, **Spec system**,
@@ -1295,6 +1296,11 @@ CLI without `inherit_operator_config = true` will not read (workers launch with
 `--setting-sources project,local`), `○` when no worker CLI is claude-family,
 and `✓` otherwise; see
 [Customising Workers](user-guide/customising-workers.md#when-doctor-flags-a-worker-folder).
+The **CLIs** group also has one informational `✓` per detected CLI, id
+`clis.support-<cli>`, naming its tier in the
+[support matrix](supported-clis.md), the version it was verified against and
+the date, or that it is not yet audited or is a custom CLI. It reads only
+compiled data; no CLI is run.
 Each reports `✓` (pass), `⚠` (warning), `✗` (failure), or `○` (skipped: not
 evaluated), and every non-`✓` check prints an actionable remedy on its own `↳`
 line. When the configuration cannot be loaded, the groups that depend on it
@@ -1357,6 +1363,9 @@ re-check; a failed repair does not stop the others.
   `status` is computed over the evaluated checks only, so a skipped check never
   changes it or the exit code. A `repairs` key is always present: `null` without
   `--fix`, otherwise the repairs array, with the Session checks as the re-check.
+  A `support` array has one entry per detected CLI: `binary`, `tier`
+  (`launch-only`, `supported`, `first-class`, or `null`), `verified_version`,
+  `verified_on` (each `null` when unaudited) and `custom`.
 
 `--live` appends a **Live smoke** group carrying the verdict of the full
 session lifecycle (`start` → `add` → `remove` → `stop`) run against an isolated
@@ -1364,12 +1373,24 @@ throwaway repository and a dummy CLI — the same harness `git paw selftest`
 drives. It is the only arm that writes anything, and only inside its own
 `.git-paw/tmp/` sandbox, which it removes afterwards.
 
+`--cli <name>` (only with `--live`, repeatable) also launches each named CLI
+at `manual`, with no boot block or prompt, in its own throwaway repository on
+a private tmux server, and reports five checks, ids
+`live-smoke.cli-<name>-{detection,launch,readiness,liveness,exit}`: its
+version against the matrix's verified version, the launch, readiness under
+its own profile, the foreground process read as alive, and exit on interrupt
+and end-of-input. It runs the CLI with your environment, so the CLI may write
+its own state (history, caches) as it would on any start. A missed readiness
+marker is `⚠`; a CLI with no profile of its own says readiness was not
+verified.
+
 **Examples:**
 ```bash
 git paw doctor
 git paw doctor --fix
 git paw doctor --json
 git paw doctor --live
+git paw doctor --live --cli claude
 ```
 
 See the [Doctor chapter](user-guide/doctor.md) for the full check catalogue.

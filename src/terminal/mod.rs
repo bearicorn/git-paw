@@ -173,6 +173,10 @@ pub enum Key {
     Enter,
     /// Clears the composer's current line.
     ClearLine,
+    /// Dismisses a provider's start-up notice. Only the launch gate sends
+    /// it, once, after a read that recognised the notice: in some CLIs it
+    /// also interrupts a running turn.
+    Escape,
 }
 
 /// Outcome of a session-liveness probe.

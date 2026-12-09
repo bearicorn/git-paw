@@ -176,6 +176,21 @@ detector (guarded in `tests/source_audit.rs`). The launch gate's first-run
 dialogs come from the CLI's provider (`CliProfile::dialog_markers`), compiled
 and never profile-sourced.
 
+### Support rows and `read_surface`
+
+Each roster entry carries a `SupportRow` (`src/agent_cli/support.rs`): the
+CLI version and date it was verified against, and a status per lifecycle step
+(`verified`, `gap` with a note, or `unverified`). The tier is derived from the
+statuses by `derive_tier`, never stored. `src/surface_reading.rs` holds
+`read_surface`, a pure function that runs every screen detector — readiness,
+start-up dialogs, approval marker, live prompt, option 1, mode, mid-response,
+buffered input, stuck shape, CLI unavailable — over one capture under a CLI's
+profile. The conformance suite (`tests/cli_conformance.rs`) replays committed
+captures under `tests/fixtures/clis/` through it, and through `sweep.sh` for
+the cases the helper also reads, so a CLI release that changes a screen fails
+offline. `src/live_cli.rs` is `doctor --live --cli`: it launches a named CLI
+at `manual` on a private tmux server and reports the lifecycle checks.
+
 ### `src/specs/` modules
 
 | File | Purpose |
@@ -669,7 +684,12 @@ launch behaviour is never worse than the previous fixed-sleep launch. This
 prevents the multi-line boot block from being typed into a bare shell, where
 it would be interpreted line-by-line as failing commands. The same gate also
 recognises a first-run trust/bypass acceptance dialog and fails the launch
-loudly rather than risk a blind `Enter` accepting it. The gate guards every
+loudly rather than risk a blind `Enter` accepting it. Before readiness markers
+it checks two more provider-declared kinds: a *notice* (a post-update banner),
+dismissed with its declared key at most once per attempt — the only place
+git-paw sends `Escape`, which interrupts a running turn in some CLIs — and a
+*blocking* dialog (a usage limit), never answered: the launch fails quoting
+the line the CLI drew. The gate guards every
 pane that receives an injected prompt: bare `git paw start` (with the broker
 enabled), a spec-driven launch (`--specs` / `--from-all-specs`, with or
 without `--coordinated`), and `git paw add`. Session recovery and a

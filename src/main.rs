@@ -389,6 +389,34 @@ fn run(command: Command) -> Result<(), PawError> {
             }
             Ok(())
         }
+        Command::CaptureFixture {
+            agent,
+            case,
+            step,
+            out,
+            stdin,
+            cli_version,
+        } => {
+            use std::io::Read as _;
+            let cwd = std::env::current_dir().map_err(|e| {
+                PawError::SessionError(format!("cannot read current directory: {e}"))
+            })?;
+            let text = if stdin {
+                let mut text = String::new();
+                std::io::stdin().read_to_string(&mut text)?;
+                Some(text)
+            } else {
+                None
+            };
+            let req = commands::capture_fixture::CaptureRequest {
+                agent,
+                case,
+                step,
+                out,
+                cli_version,
+            };
+            commands::capture_fixture::capture_fixture(&cwd, &req, text.as_deref(), &mut CliOutput)
+        }
         Command::Pane { agent, pane } => {
             let cwd = std::env::current_dir().map_err(|e| {
                 PawError::SessionError(format!("cannot read current directory: {e}"))
@@ -501,7 +529,12 @@ fn run(command: Command) -> Result<(), PawError> {
         Command::Mcp { repo, log_file } => {
             git_paw::mcp::cmd_mcp(repo.as_deref(), log_file.as_deref())
         }
-        Command::Doctor { json, live, fix } => git_paw::doctor::run(json, live, fix),
+        Command::Doctor {
+            json,
+            live,
+            cli,
+            fix,
+        } => git_paw::doctor::run(json, live, &cli, fix),
         Command::Config {
             action: git_paw::cli::ConfigAction::Check { strict, json },
         } => {

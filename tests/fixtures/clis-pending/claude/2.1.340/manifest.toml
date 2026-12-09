@@ -1,0 +1,39 @@
+# Captured for the cli-support-audit; NOT yet reviewed. A maintainer reviews
+# each case (correct expectation, no secret or personal data), sets
+# `reviewed = true`, and moves this directory to tests/fixtures/clis/claude/.
+format = 1
+cli = "claude"
+version = "2.1.340"
+captured_on = "2026-12-09"
+
+[[case]]
+name = "version-banner"
+step = "detection"
+kind = "text"
+file = "banner.txt"
+reviewed = false
+expect = { version = "2.1.340" }
+
+[[case]]
+name = "help-launch-flags"
+step = "launch"
+kind = "text"
+file = "help.txt"
+reviewed = false
+expect = { flags = "present" }
+
+[[case]]
+name = "help-resume-flags"
+step = "resume"
+kind = "text"
+file = "help.txt"
+reviewed = false
+expect = { flags = "present" }
+
+[[case]]
+name = "help-headless-flag"
+step = "headless"
+kind = "text"
+file = "help.txt"
+reviewed = false
+expect = { flags = "present" }

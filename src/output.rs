@@ -248,6 +248,8 @@ pub struct DoctorOutput<'a> {
     pub checks: &'a [CheckResult],
     /// Under `--fix`, every repair attempted or skipped; `null` otherwise.
     pub repairs: Option<&'a [crate::doctor::RepairReport]>,
+    /// One entry per detected CLI: its support tier and verified version.
+    pub support: &'a [crate::doctor::SupportEntry],
 }
 
 // ---------------------------------------------------------------------------

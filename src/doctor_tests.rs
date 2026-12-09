@@ -2277,7 +2277,7 @@ fn a_skipped_check_never_decides_the_verdict_or_the_exit_code() {
         assert_eq!(exit_code(&checks), expected_code, "checks: {checks:?}");
     }
 
-    let rendered = render_json(&[warn, skipped], None).expect("serialise");
+    let rendered = render_json(&[warn, skipped], None, &[]).expect("serialise");
     let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("parse");
     assert_eq!(
         parsed["status"], "warn",
@@ -2478,7 +2478,7 @@ fn every_check_id_is_well_formed_and_unique() {
 
 #[test]
 fn json_report_carries_the_schema_version_and_check_ids() {
-    let rendered = render_json(&every_check(), None).expect("serialise");
+    let rendered = render_json(&every_check(), None, &[]).expect("serialise");
     let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("parse");
     assert_eq!(parsed["schema_version"], 1);
     for entry in parsed["checks"].as_array().expect("checks") {
@@ -2541,7 +2541,7 @@ fn json_report_carries_every_required_field() {
         CheckResult::warn(GROUP_CLIS, "detected CLIs", "none", "install one"),
     ];
 
-    let rendered = render_json(&checks, None).expect("the report should serialise");
+    let rendered = render_json(&checks, None, &[]).expect("the report should serialise");
     let parsed: serde_json::Value =
         serde_json::from_str(&rendered).expect("--json output should parse");
 
@@ -3789,7 +3789,7 @@ impl SessionRepo {
 
 /// The parsed `--json` document of `checks` and `repairs`.
 fn json_document(checks: &[CheckResult], repairs: Option<&[RepairReport]>) -> serde_json::Value {
-    serde_json::from_str(&render_json(checks, repairs).unwrap()).unwrap()
+    serde_json::from_str(&render_json(checks, repairs, &[]).unwrap()).unwrap()
 }
 
 /// Every file and directory under `root`, with its bytes.
@@ -4069,4 +4069,43 @@ fn doctor_without_fix_is_read_only_over_a_drifted_session() {
         git(&fx.root, &["worktree", "list", "--porcelain"]),
         worktrees_before
     );
+}
+
+/// Spec scenario "A detected matrix CLI shows its tier and version", over a
+/// synthetic row: ✓ naming the tier, version and date; a custom CLI is not
+/// in the matrix; an unaudited roster CLI says so.
+#[test]
+fn support_checks_name_tier_and_version() {
+    use crate::agent_cli::{LifecycleStep, StepStatus, SupportRow};
+    let mut row = SupportRow {
+        verified_version: Some("1.4.0"),
+        verified_on: Some("2026-12-01"),
+        steps: [StepStatus::Verified; 12],
+        ..SupportRow::UNAUDITED
+    };
+    row.steps[LifecycleStep::Usage.index()] = StepStatus::Gap("no usage source");
+    let clis = [
+        CliProbe {
+            name: "tool".to_string(),
+            custom: false,
+        },
+        CliProbe {
+            name: "my-agent".to_string(),
+            custom: true,
+        },
+        CliProbe {
+            name: "fresh".to_string(),
+            custom: false,
+        },
+    ];
+    let entries = support_entries_with(&clis, |n| (n == "tool").then_some(row));
+    assert_eq!(entries[0].tier, Some("supported"));
+    assert_eq!(entries[1].tier, None);
+    assert!(entries[1].custom);
+    let checks = check_support_entries(entries);
+    assert_eq!(checks[0].id, "clis.support-tool");
+    assert_eq!(checks[0].status, CheckStatus::Ok);
+    assert!(checks[0].detail.contains("supported") && checks[0].detail.contains("1.4.0"));
+    assert!(checks[1].detail.contains("not in the support matrix"));
+    assert!(checks[2].detail.contains("not yet audited"));
 }

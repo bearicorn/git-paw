@@ -1067,6 +1067,70 @@ pub enum Command {
         agent: String,
     },
 
+    /// Internal: write one unreviewed conformance fixture case from an agent's screen
+    #[command(
+        hide = true,
+        name = "__capture-fixture",
+        about = "Internal: write one unreviewed conformance fixture case from an agent's screen",
+        long_about = "Maintainer tool for the CLI support audit. Reads the named agent's screen \
+                      the way the drive loop does (or, with --stdin, CLI text such as a version \
+                      banner or help output from STDIN), replaces the agent's worktree path and \
+                      your home directory with {{WORKTREE_ROOT}} and {{HOME}}, and writes the \
+                      case file and its manifest entry into the --out directory with \
+                      `reviewed = false` and `expect` pre-filled from git-paw's own reading.\n\n\
+                      It never sends input to the agent, never overwrites an existing case, \
+                      accepts only kebab-case case names, and writes nowhere but --out. Review \
+                      every case before committing it: confirm `expect` states the correct \
+                      behaviour and remove any secret or personal data, then set \
+                      `reviewed = true`.\n\n\
+                      Example:\n  git paw __capture-fixture --agent feat-x --case bash-prompt \
+                      --step approval --out tests/fixtures/clis/claude/2.1.340"
+    )]
+    CaptureFixture {
+        /// Agent id whose CLI the case records.
+        #[arg(long, value_name = "ID", help = "Agent id whose CLI the case records")]
+        agent: String,
+
+        /// Case name: kebab-case, unique in the manifest.
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "Case name: kebab-case, unique in the manifest"
+        )]
+        case: String,
+
+        /// Lifecycle step id the case is evidence for.
+        #[arg(
+            long,
+            value_name = "STEP",
+            help = "Lifecycle step id the case is evidence for (e.g. readiness, approval)"
+        )]
+        step: String,
+
+        /// Fixture directory to write into (`<binary>/<version>/`).
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Fixture directory to write into, e.g. tests/fixtures/clis/<binary>/<version>"
+        )]
+        out: std::path::PathBuf,
+
+        /// Read a text case from STDIN instead of the agent's screen.
+        #[arg(
+            long,
+            help = "Read a text case (version banner, help text) from STDIN instead of the screen"
+        )]
+        stdin: bool,
+
+        /// CLI version for a new manifest (defaults to the --out directory name).
+        #[arg(
+            long,
+            value_name = "VERSION",
+            help = "CLI version for a new manifest (defaults to the --out directory name)"
+        )]
+        cli_version: Option<String>,
+    },
+
     /// Internal: resolve an agent id to its pane, or a pane index to its agent
     #[command(
         hide = true,
@@ -1358,11 +1422,20 @@ pub enum Command {
                       smoke sit under one diagnostic surface. It is slower and writes only \
                       inside its own `.git-paw/tmp/` sandbox, which it removes again \
                       afterwards.\n\n\
+                      `--live --cli <NAME>` (repeatable) also launches each named AI CLI, \
+                      one at a time, in a throwaway repository under `.git-paw/tmp/` on a \
+                      private tmux server: at `manual`, with no boot block and no prompt, so \
+                      no model turn runs. It reads the CLI's version, runs the launch gate, \
+                      checks the CLI reads as alive while running and as gone after an \
+                      interrupt and end-of-input, then removes what it created. The CLI runs \
+                      with your environment and may write its own state (history, trust \
+                      records); plain `--live` launches no AI CLI.\n\n\
                       Examples:\n  \
                       git paw doctor\n  \
                       git paw doctor --fix\n  \
                       git paw doctor --json\n  \
-                      git paw doctor --live"
+                      git paw doctor --live\n  \
+                      git paw doctor --live --cli claude"
     )]
     Doctor {
         /// Emit machine-readable JSON instead of the grouped report.
@@ -1375,6 +1448,17 @@ pub enum Command {
             help = "Also run the live session-lifecycle smoke check (slower; needs tmux)"
         )]
         live: bool,
+
+        /// Also launch this AI CLI in the live smoke (repeatable; needs --live).
+        #[arg(
+            long = "cli",
+            value_name = "NAME",
+            requires = "live",
+            help = "With --live, also launch this AI CLI at manual in a throwaway repository \
+                    and check its version, readiness, liveness and exit (repeatable; runs the \
+                    CLI with your environment, so it may write its own state)"
+        )]
+        cli: Vec<String>,
 
         /// Repair git-paw's own session records.
         #[arg(
@@ -2828,6 +2912,7 @@ mod tests {
             "__prompt-profile",
             "__send",
             "__pane",
+            "__capture-fixture",
             "selftest",
         ] {
             assert!(
@@ -2864,6 +2949,31 @@ mod tests {
             vec!["__send", "--agent", "feat-x"],
             vec!["__pane", "--agent", "feat-x"],
             vec!["__pane", "--pane", "2"],
+            vec![
+                "__capture-fixture",
+                "--agent",
+                "feat-x",
+                "--case",
+                "bash-prompt",
+                "--step",
+                "approval",
+                "--out",
+                "tests/fixtures/clis/claude/1.0.0",
+            ],
+            vec![
+                "__capture-fixture",
+                "--agent",
+                "feat-x",
+                "--case",
+                "banner",
+                "--step",
+                "detection",
+                "--out",
+                "/tmp/x",
+                "--stdin",
+                "--cli-version",
+                "1.0.0",
+            ],
         ] {
             assert!(
                 Cli::try_parse_from(std::iter::once("git-paw").chain(args.iter().copied())).is_ok(),
@@ -3230,7 +3340,9 @@ mod tests {
             (vec!["doctor", "--fix", "--json"], (true, false, true)),
         ] {
             match parse(&args).command.unwrap() {
-                Command::Doctor { json, live, fix } => {
+                Command::Doctor {
+                    json, live, fix, ..
+                } => {
                     assert_eq!((json, live, fix), expected, "args: {args:?}");
                 }
                 other => panic!("expected Doctor for {args:?}, got: {other:?}"),

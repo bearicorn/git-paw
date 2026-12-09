@@ -435,6 +435,15 @@ impl CliProfile {
         )
     }
 
+    /// Whether this CLI is read with a profile of its own: Claude's family
+    /// (the embedded default is Claude Code's), or a resolved profile that
+    /// differs from the embedded default.
+    #[must_use]
+    pub fn has_own_prompt_profile(&self) -> bool {
+        self.family == CliFamily::Claude
+            || self.prompt_profile() != *crate::config::claude_prompt_profile()
+    }
+
     /// [`Self::prompt_profile`] with its pattern fields compiled — the form
     /// every detector takes.
     ///
@@ -457,6 +466,18 @@ impl CliProfile {
     #[must_use]
     pub fn dialog_markers(&self) -> &'static [DialogMarker] {
         self.family.provider().dialog_markers()
+    }
+
+    /// The family's start-up notices (compiled provider data).
+    #[must_use]
+    pub fn notice_markers(&self) -> &'static [crate::agent_cli::NoticeMarker] {
+        self.family.provider().notice_markers()
+    }
+
+    /// The family's blocking start-up dialogs (compiled provider data).
+    #[must_use]
+    pub fn blocking_markers(&self) -> &'static [crate::agent_cli::BlockingMarker] {
+        self.family.provider().blocking_markers()
     }
 
     /// The status-line phrases naming the permission mode this CLI started
