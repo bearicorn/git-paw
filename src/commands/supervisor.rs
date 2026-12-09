@@ -932,6 +932,7 @@ pub fn supervisor(
             profile: worker.profile_str(),
             profile_args: worker.profile_args.as_deref(),
             role_skill: worker.role_skill.as_deref(),
+            mcp_attached: worker.mcp_attached,
             packages: &worktree_packages,
             gate_commands: &gate_commands,
             session_backends: &session_backends,
@@ -1613,6 +1614,7 @@ pub fn unattended_drive_run(
         wake_message: supervisor_cfg
             .resume_nudge_enabled()
             .then(|| crate::supervisor::drive::WAKE_NUDGE.trim_end().to_string()),
+        committed_idle_window: supervisor_cfg.committed_idle_window(),
     };
 
     UnattendedRun {

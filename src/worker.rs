@@ -290,6 +290,10 @@ pub struct WorkerLaunch {
     pub approval: ApprovalLevel,
     /// The role skill written after the coordination skill.
     pub role_skill: Option<String>,
+    /// Whether this launch attaches git-paw's MCP server to the worker's CLI,
+    /// which the MCP form of the boot block needs. No launch path attaches
+    /// it yet, so it is `false` everywhere.
+    pub mcp_attached: bool,
 }
 
 impl WorkerLaunch {
@@ -302,6 +306,7 @@ impl WorkerLaunch {
             profile_args: None,
             approval,
             role_skill: None,
+            mcp_attached: false,
         }
     }
 
@@ -338,6 +343,7 @@ impl WorkerLaunch {
             profile_args: entry.args.clone(),
             approval: entry.effective_approval(worker_default),
             role_skill: entry.worker_role_skill().map(str::to_string),
+            mcp_attached: false,
         }
     }
 

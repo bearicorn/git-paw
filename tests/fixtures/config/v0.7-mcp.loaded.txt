@@ -109,6 +109,7 @@ PawConfig {
             resume_nudge: None,
             resume_message: None,
             wake_gap_seconds: None,
+            committed_idle_seconds: None,
         },
     ),
     governance: GovernanceConfig {

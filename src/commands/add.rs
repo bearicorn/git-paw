@@ -497,6 +497,7 @@ fn attach_new_agent(
         profile: worker.profile_str(),
         profile_args: worker.profile_args.as_deref(),
         role_skill: worker.role_skill.as_deref(),
+        mcp_attached: worker.mcp_attached,
         packages: &worktree_packages,
         gate_commands: &gate_commands,
         session_backends: &session_backends,

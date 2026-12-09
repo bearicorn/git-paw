@@ -8,9 +8,7 @@ This capability defines the standardized boot-instruction block injected into ea
 
 ### Requirement: Standard boot block format
 
-The system SHALL provide a standardized boot instruction block that contains exactly four essential runtime events: register, done, blocked, and question. The boot block SHALL use a consistent format with clear section headers and a pre-expanded invocation for each event.
-
-Each of the four events SHALL be expressed either as an invocation of the bundled broker helper script or, when the target CLI speaks MCP, as an invocation of the corresponding MCP publish tool. The set of events, their names, and their meanings SHALL be identical in both forms; only the invocation mechanism differs. When the target CLI's MCP support is unknown or absent, the helper-script form SHALL be used.
+The system SHALL provide a boot block with exactly four events (register, done, blocked, question), each under a clear section header with a pre-expanded invocation. Each event SHALL be a broker helper invocation, or an MCP publish tool invocation only when the CLI is MCP-capable and the worker's launch attaches git-paw's MCP server; otherwise the helper form. Both forms SHALL carry the same events with the same meanings.
 
 #### Scenario: Boot block contains all four essential events
 
@@ -40,13 +38,24 @@ Each of the four events SHALL be expressed either as an invocation of the bundle
   4. QUESTION: <instructions>
      <pre-expanded invocation>
   ```
-- **AND** each `<pre-expanded invocation>` SHALL be either a bundled broker helper invocation or an MCP publish tool invocation, per the target CLI
+- **AND** each `<pre-expanded invocation>` SHALL be either a bundled broker helper invocation or an MCP publish tool invocation, per the rule above
 
 #### Scenario: MCP-capable CLI receives the tool form
 
-- **GIVEN** a target CLI that speaks MCP
-- **WHEN** the boot block is rendered for that CLI
+- **GIVEN** a target CLI that is MCP-capable
+- **AND** a worker launch that attaches git-paw's MCP server to that CLI
+- **WHEN** the boot block is rendered for that worker
 - **THEN** the four events SHALL be expressed as MCP publish tool invocations
+
+#### Scenario: MCP-capable CLI without the server attached receives the helper form
+
+- **GIVEN** a target CLI that is MCP-capable, such as `claude`
+- **AND** a worker launch that does not attach git-paw's MCP server
+- **WHEN** the boot block is rendered for that worker
+- **THEN** the four events SHALL be expressed as bundled broker helper invocations
+- **AND** the block SHALL NOT name any MCP publish tool
+
+Test: `skills::tests::boot_block_mcp_capable_without_attached_server_uses_helper_form`
 
 #### Scenario: Non-MCP CLI receives the helper form
 
@@ -65,93 +74,6 @@ Each of the four events SHALL be expressed either as an invocation of the bundle
 - **WHEN** the MCP form and the helper form of the boot block are compared
 - **THEN** both SHALL cover exactly register, done, blocked, and question
 - **AND** neither SHALL add or omit an event relative to the other
-
-### Requirement: Boot block content requirements
-
-The boot block SHALL include specific instructions for each event type:
-
-1. **REGISTER**: Instruct agent to immediately publish working status with "booting" message.
-2. **DONE**: Instruct agent that the primary task-completion path is `git commit` — the post-commit hook installed by git-paw auto-publishes `agent.artifact { status: "committed" }` with the committed files attached, and the agent SHALL NOT publish anything manually for tasks that produce code changes. The section SHALL retain a manual `agent.artifact { status: "done" }` fallback for code-less tasks (docs-only updates handled outside the worktree, planning notes, exploration tasks where the artifact is information reported to the broker), and SHALL include a clear warning against publishing manual `done` when the worktree has uncommitted changes.
-3. **BLOCKED**: Instruct agent to publish agent.blocked with dependency information.
-4. **QUESTION**: Instruct agent to publish agent.question and WAIT for answer.
-
-In the helper form, each event's broker interaction SHALL be expressed as an
-invocation of the coordination package's bundled broker helper at its package
-path, `.git-paw/skills/coordination/scripts/broker.sh` (the
-`agent-broker-helper` capability), rendered from the package registry rather
-than written as a literal in the template, and rather than a raw `curl`
-command. In the MCP form, each event SHALL be expressed as the corresponding
-MCP publish tool invocation. In neither form SHALL the boot block inline a raw
-`curl` to the broker URL for any of the four events; the broker URL and JSON
-shaping live inside the helper or the MCP server.
-
-#### Scenario: Each event invokes the broker helper
-
-- **GIVEN** the helper form of the boot block
-- **WHEN** the boot block is examined
-- **THEN** each of the four events SHALL have:
-  - Clear one-line description of when to use it
-  - A `.git-paw/skills/coordination/scripts/broker.sh` invocation (REGISTER,
-    BLOCKED, QUESTION sections; the DONE section's manual fallback) with the
-    arguments appropriate to the event
-  - Appropriate message content for the event type
-
-Test: `skills::tests::boot_block_all_four_events_call_helper_no_raw_curl`, `skills::tests::boot_block_contains_pre_expanded_helper_invocations`
-
-#### Scenario: Boot block contains no raw broker curl
-
-- **WHEN** the rendered boot block is examined in either form
-- **THEN** it SHALL NOT contain a raw `curl` command targeting the
-  broker URL for the REGISTER, DONE-fallback, BLOCKED, or QUESTION
-  events
-- **AND** in the helper form those events SHALL be expressed as
-  `.git-paw/skills/coordination/scripts/broker.sh` invocations instead
-
-Test: `skills::tests::boot_block_uses_helper_not_raw_broker_url`, `skills::tests::boot_block_mcp_form_calls_publish_tools_no_helper_script`
-
-#### Scenario: The boot-block template carries no literal helper path
-
-- **WHEN** the bundled boot-block templates are inspected before rendering
-- **THEN** they SHALL name the broker helper only through its registry placeholder
-
-Test: `skills::tests::no_bundled_template_carries_a_literal_helper_path`
-
-#### Scenario: QUESTION event emphasizes waiting
-
-- **WHEN** the QUESTION section is examined
-- **THEN** it SHALL contain the phrase "DO NOT continue until you receive an answer!"
-- **AND** the instruction SHALL be in bold or uppercase for emphasis
-
-Test: `skills::tests::boot_block_question_section_emphasizes_waiting`
-
-#### Scenario: DONE section leads with commit-first instruction
-
-- **GIVEN** the rendered boot block produced by the boot-block builder for any branch
-- **WHEN** the DONE section body is examined
-- **THEN** it SHALL contain an instruction directing the agent to commit its work via `git commit` as the primary task-completion path
-- **AND** the commit-first instruction SHALL appear before the manual `agent.artifact { status: "done" }` helper invocation in the section body
-- **AND** the section SHALL state that the post-commit hook auto-publishes `agent.artifact { status: "committed" }` on each commit, so the agent does not need to publish manually for tasks that produce code changes
-
-Test: `skills::tests::boot_block_done_section_leads_with_commit_instruction`, `skills::tests::boot_block_done_section_names_committed_status_published_by_hook`
-
-#### Scenario: DONE section scopes manual done to code-less tasks
-
-- **GIVEN** the rendered boot block produced by the boot-block builder for any branch
-- **WHEN** the DONE section body is examined
-- **THEN** it SHALL describe the manual `agent.artifact { status: "done" }` fallback as intended for tasks that produce no code changes
-- **AND** it SHALL enumerate representative code-less task types (for example: docs-only updates handled outside this worktree, planning notes, exploration tasks)
-- **AND** it SHALL contain an emphasised (bold or uppercase) warning that the agent SHALL NOT publish manual `done` when the worktree has uncommitted changes, and SHALL commit instead
-
-Test: `skills::tests::boot_block_done_section_scopes_manual_done_to_code_less_tasks`, `skills::tests::boot_block_done_section_warns_against_manual_done_with_uncommitted_changes`
-
-#### Scenario: DONE section retains the manual done fallback for code-less tasks
-
-- **GIVEN** the helper form of the rendered boot block for any branch
-- **WHEN** the DONE section body is examined
-- **THEN** it SHALL include a complete, copy-pasteable `.git-paw/skills/coordination/scripts/broker.sh artifact` invocation publishing `agent.artifact` with `status: "done"`
-- **AND** the published message SHALL use the same JSON shape as in prior boot-block versions (type `agent.artifact`, payload fields `status`, `exports`, `modified_files`) so code-less agents have an unchanged fallback path
-
-Test: `skills::tests::boot_block_done_section_retains_manual_done_helper`
 
 ### Requirement: Paste handling instructions
 
@@ -620,13 +542,12 @@ The bundled boot-block templates SHALL describe the `exports` field of a manual 
 
 ### Requirement: Per-CLI MCP capability override
 
-The system SHALL decide whether a target CLI "speaks MCP" (and so receives the MCP tool form of the boot block rather than the helper-script form) from the CLI identity, consulting in order: (1) an explicit `mcp = true` or `mcp = false` on the matching `[clis.<name>]` entry; (2) when `mcp` is unset, the MCP capability of the CLI's provider family (per `cli-provider`): the `claude`, `codex`, `cursor-agent` and `agy` families are MCP-capable and a known CLI resolves its own family, so with no `[clis]` entries the MCP-capable CLIs SHALL be exactly `claude`, `codex`, `cursor-agent`, and `agy`; (3) otherwise not MCP-capable, so the helper-script form is used. The lookup SHALL use the leading whitespace-delimited token of the CLI identity (the `[clis.<name>]` key or built-in / pass-through name), never the resolved launch command, so a custom variant whose `command` is a built-in binary does not inherit that binary's MCP form without opting in, either with `mcp = true` or by declaring its `family`.
-
-The `mcp` field SHALL be optional: when unset it SHALL NOT be serialized, and a config without it SHALL load and behave exactly as before this requirement. Every launch path that renders a boot block (bare start, spec-driven start, and `git paw add`) SHALL apply the same resolution.
+The system SHALL decide whether a CLI is MCP-capable from its identity (the leading token: the `[clis.<name>]` key or built-in name), never its launch command. An explicit `mcp` on its `[clis.<name>]` entry wins; otherwise its provider family decides (`claude`, `codex`, `cursor-agent` and `agy` are MCP-capable); otherwise it is not. An unset `mcp` SHALL NOT be serialized. Every launch path SHALL apply this resolution.
 
 #### Scenario: A custom CLI opts in to the MCP form
 
 - **GIVEN** `[clis.claude-oss] command = "claude"` with `mcp = true`
+- **AND** a worker launch that attaches git-paw's MCP server
 - **WHEN** the boot block is rendered for CLI `claude-oss`
 - **THEN** the four events SHALL be expressed as MCP publish tool invocations
 
@@ -680,11 +601,21 @@ Test: `config::tests::custom_cli_mcp_field_round_trips_and_is_skipped_when_unset
 
 #### Scenario: Launch path renders the opted-in form
 
-- **GIVEN** a broker-enabled config with `[clis.paw-stub]` (`mcp = true`) selected for a worker
-- **WHEN** the session is launched
-- **THEN** the boot prompt delivered to that worker's pane SHALL contain the MCP publish tool form, not the `broker.sh` helper invocations
+- **GIVEN** a config with `[clis.paw-stub]` (`mcp = true`) selected for a worker
+- **AND** a worker launch that attaches git-paw's MCP server
+- **WHEN** the worker's boot prompt is built
+- **THEN** it SHALL contain the MCP publish tool form, not the `broker.sh` helper invocations
 
-Test: `tests/cli_launch_identity_e2e.rs::mcp_opt_in_reaches_worker_boot_prompt`
+Test: `commands::launch::permission_seeding_removed_tests::mcp_opt_in_with_attached_server_renders_tool_form`
+
+#### Scenario: An opted-in CLI without an attached server reaches the worker in the helper form
+
+- **GIVEN** a broker-enabled config with `[clis.paw-stub]` (`mcp = true`) selected for a worker
+- **AND** a launch path that does not attach git-paw's MCP server
+- **WHEN** the session is launched
+- **THEN** the boot prompt delivered to that worker's pane SHALL contain the `broker.sh` helper invocations, not the MCP publish tool form
+
+Test: `commands::launch::permission_seeding_removed_tests::mcp_opt_in_without_attached_server_reaches_worker_as_helper_form`
 
 ### Requirement: Launch prompts name the agent's worktree root
 
@@ -807,3 +738,102 @@ Test: `tests/boot_block_bare_helper_calls.rs::mcp_boot_block_asks_for_bare_helpe
 - **THEN** the bare-call instruction SHALL name no agent CLI product
 
 Test: `tests/boot_block_bare_helper_calls.rs::bare_call_instruction_names_no_agent_cli`
+
+### Requirement: Boot block event content
+
+The boot block SHALL give one instruction per event: REGISTER publishes a working status with the message "booting" immediately; DONE reports task completion (*Boot block DONE section asks for done after the final commit*); BLOCKED publishes `agent.blocked` with the dependency; QUESTION publishes `agent.question` and tells the agent to WAIT for the answer.
+
+#### Scenario: QUESTION event emphasizes waiting
+
+- **WHEN** the QUESTION section is examined
+- **THEN** it SHALL contain the phrase "DO NOT continue until you receive an answer!"
+- **AND** the instruction SHALL be in bold or uppercase for emphasis
+
+Test: `skills::tests::boot_block_question_section_emphasizes_waiting`
+
+### Requirement: Boot block DONE section asks for done after the final commit
+
+The DONE section SHALL tell the agent to commit with `git commit`, and SHALL say the post-commit hook publishes `agent.artifact { status: "committed" }` per commit, which is not the change-complete signal. It SHALL tell the agent to publish `agent.artifact { status: "done" }` exactly once after its final commit, code changes included, and SHALL warn against publishing `done` while the worktree has uncommitted changes.
+
+#### Scenario: DONE section leads with commit-first instruction
+
+- **GIVEN** the rendered boot block produced by the boot-block builder for any branch, in either form
+- **WHEN** the DONE section body is examined
+- **THEN** it SHALL contain an instruction directing the agent to commit its work via `git commit`
+- **AND** the commit instruction SHALL appear before the `agent.artifact { status: "done" }` invocation in the section body
+- **AND** the section SHALL state that the post-commit hook auto-publishes `agent.artifact { status: "committed" }` on each commit and that this event is not the change-complete signal
+
+Test: `skills::tests::boot_block_done_section_leads_with_commit_instruction`, `skills::tests::boot_block_done_section_names_committed_status_published_by_hook`
+
+#### Scenario: DONE section requires done after the final commit, code changes included
+
+- **GIVEN** the rendered boot block produced by the boot-block builder for any branch, in either form
+- **WHEN** the DONE section body is examined
+- **THEN** it SHALL tell the agent to publish `agent.artifact { status: "done" }` exactly once after its final commit
+- **AND** it SHALL state that this applies to tasks that produce code changes as well as to code-less tasks
+- **AND** it SHALL NOT tell the agent to skip publishing for tasks that produce code changes
+- **AND** it SHALL contain an emphasised (bold or uppercase) warning that the agent SHALL NOT publish `done` while the worktree has uncommitted changes, and SHALL commit first
+
+Test: `skills::tests::boot_block_done_section_requires_done_after_final_commit`, `skills::tests::boot_block_done_section_warns_against_manual_done_with_uncommitted_changes`
+
+#### Scenario: DONE section carries a copy-pasteable done invocation
+
+- **GIVEN** the helper form of the rendered boot block for any branch
+- **WHEN** the DONE section body is examined
+- **THEN** it SHALL include a complete, copy-pasteable `.git-paw/skills/coordination/scripts/broker.sh artifact` invocation publishing `agent.artifact` with `status: "done"`
+- **AND** the published message SHALL use the same JSON shape as in prior boot-block versions (type `agent.artifact`, payload fields `status`, `exports`, `modified_files`)
+
+Test: `skills::tests::boot_block_done_section_retains_manual_done_helper`
+
+### Requirement: Boot block events use the helper or an MCP tool, never raw curl
+
+In the helper form, each event SHALL be an invocation of the coordination package's `broker.sh` helper at its package path, rendered from the package registry. In the MCP form, each event SHALL be the matching MCP publish tool invocation. Neither form SHALL inline a raw `curl` to the broker URL; the URL and JSON shaping live in the helper or the MCP server.
+
+#### Scenario: Each event invokes the broker helper
+
+- **GIVEN** the helper form of the boot block
+- **WHEN** the boot block is examined
+- **THEN** each of the four events SHALL have:
+  - Clear one-line description of when to use it
+  - A `.git-paw/skills/coordination/scripts/broker.sh` invocation with the
+    arguments appropriate to the event
+  - Appropriate message content for the event type
+
+Test: `skills::tests::boot_block_all_four_events_call_helper_no_raw_curl`, `skills::tests::boot_block_contains_pre_expanded_helper_invocations`
+
+#### Scenario: Boot block contains no raw broker curl
+
+- **WHEN** the rendered boot block is examined in either form
+- **THEN** it SHALL NOT contain a raw `curl` command targeting the
+  broker URL for the REGISTER, DONE, BLOCKED, or QUESTION
+  events
+- **AND** in the helper form those events SHALL be expressed as
+  `.git-paw/skills/coordination/scripts/broker.sh` invocations instead
+
+Test: `skills::tests::boot_block_uses_helper_not_raw_broker_url`, `skills::tests::boot_block_mcp_form_calls_publish_tools_no_helper_script`
+
+#### Scenario: The boot-block template carries no literal helper path
+
+- **WHEN** the bundled boot-block templates are inspected before rendering
+- **THEN** they SHALL name the broker helper only through its registry placeholder
+
+Test: `skills::tests::no_bundled_template_carries_a_literal_helper_path`
+
+### Requirement: The MCP boot-block form names the helper fallback for each event
+
+When the MCP form of the boot block is rendered, the REGISTER, DONE, BLOCKED and QUESTION sections SHALL each name the equivalent pre-expanded `.git-paw/skills/coordination/scripts/broker.sh` invocation. The section SHALL tell the agent to use that invocation when the MCP publish tool is not available in its session, or when the tool returns an error. The helper path SHALL be rendered from the package registry, like every other helper reference.
+
+#### Scenario: Each MCP event names its broker.sh fallback
+
+- **GIVEN** the MCP form of the boot block rendered for agent `feat-test`
+- **WHEN** each of the four event sections is examined
+- **THEN** each SHALL contain its MCP publish tool invocation
+- **AND** each SHALL contain the matching `.git-paw/skills/coordination/scripts/broker.sh --agent feat-test` invocation, with a sentence saying to use it when the tool is unavailable or fails
+
+Test: `skills::tests::boot_block_mcp_form_names_helper_fallback_per_event`
+
+#### Scenario: The DONE fallback publishes done
+
+- **GIVEN** the MCP form of the boot block
+- **WHEN** the DONE section is examined
+- **THEN** its fallback SHALL be the `broker.sh --agent <id> artifact` invocation that publishes `agent.artifact { status: "done" }`

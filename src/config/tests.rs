@@ -1464,6 +1464,35 @@ fn recovery_and_wake_keys_resolve_from_workers_and_drive() {
     }
 }
 
+/// `supervisor-unattended-operation` "An invalid window fails validation".
+#[test]
+fn committed_idle_seconds_rejects_negative() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("config.toml");
+    write_file(&path, "[drive]\ncommitted_idle_seconds = -5\n");
+    let err = load_config_file(&path).unwrap_err().to_string();
+    assert!(err.contains("committed_idle_seconds"), "{err}");
+
+    for (toml, window) in [
+        ("[orchestrator]\n", Some(300)),
+        ("[drive]\ncommitted_idle_seconds = 60\n", Some(60)),
+        ("[drive]\ncommitted_idle_seconds = 0\n", None),
+    ] {
+        write_file(&path, toml);
+        let sup = load_config_file(&path)
+            .unwrap()
+            .unwrap()
+            .config
+            .supervisor
+            .unwrap();
+        assert_eq!(
+            sup.committed_idle_window(),
+            window.map(std::time::Duration::from_secs),
+            "{toml}"
+        );
+    }
+}
+
 // --- manual_approvals_log (approval-pattern-surfacing) ---
 
 #[test]

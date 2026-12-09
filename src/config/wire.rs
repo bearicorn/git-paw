@@ -599,6 +599,12 @@ pub struct DriveTable {
     pub budget_on_exhausted: Option<OnExhausted>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_gap_seconds: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_committed_idle_seconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub committed_idle_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub correction: CorrectionConfig,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -675,6 +681,7 @@ fn coordination_to_model(
         budget_max_cost: d.budget_max_cost,
         budget_on_exhausted: d.budget_on_exhausted,
         wake_gap_seconds: d.wake_gap_seconds,
+        committed_idle_seconds: d.committed_idle_seconds,
         correction: d.correction.to_model(),
         conflict: d.conflict.to_model(),
         learnings: d.learnings.enabled,
@@ -732,6 +739,7 @@ fn coordination_to_wire(
         budget_max_cost: m.budget_max_cost,
         budget_on_exhausted: m.budget_on_exhausted,
         wake_gap_seconds: m.wake_gap_seconds,
+        committed_idle_seconds: m.committed_idle_seconds,
         correction: m.correction.to_wire(),
         conflict: m.conflict.to_wire(),
         learnings: DriveLearnings {
@@ -763,6 +771,20 @@ where
                 "[drive] budget_max_tokens must be a positive integer, got {value}"
             ))
         })
+}
+
+/// `[drive] committed_idle_seconds`: a non-negative integer, so a negative
+/// value fails the load with an error naming the key.
+fn deserialize_committed_idle_seconds<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = i64::deserialize(deserializer)?;
+    u64::try_from(value).map(Some).map_err(|_| {
+        serde::de::Error::custom(format!(
+            "[drive] committed_idle_seconds must be a non-negative integer, got {value}"
+        ))
+    })
 }
 
 /// `[orchestrator.escalation]`.

@@ -104,7 +104,7 @@ exactly as it always has.
 | Subcommand | Publishes / reads |
 |------------|-------------------|
 | `status [--activity <phrase>] <message>` | `agent.status` (`status:"working"`, the message, `modified_files:[]`); `--activity` adds the short `activity` phrase the dashboard shows, and without it no `activity` key is sent |
-| `artifact [--exports a,b] [--files a,b]` | `agent.artifact` (`status:"done"`) — the code-less DONE fallback |
+| `artifact [--exports a,b] [--files a,b]` | `agent.artifact` (`status:"done"`) — the change-complete signal, published once after the final commit |
 | `blocked <needs> <from>` | `agent.blocked` with dependency info |
 | `question <text>` | `agent.question` |
 | `intent <summary> <files> [valid_for_seconds] [--region <path>#<kind>=<value>]...` | `agent.intent` (forward-coordination file claim); the TTL defaults to **900** seconds when omitted; each `--region` (kind `function`, `class`, `block` or `range`, a range written `<start>-<end>`) turns that path into a region object — see [Declaring regions](#declaring-regions-v060). A malformed region exits `2` and publishes nothing |
@@ -167,9 +167,9 @@ Agents automatically publish their working status with a "booting" message as th
 
 ### 2. DONE - Task Completion Reporting
 
-The primary completion path is `git commit`. The git-paw post-commit hook auto-publishes `agent.artifact { status: "committed" }` with `modified_files` listing exactly the commit's files and `sha` naming the commit, so agents working on code changes do not publish anything manually — they commit and the hook reports on their behalf.
+Agents commit their work with `git commit`. The git-paw post-commit hook auto-publishes `agent.artifact { status: "committed" }` with `modified_files` listing exactly the commit's files and `sha` naming the commit. That event marks one commit landing; it is not the change-complete signal.
 
-The boot block retains a manual `agent.artifact { status: "done" }` fallback for code-less tasks (docs-only updates handled outside the worktree, planning notes, exploration tasks where the artifact is information reported to the broker). The block warns agents NOT to publish manual `done` while their worktree has uncommitted changes — they should commit instead.
+After its final commit, the agent publishes `agent.artifact { status: "done" }` exactly once, whether the task changed code or not. The block warns agents NOT to publish `done` while their worktree has uncommitted changes — they commit first.
 
 ```bash
 .git-paw/skills/coordination/scripts/broker.sh --agent feat-auth artifact --exports "" --files ""
@@ -204,6 +204,13 @@ The events, their meanings, and their ordering are identical between the two
 forms; only the invocation mechanism differs, and each MCP publish tool
 resolves the publishing agent id from the session's own worktree branch
 automatically — the boot block never needs to pass one.
+
+The MCP form is used only when the worker's launch also attaches git-paw's
+MCP server to that CLI, so the publish tools actually exist in the worker's
+session. No launch path attaches it yet, so today every worker gets the
+`broker.sh` form, including `claude`-family and `mcp = true` workers. When the
+MCP form is rendered, each event also names its `broker.sh` command, to run
+when the tool is missing or returns an error.
 
 An unrecognized or unknown-capability CLI always gets the `broker.sh` form.
 This is the safe default: a boot block naming tools a CLI cannot call would
@@ -1125,10 +1132,16 @@ consumes during verification.
 The bundled coordination skill defines the coding agent's terminal action as:
 
 1. **A commit.** The post-commit git hook auto-publishes
-   `agent.artifact { status: "committed" }` with the committed file list. For
-   code changes this is the canonical "done" signal.
-2. **A manual `agent.artifact { status: "done" }`** (rare). Used only for
-   code-less tasks or to announce named `exports` peers depend on.
+   `agent.artifact { status: "committed" }` with the committed file list. Each
+   such event marks one commit; it is not the change-complete signal.
+2. **`agent.artifact { status: "done" }`, once, after the final commit** —
+   for code changes and code-less work alike. Named `exports` peers depend on
+   can be added to this publish.
+
+If a worker sits committed and idle without publishing `done`, the
+`--unattended` drive loop nudges it once (see
+[`committed_idle_seconds`](../configuration/README.md#drive)); it never
+publishes `done` on the worker's behalf.
 
 The skill is explicit that the coding agent SHALL NOT invoke
 `/opsx:verify <change-id>` or `/opsx:archive <change-id>` — **both are

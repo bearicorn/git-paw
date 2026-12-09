@@ -30,6 +30,7 @@ fn standard_boot_block_asks_for_bare_helper_calls() {
         "feat/test",
         BROKER_URL,
         &CliProfile::for_family(CliFamily::Generic),
+        false,
     );
     assert_asks_for_bare_calls(&block, "standard");
     for line in block.lines().filter(|l| l.contains("broker.sh --agent")) {
@@ -47,6 +48,7 @@ fn mcp_boot_block_asks_for_bare_helper_calls() {
         "feat/test",
         BROKER_URL,
         &CliProfile::for_family(CliFamily::Claude),
+        true,
     );
     assert_asks_for_bare_calls(&block, "MCP");
 }
@@ -63,6 +65,7 @@ fn bare_call_instruction_names_no_agent_cli() {
             } else {
                 CliFamily::Generic
             }),
+            mcp,
         );
         let paragraph = block
             .split("\n\n")

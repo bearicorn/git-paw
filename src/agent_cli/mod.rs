@@ -126,6 +126,29 @@ impl FromStr for CliFamily {
     }
 }
 
+/// Which form of the boot block a worker receives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootForm {
+    /// Each event runs the bundled `broker.sh` helper.
+    Helper,
+    /// Each event calls an MCP publish tool.
+    Mcp,
+}
+
+impl BootForm {
+    /// The form for a worker running `cli` whose launch does or does not
+    /// attach git-paw's MCP server. An MCP-capable CLI without the server
+    /// would be told to call tools it does not have, so both must hold.
+    #[must_use]
+    pub fn for_launch(cli: &CliProfile, mcp_attached: bool) -> Self {
+        if cli.mcp_capable() && mcp_attached {
+            Self::Mcp
+        } else {
+            Self::Helper
+        }
+    }
+}
+
 /// How a CLI's workers are sandboxed, as declared by `[clis.<name>].sandbox`.
 ///
 /// A declaration is the user's assertion; git-paw never verifies it.

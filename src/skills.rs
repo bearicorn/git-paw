@@ -43,7 +43,7 @@ use std::fmt::Write as _;
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 
-use crate::agent_cli::{CliFamily, CliProfile};
+use crate::agent_cli::{BootForm, CliFamily, CliProfile};
 use crate::config::CustomCli;
 use crate::domain::SessionName;
 
@@ -1327,8 +1327,9 @@ fn slugify_branch(branch: &str) -> String {
         .into_string()
 }
 
-/// Returns whether the CLI *identity* `cli` speaks MCP, deciding which form of
-/// the boot block it receives.
+/// Returns whether the CLI *identity* `cli` speaks MCP: one of the two
+/// conditions for the MCP form of the boot block, the other being that the
+/// worker's launch attaches git-paw's MCP server ([`BootForm::for_launch`]).
 ///
 /// Delegates to the CLI's resolved record
 /// ([`crate::agent_cli::CliProfile::mcp_capable`]), keyed on the leading
@@ -1367,13 +1368,13 @@ pub fn cli_speaks_mcp<S: BuildHasher>(cli: &str, clis: &HashMap<String, CustomCl
 ///   stability and any future broker-URL placeholder; the boot block no
 ///   longer inlines the URL — each event calls the coordination package's `broker.sh`
 ///   (the `agent-broker-helper` capability), which discovers the URL itself.
-/// * `cli` - The agent's resolved CLI profile, the function's only source of
-///   per-CLI choice. Its MCP capability ([`CliProfile::mcp_capable`]) picks
-///   the form: MCP-capable renders the four events as MCP publish tool
-///   invocations (capability `mcp-agent-publish`); otherwise — the safe
-///   default for a non-MCP or unrecognized CLI (design D4) — the `broker.sh`
-///   helper form. Its family ([`CliProfile::family`]) picks the boot fragment
-///   rendered into `{{CLI_BOOT_NOTES}}` (see [`select_fragment`]).
+/// * `cli` - The agent's resolved CLI profile. Its family
+///   ([`CliProfile::family`]) picks the boot fragment rendered into
+///   `{{CLI_BOOT_NOTES}}` (see [`select_fragment`]).
+/// * `mcp_attached` - Whether the worker's launch attaches git-paw's MCP
+///   server to `cli`. With an MCP-capable `cli` it renders the four events as
+///   MCP publish tool invocations ([`BootForm::for_launch`]); otherwise the
+///   `broker.sh` helper form.
 ///
 /// # Returns
 ///
@@ -1381,16 +1382,25 @@ pub fn cli_speaks_mcp<S: BuildHasher>(cli: &str, clis: &HashMap<String, CustomCl
 /// `{{BRANCH_ID}}` placeholder pre-expanded so each invocation carries the
 /// agent's literal id.
 #[must_use]
-pub fn build_boot_block(branch_id: &str, broker_url: &str, cli: &CliProfile) -> String {
-    boot_block_for_id(&slugify_branch(branch_id), broker_url, cli)
+pub fn build_boot_block(
+    branch_id: &str,
+    broker_url: &str,
+    cli: &CliProfile,
+    mcp_attached: bool,
+) -> String {
+    boot_block_for_id(&slugify_branch(branch_id), broker_url, cli, mcp_attached)
 }
 
 /// Boot-block renderer taking an already-resolved `agent_id`.
-fn boot_block_for_id(agent_id: &str, broker_url: &str, cli: &CliProfile) -> String {
-    let template = if cli.mcp_capable() {
-        coordination_asset("assets/boot-block-mcp.md")
-    } else {
-        coordination_asset("assets/boot-block.md")
+fn boot_block_for_id(
+    agent_id: &str,
+    broker_url: &str,
+    cli: &CliProfile,
+    mcp_attached: bool,
+) -> String {
+    let template = match BootForm::for_launch(cli, mcp_attached) {
+        BootForm::Mcp => coordination_asset("assets/boot-block-mcp.md"),
+        BootForm::Helper => coordination_asset("assets/boot-block.md"),
     };
     render_boot_template(template, agent_id, broker_url, cli)
 }
@@ -2634,6 +2644,88 @@ mod tests {
             !tmpl.content.contains("MUST publish agent.status"),
             "coordination skill must not contain the legacy 'MUST publish agent.status' instruction"
         );
+    }
+
+    /// The `### heading` section of `content`, up to the next `### ` heading.
+    fn skill_section<'a>(content: &'a str, heading: &str) -> &'a str {
+        let start = content
+            .find(heading)
+            .unwrap_or_else(|| panic!("coordination skill has {heading}"));
+        let rest = &content[start + heading.len()..];
+        let end = rest.find("\n### ").map_or(rest.len(), |i| i + 1);
+        &content[start..start + heading.len() + end]
+    }
+
+    /// `skill-agent` "The automatic-publishing section names the done signal".
+    #[test]
+    fn coordination_skill_automatic_publishing_names_done_signal() {
+        let tmpl = resolve_embedded("coordination").unwrap();
+        let section = skill_section(&tmpl.content, "### Automatic status publishing");
+        assert!(
+            section.contains("You publish manually when you are **done**")
+                && section.contains(
+                    "`agent.artifact { status: \"done\" }`, once after your final commit"
+                ),
+            "the manual-publish list names done once after the final commit:\n{section}"
+        );
+    }
+
+    /// `skill-agent` "No section calls the done artifact optional": no
+    /// heading or sentence makes the done publish optional or exports-only,
+    /// and exports are an addition to it.
+    #[test]
+    fn coordination_skill_never_calls_done_optional() {
+        let tmpl = resolve_embedded("coordination").unwrap();
+        let lowered = tmpl.content.to_lowercase();
+        for phrase in [
+            "report done with specific exports (optional)",
+            "publish `agent.artifact`\nmanually only if",
+            "only need to publish\n   manually if",
+            "for code-less tasks only",
+        ] {
+            assert!(
+                !lowered.contains(phrase),
+                "the coordination skill must not make done optional ({phrase:?})"
+            );
+        }
+        let exports = skill_section(&tmpl.content, "### Add exports to the done publish");
+        assert!(
+            exports.contains("Add them to\nthat one publish"),
+            "exports are described as an addition to the done publish:\n{exports}"
+        );
+    }
+
+    /// `skill-agent` "Boot block and skill give the same done instruction".
+    #[test]
+    fn boot_block_and_coordination_skill_agree_on_done() {
+        let tmpl = resolve_embedded("coordination").unwrap();
+        let terminal = skill_section(
+            &tmpl.content,
+            "### Terminal action: commit then publish, never archive",
+        );
+        assert!(
+            terminal
+                .contains("Once, after your final commit: `agent.artifact { status: \"done\" }`.")
+                && terminal.contains("for code changes and code-less work alike"),
+            "the skill's stand-by protocol asks for done once after the final commit, \
+             code changes included:\n{terminal}"
+        );
+        for mcp in [false, true] {
+            let block = build_boot_block(
+                "feat/test",
+                "http://127.0.0.1:9119",
+                &test_boot_profile(mcp),
+                mcp,
+            );
+            let done = done_section_body(&block);
+            assert!(
+                done.contains("After your final commit")
+                    && done.contains("exactly once")
+                    && done
+                        .contains("tasks that produce code changes as well as to code-less tasks"),
+                "boot block (mcp={mcp}) gives the same done instruction:\n{done}"
+            );
+        }
     }
 
     /// `skill-agent` scenario "Coordination skill forbids hook bypass".
@@ -6192,6 +6284,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
             "feat/errors",
             "http://localhost:9119",
             &test_boot_profile(false),
+            false,
         );
         assert!(
             block.contains("### 1. REGISTER"),
@@ -6214,6 +6307,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
             "feat/test",
             "http://127.0.0.1:9119",
             &test_boot_profile(false),
+            false,
         );
 
         // No raw broker curl anywhere.
@@ -6259,58 +6353,112 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
         );
     }
 
-    /// `boot-block` scenario "MCP-capable CLI receives the tool form": the
-    /// four events are expressed as MCP publish tool invocations, not
-    /// `broker.sh` calls.
+    /// `boot-block` scenario "MCP-capable CLI receives the tool form": with
+    /// the server attached, each event is an MCP publish tool invocation and
+    /// no event inlines a raw broker curl.
     #[test]
     fn boot_block_mcp_form_calls_publish_tools_no_helper_script() {
         let block = build_boot_block(
             "feat/test",
             "http://127.0.0.1:9119",
             &test_boot_profile(true),
+            true,
         );
 
+        for tool in [
+            "publish_status",
+            "publish_artifact",
+            "publish_blocked",
+            "publish_question",
+        ] {
+            assert!(
+                block.contains(&format!("Call the `{tool}` tool")),
+                "the MCP form calls {tool}:\n{block}"
+            );
+        }
         assert!(
-            !block.contains(
-                ".git-paw/skills/coordination/scripts/broker.sh --agent feat-test status"
-            ),
-            "MCP form must not call the broker.sh helper for REGISTER"
+            !block.contains("curl -s -X POST"),
+            "the MCP form must not inline a raw broker curl:\n{block}"
         );
-        assert!(
-            !block.contains(
-                ".git-paw/skills/coordination/scripts/broker.sh --agent feat-test artifact"
-            ),
-            "MCP form must not call the broker.sh helper for DONE"
-        );
-        assert!(
-            !block.contains(
-                ".git-paw/skills/coordination/scripts/broker.sh --agent feat-test blocked"
-            ),
-            "MCP form must not call the broker.sh helper for BLOCKED"
-        );
-        assert!(
-            !block.contains(
-                ".git-paw/skills/coordination/scripts/broker.sh --agent feat-test question"
-            ),
-            "MCP form must not call the broker.sh helper for QUESTION"
-        );
+    }
 
-        assert!(
-            block.contains("publish_status"),
-            "REGISTER event should call the publish_status MCP tool"
+    /// The section of `block` from `heading` to the next `### ` heading.
+    fn boot_section<'a>(block: &'a str, heading: &str) -> &'a str {
+        let start = block
+            .find(heading)
+            .unwrap_or_else(|| panic!("boot block has {heading}:\n{block}"));
+        let rest = &block[start + heading.len()..];
+        let end = rest.find("\n### ").map_or(rest.len(), |i| i + 1);
+        &block[start..start + heading.len() + end]
+    }
+
+    /// `boot-block` "Each MCP event names its broker.sh fallback" and "The
+    /// DONE fallback publishes done": every section pairs its tool call with
+    /// the matching helper invocation, to run when the tool is missing or
+    /// fails.
+    #[test]
+    fn boot_block_mcp_form_names_helper_fallback_per_event() {
+        let block = build_boot_block(
+            "feat/test",
+            "http://127.0.0.1:9119",
+            &test_boot_profile(true),
+            true,
+        );
+        let helper = ".git-paw/skills/coordination/scripts/broker.sh --agent feat-test";
+        for (heading, tool, fallback) in [
+            ("### 1. REGISTER", "publish_status", "status booting"),
+            ("### 2. DONE", "publish_artifact", "artifact --exports"),
+            ("### 3. BLOCKED", "publish_blocked", "blocked \""),
+            ("### 4. QUESTION", "publish_question", "question \""),
+        ] {
+            let section = boot_section(&block, heading);
+            let tool_idx = section
+                .find(&format!("Call the `{tool}` tool"))
+                .unwrap_or_else(|| panic!("{heading} calls {tool}:\n{section}"));
+            let fallback_idx = section
+                .find(&format!("{helper} {fallback}"))
+                .unwrap_or_else(|| panic!("{heading} names `{helper} {fallback}`:\n{section}"));
+            assert!(
+                tool_idx < fallback_idx,
+                "{heading}: the tool call comes first, the fallback after:\n{section}"
+            );
+            assert!(
+                section.contains(&format!(
+                    "If the `{tool}` tool is not available in your session, or it returns \
+                     an error, run this instead"
+                )),
+                "{heading} says when to use the fallback:\n{section}"
+            );
+        }
+    }
+
+    /// `boot-block` "MCP-capable CLI without the server attached receives the
+    /// helper form": capability alone never names a publish tool.
+    #[test]
+    fn boot_block_mcp_capable_without_attached_server_uses_helper_form() {
+        let block = build_boot_block(
+            "feat/test",
+            "http://127.0.0.1:9119",
+            &test_boot_profile(true),
+            false,
         );
         assert!(
-            block.contains("publish_artifact"),
-            "DONE-fallback event should call the publish_artifact MCP tool"
+            block.contains(
+                ".git-paw/skills/coordination/scripts/broker.sh --agent feat-test status booting"
+            ),
+            "an unattached MCP-capable worker gets the helper form:\n{block}"
         );
-        assert!(
-            block.contains("publish_blocked"),
-            "BLOCKED event should call the publish_blocked MCP tool"
-        );
-        assert!(
-            block.contains("publish_question"),
-            "QUESTION event should call the publish_question MCP tool"
-        );
+        for tool in [
+            "publish_status",
+            "publish_artifact",
+            "publish_blocked",
+            "publish_question",
+        ] {
+            assert!(
+                !block.contains(tool),
+                "the helper form must not name the {tool} tool:\n{block}"
+            );
+        }
     }
 
     /// A one-entry `[clis]` table: identity `name`, launching `command`, with
@@ -6425,6 +6573,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
                 "supervisor",
                 "http://127.0.0.1:9119",
                 &test_boot_profile(mcp_capable),
+                mcp_capable,
             );
             assert!(
                 block.contains("agent-supervisor"),
@@ -6493,11 +6642,13 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
             "feat/test",
             "http://127.0.0.1:9119",
             &test_boot_profile(false),
+            false,
         );
         let mcp_form = build_boot_block(
             "feat/test",
             "http://127.0.0.1:9119",
             &test_boot_profile(true),
+            true,
         );
 
         for section in [
@@ -6520,6 +6671,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
             "Feature/HTTP_Broker",
             "http://localhost:9119",
             &test_boot_profile(false),
+            false,
         );
         assert!(
             block.contains("feature-http-broker"),
@@ -6533,7 +6685,12 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
 
     #[test]
     fn boot_block_uses_helper_not_raw_broker_url() {
-        let block = build_boot_block("feat/x", "http://127.0.0.1:9119", &test_boot_profile(false));
+        let block = build_boot_block(
+            "feat/x",
+            "http://127.0.0.1:9119",
+            &test_boot_profile(false),
+            false,
+        );
         // The broker URL and JSON shaping now live inside the helper, so the
         // boot block must not inline a raw broker `curl` for any event.
         assert!(
@@ -6737,7 +6894,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
     fn build_boot_block_accepts_required_parameters() {
         for family in CliFamily::ALL {
             let profile = CliProfile::for_family(family);
-            let _ = build_boot_block("feat/errors", "http://localhost:9119", &profile);
+            let _ = build_boot_block("feat/errors", "http://localhost:9119", &profile, false);
         }
     }
 
@@ -6749,6 +6906,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
             "feat/errors",
             "http://localhost:9119",
             &CliProfile::for_family(CliFamily::Claude),
+            true,
         );
         assert!(block.contains("## BOOT INSTRUCTIONS"), "{block}");
     }
@@ -6759,7 +6917,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
     fn generic_profile_yields_the_helper_form_with_the_generic_fragment() {
         let coordination = bundled_package("coordination").unwrap();
         let profile = CliProfile::for_family(CliFamily::Generic);
-        let block = build_boot_block("feat/errors", "http://localhost:9119", &profile);
+        let block = build_boot_block("feat/errors", "http://localhost:9119", &profile, false);
         assert!(
             block.contains(
                 ".git-paw/skills/coordination/scripts/broker.sh --agent feat-errors status booting"
@@ -6780,7 +6938,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
     #[test]
     fn boot_template_branch_id_substitution() {
         let profile = CliProfile::for_family(CliFamily::Generic);
-        let block = build_boot_block("feat/errors", "http://localhost:9119", &profile);
+        let block = build_boot_block("feat/errors", "http://localhost:9119", &profile, false);
         assert!(block.contains("--agent feat-errors "), "{block}");
         let rendered = render_boot_template(
             "a={{BRANCH_ID}} b={{BRANCH_ID}}",
@@ -6843,7 +7001,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
         for family in CliFamily::ALL {
             for mcp in [false, true] {
                 let profile = profile_in_form(family, mcp);
-                let block = build_boot_block("feat/x", "http://localhost:9119", &profile);
+                let block = build_boot_block("feat/x", "http://localhost:9119", &profile, mcp);
                 let paste = paste_section(&block);
                 assert!(
                     paste.to_lowercase().contains("paste"),
@@ -6867,6 +7025,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
                 "feat/x",
                 "http://localhost:9119",
                 &profile_in_form(CliFamily::Claude, mcp),
+                mcp,
             );
             let paste = paste_section(&block);
             assert!(
@@ -6889,6 +7048,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
                 "feat/x",
                 "http://localhost:9119",
                 &profile_in_form(CliFamily::Generic, mcp),
+                mcp,
             );
             let paste = paste_section(&block);
             assert!(
@@ -6916,7 +7076,12 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
 
     #[test]
     fn boot_block_question_section_emphasizes_waiting() {
-        let block = build_boot_block("feat/x", "http://localhost:9119", &test_boot_profile(false));
+        let block = build_boot_block(
+            "feat/x",
+            "http://localhost:9119",
+            &test_boot_profile(false),
+            false,
+        );
         assert!(
             block.contains("DO NOT CONTINUE UNTIL YOU RECEIVE AN ANSWER!"),
             "Missing wait emphasis"
@@ -6929,8 +7094,18 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
 
     #[test]
     fn boot_block_is_deterministic() {
-        let a = build_boot_block("feat/x", "http://localhost:9119", &test_boot_profile(false));
-        let b = build_boot_block("feat/x", "http://localhost:9119", &test_boot_profile(false));
+        let a = build_boot_block(
+            "feat/x",
+            "http://localhost:9119",
+            &test_boot_profile(false),
+            false,
+        );
+        let b = build_boot_block(
+            "feat/x",
+            "http://localhost:9119",
+            &test_boot_profile(false),
+            false,
+        );
         assert_eq!(a, b, "Boot block generation should be deterministic");
     }
 
@@ -6940,6 +7115,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
             "fix/topological-cycle-fallback",
             "http://localhost:9119",
             &test_boot_profile(false),
+            false,
         );
         assert!(
             block.contains("fix-topological-cycle-fallback"),
@@ -6953,6 +7129,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
             "feat/test",
             "http://127.0.0.1:9119",
             &test_boot_profile(false),
+            false,
         );
 
         // Each event calls the helper with the pre-expanded branch id.
@@ -6983,91 +7160,100 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
         block[start..end].to_string()
     }
 
+    /// The DONE section body of both forms for agent `feat-test`, labelled.
+    fn done_sections_in_both_forms() -> [(&'static str, String); 2] {
+        [false, true].map(|mcp| {
+            let block = build_boot_block(
+                "feat/test",
+                "http://127.0.0.1:9119",
+                &test_boot_profile(mcp),
+                mcp,
+            );
+            (
+                if mcp { "MCP" } else { "helper" },
+                done_section_body(&block),
+            )
+        })
+    }
+
+    /// `boot-block` "DONE section leads with commit-first instruction": the
+    /// commit instruction comes before the done invocation in both forms.
     #[test]
     fn boot_block_done_section_leads_with_commit_instruction() {
-        let block = build_boot_block(
-            "feat/test",
-            "http://127.0.0.1:9119",
-            &test_boot_profile(false),
-        );
-        let done_body = done_section_body(&block);
-
-        let commit_idx = done_body
-            .find("commit your work")
-            .or_else(|| done_body.find("git commit"))
-            .expect("DONE section should lead with a commit-first instruction");
-
-        let manual_done_idx = done_body
-            .find(".git-paw/skills/coordination/scripts/broker.sh --agent feat-test artifact")
-            .expect("DONE section should still contain the manual artifact helper as a fallback");
-
-        assert!(
-            commit_idx < manual_done_idx,
-            "commit-first instruction (byte {commit_idx}) must appear before the manual artifact helper (byte {manual_done_idx})"
-        );
+        for (form, done_body) in done_sections_in_both_forms() {
+            let commit_idx = done_body
+                .find("git commit")
+                .unwrap_or_else(|| panic!("{form} DONE section names `git commit`"));
+            let done_idx = done_body
+                .find("broker.sh --agent feat-test artifact")
+                .or_else(|| done_body.find("`publish_artifact`"))
+                .unwrap_or_else(|| panic!("{form} DONE section carries a done invocation"));
+            assert!(
+                commit_idx < done_idx,
+                "{form}: the commit instruction (byte {commit_idx}) must come before the \
+                 done invocation (byte {done_idx}):\n{done_body}"
+            );
+        }
     }
 
+    /// `boot-block` "DONE section leads with commit-first instruction": the
+    /// hook's `committed` event is named and is not the completion signal.
     #[test]
     fn boot_block_done_section_names_committed_status_published_by_hook() {
-        let block = build_boot_block(
-            "feat/test",
-            "http://127.0.0.1:9119",
-            &test_boot_profile(false),
-        );
-        let done_body = done_section_body(&block);
-
-        assert!(
-            done_body.contains("status: \"committed\"")
-                || done_body.contains("status:\"committed\""),
-            "DONE section should name the `status: \"committed\"` event published by the hook"
-        );
-        assert!(
-            done_body.contains("post-commit hook"),
-            "DONE section should mention the post-commit hook that publishes on the agent's behalf"
-        );
+        for (form, done_body) in done_sections_in_both_forms() {
+            assert!(
+                done_body.contains("post-commit hook auto-publishes")
+                    && done_body.contains("status: \"committed\""),
+                "{form} DONE section names the hook's committed event:\n{done_body}"
+            );
+            assert!(
+                done_body.contains("not the change-complete signal"),
+                "{form} DONE section says committed is not the change-complete \
+                 signal:\n{done_body}"
+            );
+        }
     }
 
+    /// `boot-block` "DONE section requires done after the final commit, code
+    /// changes included".
     #[test]
-    fn boot_block_done_section_scopes_manual_done_to_code_less_tasks() {
-        let block = build_boot_block(
-            "feat/test",
-            "http://127.0.0.1:9119",
-            &test_boot_profile(false),
-        );
-        let done_body = done_section_body(&block);
-
-        let hits = ["docs-only", "planning", "exploration"]
-            .iter()
-            .filter(|needle| done_body.contains(*needle))
-            .count();
-        assert!(
-            hits >= 2,
-            "DONE section should enumerate at least two code-less task examples \
-             (docs-only / planning / exploration); only {hits} present"
-        );
+    fn boot_block_done_section_requires_done_after_final_commit() {
+        for (form, done_body) in done_sections_in_both_forms() {
+            assert!(
+                done_body.contains(
+                    "After your final commit, publish `agent.artifact { status: \"done\" }` \
+                     exactly once"
+                ),
+                "{form} DONE section asks for done once after the final commit:\n{done_body}"
+            );
+            assert!(
+                done_body.contains("tasks that produce code changes as well as to code-less tasks"),
+                "{form} DONE section includes code-change tasks:\n{done_body}"
+            );
+            let lowered = done_body.to_lowercase();
+            for skip in ["shall not publish anything", "code-less tasks only"] {
+                assert!(
+                    !lowered.contains(skip),
+                    "{form} DONE section must not scope done away from code changes \
+                     ({skip:?}):\n{done_body}"
+                );
+            }
+        }
     }
 
+    /// `boot-block` "DONE section requires done after the final commit, code
+    /// changes included": the emphasised uncommitted-changes warning.
     #[test]
     fn boot_block_done_section_warns_against_manual_done_with_uncommitted_changes() {
-        let block = build_boot_block(
-            "feat/test",
-            "http://127.0.0.1:9119",
-            &test_boot_profile(false),
-        );
-        let done_body = done_section_body(&block);
-
-        assert!(
-            done_body.contains("uncommitted"),
-            "DONE section should warn about uncommitted changes"
-        );
-        assert!(
-            done_body.contains("manual `done`") || done_body.contains("manual done"),
-            "DONE section warning should reference manual `done`"
-        );
-        assert!(
-            done_body.contains("**WARNING") || done_body.contains("**DO NOT"),
-            "DONE section warning should be emphasised with bold markers (**...**)"
-        );
+        for (form, done_body) in done_sections_in_both_forms() {
+            assert!(
+                done_body.contains(
+                    "**WARNING: Do NOT publish `done` while your worktree has uncommitted \
+                     changes — commit first.**"
+                ),
+                "{form} DONE section carries the emphasised warning:\n{done_body}"
+            );
+        }
     }
 
     #[test]
@@ -7076,6 +7262,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
             "feat/test",
             "http://127.0.0.1:9119",
             &test_boot_profile(false),
+            false,
         );
         let done_body = done_section_body(&block);
 
@@ -8970,7 +9157,7 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
             assert!(!template.is_empty());
             let profile = test_boot_profile(mcp);
             assert_eq!(
-                build_boot_block("feat/x", "http://b", &profile),
+                build_boot_block("feat/x", "http://b", &profile, mcp),
                 substitute_cli_fragments(
                     &substitute_helper_paths(template),
                     profile.family(),
@@ -9620,7 +9807,12 @@ The loop also publishes two notices as `orchestrator`: a `[drive] heartbeat:` qu
     // Scenario: The rendered boot block invokes the package helper.
     #[test]
     fn the_rendered_boot_block_invokes_the_package_helper() {
-        let block = build_boot_block("feat/x", "http://127.0.0.1:9119", &test_boot_profile(false));
+        let block = build_boot_block(
+            "feat/x",
+            "http://127.0.0.1:9119",
+            &test_boot_profile(false),
+            false,
+        );
         assert!(
             block.contains(
                 ".git-paw/skills/coordination/scripts/broker.sh --agent feat-x status booting"

@@ -338,6 +338,7 @@ fn every_field() -> wire::ConfigFile {
             budget_max_cost: Some(BudgetCost::new(1.0).expect("positive")),
             budget_on_exhausted: Some(OnExhausted::default()),
             wake_gap_seconds: Some(1),
+            committed_idle_seconds: Some(1),
             correction: wire::CorrectionConfig {
                 auto_loopback: true,
                 max_cycles: 1,

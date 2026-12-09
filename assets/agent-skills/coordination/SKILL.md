@@ -25,10 +25,11 @@ git-paw publishes your status automatically. You do not need to publish
    2 seconds). Your dirty files, staged changes, and untracked paths flow to the
    broker without any action from you.
 2. **Committed artifacts** — a `post-commit` git hook publishes `agent.artifact` with
-   the committed files every time you run `git commit`. You only need to publish
-   manually if you are **blocked** (waiting on a peer), want to announce explicit
-   **exports** beyond the committed files, or are **signalling intent** before you
-   start editing.
+   the committed files every time you run `git commit`. That `committed` event is
+   not the change-complete signal. You publish manually when you are **done**
+   (`agent.artifact { status: "done" }`, once after your final commit, code changes
+   included; see *Terminal action* below), **blocked** (waiting on a peer), or
+   **signalling intent** before you start editing.
 
 You MUST NOT push to remote — a `pre-push` hook blocks push attempts. Commit to your
 worktree branch only; the orchestrator handles all merging.
@@ -514,11 +515,11 @@ when you realise you are blocked:
 {{BROKER_HELPER}} --agent {{BRANCH_ID}} blocked "<what you need>" "<agent-id>"
 ```
 
-### Report done with specific exports (optional)
+### Add exports to the done publish
 
-The post-commit hook already reports committed files. Publish `agent.artifact`
-manually only if you want to announce named exports (public API items) that
-peers depend on:
+The `done` publish after your final commit (see *Terminal action* below) can also
+announce named exports (public API items) that peers depend on. Add them to
+that one publish:
 
 ```bash
 {{BROKER_HELPER}} --agent {{BRANCH_ID}} artifact --exports "fn_name,StructName"

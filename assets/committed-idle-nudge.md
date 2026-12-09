@@ -1,0 +1,1 @@
+You committed and have been idle since, but the orchestrator has not seen your change-complete signal. If your work is finished, publish it now with `{{BROKER_HELPER}} --agent {{AGENT_ID}} artifact`, then stand by. If it is not finished, carry on with your task.
