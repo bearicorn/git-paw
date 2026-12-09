@@ -5700,6 +5700,84 @@ mod finish_helper_tests {
         assert_eq!(git(&wt, &["status", "--porcelain"]), "");
     }
 
+    /// Two replayed commits each stop on `tasks.md`: the resolver is asked
+    /// once per stop, with the base, the rebased side and the replayed
+    /// commit's version, and the rebase finishes with every tick kept.
+    #[test]
+    fn each_stopped_commit_is_resolved_with_its_three_versions() {
+        let (_s, repo, wt) = repo_with_worktree();
+        commit_file(
+            &repo,
+            "tasks.md",
+            "- [ ] T1\n- [ ] T2\n- [ ] T3\n- [ ] T4\n- [ ] T5\n- [ ] T6\n",
+        );
+        git(&repo, &["branch", "-f", "release", "main"]);
+        git(&wt, &["reset", "-q", "--hard", "main"]);
+        // Each feat/x commit ticks a line next to one release ticks.
+        commit_file(
+            &wt,
+            "tasks.md",
+            "- [ ] T1\n- [x] T2\n- [ ] T3\n- [ ] T4\n- [ ] T5\n- [ ] T6\n",
+        );
+        commit_file(
+            &wt,
+            "tasks.md",
+            "- [ ] T1\n- [x] T2\n- [ ] T3\n- [ ] T4\n- [x] T5\n- [ ] T6\n",
+        );
+        git(&repo, &["checkout", "-q", "release"]);
+        commit_file(
+            &repo,
+            "tasks.md",
+            "- [x] T1\n- [ ] T2\n- [ ] T3\n- [ ] T4\n- [ ] T5\n- [x] T6\n",
+        );
+        git(&repo, &["checkout", "-q", "main"]);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let recording = |path: &str, base: &str, ours: &str, theirs: &str| {
+            calls.borrow_mut().push((
+                path.to_string(),
+                base.to_string(),
+                ours.to_string(),
+                theirs.to_string(),
+            ));
+            resolve_ticks(path, base, ours, theirs)
+        };
+
+        rebase_worktree_onto_with(&R, &wt, "release", &recording).unwrap();
+
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 2, "one stop per replayed commit");
+        // Each stop: the replayed commit's parent, the branch rebuilt so
+        // far on release, and the replayed commit itself.
+        let stop = |base: &str, ours: &str, theirs: &str| {
+            (
+                "tasks.md".to_string(),
+                base.to_string(),
+                ours.to_string(),
+                theirs.to_string(),
+            )
+        };
+        assert_eq!(
+            calls,
+            [
+                stop(
+                    "- [ ] T1\n- [ ] T2\n- [ ] T3\n- [ ] T4\n- [ ] T5\n- [ ] T6\n",
+                    "- [x] T1\n- [ ] T2\n- [ ] T3\n- [ ] T4\n- [ ] T5\n- [x] T6\n",
+                    "- [ ] T1\n- [x] T2\n- [ ] T3\n- [ ] T4\n- [ ] T5\n- [ ] T6\n",
+                ),
+                stop(
+                    "- [ ] T1\n- [x] T2\n- [ ] T3\n- [ ] T4\n- [ ] T5\n- [ ] T6\n",
+                    "- [x] T1\n- [x] T2\n- [ ] T3\n- [ ] T4\n- [ ] T5\n- [x] T6\n",
+                    "- [ ] T1\n- [x] T2\n- [ ] T3\n- [ ] T4\n- [x] T5\n- [ ] T6\n",
+                ),
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt.join("tasks.md")).unwrap(),
+            "- [x] T1\n- [x] T2\n- [ ] T3\n- [ ] T4\n- [x] T5\n- [x] T6\n"
+        );
+        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+    }
+
     #[test]
     fn a_branch_with_an_upstream_or_any_commit_on_a_remote_is_published() {
         let (_s, repo, wt) = repo_with_worktree();
