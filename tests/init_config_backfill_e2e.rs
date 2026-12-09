@@ -106,7 +106,7 @@ impl Fixture {
 /// Scenario: Init does not widen a profile by stamping the version — a
 /// version-1 file with no `[supervisor]` table that writes the approval value
 /// `"auto"` stays unversioned, so its `auto` keeps meaning `accept-edits`,
-/// and stdout carries one pointer at `git paw config check`.
+/// and stdout carries one pointer at `git paw config migrate`.
 #[test]
 fn init_does_not_stamp_a_file_that_writes_a_version1_auto() {
     let fx = Fixture::new();
@@ -134,7 +134,7 @@ fn init_does_not_stamp_a_file_that_writes_a_version1_auto() {
     assert_eq!(
         stdout
             .lines()
-            .filter(|l| l.contains("git paw config check"))
+            .filter(|l| l.contains("git paw config migrate"))
             .count(),
         1,
         "stdout:\n{stdout}"

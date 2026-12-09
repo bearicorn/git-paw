@@ -615,6 +615,485 @@ pub fn to_current(
     (doc, notes)
 }
 
+// ---------------------------------------------------------------------------
+// Rewriting a version-1 file on disk (`git paw config migrate`)
+// ---------------------------------------------------------------------------
+
+/// What [`rewrite_to_current`] changed in a version-1 file, for the
+/// command's summary line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RewriteReport {
+    /// Each moved location as (version-1 dotted path, version-2 dotted path),
+    /// in mapping order.
+    pub moved: Vec<(String, String)>,
+    /// The dotted paths of the dropped deprecated tables.
+    pub dropped: Vec<String>,
+    /// The dotted version-1 approval locations whose `"auto"` was rewritten
+    /// to `"accept-edits"` (or, for an `approval_args` key, copied).
+    pub rewritten: Vec<String>,
+    /// Whether `[dashboard] enabled = true` was written because version 1
+    /// implied it.
+    pub dashboard: bool,
+}
+
+/// The outcome of [`rewrite_to_current`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rewrite {
+    /// The file already declares [`CURRENT_CONFIG_VERSION`]; nothing to do.
+    AlreadyCurrent,
+    /// The text of the file in the version-2 layout, and what changed.
+    Migrated {
+        /// The rewritten file.
+        text: String,
+        /// What moved, was dropped or was rewritten.
+        report: RewriteReport,
+    },
+}
+
+/// Why [`rewrite_to_current`] refused a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewriteError {
+    /// The text is not valid TOML.
+    Parse(String),
+    /// The declared `version` cannot be read.
+    Version(VersionError),
+    /// The layout is contradictory: each problem found.
+    Layout(Vec<LayoutError>),
+}
+
+impl fmt::Display for RewriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(e) => f.write_str(e.trim_end()),
+            Self::Version(e) => e.fmt(f),
+            Self::Layout(errors) => {
+                let lines: Vec<String> = errors
+                    .iter()
+                    .map(|e| match e {
+                        LayoutError::Conflict { old, new } => format!(
+                            "{} and {} are both set; {} is the version-1 spelling of {} — \
+                             keep only {}, then run `git paw config migrate` again",
+                            old.dotted(),
+                            new.dotted(),
+                            old.dotted(),
+                            new.dotted(),
+                            new.dotted()
+                        ),
+                        LayoutError::SupervisorInVersion2 => e.to_string(),
+                    })
+                    .collect();
+                f.write_str(&lines.join("\n"))
+            }
+        }
+    }
+}
+
+/// Rewrites the text of a version-1 config file in the version-2 layout,
+/// keeping its comments, blank lines and the order of every key it does not
+/// move. Driven by [`V1_TO_V2`] and the same `"auto"` and dashboard rules as
+/// [`migrate_v1_to_v2`], so loading the result gives the configuration the
+/// original loads to. Pure: the caller writes the file.
+///
+/// # Errors
+///
+/// [`RewriteError`] when the text does not parse, declares a version this
+/// git-paw cannot read, sets a version-1 location together with its
+/// version-2 location, or declares version 2 with a `[supervisor]` table.
+pub fn rewrite_to_current(text: &str) -> Result<Rewrite, RewriteError> {
+    let doc = toml::from_str::<toml::Table>(text)
+        .map(toml::Value::Table)
+        .map_err(|e| RewriteError::Parse(e.to_string()))?;
+    let mut edit = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| RewriteError::Parse(e.to_string()))?;
+    let version = declared_version(&doc).map_err(RewriteError::Version)?;
+    let errors = layout_errors(&doc, version);
+    if !errors.is_empty() {
+        return Err(RewriteError::Layout(errors));
+    }
+    if version >= CURRENT_CONFIG_VERSION {
+        return Ok(Rewrite::AlreadyCurrent);
+    }
+    let report = rewrite_v1_to_v2(&mut edit, &doc);
+    Ok(Rewrite::Migrated {
+        text: edit.to_string(),
+        report,
+    })
+}
+
+/// Table positions are scaled by this before the rewrite, so a table created
+/// where `[supervisor]` stood can sit between its neighbours.
+const POSITION_GAP: isize = 1000;
+
+/// The rewrite behind [`rewrite_to_current`] on a parsed version-1 file;
+/// `doc` is the same file read as a [`toml::Value`].
+fn rewrite_v1_to_v2(edit: &mut toml_edit::DocumentMut, doc: &toml::Value) -> RewriteReport {
+    use toml_edit::{Item, Table};
+
+    let mut report = RewriteReport::default();
+    let root = edit.as_table_mut();
+    scale_positions(root);
+    let supervisor_position = root
+        .get("supervisor")
+        .and_then(Item::as_table)
+        .and_then(Table::position)
+        .unwrap_or(0);
+    let mut slot = Slot {
+        next: supervisor_position + 1,
+    };
+    stamp_version(root);
+
+    for location in v1_auto_locations(doc) {
+        report.rewritten.push(location.dotted());
+        match &location {
+            V1Auto::Value(table, key) => {
+                let path: Vec<&str> = table.iter().map(String::as_str).collect();
+                if let Some(value) = item_at(root, &path)
+                    .and_then(Item::as_table_like_mut)
+                    .and_then(|t| t.get_mut(key))
+                    .and_then(Item::as_value_mut)
+                {
+                    replace_value(value, toml_edit::Value::from(V1_AUTO_REPLACEMENT));
+                }
+            }
+            V1Auto::ArgsKey(cli) => {
+                let Some(item) = item_at(root, &["clis", cli, "approval_args"]) else {
+                    continue;
+                };
+                let inline = item.is_inline_table();
+                if let Some(args) = item.as_table_like_mut()
+                    && !args.contains_key(V1_AUTO_REPLACEMENT)
+                    && let Some(mut auto) = args.get(V1_AUTO).cloned()
+                {
+                    if let Some(value) = auto.as_value_mut() {
+                        value.decor_mut().clear();
+                    }
+                    args.insert(V1_AUTO_REPLACEMENT, auto);
+                    if inline {
+                        // Re-space the inline table: the old last entry's
+                        // trailing space would otherwise sit before the comma.
+                        args.fmt();
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((_, supervisor)) = root.remove_entry("supervisor") {
+        let mut supervisor = supervisor.into_table().unwrap_or_default();
+        let header = supervisor.decor().prefix().cloned();
+        let mut created = Vec::new();
+        for table in key_destinations(doc) {
+            table_at(root, table, &mut slot, &mut created);
+        }
+        for m in V1_TO_V2 {
+            move_entry(
+                root,
+                &mut supervisor,
+                m,
+                &mut slot,
+                &mut created,
+                &mut report,
+            );
+        }
+        if doc.get("default_mode").is_none() && !root.contains_key("default_mode") {
+            root.insert("default_mode", toml_edit::value("bare"));
+        }
+        if let (Some(header), Some(first)) = (header, created.first())
+            && let Some(table) = item_at(root, first).and_then(Item::as_table_mut)
+        {
+            table.decor_mut().set_prefix(header);
+        }
+    }
+
+    if v1_implies_dashboard(doc) {
+        report.dashboard = true;
+        let last = max_position(root);
+        let dashboard = root.entry("dashboard").or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_position(Some(last + 1));
+            Item::Table(table)
+        });
+        if let Some(dashboard) = dashboard.as_table_like_mut() {
+            dashboard.insert("enabled", toml_edit::value(true));
+        }
+    }
+
+    root.sort_values_by(|a, _, b, _| (a.get() != "version").cmp(&(b.get() != "version")));
+    report
+}
+
+/// The tables the version-1 keys in `doc` move into, `[orchestrator]`
+/// always first (a `[supervisor]` table always yields one), then in the
+/// order `[orchestrator]`, `[workers]`, `[drive]`, each parent before its
+/// children.
+fn key_destinations(doc: &toml::Value) -> Vec<&'static [&'static str]> {
+    let mut tables: Vec<&'static [&'static str]> = vec![ORCH];
+    for m in V1_TO_V2 {
+        if let (Some(_), KeyTarget::Moved(to)) = (m.from.key, m.to)
+            && !to.table.is_empty()
+            && m.from.get(doc).is_some()
+            && !tables.contains(&to.table)
+        {
+            tables.push(to.table);
+        }
+    }
+    let family = |t: &[&str]| {
+        ["orchestrator", "workers", "drive"]
+            .iter()
+            .position(|f| t.first() == Some(f))
+            .unwrap_or(usize::MAX)
+    };
+    tables.sort_by_key(|t| (family(t), t.len()));
+    tables
+}
+
+/// The next position for a table created where `[supervisor]` stood.
+struct Slot {
+    next: isize,
+}
+
+impl Slot {
+    fn take(&mut self) -> isize {
+        let at = self.next;
+        self.next += 1;
+        at
+    }
+}
+
+/// Moves one mapping row's location out of `supervisor` into `root`, keeping
+/// its comments, or drops it; records what it did in `report`.
+fn move_entry(
+    root: &mut toml_edit::Table,
+    supervisor: &mut toml_edit::Table,
+    m: &KeyMove,
+    slot: &mut Slot,
+    created: &mut Vec<Vec<&'static str>>,
+    report: &mut RewriteReport,
+) {
+    use toml_edit::{Item, Key};
+
+    let (from_parent, from_name) = split(m.from);
+    let source = match from_parent {
+        [_] => Some(supervisor),
+        [_, rest @ ..] => item_at(supervisor, rest).and_then(standard_table),
+        [] => None,
+    };
+    let Some((key, mut item)) = source.and_then(|t| t.remove_entry(from_name)) else {
+        return;
+    };
+    let KeyTarget::Moved(to) = m.to else {
+        report.dropped.push(m.from.dotted());
+        return;
+    };
+    report.moved.push((m.from.dotted(), to.dotted()));
+    if m.from == SUPERVISOR_ENABLED
+        && let Some(value) = item.as_value_mut()
+    {
+        let coordinated = value.as_bool().unwrap_or(false);
+        replace_value(
+            value,
+            toml_edit::Value::from(if coordinated { "coordinated" } else { "bare" }),
+        );
+    }
+    if let Item::Table(table) = &mut item
+        && table.is_dotted()
+    {
+        table.set_dotted(false);
+        table.set_position(Some(slot.take()));
+    }
+    let (to_parent, to_name) = split(to);
+    let key = if key.get() == to_name {
+        key
+    } else {
+        let mut renamed = Key::new(to_name);
+        *renamed.leaf_decor_mut() = key.leaf_decor().clone();
+        renamed
+    };
+    let dest = table_at(root, to_parent, slot, created);
+    dest.insert_formatted(&key, item);
+}
+
+/// A location's parent table and its last name: the key for a key location,
+/// the table's own name for a table location.
+fn split(path: KeyPath) -> (&'static [&'static str], &'static str) {
+    if let Some(key) = path.key {
+        (path.table, key)
+    } else {
+        let (name, parent) = path.table.split_last().unwrap_or((&"", &[]));
+        (parent, name)
+    }
+}
+
+/// The table at `path` below `root`, if every segment is a table or an
+/// inline table.
+fn item_at<'a>(root: &'a mut toml_edit::Table, path: &[&str]) -> Option<&'a mut toml_edit::Item> {
+    let (last, parents) = path.split_last()?;
+    let mut at: &mut dyn toml_edit::TableLike = root;
+    for segment in parents {
+        at = at.get_mut(segment)?.as_table_like_mut()?;
+    }
+    at.get_mut(last)
+}
+
+/// `item` as a standard table, converting an inline table in place.
+fn standard_table(item: &mut toml_edit::Item) -> Option<&mut toml_edit::Table> {
+    if item.is_inline_table() {
+        let inline = std::mem::take(item);
+        *item = toml_edit::Item::Table(inline.into_table().ok()?);
+    }
+    item.as_table_mut()
+}
+
+/// The standard table at `path` below `root`, creating each missing table
+/// (implicit for a parent, with a header at the next [`Slot`] for the last)
+/// and converting an inline table it passes through. Each table it gives a
+/// header to is pushed onto `created`.
+fn table_at<'a>(
+    root: &'a mut toml_edit::Table,
+    path: &'static [&'static str],
+    slot: &mut Slot,
+    created: &mut Vec<Vec<&'static str>>,
+) -> &'a mut toml_edit::Table {
+    let mut at = root;
+    for (i, segment) in path.iter().enumerate() {
+        let item = at.entry(segment).or_insert_with(|| {
+            let mut table = toml_edit::Table::new();
+            table.set_implicit(true);
+            toml_edit::Item::Table(table)
+        });
+        if item.is_inline_table() {
+            let inline = std::mem::take(item);
+            let mut table = inline.into_table().unwrap_or_default();
+            table.set_position(Some(slot.take()));
+            *item = toml_edit::Item::Table(table);
+        } else if !item.is_table() {
+            // A scalar where a table belongs cannot load either way; replace it.
+            *item = toml_edit::Item::Table(toml_edit::Table::new());
+        }
+        let Some(table) = item.as_table_mut() else {
+            unreachable!("made a table above");
+        };
+        if i + 1 == path.len() && table.is_implicit() {
+            table.set_implicit(false);
+            table.set_position(Some(slot.take()));
+            table.decor_mut().set_prefix("\n");
+            created.push(path.to_vec());
+        }
+        at = table;
+    }
+    at
+}
+
+/// Multiplies every table position by [`POSITION_GAP`].
+fn scale_positions(table: &mut toml_edit::Table) {
+    if let Some(at) = table.position() {
+        table.set_position(Some(at * POSITION_GAP));
+    }
+    for (_, item) in table.iter_mut() {
+        match item {
+            toml_edit::Item::Table(t) => scale_positions(t),
+            toml_edit::Item::ArrayOfTables(a) => a.iter_mut().for_each(scale_positions),
+            _ => {}
+        }
+    }
+}
+
+/// The largest table position in the document.
+fn max_position(table: &toml_edit::Table) -> isize {
+    table
+        .iter()
+        .map(|(_, item)| match item {
+            toml_edit::Item::Table(t) => max_position(t),
+            toml_edit::Item::ArrayOfTables(a) => a.iter().map(max_position).max().unwrap_or(0),
+            _ => 0,
+        })
+        .chain(table.position())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Replaces `value`, keeping the whitespace and comments around it.
+fn replace_value(value: &mut toml_edit::Value, mut new: toml_edit::Value) {
+    *new.decor_mut() = value.decor().clone();
+    *value = new;
+}
+
+/// Writes `version = 2`. A file without `version` gets it as its first line,
+/// below a header comment that a blank line separates from the rest.
+fn stamp_version(root: &mut toml_edit::Table) {
+    let version = toml_edit::Value::from(i64::from(CURRENT_CONFIG_VERSION));
+    if let Some(existing) = root
+        .get_mut("version")
+        .and_then(toml_edit::Item::as_value_mut)
+    {
+        replace_value(existing, version);
+        return;
+    }
+    let mut key = toml_edit::Key::new("version");
+    let split_header = |text: &str| -> (String, String) {
+        match text.rfind("\n\n") {
+            Some(at) => (text[..at + 2].to_string(), text[at + 2..].to_string()),
+            None => (String::new(), text.to_string()),
+        }
+    };
+    let first_key = root
+        .iter()
+        .find(|(_, item)| item.is_value())
+        .map(|(k, _)| k.to_string());
+    if let Some(name) = first_key {
+        if let Some(mut first) = root.key_mut(&name) {
+            let text = prefix_text(first.leaf_decor());
+            let (header, rest) = split_header(&text);
+            key.leaf_decor_mut().set_prefix(header);
+            first.leaf_decor_mut().set_prefix(rest);
+        }
+    } else if let Some(path) = first_table_path(root) {
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        if let Some(first) = item_at(root, &path).and_then(toml_edit::Item::as_table_mut) {
+            let text = prefix_text(first.decor());
+            let (header, rest) = split_header(&text);
+            key.leaf_decor_mut().set_prefix(header);
+            first.decor_mut().set_prefix(format!("\n{rest}"));
+        }
+    }
+    root.insert_formatted(&key, toml_edit::Item::Value(version));
+}
+
+/// The text of a decor's prefix, empty when it has none or the default.
+fn prefix_text(decor: &toml_edit::Decor) -> String {
+    decor
+        .prefix()
+        .and_then(toml_edit::RawString::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The path of the table with a header that the file renders first.
+fn first_table_path(root: &toml_edit::Table) -> Option<Vec<String>> {
+    fn visit(
+        table: &toml_edit::Table,
+        path: &mut Vec<String>,
+        best: &mut Option<(isize, Vec<String>)>,
+    ) {
+        for (key, item) in table {
+            let toml_edit::Item::Table(t) = item else {
+                continue;
+            };
+            path.push(key.to_string());
+            if let Some(at) = t.position().filter(|_| !t.is_implicit() && !t.is_dotted())
+                && best.as_ref().is_none_or(|(b, _)| at < *b)
+            {
+                *best = Some((at, path.clone()));
+            }
+            visit(t, path, best);
+            path.pop();
+        }
+    }
+    let mut best = None;
+    visit(root, &mut Vec::new(), &mut best);
+    best.map(|(_, path)| path)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

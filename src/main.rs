@@ -513,6 +513,23 @@ fn run(command: Command) -> Result<(), PawError> {
             )?;
             Ok(())
         }
+        Command::Config {
+            action: git_paw::cli::ConfigAction::Migrate { dry_run, path },
+        } => {
+            let path = if let Some(path) = path {
+                path
+            } else {
+                let cwd = std::env::current_dir().map_err(|e| {
+                    PawError::SessionError(format!("cannot read current directory: {e}"))
+                })?;
+                git_paw::config::repo_config_path(&git_paw::git::validate_repo(&cwd)?)
+            };
+            commands::config::config_migrate(
+                &path,
+                commands::config::ConfigMigrateOptions { dry_run },
+                &mut CliOutput,
+            )
+        }
         Command::Completions { shell } => commands::completions::cmd_completions(shell),
         Command::Selftest => git_paw::selftest::run(),
     }

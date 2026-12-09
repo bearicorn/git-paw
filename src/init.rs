@@ -778,13 +778,13 @@ fn migrate_existing_config(path: &Path) -> Result<ConfigMigration, PawError> {
         missing_keys.retain(|(key, _)| key != "version");
         println!(
             "  Left .git-paw/config.toml unversioned: it uses the version-1 [supervisor] \
-             table; run `git paw config check` to see each key's version-2 name"
+             table; run `git paw config migrate` to rewrite it with the version-2 names"
         );
     } else if uses_version1_auto(&existing) {
         missing_keys.retain(|(key, _)| key != "version");
         println!(
             "  Left .git-paw/config.toml unversioned: it uses the version-1 approval \
-             value \"auto\"; run `git paw config check` to see where and what it means"
+             value \"auto\"; run `git paw config migrate` to rewrite it as \"accept-edits\""
         );
     }
 

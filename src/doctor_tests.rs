@@ -696,7 +696,7 @@ fn config_warnings_name_each_field_and_point_at_config_check_when_several() {
         (
             "[supervisor]\nenabled = true\n",
             vec!["[supervisor] enabled", "default_mode"],
-            true,
+            false,
         ),
     ] {
         let checks = check_config(&ConfigProbe {
@@ -719,6 +719,11 @@ fn config_warnings_name_each_field_and_point_at_config_check_when_several() {
             remedy.contains("git paw config check"),
             points_at_config_check,
             "{raw}: {remedy}"
+        );
+        assert_eq!(
+            remedy.contains("git paw config migrate"),
+            raw.contains("[supervisor]\n"),
+            "a version-1 key's remedy names the migrate command: {raw}: {remedy}"
         );
         assert_eq!(
             named(&checks, "config.toml").status,
