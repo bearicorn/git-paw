@@ -20,7 +20,7 @@ command transcripts out of it.
 
 - Do not publish broker messages, statuses, verdicts or learnings, and do not
   send keystrokes or messages to any agent's terminal.
-- Do not start, pause, stop, purge or attach to any session.
+- Do not start, pause, stop, purge, forget or attach to any session.
 - Do not run another delegate.
 - Do not create, edit or delete files unless your approval level permits
   edits (`auto`). At `manual`, treat the repository as read-only.

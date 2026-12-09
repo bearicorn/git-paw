@@ -165,3 +165,12 @@ fn spec_driven_launch_documents_the_openspec_telemetry_opt_out() {
     assert!(s.contains("worker panes"));
     assert!(s.contains("https://github.com/fission-ai/openspec"));
 }
+
+// skill-agent / Scenario: The guide names forget for an emptied stopped session
+#[test]
+fn session_lifecycle_names_forget_for_an_emptied_stopped_session() {
+    let s = section("session-lifecycle.md", "### Refilling an emptied session");
+    assert!(s.contains("when no new wave follows"));
+    assert!(s.contains("`git paw forget` drops a stopped session that records no agents"));
+    assert!(s.contains("keeps every worktree and branch"));
+}

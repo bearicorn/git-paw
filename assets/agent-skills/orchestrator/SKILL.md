@@ -238,6 +238,13 @@ session's roster lists no agents, run `git paw start` with the wave's selection 
 `--branches` or `--from-all-specs`) at the repository root: it replaces that session and
 launches the selection. Do not run `git paw purge` on it first.
 
+**End a finished session with stop, remove and forget; do not purge it.** When no new wave
+follows, run `git paw stop`, then `git paw remove <branch>` for each agent, then
+`git paw forget`, which drops the emptied session's record and keeps every worktree and
+branch. Do not run `git paw purge`, and do not add `--force` to `remove`. When
+`git paw remove` refuses a worktree because of uncommitted changes, report that branch to
+the operator and leave it: do not use `--force`, and do not run `git paw purge`.
+
 **A host-wake escalation names workers to check.** After the computer sleeps, the drive
 loop relaunches exited workers and nudges idle ones itself. A worker that was busy is
 left alone and named, with the sleep length, in one escalation: a command the sleep

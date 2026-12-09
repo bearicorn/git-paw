@@ -285,15 +285,28 @@ pub(crate) fn discard_session(
     out: &mut dyn Output,
 ) -> Result<(), PawError> {
     let sessions_dir = session::session_state_dir()?;
+    discard_session_in(repo_root, &sessions_dir, existing, &mut kill_live_tmux, out)
+}
+
+/// [`discard_session`] against an explicit sessions dir and tmux kill, so
+/// `forget` can pass a kill that does nothing: it has already confirmed the
+/// tmux session is gone and must never signal a process.
+pub(crate) fn discard_session_in(
+    repo_root: &Path,
+    sessions_dir: &Path,
+    existing: &Session,
+    kill_tmux: &mut dyn FnMut(&str) -> Result<(), PawError>,
+    out: &mut dyn Output,
+) -> Result<(), PawError> {
     let mut confirm = |_: &str| -> Result<bool, PawError> { Ok(true) };
     let result = purge_with_prompt(
         repo_root,
-        &sessions_dir,
+        sessions_dir,
         existing,
         true,
         DirtyWorktreePolicy::Keep,
         &mut confirm,
-        &mut kill_live_tmux,
+        kill_tmux,
         out,
     )?;
     if let PromptResult::KeptDirty(dirty) = result {

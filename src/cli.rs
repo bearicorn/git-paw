@@ -656,7 +656,10 @@ pub enum Command {
                       purges stale sessions with uncommitted work, losing it. --stale \
                       defaults to the current repository; pass \
                       --all-repos to sweep stale receipts across every repository on the \
-                      machine (still never touches a live session).\n\n\
+                      machine (still never touches a live session). A session stopped with \
+                      `git paw stop` is never stale; once `git paw remove` has emptied it, \
+                      `git paw forget` drops its record without touching worktrees or \
+                      branches.\n\n\
                       Examples:\n  git paw purge\n  git paw purge --force\n  \
                       git paw purge --stale\n  git paw purge --stale --force\n  \
                       git paw purge --stale --all-repos"
@@ -684,6 +687,28 @@ pub enum Command {
         )]
         all_repos: bool,
     },
+
+    /// Drop a stopped session's record once it lists no agents; deletes no worktree or branch
+    #[command(
+        about = "Drop a stopped session's record once it lists no agents; deletes no worktree or branch",
+        long_about = "Drops the current repository's session record when its tmux session is \
+                      gone and it lists no agents: the session file, the discovery file, the \
+                      broker log, the AGENTS.md boot block and the post-rewrite hook. No \
+                      worktree or branch is deleted, and no process is signalled. It never \
+                      prompts.\n\n\
+                      To end a finished session without `git paw purge`, run `git paw stop`, \
+                      then `git paw remove <branch>` for each agent (it refuses a worktree with \
+                      uncommitted changes), then `git paw forget`.\n\n\
+                      Refusals (nothing changed, non-zero exit): a session whose tmux session \
+                      is running, or whose state cannot be confirmed, names `git paw stop`; a \
+                      session that still records agents lists `git paw remove <branch>` for \
+                      each. With no session in this repository it says so and exits 0.\n\n\
+                      Examples:\n  \
+                      git paw stop\n  \
+                      git paw remove feat/auth\n  \
+                      git paw forget"
+    )]
+    Forget,
 
     /// Show session state for the current repo
     #[command(
@@ -2484,6 +2509,34 @@ mod tests {
             err_msg.contains("unexpected argument '--force'"),
             "error message: {err_msg}"
         );
+    }
+
+    // -- Forget subcommand --
+
+    #[test]
+    fn forget_parses() {
+        match parse(&["forget"]).command.unwrap() {
+            Command::Forget => {}
+            other => panic!("expected Forget, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn forget_rejects_force_flag() {
+        let err = Cli::try_parse_from(["git-paw", "forget", "--force"]).unwrap_err();
+        assert!(
+            err.to_string().contains("unexpected argument '--force'"),
+            "error message: {err}"
+        );
+    }
+
+    #[test]
+    fn forget_help_says_what_it_keeps() {
+        let err = Cli::try_parse_from(["git-paw", "forget", "--help"]).unwrap_err();
+        let help = err.to_string();
+        assert!(help.contains("No worktree or branch is deleted"), "{help}");
+        assert!(help.contains("git paw stop"), "{help}");
+        assert!(help.contains("git paw remove"), "{help}");
     }
 
     // -- Purge subcommand --

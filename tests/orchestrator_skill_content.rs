@@ -1279,6 +1279,50 @@ fn independent_p_tasks_keep_the_existing_merge_order() {
     );
 }
 
+// skill-agent / Scenario: The skill ends a session with stop, remove and forget
+#[test]
+fn a_finished_session_ends_with_stop_remove_and_forget() {
+    let skill = collapse(&template());
+    let start = skill
+        .find("end a finished session with stop, remove and forget")
+        .expect("the session-ending paragraph");
+    let para = &skill[start..];
+    let para = &para[..para.find("**a host-wake").unwrap_or(para.len())];
+    let stop = para.find("`git paw stop`").expect("names stop");
+    let remove = para
+        .find("`git paw remove <branch>`")
+        .expect("names remove");
+    let forget = para.find("`git paw forget`").expect("names forget");
+    assert!(
+        stop < remove && remove < forget,
+        "stop, remove, forget in order"
+    );
+    let without_prohibitions = para
+        .replace("do not purge it", "")
+        .replace("do not run `git paw purge`", "");
+    assert!(
+        !without_prohibitions.contains("purge"),
+        "the session-ending step mentions purge other than to forbid it: {para}"
+    );
+}
+
+// skill-agent / Scenario: The skill hands a refused remove to the operator
+#[test]
+fn a_refused_remove_goes_to_the_operator() {
+    let skill = collapse(&template());
+    let start = skill
+        .find("end a finished session with stop, remove and forget")
+        .expect("the session-ending paragraph");
+    let para = &skill[start..];
+    let refused = para
+        .find("refuses a worktree because of uncommitted changes")
+        .map(|i| &para[i..])
+        .expect("the refused-remove sentence");
+    assert!(refused.contains("report that branch to the operator"));
+    assert!(refused.contains("do not use `--force`"));
+    assert!(refused.contains("do not run `git paw purge`"));
+}
+
 // supervisor-skill-discipline / Scenario: The skill names feedback-gate --tell
 // for typed feedback
 #[test]
