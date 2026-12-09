@@ -514,8 +514,14 @@ pub(crate) fn changed_paths_since_with(
 /// finish queue: `git -c rebase.autoStash=false -c rebase.updateRefs=false
 /// rebase refs/heads/<target>`, so user config can neither stash uncommitted
 /// work into the rebase nor move other local branches, and a same-named tag
-/// cannot stand in for the target. A failed rebase is aborted, leaving the
-/// branch at its pre-rebase tip.
+/// cannot stand in for the target.
+///
+/// When the rebase stops on conflicts, `resolve` is asked for each unmerged
+/// path with its common version (stage 1), the rebased side (stage 2) and
+/// the replayed commit (stage 3). If it returns content for every path, that
+/// content is written and staged and the rebase continues, at most once per
+/// replayed commit. Any other stop is aborted, leaving the branch at its
+/// pre-rebase tip.
 ///
 /// # Errors
 /// Returns [`PawError::WorktreeError`] with git's first error line when the
@@ -524,10 +530,31 @@ pub(crate) fn rebase_worktree_onto_with(
     runner: &dyn CommandRunner,
     worktree: &Path,
     target: &str,
+    resolve: &dyn Fn(&str, &str, &str, &str) -> Option<String>,
 ) -> Result<(), PawError> {
     let cwd = worktree.to_string_lossy();
     let target_ref = heads_ref(target);
-    let output = runner
+    let replayed = runner
+        .run(
+            "git",
+            &[
+                "-C",
+                &cwd,
+                "rev-list",
+                "--count",
+                &format!("{target_ref}..HEAD"),
+            ],
+        )
+        .ok()
+        .filter(|o| o.success)
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<usize>()
+                .ok()
+        })
+        .unwrap_or(0);
+    let mut output = runner
         .run(
             "git",
             &[
@@ -542,6 +569,17 @@ pub(crate) fn rebase_worktree_onto_with(
             ],
         )
         .map_err(|e| PawError::WorktreeError(format!("failed to run git rebase: {e}")))?;
+    for _ in 0..replayed {
+        if output.success || !resolve_stop(runner, worktree, resolve) {
+            break;
+        }
+        output = runner
+            .run(
+                "git",
+                &["-C", &cwd, "-c", "core.editor=true", "rebase", "--continue"],
+            )
+            .map_err(|e| PawError::WorktreeError(format!("failed to run git rebase: {e}")))?;
+    }
     if output.success {
         return Ok(());
     }
@@ -556,6 +594,88 @@ pub(crate) fn rebase_worktree_onto_with(
         .trim()
         .to_string();
     Err(PawError::WorktreeError(why))
+}
+
+/// Resolves a stopped rebase in `worktree` through `resolve` and stages the
+/// result. `false`, with nothing written, when there is no unmerged path or
+/// `resolve` declines any of them.
+fn resolve_stop(
+    runner: &dyn CommandRunner,
+    worktree: &Path,
+    resolve: &dyn Fn(&str, &str, &str, &str) -> Option<String>,
+) -> bool {
+    let cwd = worktree.to_string_lossy();
+    let Some(unmerged) = runner
+        .run(
+            "git",
+            &["-C", &cwd, "diff", "--name-only", "-z", "--diff-filter=U"],
+        )
+        .ok()
+        .filter(|o| o.success)
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split('\0')
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+    else {
+        return false;
+    };
+    let stage = |n: u8, path: &str| {
+        runner
+            .run(
+                "git",
+                &["-C", &cwd, "cat-file", "blob", &format!(":{n}:{path}")],
+            )
+            .ok()
+            .filter(|o| o.success)
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+    };
+    let mut merged = Vec::with_capacity(unmerged.len());
+    for path in &unmerged {
+        let (Some(base), Some(ours), Some(theirs)) =
+            (stage(1, path), stage(2, path), stage(3, path))
+        else {
+            return false;
+        };
+        let Some(content) = resolve(path, &base, &ours, &theirs) else {
+            return false;
+        };
+        merged.push((path, content));
+    }
+    if merged.is_empty() {
+        return false;
+    }
+    for (path, content) in merged {
+        let staged = std::fs::write(worktree.join(path), content).is_ok()
+            && runner
+                .run("git", &["-C", &cwd, "add", "--", path])
+                .is_ok_and(|o| o.success);
+        if !staged {
+            return false;
+        }
+    }
+    true
+}
+
+/// The text of `path` at commit `rev`, `None` when it does not exist there
+/// or is not UTF-8.
+pub(crate) fn file_at_with(
+    runner: &dyn CommandRunner,
+    repo_root: &Path,
+    rev: &str,
+    path: &str,
+) -> Option<String> {
+    let cwd = repo_root.to_string_lossy();
+    runner
+        .run(
+            "git",
+            &["-C", &cwd, "cat-file", "blob", &format!("{rev}:{path}")],
+        )
+        .ok()
+        .filter(|o| o.success)
+        .and_then(|o| String::from_utf8(o.stdout).ok())
 }
 
 /// Returns `branch`, checked out in `worktree`, from `after` (the tip a
@@ -5131,6 +5251,9 @@ mod finish_helper_tests {
 
     const R: RealCommandRunner = RealCommandRunner;
 
+    /// A resolver that declines every conflict.
+    const NO_RESOLVE: fn(&str, &str, &str, &str) -> Option<String> = |_, _, _, _| None;
+
     fn git(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
             .current_dir(dir)
@@ -5424,7 +5547,7 @@ mod finish_helper_tests {
     fn restore_branch_tip_undoes_a_rebase_and_one_left_in_progress() {
         let (_s, repo, wt) = repo_with_worktree();
         let before = tip(&repo, "feat/x");
-        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        rebase_worktree_onto_with(&R, &wt, "release", &NO_RESOLVE).unwrap();
         let after = tip(&repo, "feat/x");
         assert_ne!(after, before);
 
@@ -5453,7 +5576,7 @@ mod finish_helper_tests {
     fn restore_refuses_to_reset_over_uncommitted_tracked_work() {
         let (_s, repo, wt) = repo_with_worktree();
         let before = tip(&repo, "feat/x");
-        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        rebase_worktree_onto_with(&R, &wt, "release", &NO_RESOLVE).unwrap();
         let after = tip(&repo, "feat/x");
         std::fs::write(wt.join("x.txt"), "work in progress\n").unwrap();
 
@@ -5471,7 +5594,7 @@ mod finish_helper_tests {
     fn restore_refuses_a_worktree_moved_past_the_rebased_tip() {
         let (_s, repo, wt) = repo_with_worktree();
         let before = tip(&repo, "feat/x");
-        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        rebase_worktree_onto_with(&R, &wt, "release", &NO_RESOLVE).unwrap();
         let after = tip(&repo, "feat/x");
         commit_file(&wt, "later.txt", "later\n");
 
@@ -5491,7 +5614,7 @@ mod finish_helper_tests {
         std::fs::write(wt.join("x.txt"), "uncommitted\n").unwrap();
 
         assert!(
-            rebase_worktree_onto_with(&R, &wt, "release").is_err(),
+            rebase_worktree_onto_with(&R, &wt, "release", &NO_RESOLVE).is_err(),
             "autoStash is off: unstaged changes refuse the rebase"
         );
         assert_eq!(tip(&repo, "feat/x"), before);
@@ -5501,7 +5624,7 @@ mod finish_helper_tests {
         );
 
         git(&wt, &["checkout", "--", "x.txt"]);
-        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        rebase_worktree_onto_with(&R, &wt, "release", &NO_RESOLVE).unwrap();
         assert_eq!(tip(&repo, "stacked"), stacked, "updateRefs is off");
     }
 
@@ -5509,8 +5632,72 @@ mod finish_helper_tests {
     fn queue_rebase_targets_the_branch_not_a_same_named_tag() {
         let (_s, repo, wt) = repo_with_worktree();
         git(&repo, &["tag", "release", "main"]);
-        rebase_worktree_onto_with(&R, &wt, "release").unwrap();
+        rebase_worktree_onto_with(&R, &wt, "release", &NO_RESOLVE).unwrap();
         assert!(is_ancestor_with(&R, &repo, "refs/heads/release", "refs/heads/feat/x").unwrap());
+    }
+
+    const TASKS: &str = "- [ ] T019\n- [ ] T020\n";
+
+    /// `release` ticks T019 and `feat/x` ticks T020 of a shared `tasks.md`,
+    /// on adjacent lines, so a rebase of `feat/x` onto `release` stops.
+    fn adjacent_ticks() -> (TempDir, PathBuf, PathBuf) {
+        let (sandbox, repo, wt) = repo_with_worktree();
+        commit_file(&repo, "tasks.md", TASKS);
+        git(&repo, &["branch", "-f", "release", "main"]);
+        git(&wt, &["reset", "-q", "--hard", "main"]);
+        commit_file(&wt, "x.txt", "x\n");
+        commit_file(&wt, "tasks.md", "- [ ] T019\n- [x] T020\n");
+        git(&repo, &["checkout", "-q", "release"]);
+        commit_file(&repo, "tasks.md", "- [x] T019\n- [ ] T020\n");
+        git(&repo, &["checkout", "-q", "main"]);
+        (sandbox, repo, wt)
+    }
+
+    fn resolve_ticks(path: &str, base: &str, ours: &str, theirs: &str) -> Option<String> {
+        crate::commands::finish::plan::resolve_checkbox_conflict(path, base, ours, theirs)
+    }
+
+    #[test]
+    fn a_rebase_stopped_on_checkbox_ticks_continues_with_their_union() {
+        let (_s, repo, wt) = adjacent_ticks();
+
+        rebase_worktree_onto_with(&R, &wt, "release", &resolve_ticks).unwrap();
+
+        assert!(is_ancestor_with(&R, &repo, "refs/heads/release", "refs/heads/feat/x").unwrap());
+        assert_eq!(
+            std::fs::read_to_string(wt.join("tasks.md")).unwrap(),
+            "- [x] T019\n- [x] T020\n"
+        );
+        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+        assert_eq!(git(&wt, &["rev-list", "--count", "release..feat/x"]), "2");
+    }
+
+    #[test]
+    fn a_rebase_stopped_on_ticks_and_a_source_conflict_aborts_at_the_old_tip() {
+        let (_s, repo, wt) = adjacent_ticks();
+        commit_file(&wt, "base.txt", "feat's base\n");
+        git(&repo, &["checkout", "-q", "release"]);
+        commit_file(&repo, "base.txt", "release's base\n");
+        git(&repo, &["checkout", "-q", "main"]);
+        let before = tip(&repo, "feat/x");
+
+        assert!(rebase_worktree_onto_with(&R, &wt, "release", &resolve_ticks).is_err());
+
+        assert_eq!(tip(&repo, "feat/x"), before);
+        assert_eq!(git(&wt, &["branch", "--show-current"]), "feat/x");
+        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_rebase_stopped_on_a_reworded_task_line_aborts_at_the_old_tip() {
+        let (_s, repo, wt) = adjacent_ticks();
+        commit_file(&wt, "tasks.md", "- [ ] T019\n- [x] T020, reworded\n");
+        let before = tip(&repo, "feat/x");
+
+        assert!(rebase_worktree_onto_with(&R, &wt, "release", &resolve_ticks).is_err());
+
+        assert_eq!(tip(&repo, "feat/x"), before);
+        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
     }
 
     #[test]

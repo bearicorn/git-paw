@@ -282,7 +282,14 @@ Test: `tests/finish_queue_e2e.rs::a_dirty_worktree_in_a_queue_is_skipped_and_the
 
 ### Requirement: Mechanical rebase only of provably disjoint branches
 
-With `--rebase`, a queued branch the target cannot fast-forward to SHALL be rebased by git-paw only when: no path changed on both sides since their merge base; `git merge-tree --write-tree` reports no conflict; its worktree has no uncommitted change to any tracked file, managed files included; it is not published (no upstream, and no remote-tracking ref holds any of its commits since the merge base); and a test command is configured. Otherwise it SHALL be skipped untouched.
+With `--rebase`, a branch the target cannot fast-forward to SHALL be rebased only when:
+
+- No path changed on both sides since the merge base, and `git merge-tree` reports no conflict, except a checkbox-only `tasks.md`.
+- Its worktree has no uncommitted tracked change.
+- It is not published.
+- A test command is configured.
+
+Otherwise it SHALL be skipped untouched. A checkbox-only `tasks.md` differs from the merge base on both sides only by `- [ ]` becoming `- [x]` or `- [X]`.
 
 #### Scenario: Disjoint branch is rebased and integrated
 
@@ -325,6 +332,31 @@ Test: `tests/finish_queue_e2e.rs::uncommitted_tracked_managed_files_block_the_re
 - **THEN** `feat/b` SHALL be skipped as published and SHALL NOT be rebased
 
 Test: `src/commands/finish/plan.rs::decide_rebase_rebases_only_when_every_precondition_holds`, `src/git.rs::a_branch_with_an_upstream_or_any_commit_on_a_remote_is_published`
+
+#### Scenario: Ticks on adjacent lines of a shared tasks.md do not block the rebase
+
+- **GIVEN** `task/T019` and `task/T020` cut from the same base, touching different source files, each ticking only its own adjacent line in `specs/002-feature/tasks.md`, and a configured test command that passes
+- **WHEN** the operator runs `git paw finish --rebase task/T019 task/T020`
+- **THEN** `task/T020` SHALL NOT be skipped for an overlapping or conflicting `tasks.md`
+- **AND** the report SHALL mark `task/T020` as integrated after rebase
+
+Test: `tests/finish_queue_e2e.rs::adjacent_ticks_in_a_shared_tasks_md_are_rebased_as_their_union`
+
+#### Scenario: A task file with a change other than ticks still skips
+
+- **GIVEN** `feat/a` ticks a box in `tasks.md`, and `feat/b` ticks a box and also rewords a task line in the same file
+- **WHEN** `git paw finish --rebase feat/a feat/b` reaches `feat/b`
+- **THEN** `feat/b` SHALL be skipped with `tasks.md` named as an overlapping path and SHALL NOT be rebased
+
+Test: `tests/finish_queue_e2e.rs::a_tasks_md_ticked_and_reworded_is_skipped_as_overlapping`
+
+#### Scenario: Unticking is not a checkbox-only change
+
+- **GIVEN** a `tasks.md` whose branch side turns a `- [x]` back into `- [ ]`, while the target ticks another box
+- **WHEN** the queue reaches the branch
+- **THEN** the branch SHALL be skipped with `tasks.md` named and SHALL NOT be rebased
+
+Test: `tests/finish_queue_e2e.rs::a_tasks_md_unticked_on_the_branch_is_skipped_as_overlapping`
 
 ### Requirement: A live agent's surface is held through a mechanical rebase
 
@@ -521,3 +553,43 @@ Test: `src/commands/finish/mod.rs::a_fast_forward_lands_the_planned_commit_even_
 - **THEN** the target SHALL NOT move, the queue SHALL exit 1 reporting `feat/b` as rebased and not restored, and `feat/b` SHALL get no rebase directive
 
 Test: `tests/finish_queue_e2e.rs::a_branch_moved_during_the_retest_is_reported_unrestored_without_a_directive`
+
+### Requirement: Checkbox-only task-file conflicts are resolved as the union of ticks
+
+When a mechanical rebase stops, git-paw SHALL continue only if every conflicted path is a `tasks.md` whose two sides each differ from their common version only by ticked boxes, writing the common version with every line ticked that either side ticked. Any other conflict SHALL abort and restore the branch, as for any failed rebase. Before the re-test, each such file SHALL equal the union of the branch's and the target's ticks, or the branch SHALL be restored and skipped.
+
+#### Scenario: The rebased task file carries both sides' ticks
+
+- **GIVEN** the target already integrated a branch that ticked `T019`, and `task/T020` ticked `T020` on the next line
+- **WHEN** `git paw finish --rebase` rebases `task/T020`
+- **THEN** the target's `tasks.md` after the fast-forward SHALL show both `T019` and `T020` as `- [x]`
+- **AND** every other line of that file SHALL equal the merge base's line
+
+Test: `tests/finish_queue_e2e.rs::adjacent_ticks_in_a_shared_tasks_md_are_rebased_as_their_union`, `src/git.rs::a_rebase_stopped_on_checkbox_ticks_continues_with_their_union`
+
+#### Scenario: A conflict in another file during the rebase aborts and restores
+
+- **GIVEN** a branch predicted clean whose rebase stops on a `tasks.md` checkbox conflict and on a conflict in a source file
+- **WHEN** the queue rebases it
+- **THEN** the rebase SHALL be aborted, the branch SHALL be at its pre-rebase tip with no rebase in progress, and the branch SHALL be skipped
+
+Test: `src/git.rs::a_rebase_stopped_on_ticks_and_a_source_conflict_aborts_at_the_old_tip`
+
+#### Scenario: A failing re-test after a union restores the branch
+
+- **GIVEN** a branch whose only conflict is a checkbox-only `tasks.md` and a test command that fails on the rebased tip
+- **WHEN** the queue rebases and re-tests it
+- **THEN** the branch SHALL be returned to its pre-rebase tip and skipped
+- **AND** the target SHALL NOT move
+
+Test: `tests/finish_queue_e2e.rs::a_failing_retest_after_a_tick_union_restores_the_branch`
+
+#### Scenario: Classifier and union are exact
+
+- **GIVEN** a base `tasks.md` and two versions of it
+- **WHEN** each version is classified against the base
+- **THEN** a version whose only changes turn `[ ]` into `[x]` or `[X]` SHALL be checkbox-only
+- **AND** a version that unticks, rewords, adds, removes or reorders a line SHALL NOT be checkbox-only
+- **AND** the union of two checkbox-only versions SHALL be the base with every line ticked that either version ticked
+
+Test: `src/commands/finish/plan.rs::is_checkbox_only_accepts_only_ticks`, `src/commands/finish/plan.rs::union_ticks_keeps_every_tick_and_the_base_layout`
