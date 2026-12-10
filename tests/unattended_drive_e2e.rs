@@ -240,6 +240,8 @@ fn read_manual_decision_log(repo: &Path) -> String {
 
 /// Polls until the broker log carries a line containing every needle, or the
 /// budget elapses.
+/// The broker writes its log to disk every 5 s, so a budget must cover at
+/// least one full write interval plus a slow runner's delay.
 fn wait_for_broker_log(home: &Path, needles: &[&str], budget: Duration) -> bool {
     let deadline = Instant::now() + budget;
     loop {
@@ -758,7 +760,7 @@ fn unattended_rebinds_a_loop_to_a_live_session_after_an_interrupt() {
         wait_for_broker_log(
             home.path(),
             &["[drive] loop exited: interrupted"],
-            Duration::from_secs(5)
+            Duration::from_secs(20)
         ),
         "the exit must be announced on the broker; log:\n{}",
         read_broker_log(home.path())
@@ -1101,7 +1103,7 @@ fn unattended_heartbeat_notifies_and_keeps_running() {
     let notified = wait_for_broker_log(
         home.path(),
         &["orchestrator", "[drive] heartbeat:"],
-        Duration::from_secs(10),
+        Duration::from_secs(20),
     );
     let still_running = matches!(child.try_wait(), Ok(None));
     let session = session_name_in(&read_to_string(&stdout_path));
