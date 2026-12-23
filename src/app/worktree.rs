@@ -246,7 +246,12 @@ pub fn new_location(env: &Env, branch: &str, prefix: &str) -> Result<(String, Pa
     let id = unique_id(&format!("{prefix}{branch}"), &taken);
     let location = env.loaded.config.worktree.location.as_deref();
     let rel = worktree_path(location, &repo_name(env), &id);
-    let path = env.abs(&rel);
+    let path = match env.main.parent() {
+        // A bare repository's worktrees go beside each other: git would remove
+        // those inside another one along with it.
+        Some(around) if location.is_none() && env.home != env.main => around.join(&rel),
+        _ => env.abs(&rel),
+    };
     if location.is_none() {
         exclude(env, "/.git-paw/worktrees/")?;
     }

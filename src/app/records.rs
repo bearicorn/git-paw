@@ -246,9 +246,9 @@ pub struct BranchRec {
     /// or the remote couldn't be asked. It may have been sent, so it says
     /// nothing about what a request holds.
     pub unsure: Option<Sha>,
-    /// The remote copy git-paw last pushed over: a merge of it that the host
+    /// The remote copies git-paw pushed over: a merge of one that the host
     /// made on a branch stacked on this one brings in nothing new.
-    pub replaced: Option<Sha>,
+    pub replaced: Vec<Sha>,
     /// The remote had no copy when git-paw first pushed it.
     pub set_upstream: bool,
     /// The request it follows.
@@ -395,6 +395,8 @@ pub struct LandedRec {
     pub from: Option<Sha>,
     /// Where.
     pub target: String,
+    /// That is the branch it was stacked on, not one others land on.
+    pub stacked: bool,
     /// `fast-forward` or `request merged`.
     pub how: String,
     /// The request, when there was one.

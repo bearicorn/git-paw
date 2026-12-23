@@ -446,13 +446,27 @@ recorded parent tip, so a squash merge leaves no parent commits in it, force-pus
 on the tip git-paw pushed, and its request retargeted. That SHALL also hold for a parent that was
 cleaned away, removed with `provision --remove --delete`, or deleted by hand before git-paw saw its
 merge, and at each level of a deeper stack. A child whose request merged into its parent's branch after
-the parent had landed SHALL be held, and the next `land` SHALL open a new request for it.
+the parent had merged SHALL get a new request, with the reason; one that went along with its parent
+SHALL count as landed, whatever changed on the same lines since. A child's request that was closed, with
+its parent merged, SHALL get a new one when the child is named, and be held otherwise.
 
 #### Scenario: A child merged into a landed parent
 
 - **GIVEN** `feat/a` merged into `main`, then `feat/b`'s request merged into `feat/a`'s old branch
-- **WHEN** `git paw land feat/b` runs, then again
-- **THEN** the first exits 3 saying so; the second opens a request into `main` with only `feat/b`'s commit
+- **WHEN** `git paw land feat/b` runs
+- **THEN** it says so and opens a request into `main` with only `feat/b`'s commit
+
+#### Scenario: A child that went along
+
+- **GIVEN** `feat/b` squash-merged into `feat/a`, `feat/a` into `main`, and a later edit of the same lines
+- **WHEN** `git paw land feat/a feat/b` runs
+- **THEN** both are `landed`
+
+#### Scenario: A request closed with its parent's branch
+
+- **GIVEN** `feat/a` merged and deleted on the host, which closed `feat/b`'s request
+- **WHEN** `git paw land --all` runs, then `git paw land feat/b`
+- **THEN** the first holds `feat/b` naming the second, which opens a request into `main`
 
 #### Scenario: Squash-merged parent
 

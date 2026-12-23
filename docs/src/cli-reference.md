@@ -74,7 +74,7 @@ git-paw takes:
 - with no git-paw config at all, a `--dry-run` shows every local branch ahead of the default branch.
   A real `land` refuses and names them, since nothing says which are yours: name the ones to land.
 
-From that set it leaves out the default branch and the branches types land on, and with a reason in
+From that set it leaves out the default branch and the branches types land on or start from, and with a reason in
 the plan:
 
 - a branch unchanged since a failed gate or a conflict held it;
@@ -336,7 +336,7 @@ git-paw recorded it so, when its request merged (host mode asks `[land] state`, 
 leaves the tip out of the target), or when its tip is in its target and it has commits of its own. A
 branch with commits since it landed has not landed. In local mode neither has one whose landing you
 undid on the target. In host mode neither has one that merged into its parent after the parent itself
-had landed: the next `land` opens a new request for it. When the branch it landed on is gone, it has
+had merged: the next `land` opens a new request for it. When the branch it landed on is gone, it has
 landed once the default branch has its work.
 
 When a worktree's folder is already gone, `clean` still runs its `on_remove` hook, from the main
@@ -348,13 +348,15 @@ worktree it adopted stays: it runs `on_remove`, unlinks the shared folders and d
 It deletes the branch only when git-paw created it and the branch has landed; otherwise the output
 says why it kept the branch and how to delete it yourself. In host mode, with
 `[land] delete_remote` (on by default), it deletes the remote copy with a lease, and only while it
-is still at a commit git-paw pushed.
+is still at a commit git-paw pushed. A branch others land on stays, here and on the remote: one that the
+config names as a type's `land` or `base`, or that a `land --into` used.
 
 It keeps a worktree with a process working in it, or a rebase or bisect stopped halfway. It also keeps
 one that has another branch checked out, a commit on no branch, or submodule commits (a stash too) on
 no remote, also in a submodule the branch no longer has. Edits inside a submodule count as uncommitted
 changes, also with `ignore` set for it. For
 worktrees with uncommitted changes it lists the files and asks at a terminal; off one, it keeps them.
+Files git ignores go with the worktree.
 While an unlanded branch is stacked on a landed one, git-paw keeps its own record of the landed one,
 which that branch's rebase needs, and its remote copy, which that branch's request may target; a later
 `clean` drops both. It also keeps the record of a landed branch it doesn't delete, so that `land` never

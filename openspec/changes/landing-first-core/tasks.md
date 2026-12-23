@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 12,493, over by the fixes under 10.2 ah to
-      au, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 12,651, over by the fixes under 10.2 ah to
+      ba, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -223,6 +223,16 @@
   - [x] as. Two alike commits count as two; a branch a type starts from is never rebased.
   - [x] at. A branch landed on a release branch that is gone since is judged by the default branch.
   - [x] au. `provision --name` refuses a name the remote has, and a plain name says where it starts from.
+
+      From the fifth round, each with a test:
+  - [x] av. `clean` never deletes a branch others land on, such as `develop`, and features keep landing on
+        it after a release.
+  - [x] aw. Whether a child's work went on with its parent is looked up in what the parent merged, so
+        `clean`, `status` and the plan agree, also before `land` recorded anything.
+  - [x] ax. A base that only the remote has no longer puts the agent on the base itself.
+  - [x] ay. A bare repository stored as `proj/.git` works too; its worktrees go beside the main one.
+  - [x] az. A child's request that closed with its parent's branch gets a new one by name.
+  - [x] ba. A rebase killed along with its git is put back; a target's outdated submodule names its way out.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

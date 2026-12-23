@@ -11,7 +11,7 @@ pushed, held refs and records) without ever losing work that hasn't landed.
 branch only when git-paw created it. A branch has landed when git-paw recorded it so, its request
 merged, or its tip is in the target and it holds work of its own; commits made since SHALL make it
 count as not landed, and so SHALL undoing its landing on a local target, and a merge into a parent that
-had already landed. When the branch it landed on is gone, the default branch SHALL decide. A branch that stays SHALL keep
+had already merged, whether or not `land` recorded either. When the branch it landed on is gone, the default branch SHALL decide. A branch that stays SHALL keep
 the note that it landed, so it is never landed again as it is. A worktree whose folder is already gone SHALL still have `on_remove` run, from
 the main checkout, and its port slot freed, and its branch SHALL stay unless it landed. A branch
 whose target a running `land` holds SHALL be kept, exiting 3 when it would have been cleaned. The
@@ -35,7 +35,7 @@ hook, SHALL be kept with the reason, exiting 3, and the others SHALL still be cl
 
 #### Scenario: A child merged too late
 
-- **GIVEN** a parent that landed, and a child's request merged into the parent's branch after that
+- **GIVEN** a parent whose request merged, and a child's request merged into the parent's branch after that
 - **WHEN** `git paw clean` runs
 - **THEN** the child's worktree and branch stay
 
@@ -140,7 +140,8 @@ In host mode, with `[land] delete_remote` (default true), `clean` SHALL delete a
 remote copy with a lease, only when git-paw pushed every commit on it; otherwise it SHALL keep the
 remote copy and say so. While a branch stacked on it hasn't landed or moved, the remote copy SHALL
 stay too, since a host may close a request whose target is deleted; a later `clean` deletes it. A
-remote copy that couldn't be deleted SHALL make `clean` exit 3, and the next `clean` SHALL try again.
+branch others land on, one a type names as `land` or `base` or a `land --into` used, SHALL stay here
+and on the remote when it lands itself. A remote copy that couldn't be deleted SHALL make `clean` exit 3, and the next `clean` SHALL try again.
 
 #### Scenario: After a merge
 
@@ -153,6 +154,12 @@ remote copy that couldn't be deleted SHALL make `clean` exit 3, and the next `cl
 - **GIVEN** a merged parent, and a child whose request still targets the parent's remote copy
 - **WHEN** `git paw clean` runs, and again after the child landed
 - **THEN** the first keeps the parent's remote copy and the second deletes it
+
+#### Scenario: A release
+
+- **GIVEN** features that land on `develop`, and `develop`'s own request into `main` merged and recorded
+- **WHEN** `git paw clean` runs
+- **THEN** `develop` stays here and on the remote, and the next feature merged into it still counts as landed
 
 #### Scenario: A delete the remote refuses
 

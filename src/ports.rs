@@ -132,9 +132,9 @@ pub trait Git {
     fn rebase_continue(&self, wt: &Path, paths: &[String]) -> Result<RebaseOutcome>;
     /// Aborts a rebase in progress.
     fn rebase_abort(&self, wt: &Path) -> Result<()>;
-    /// The files in conflict where a rebase git-paw started stopped in `wt`;
-    /// none when no rebase is under way, or someone else's is.
-    fn own_rebase(&self, wt: &Path) -> Result<Option<Vec<String>>>;
+    /// Whether someone resolved the conflict a rebase git-paw started stopped
+    /// at in `wt`; none when no rebase is under way, or someone else's is.
+    fn own_rebase(&self, wt: &Path) -> Result<Option<bool>>;
     /// The tip a branch had before the last thing that moved it, when that
     /// was a rebase of git-paw's.
     fn rebased_from(&self, branch: &str) -> Result<Option<Sha>>;
@@ -159,8 +159,9 @@ pub trait Git {
     /// on top of `rev`, such as those a host's "update branch" button makes; a
     /// merge that holds anything else, like a conflict someone resolved, stays.
     fn under_merges_of(&self, rev: &str, known: &[Sha]) -> Result<Sha>;
-    /// Whether merging `rev` into `to` changes nothing: it has all of it.
-    fn adds_nothing(&self, rev: &str, to: &str) -> Result<bool>;
+    /// Whether `by` took in all of `rev`: some commit on its way since they
+    /// parted has it, whatever came after.
+    fn took_in(&self, by: &str, rev: &str) -> Result<bool>;
     /// Merges in `rev`'s history and not in `target`'s that hold something a
     /// clean merge of their parents wouldn't, such as a conflict someone
     /// resolved: a rebase drops it. Each with the paths; none when git can't

@@ -56,7 +56,7 @@ pub fn run(env: &Env, args: &ProvisionArgs, out: &mut Output) -> Result<Exit> {
         let from = copy.trim_start_matches("refs/remotes/");
         if args.name.is_some() {
             return Err(PawError::refused(format!(
-                "{from} is there already, so {branch} isn't new: take another name, or set up that one with `git paw provision {}`",
+                "{from} is there already, so {branch} isn't new: take another name, or set up that one with `git paw provision {}` (`git fetch --prune` first if the remote no longer has it)",
                 crate::util::arg(&branch)
             )));
         }
@@ -180,8 +180,15 @@ pub fn provision_branch(
         let start = if exists || theirs {
             copy
         } else {
-            let base = env.loaded.base_name()?;
-            Some(cfg.start_point(kind.as_deref(), &base))
+            // Given the name of a branch only the remote has, git would make
+            // that one here and check it out instead.
+            let from = cfg.start_point(kind.as_deref(), &env.loaded.base_name()?);
+            Some(match env.tip_of(&from)? {
+                Some(at) => at,
+                None => remote_copy(env, &from)?
+                    .map_or(Ok(None), |c| env.git.tip(&c))?
+                    .unwrap_or(from),
+            })
         };
         env.git
             .worktree_add(&path, Some(branch), start.as_deref())?;

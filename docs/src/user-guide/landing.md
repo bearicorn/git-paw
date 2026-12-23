@@ -278,9 +278,9 @@ branch's current tip and tells you when the target fails them too.
 When a branch can't land, git-paw holds it: it puts the branch back on its old tip, leaves the
 target unchanged, and says why and what to do next.
 
-git-paw never throws work away to do that. When the branch gained commits while its checks ran, or
-someone changed files in its worktree, it stays as it is, and the hold names both tips: `feat/x
-gained commits meanwhile, so it stays as it is: now at <new tip>, before landing at <old tip>`. A
+git-paw never throws work away to do that. When the branch gained commits or you rebased it while its checks
+ran, or someone changed files in its worktree, it stays as it is, and the hold names both tips: `feat/x
+was moved or gained commits meanwhile, so it stays as it is: now at <new tip>, before landing at <old tip>`. A
 branch that was worked on like that doesn't land even when its checks passed: land it again.
 
 ```text
@@ -355,7 +355,10 @@ fix before you land again.
 
 In local mode (`[land] mode = "local"`, the default) a gated branch lands by fast-forwarding its
 target. git-paw never makes a merge commit. A branch stacked on one that landed in an earlier run is
-rebased without that parent's commits, also when others changed the same lines since.
+rebased without that parent's commits, also when others changed the same lines since. When you rewrite
+a parent before it lands, such as to drop a commit, rebase its children yourself (`git rebase --onto
+<new parent> <old parent> <child>`): local mode doesn't track that, and the old commits would land with
+the child.
 
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.
@@ -418,8 +421,8 @@ tip and exits 130, 143 or 129. What landed before that stays landed, and the out
 `land` is killed outright, the next `git paw land` puts the branches back before it plans (`a land
 was killed: feat/x is back on its old tip, 1b2c3d4e5f`) and removes its scratch worktrees, and so
 does `git paw doctor --fix`. A branch it can't put back yet is tried again the next time. One that
-gained commits since is left as it is, with both tips named, and so is one that had landed just
-before.
+gained commits or was rebased by hand since is left as it is, with both tips named, and so is one that
+had landed just before. A stopped rebase whose conflicts you already resolved is left for you to finish.
 
 ## Host mode
 
@@ -458,7 +461,7 @@ Each later `land` runs `state` for every branch it follows and acts on what it f
 | Open, nothing new | `up_to_date`, or `waiting` when the branch waits for its parent's request to merge. |
 | Open, with new local commits | Runs the checks and pushes them: `pushed`. |
 | Merged, by any merge method | Records the branch as landed: `landed`. When it has commits since, it says so: land it again and they get a request of their own. When nothing here tells which commits the merge took in, it holds the branch and says what to do. |
-| Closed without merging | Holds it: `reopen it on the host, or give it up with git paw clean <branch>`. Some hosts close a request when the branch it targets is deleted. |
+| Closed without merging | Holds it: `reopen it on the host, or give it up with git paw clean <branch>`. Some hosts close a request when the branch it targets is deleted: once that parent merged, naming the branch opens a new one into the parent's target. |
 | The one git-paw recorded is gone | Holds it, naming the request. |
 | Several open, none git-paw's | Holds it and lists them: close the extra ones, then land again. |
 | From a fork, with the same branch name | Ignores it: it is somebody else's branch, unless your own login opened it from a commit git-paw pushed. |
@@ -494,8 +497,8 @@ for GitHub and GitLab). `git paw clean` waits for that by itself. When the paren
 here and on the host, git-paw asks the host about it and restacks the child all the same.
 
 Merging a child's request into its parent after the parent itself merged takes the child's commits
-nowhere: only the parent's old branch gets them. git-paw then holds the child and says so, and the next
-`land` opens a new request for it into the parent's target.
+nowhere: only the parent's old branch gets them. git-paw sees that, and the next `land` opens a new
+request for the child into the parent's target, saying why.
 
 After any force-push it prints the tip it replaced and the command that puts it back.
 
@@ -620,7 +623,8 @@ removes it too.
 `git paw clean` removes what landed branches leave behind: the worktree git-paw made, the branch
 when git-paw created it, in host mode the remote copy it pushed (with a lease, while it is still at a
 commit git-paw pushed), and the held ref. It never deletes a branch that hasn't landed, and one with
-commits since it landed counts as not landed.
+commits since it landed counts as not landed. A branch others land on, such as `develop`, stays here and
+on the remote when it lands itself. Files git ignores go with their worktree without a question.
 
 What it keeps, it names, with the reason: a worktree with a process working in it, a rebase or bisect
 under way or uncommitted changes; a branch you made yourself; a remote copy with commits git-paw

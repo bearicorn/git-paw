@@ -341,7 +341,7 @@ pub fn has_landed(
     let merged = match request {
         Some(q) => Some(
             q.state == State::Merged
-                && !host::stranded(env, q.target.as_deref().unwrap_or(target), tip)?
+                && host::went_on(env, rec, q, tip)? == Ok(true)
                 && host::what_merged(env, rec, q, tip, into.as_deref())?
                     .is_some_and(|(_, since)| since == 0),
         ),

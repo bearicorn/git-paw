@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::attempt::{Journaled, Want, prepare};
+use super::attempt::{Journaled, Want, prepare, submodules};
 use super::plan::{Item, Plan};
 use super::{Outcome, Went, each, short};
 use crate::app::Env;
@@ -63,17 +63,18 @@ fn in_the_way(
     Ok(if dirty.is_empty() {
         Ok(Some(at.path))
     } else {
-        Err(blocked(item, &at.path, dirty))
+        Err(blocked(env, item, &at.path, dirty))
     })
 }
 
-fn blocked(item: &Item, at: &std::path::Path, files: Vec<String>) -> Outcome {
+fn blocked(env: &Env, item: &Item, at: &std::path::Path, files: Vec<String>) -> Outcome {
     let mut o = Outcome::held(
         &item.branch,
         format!(
-            "{} is checked out in {} with uncommitted changes to files this landing changes; commit or set them aside, then land again",
+            "{} is checked out in {} with uncommitted changes to files this landing changes; commit or set them aside, then land again{}",
             item.target,
-            at.display()
+            at.display(),
+            submodules(env, at, &files)
         ),
     );
     o.files = files;
@@ -215,6 +216,7 @@ fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str
             tip: tip.to_string(),
             from,
             target: item.target.clone(),
+            stacked: false,
             how: how.to_string(),
             request: None,
             at: env.clock.now(),

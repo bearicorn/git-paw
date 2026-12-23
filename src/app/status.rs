@@ -215,7 +215,10 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
                     ..Item::default()
                 };
                 match next_action(env, &item, p, &mut known)? {
-                    Ok(a) => Some(a),
+                    Ok(a) => {
+                        row.to_record &= matches!(a, HostAction::Landed { .. });
+                        Some(a)
+                    }
                     // For example, a merge that can't be matched to a commit.
                     Err(why) => {
                         (row.request_error, row.to_record) = (Some(why), false);
@@ -383,7 +386,7 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
         return how.clone();
     }
     match &r.request {
-        Some(q) if q.state == State::Merged => {
+        Some(q) if q.state == State::Merged && r.to_record => {
             return "git paw land (records the merge and restacks what needs it)".into();
         }
         Some(q) if q.state == State::Closed => {

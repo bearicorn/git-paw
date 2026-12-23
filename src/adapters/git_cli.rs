@@ -169,7 +169,9 @@ impl SystemGit {
 
     /// The paths `git status` lists in a worktree.
     fn status(&self, wt: &Path, how: &[&str]) -> Result<Vec<String>> {
-        let args = [&["status", "--porcelain=v1", "-z"], how].concat();
+        // The setting reaches submodules, where the person's own may hide files.
+        let all = ["-c", "status.showUntrackedFiles=normal", "status"];
+        let args = [&all[..], &["--porcelain=v1", "-z"], how].concat();
         let out = self.run_in(wt, &args)?;
         let mut paths = Vec::new();
         let mut fields = out.split('\0');
@@ -349,10 +351,9 @@ impl Git for SystemGit {
             ));
         }
         let common = PathBuf::from(out.stdout.trim());
-        if common.file_name().is_some_and(|n| n == ".git") {
-            let main = common.parent().map(Path::to_path_buf).unwrap_or(common);
-            return Ok((main.clone(), main));
-        }
+        let around = common.parent().unwrap_or(&common).to_path_buf();
+        let hidden = common.file_name();
+        let hidden = hidden.is_some_and(|n| n.to_string_lossy().starts_with('.'));
         let bare = self.run_in(&common, &["rev-parse", "--is-bare-repository"])?;
         if bare.trim() == "true" {
             let head = self.run_in(&common, &["symbolic-ref", "--short", "HEAD"])?;
@@ -360,13 +361,17 @@ impl Git for SystemGit {
             let at = SystemGit::new(&common).worktrees()?.into_iter();
             let mut at = at.filter(|w| !w.prunable);
             return match at.find(|w| [&w.branch, &w.stopped].contains(&&Some(head.to_string()))) {
-                Some(w) => Ok((w.path, common)),
+                // `proj/.bare` is the project `proj`.
+                Some(w) => Ok((w.path, if hidden { around } else { common })),
                 None => Err(PawError::refused(format!(
                     "{} is a bare repository, and git-paw works from the worktree that has its default branch, {}, checked out: there is none, so add one with `git worktree add`",
                     common.display(),
                     head
                 ))),
             };
+        }
+        if common.ends_with(".git") {
+            return Ok((around.clone(), around));
         }
         // An unusual layout, such as a submodule: fall back to the top level.
         let top = PathBuf::from(self.run_in(dir, &["rev-parse", "--show-toplevel"])?.trim());
@@ -621,8 +626,9 @@ impl Git for SystemGit {
         self.run_in(wt, &["rebase", "--abort"]).map(|_| ())
     }
 
-    fn own_rebase(&self, wt: &Path) -> Result<Option<Vec<String>>> {
-        if !self.git_dir(wt)?.join("rebase-merge").exists() {
+    fn own_rebase(&self, wt: &Path) -> Result<Option<bool>> {
+        let state = self.git_dir(wt)?.join("rebase-merge");
+        if !state.exists() {
             return Ok(None);
         }
         // Whoever went on with it by hand is in the log after git-paw.
@@ -630,7 +636,9 @@ impl Git for SystemGit {
         if !last.starts_with(REBASE) {
             return Ok(None);
         }
-        self.conflicted(wt).map(Some)
+        // Without this file git never stopped: it was killed on its way.
+        let stopped = state.join("stopped-sha").exists();
+        Ok(Some(stopped && self.conflicted(wt)?.is_empty()))
     }
 
     fn rebased_from(&self, branch: &str) -> Result<Option<Sha>> {
@@ -693,11 +701,27 @@ impl Git for SystemGit {
         }
     }
 
-    fn adds_nothing(&self, rev: &str, to: &str) -> Result<bool> {
-        let args = ["merge-tree", "--write-tree", "--no-messages", to, rev];
-        let merged = self.raw(&self.dir, &args)?;
-        let tree = self.raw(&self.dir, &["rev-parse", &format!("{to}^{{tree}}")])?;
-        Ok(merged.code == 0 && merged.stdout == tree.stdout)
+    fn took_in(&self, by: &str, rev: &str) -> Result<bool> {
+        if self.is_ancestor(rev, by)? {
+            return Ok(true);
+        }
+        let walk = [
+            "log",
+            "--first-parent",
+            "-200",
+            "--format=%H %T",
+            by,
+            "--not",
+        ];
+        for line in self.run(&[&walk[..], &[rev]].concat())?.lines() {
+            let (at, tree) = line.split_once(' ').unwrap_or_default();
+            let args = ["merge-tree", "--write-tree", "--no-messages", at, rev];
+            let merged = self.raw(&self.dir, &args)?;
+            if merged.code == 0 && merged.stdout.trim() == tree {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn own_merges(&self, rev: &str, target: &str) -> Result<Vec<(Sha, Vec<String>)>> {
@@ -863,6 +887,7 @@ impl Git for SystemGit {
             let got = ["rev-parse", "-q", "--verify", "FETCH_HEAD"];
             let got = self.raw(&dir, &[&git[..], &got].concat())?;
             let mut ask = vec!["rev-list", "-n", "1", "HEAD", "--branches"];
+            // Without brackets git would look for `refs/stash/*`.
             ask.extend(["--glob=refs/stas[h]", "--not", "--remotes"]);
             ask.extend((got.code == 0).then(|| got.stdout.trim()));
             let left = self.raw(&dir, &[&git[..], &ask].concat())?;

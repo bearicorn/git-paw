@@ -75,7 +75,9 @@ before you commit it.
 ### The local file
 
 The local file serves one clone. `<repo>` is the main checkout's folder name and a short hash of
-its full path, such as `app-1a2b3c4d.toml`, so two clones both named `app` never share a file.
+its full path, such as `app-1a2b3c4d.toml`, so two clones both named `app` never share a file. For a
+bare repository it is that repository's folder, or the one around it when the name starts with a dot,
+as in `app/.bare`.
 `git paw config check` prints the exact path.
 
 `git paw init --local` writes it, with one extra key, `clone`, holding the clone's path. If you

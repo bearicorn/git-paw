@@ -23,6 +23,12 @@ isn't there, and when a rebase or bisect stopped halfway in the worktree.
 - **WHEN** `git paw provision --name "Login Page" --type feature` runs
 - **THEN** branch `feat/login-page` exists, checked out in `.git-paw/worktrees/feat-login-page`, and that path is the last line on stdout
 
+#### Scenario: A base only the remote has
+
+- **GIVEN** a type whose `base` is `release`, which only the remote has
+- **WHEN** `git paw provision --name x` runs for that type
+- **THEN** the new branch is checked out at the remote's `release`, and no local `release` is made
+
 #### Scenario: A new name the remote has
 
 - **GIVEN** `feat/login` only on the remote

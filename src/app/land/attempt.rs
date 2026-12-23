@@ -142,7 +142,7 @@ fn put_back(
     } else if e.phase == "rebasing" && env.files.exists(wt) {
         match env.git.own_rebase(wt)? {
             // Someone found it stopped, and resolved what stopped it.
-            Some(files) if killed && files.is_empty() => {
+            Some(true) if killed => {
                 return Ok(Some(format!("{b} stays as it is: {}", stopped(wt))));
             }
             Some(_) => env.git.rebase_abort(wt)?,
@@ -384,7 +384,7 @@ const IGNORE: &str = "in this branch's own .gitignore, or in .git/info/exclude f
 
 /// What to do instead about a submodule that shows as changed because the
 /// commit it should be at moved.
-fn submodules(env: &Env, wt: &Path, files: &[String]) -> String {
+pub(super) fn submodules(env: &Env, wt: &Path, files: &[String]) -> String {
     let subs = files
         .iter()
         .filter(|f| env.files.exists(&wt.join(f).join(".git")));

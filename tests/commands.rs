@@ -299,10 +299,16 @@ fn config_check_reads_the_file_of_the_worktree_it_runs_in() {
 
 #[test]
 fn a_bare_repository_works_from_the_worktree_with_its_default_branch() {
+    for name in [".bare", ".git"] {
+        bare_repository(name);
+    }
+}
+
+fn bare_repository(name: &str) {
     use std::os::unix::fs::PermissionsExt;
     let r = Repo::new();
     let proj = r.tmp.path().join("proj");
-    let bare = proj.join(".bare");
+    let bare = proj.join(name);
     r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
     r.git_in(&bare, &["worktree", "add", "-q", "-b", "side", "../side"]);
     let (main, side) = (proj.join("main"), proj.join("side"));
@@ -334,7 +340,24 @@ fn a_bare_repository_works_from_the_worktree_with_its_default_branch() {
         assert!(run.err().contains("set up for feat/"), "{}", run.err());
         r.paw_in(&main, &["land", b]).expect(code);
         assert_eq!(main.join(&file).exists(), code == 0);
+        // Beside `main`, or removing that would take it along.
+        let around = proj.canonicalize().unwrap().join(".git-paw/worktrees");
+        assert!(wt.starts_with(around), "{}", wt.display());
     }
+    // Its records and its local file go by the project's name, and one command
+    // finds what another wrote.
+    r.paw_in(&main, &["init", "--local"]).expect(0);
+    let repos = r.home().join(".config/git-paw/repos");
+    let file = std::fs::read_dir(repos).unwrap().next().unwrap().unwrap();
+    let file = file.file_name().to_string_lossy().into_owned();
+    assert!(file.starts_with("proj-"), "{file}");
+    let run = r.paw_in(&side, &["config", "check"]).expect(0);
+    assert!(run.out().contains(&file), "{}", run.out());
+    r.paw_in(&main, &["doctor"]).expect(0);
+    r.paw_in(&main, &["provision", "main"]).expect(2);
+    r.git_in(&main, &["bisect", "start"]);
+    r.git_in(&main, &["checkout", "-q", "--detach"]);
+    r.paw_in(&main, &["status"]).expect(0);
 }
 
 #[test]
