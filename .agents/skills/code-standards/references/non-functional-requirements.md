@@ -1,88 +1,66 @@
 # Non-Functional Requirements (git-paw)
 
-## Why this file exists
+These are the quality attributes behind the rules in `SKILL.md`. They conflict; this file says which one
+wins, so the author and the reviewer reason from the same order.
 
-These are the quality attributes that **drive** git-paw's code standards — the rationale
-behind every rule in `SKILL.md`. NFRs always conflict; the point of writing them down is the
-stated **precedence** for resolving those conflicts, so the implementing agent and the
-supervisor's review gate reason from the same priorities. When a change trades one NFR for
-another, this file says which one wins.
+## The attributes
 
-## The NFR set
+### Top tier
 
-### Top tier — git-paw's defining attributes
+git-paw **rewrites branches, moves the base branch and pushes, often with nobody watching**. A failure
+in one of these costs somebody their work:
 
-git-paw **launches agents with real execution power** and **runs unattended in real repositories**, approaching a
-v1.0.0 freeze. That makes three attributes existential (a failure here causes real harm, not
-mere annoyance):
-
-- **Security & safety** — drives: least-privilege, path-scoped allow rules · worktree /
-  blast-radius confinement · injection newtypes (sanitize/quote at construction) · no secrets in
-  flags or env · export-agnosticism · agent-memory-isolation.
-- **Reliability (unattended)** — drives: idempotency · graceful failure + recoverability
-  (`pause`/`recover`) · no orphaned processes or worktrees · broker lock discipline · network
-  timeouts.
-- **Stability / backward-compatibility** — drives: frozen serde/wire/CLI surfaces ·
-  `#[serde(default)]` on new optional fields · semver · `#[doc(hidden)]` internals · additive-only
-  change.
+- **Safety and security** — a journal before every rewrite · fast-forward only · a lease on every
+  force-push · deleting only what git-paw made · argument lists, never a shell · config read from the
+  base branch · private state files.
+- **Reliability when unattended** — restore after a failure, a signal or a kill · time limits on checks,
+  hooks and host commands · locks a killed command never leaves · one failure doesn't stop the other
+  branches · running it again is safe.
+- **Stable contracts** — config keys, `--json`, exit codes and state files only grow · an older record
+  still loads · a newer one is refused with the upgrade to make.
 
 ### Must-haves
 
-- **Maintainability** — domain modules, no god files, findings-first refactor, `PawError`
-  constructors, no drive-by edits.
-- **Testability** — the `CommandRunner` seam / ports-and-adapters, behavioral tests, the
-  `test-strategy` skill.
-- **Documentation** — the 4 doc layers (`--help`, README, mdBook, rustdoc), rustdoc on public
-  items, `--json`/agent-friendly surfaces, the doc-audit gate.
+- **Maintainability** — a small code base (12,000 production lines for v0.24.0), decisions in `core/`, no
+  drive-by edits.
+- **Testability** — ports with fakes, use cases tested in-process against real git, the `test-strategy`
+  skill.
+- **Documentation** — `--help`, README, mdBook and rustdoc agree with the code and with each other.
 
-### Second tier (tracked, subordinate to the above)
+### Second tier
 
-- **Observability / debuggability** — logging/replay, `doctor` + `selftest`, actionable errors.
-- **Portability** — no locale-dependent output parsing, single-binary, XDG, macOS/Linux/WSL.
-- **Composability / interoperability** — stdout/stderr discipline, `--json` as the stable
-  contract, exit codes, the MCP server.
-- **Supply-chain & license integrity** — `cargo deny`/`audit`, minimal approved deps, permissive
-  licenses, pinned MSRV.
-- **Privacy** — no telemetry / phone-home; consent-first.
-- **Developer experience** — sensible defaults, discoverability, frictionless `init`/dogfood.
-- **Extensibility** — pluggable `SpecBackend`, `[clis.*]`, presets, skills — additive, not core
-  surgery.
-- **Contributability** — CONTRIBUTING, architecture docs, the spec-driven workflow, these skills.
+- **Debuggability** — `doctor`, each check's saved output, messages that name the next command.
+- **Portability** — macOS, Linux and WSL; no parsing of output that changes with the language.
+- **Composability** — stdout for the result, stderr for the rest, `--json`, exit codes.
+- **Vendor neutrality** — no agent vendor or host in the core; presets and docs name them.
+- **Supply chain and licences** — `cargo deny` and `cargo audit`, few dependencies, a pinned MSRV.
+- **Privacy** — nothing leaves the machine but what git and the host's own CLI send.
+- **Developer experience** — good defaults, `land --dry-run` with no config at all.
 
-## Conflicts & resolutions
+## Conflicts and how they resolve
 
 | Conflict | Tension | Resolution |
 |---|---|---|
-| **Security ↔ Automation/DX** | Removing prompts is frictionless but expands blast radius. *The central tension.* | Security wins ties: git-paw decides no command and approves no prompt — it detects and escalates, and a human answers. Where a grant is unavoidable it is deny-by-default, least-privilege and path-scoped, written by the consumer in their own agent CLI (or seeded only with explicit consent). |
-| **Stability/freeze ↔ Maintainability** | The freeze locks ugly serde/wire/CLI/`pub` surfaces you can't then clean up. | Freeze the observable surface; refactor freely *behind* it (behavior-preserving). Shrink the semver surface (`#[doc(hidden)]`, MSRV) *before* the freeze — now-or-never. The do-not-touch list is this encoded. |
-| **Security ↔ Back-compat** | A security fix changes observable behavior (e.g. sanitizing session names). | Security overrides compat — but as an explicit, *versioned*, migrated change, never silently; prefer additive/relax-only. |
-| **Testability ↔ Simplicity** | The `CommandRunner` seam adds indirection purely to enable mocking — vs "no abstractions for single-use code." | Add the seam only where behavior is otherwise untestable (the blind tmux/git runtime); it earns its keep by unlocking a whole e2e-only surface. |
-| **Reliability ↔ Simplicity** | Handling timeouts/poison/orphans/locale/spaces vs "no error handling for impossible scenarios." | On unattended + security paths, robustness wins (those cases happen unsupervised); on one-shot interactive paths, simplicity wins. |
-| **Observability ↔ Privacy** | Pane logging + learnings capture potentially sensitive terminal content. | Local-only, no telemetry. Privacy wins absolutely — nothing leaves the machine. |
-| **Machine output ↔ Human output** | Rich human output vs stable machine output. | stdout = machine-clean / stderr = human; `--json`/`--plain` are the frozen contract, human output may evolve. |
+| **Safety ↔ Convenience** | A refusal stops a batch at night. | Refuse, hold that one branch and go on with the rest. Overriding takes a flag or a yes at a terminal, and commits the local branch lacks can't be overridden at all. |
+| **Contracts ↔ Maintainability** | A key or JSON shape turns out ugly. | Keep it; refactor behind it. A new `schema_version` or config version is the only way to change it. |
+| **Security ↔ Contracts** | A fix changes what users see. | Security wins, as a named change in the changelog, never silently. |
+| **Testability ↔ Simplicity** | A port adds indirection. | Add one only for something outside the program. No trait for a single in-program use. |
+| **Reliability ↔ Simplicity** | Handling kills, sleep, full disks and odd names is a lot of code. | Handle what can lose work or hang a run. Elsewhere, fail with a clear message. |
+| **Debuggability ↔ Privacy** | Saved check output can hold secrets. | It stays in private local files and goes after 30 days. |
+| **Machine ↔ Human output** | Good text changes; scripts need it stable. | `--json` is the contract; the text may change. |
 
-## Precedence spine
+## The order
 
-When two NFRs collide and no specific rule above applies, resolve top-down:
+When two collide and no row above fits:
 
-> **Safety → Correctness/Reliability → Contract stability → Internal quality (testability,
-> maintainability) → DX/convenience.**
+> **Safety → Correctness and reliability → Contract stability → Internal quality → Convenience.**
 
-Two caveats flip the middle:
+## Using this in a review
 
-- **Inside a freeze cycle, contract-stability rises above internal quality** — defer the cleanup
-  rather than break the surface (why W4 is behavior-preserving).
-- **Security can override contract-stability** — but only via an explicit, migrated, versioned
-  change, never a silent one.
+Ask: **does this change trade a higher attribute for a lower one?** If so, its proposal must say so and
+why. Always reject:
 
-## Using this at the review gate
-
-The supervisor asks: **does this change trade a higher NFR for a lower one?** If so, it must be
-justified (e.g. security overriding compat, with a migration) or rejected. Concretely:
-
-- No new path that answers a permission prompt without a human; no broadening of a seeded grant without least-privilege, path-scoped scoping and explicit consent.
-- No change to the observable serde/wire/CLI surface during the freeze unless the change's spec
-  declares it (a versioned, migrated break).
-- No telemetry or network egress of local content.
-- Robustness (timeouts, poison, orphan cleanup) is required on the unattended and security paths,
-  not optional.
+- a rewrite, reset or delete with no way back;
+- a wait with no time limit;
+- a changed or removed key in the config, `--json` or a state file without a new version;
+- anything that sends local content somewhere git or the host's CLI wouldn't.

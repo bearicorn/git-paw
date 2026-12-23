@@ -29,10 +29,13 @@ Instead, please use [GitHub Security Advisories](https://github.com/bearicorn/gi
 
 ## Scope
 
-git-paw is a CLI tool that orchestrates tmux sessions and git worktrees. Security concerns most likely involve:
+git-paw is a CLI tool that sets up git worktrees, runs the commands a repository's config names, and rebases, pushes and lands branches. It starts no agents and keeps no credentials. Security concerns most likely involve:
 
-- Command injection via branch names or CLI arguments
-- Unsafe file operations (symlink attacks, path traversal)
-- Insecure handling of configuration files
+- Command or option injection through a branch name, a request's fields, a config value or a CLI argument
+- Unsafe file operations (following a symbolic link out of a worktree, path traversal, state files others can read)
+- Landing or pushing something other than what was checked, or overwriting work on a branch or a remote
+- Running commands from a config file other than the documented ones: your user file, your local file for the clone, and the repository's file as committed on its base branch
+
+A repository's committed config names commands that git-paw runs, some of them in host mode even for `git paw status` and `git paw land --dry-run`. That is by design: read the config of a repository you don't trust before you run git-paw in it.
 
 Thank you for helping keep git-paw safe.

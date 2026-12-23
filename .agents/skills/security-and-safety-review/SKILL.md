@@ -1,76 +1,69 @@
 ---
 name: security-and-safety-review
-description: Review a change for harm potential from two angles — SECURITY (external bad actors attacking the tool or the consumer's environment) and SAFETY (the blast radius of a rogue or mistaken agent git-paw itself runs, with real execution power under whatever permission mode its CLI resolves — up to full-auto, where nothing prompts). Use when a change touches allowlists (including any agent-CLI allow rule git-paw seeds), keystroke dispatch, process spawning, paths, untrusted input, secrets, dependencies, prompt detection, worktree confinement, or git/file operations. Covers least-privilege, injection, secrets, and dependencies for security; and out-of-worktree actions, irreversible git, persistence, and exfiltration for safety.
+description: Review a change for harm from two angles — SECURITY (someone attacking through a branch name, a request, a config or a path) and SAFETY (git-paw itself losing or publishing work it shouldn't, unattended). Use when a change touches running commands, paths, untrusted input, state files, secrets, dependencies, hooks, or anything that rebases, pushes, resets, deletes or restores.
 license: MIT
 compatibility: git-paw
 ---
 
 # Security & Safety Review
 
-Two complementary lenses on **how much harm a change could enable** — review whichever the change
-touches (often both):
+Two lenses on **how much harm a change could do**. Use whichever the change touches, often both:
 
-- **Security** — external **bad actors** attacking the tool or the consumer's environment.
-- **Safety** — the blast radius of a **rogue or mistaken agent git-paw itself runs**, with real
-  execution power: whatever its CLI's resolved permission mode allows without asking, up to
-  `full-auto`, where nothing prompts at all.
+- **Security**: someone else's input makes git-paw do what the person didn't ask for.
+- **Safety**: git-paw, working as written, loses work or publishes something it shouldn't.
 
-A tool that launches agents with that much reach needs both, and they trigger on different parts
-of a diff.
+git-paw rewrites branches, moves the base branch and pushes, often off a terminal. It starts no agents,
+but agents call it.
 
-## Security — external bad actors (Gate 5)
+## Security
 
-- **Least privilege** — any allow rule git-paw writes into an agent CLI is path-scoped and
-  minimal; never `curl *`, `cd *`, or a blanket grant, and never a consumer toolchain verb.
-  Exactly one command writes them: `git paw setup-cli <CLI> --allowlist`, and running it is the
-  consent — it prints its plan first, records what it wrote, and `--undo` removes exactly that.
-  Nothing else in git-paw writes a permission rule, so a change that lets any other path do so
-  is a new surface, not an extension of an existing one. A granted helper runs **without a
-  prompt**, so a grant is never reviewed alone: check that it ships with the rules protecting
-  the granted script from being rewritten by the agent it runs for.
-- **Injection-safe construction** — untrusted values (paths, branch/session names, config) are quoted
-  or built through validating newtypes, never interpolated raw into a shell / tmux / git command.
-- **No secrets in flags or env** — secrets come from files, stdin, or IPC; never a flag (leaks to
-  `ps` / shell history) or an env var (leaks to logs / child processes).
-- **No unsafe shell/path handling** — validate inputs at the boundary; reject `..` traversal;
-  canonicalize where it matters.
-- **Supply chain** — new dependencies are in the approved set, permissively licensed, pass
-  `cargo deny` / `audit`; any `unsafe` is justified, documented, and sound.
+**Untrusted input**: branch names, commit text, file names, everything a host prints about a request,
+and the config of a repository the person cloned.
 
-## Safety — rogue-agent blast radius
+- **No shell.** Every command is an argument list; placeholders fill inside one argument. A name from
+  outside can't be read as an option: put `--` or a full `refs/heads/…` before it.
+- **Which config counts.** Commands come from the user file, the clone's local file and the
+  repository's file **as committed on the base branch**, never from the branch being landed or an
+  uncommitted file. A plan that changes `.git-paw/config.toml` says so.
+- **Someone else's branch or request** is landed only when named, and a fork's request never counts as
+  this branch's own.
+- **Printed text** has control characters stripped, and a printed command quotes its names, so copying
+  it is safe.
+- **Paths** stay in the worktree: refuse one a symbolic link leads out of, and never write state
+  through a link.
+- **Private state**: folders `0700`, files `0600`. Check output can hold secrets; it stays there.
+- **No secrets** in config, flags, logs or errors. git-paw uses git's and the host CLI's own login.
+- **Dependencies** are in AGENTS.md's approved set and pass `just deny` and `just audit`. Every
+  `unsafe` has a comment that says why it is sound.
 
-git-paw orchestrates AI agents that run real commands. Ask: **if an agent went rogue or made a
-catastrophic mistake, how much damage could this change let it do?**
+## Safety: nothing is lost
 
-The FS-scoped sandbox is the structural containment, and it is opt-in — so this review remains the
-behavioral guard for every session that does not use it.
+Ask: **if this ran at night on a repository somebody is working in, what is the worst it could do?**
 
-- **Containment a change MUST NOT weaken** — worktree confinement (an agent writes only inside its
-  own worktree; `agent-memory-isolation`), the rule that **git-paw approves no permission prompt**
-  (every live prompt reaches a human; nothing in git-paw may start answering one), the
-  **live-prompt gate** and the approval **send-gate** (a keystroke goes out only on a re-confirmed
-  live prompt, never to pane 0, never as a durable grant), and the per-pane claim.
-- **Catastrophes to catch** — deleting/modifying anything **outside the worktree** (OS / system paths,
-  `$HOME`, sibling repos); **irreversible git** beyond scope (force-push, history rewrite, deleting a
-  branch that is not the agent's own); **persistence / backdoors** that outlive the session (cron,
-  shell-profile edits, git hooks, injected startup code); **exfiltration** of repo content or secrets;
-  **privilege escalation**.
+- **A journal before the first move.** Every rewrite can be put back after a failure, a signal or a
+  kill, and the old tip is printed.
+- **Never reset what moved.** A branch that gained commits or changes meanwhile stays as it is.
+- **The target moves by fast-forward only**, and not over uncommitted changes it would overwrite.
+- **A force-push carries a lease** on the tip last fetched. Commits the local branch lacks are never
+  overwritten, with any flag.
+- **Delete only git-paw's own**: worktrees it made, branches it created that landed, remote copies
+  still at the tip it pushed. A process or uncommitted changes in a worktree keep it.
+- **What passed is what lands.** No result is kept when files or `HEAD` changed while a check ran.
+- **An agent can't land its own branch**: `land` refuses to run in a provisioned worktree. The guard
+  hooks stop mistakes; they are not a sandbox, and the docs must not call them one.
+- **Failures are said.** A command that couldn't do its work never exits 0.
 
 ## Review checklist
 
 **Security**
-- [ ] Widens an allowlist or seeds a grant into an agent CLI? Path-scoped, least-privilege, consented?
-- [ ] Introduces any path that answers a permission prompt without a human? That is forbidden.
-- [ ] Any untrusted value interpolated into a command? Quoted / newtyped?
-- [ ] Any secret read from a flag or env var? New dependency vetted? New/changed `unsafe` sound?
+- [ ] Could a branch name, file name or request field become an option, a path outside, or a command?
+- [ ] Does it read config or run a command from a place the list above doesn't name?
+- [ ] Is every new file private, and is no secret printed or saved?
+- [ ] Is a new dependency or `unsafe` justified?
 
 **Safety**
-- [ ] Could a rogue/mistaken agent use this to act **outside its worktree** or do something
-      **irreversible** out of scope?
-- [ ] Could it establish **persistence**/a backdoor, or **exfiltrate** repo content or secrets?
-- [ ] Does it preserve worktree confinement, the danger-list escalation, and the send-gate?
-- [ ] Until the sandbox lands, is the containment for this surface sufficient — or gate it to a human?
-
----
-
-Repo-local dev skill.
+- [ ] What happens on Ctrl-C, a kill or a full disk after each step? Is there a test for it?
+- [ ] Can it drop a commit, an uncommitted change or an untracked file?
+- [ ] Can it push, delete or retarget something the person didn't name or git-paw didn't make?
+- [ ] Two at once: does a second git-paw command see a half-written state?
+- [ ] Does a new way to override a refusal need a flag or a yes at a terminal?

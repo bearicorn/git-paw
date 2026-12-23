@@ -1,993 +1,1002 @@
 # Architecture
 
-This chapter covers git-paw's internal architecture: module structure, data flow, and key design decisions.
-
-It describes the code as it is today. For the structure the code is moving toward — and the rules new code follows — see [Target Architecture](architecture-direction.md).
-
-## Module Diagram
-
-```
-┌───────────────────────────────────────────────────────────────────────┐
-│        main.rs  (entry layer: parse, resolve, prompt, attach)         │
-│       commands/  (library use cases: context + options → outcome)     │
-├──────────┬──────────────┬──────────────┬─────────────┬────────────────┤
-│  cli.rs  │ interactive/ │   config/    │   error.rs  │    dirs.rs     │
-│  (clap)  │  (prompts,   │    (TOML)    │  (PawError) │     (XDG)      │
-│          │   pickers)   │              │             │                │
-├──────────┴──────────────┴──────────────┴─────────────┴────────────────┤
-│                                                                       │
-│  detect.rs    git.rs       session.rs   logging/     agents.rs        │
-│  (PATH scan)  (worktrees)  (JSON state) (pane logs)  (AGENTS.md)      │
-│                                                                       │
-│  surface.rs                                                           │
-│  (SessionLayout + SurfaceRole: the reserved-index record)             │
-│                                                                       │
-│  skills.rs    init.rs      replay/      selftest.rs  doctor.rs        │
-│  (skill       (project     (log         (smoke       (preflight       │
-│   templates)   bootstrap)   playback)    check)       diagnostics)    │
-│                                                                       │
-│  domain.rs    lock.rs      random.rs    command_runner.rs             │
-│  (newtypes)   (add/remove  (UUID v4)    (process-execution seam)      │
-│                lock)                                                  │
-│                                                                       │
-│  static_regex.rs                                                      │
-│  (one audited compiler for build-time regex patterns)                 │
-│                                                                       │
-│  worktree_provision.rs       dashboard.rs + dashboard/                │
-│  (env copies, ports, hooks)  (TUI: model, view, log panel)            │
-├───────────────────────────────────────────────────────────────────────┤
-│  broker/               supervisor/               specs/               │
-│  ├── mod.rs            ├── mod.rs                ├── mod.rs           │
-│  ├── server.rs         ├── approval_gate.rs      ├── openspec.rs      │
-│  ├── messages.rs       ├── branch_refresh.rs     ├── markdown.rs      │
-│  ├── delivery.rs       ├── claim.rs              ├── speckit.rs       │
-│  ├── conflict.rs       ├── drive.rs              ├── superpowers.rs   │
-│  ├── learnings.rs      ├── keys.rs               └── resolve.rs       │
-│  ├── watcher.rs        ├── loop_binding.rs                            │
-│  ├── publish.rs        ├── manual_approvals.rs   opsx/                │
-│  └── wire.rs           └── permission_prompt.rs  ├── mod.rs           │
-│                                                  └── role_guard.rs    │
-│                                                                       │
-│                                                  coordination/        │
-│                                                  ├── mod.rs           │
-│                                                  ├── inventory.rs     │
-│                                                  └── tell.rs          │
-├───────────────────────────────────────────────────────────────────────┤
-│  terminal/             tmux/                 mcp/                     │
-│  ├── mod.rs  (port)    ├── mod.rs            ├── mod.rs               │
-│  ├── tmux.rs (adapter) ├── command.rs        ├── server.rs            │
-│  ├── fake.rs           ├── layout.rs         ├── logging.rs           │
-│  └── fixtures/         ├── readiness.rs      ├── query/               │
-│      (argv goldens)    └── session.rs        └── tools/               │
-└───────────────────────────────────────────────────────────────────────┘
-```
-
-### Module Responsibilities
-
-| Module | File | Purpose |
-|--------|------|---------|
-| **Entry point** | `src/main.rs`, `src/lib.rs` | `main.rs` is the entry layer only: it parses arguments, resolves the inputs (current directory, config, and the interactive prompts — the "Start in coordinated mode?" question, the purge confirmation, the `setup-cli` confirmation, and the branch/spec pickers handed to the commands as an injected `interactive::Prompter`), dispatches into `git_paw::commands`, renders the outcome, and performs the terminal steps a command's `LaunchOutcome` asks for: attach (or print the detached hint), reattach-or-refuse an already-running session, or take the drive-loop binding and run the unattended loop. The only other functions it holds are allowed by name: `cmd_prompt_profile` (hidden `__prompt-profile`), `cmd_setup_cli` / `confirm_setup` (plan print, terminal check, confirmation) and `cmd_dashboard` (the thin `__dashboard` client). `lib.rs` is the library target the binary, the MCP server and the integration tests share — internal, not a stable API. |
-| **Commands** | `src/commands/` | The command use cases, in the **library** as `git_paw::commands` (internal API, not covered by semver). Each family takes a `CommandContext` (the repository root and its config — handed in loaded, or loaded on first use so error ordering is unchanged), an options struct and an injected `Output` sink, and returns a typed outcome; it never reads the current directory or stdin, prompts, prints, attaches, or runs the drive loop. `output.rs` (the `Output` port — `line` / `warn` — and `CaptureOutput`, which collects lines for in-process callers; the terminal adapter that writes stdout/stderr lives in the entry layer, `main.rs`), `start.rs` (fresh launch, restart-from-pause, spec-driven launch), `supervisor.rs` (`supervisor`, plus the drive-loop binding and run wiring the entry layer drives), `recover.rs`, `add.rs`, `remove.rs`, `pause.rs`, `stop.rs`, `status.rs`, `attach.rs`, `approvals.rs`, `replay.rs`, `clis.rs` (`list-clis` / `add-cli` / `remove-cli`), `setup_cli.rs` (`setup-cli`: `prepare` resolves the CLI identity and plans an apply or an undo, writing nothing; only `apply_setup` / `apply_undo` write, and `main.rs` calls them after printing the plan and getting the confirmation or `--yes`), `purge.rs` (`purge`, stale-receipt purge and invalidation, and the shared per-worktree teardown `detach_worktree` with its branch-retirement rules), `launch.rs` (`attach_agent` / `AttachContext`, prompt composition, `LaunchOutcome`, the per-repo discovery file), `entry_points.rs` (submitting a spec format's workflow entry point once a pane is idle), `send.rs` (the hidden `__send` behind `sweep.sh tell`: verified delivery of a message to one coding agent), `record.rs` (the hidden `__record` recorder: writes the output stream the entry layer hands it to an asciinema recording until the stream ends), `spec_mode.rs` (`SpecMode` and `apply_spec_mode`), plus shared `helpers.rs` (including `start_broker_host`, which spawns the host's service surface and waits for `/status`). Two modules are entry-layer or host code and exempt by name: `completions.rs` (writes the generated completion script to stdout) and `broker_host.rs` (the hidden `__broker` host: builds the broker state, starts the broker, and blocks until SIGHUP / orphaned / terminal hang-up). |
-| **Machine-readable output** | `src/output.rs` | The `--json` documents of the `cli-machine-output` contract: one typed `Serialize` struct per command (`StatusOutput`, `DoctorOutput`, `ApprovalsOutput`, `AddOutput`, `RemoveOutput`, `ClisOutput`), `SCHEMA_VERSION`, `print_json` (writes one document through the command's `Output` sink) and `ProgressToStderr` (the adapter a command runs under in JSON mode, so its progress lines go to stderr). It defines *what* a command reports as JSON; `src/commands/output.rs` is the `Output` port that decides *where* any line goes. |
-| **CLI** | `src/cli.rs` | Argument parsing with clap v4 derive macros. Defines all subcommands, flags (`--from-all-specs`, `--specs`, `--specs-format`, `--coordinated`, `--bare`, `--force`, ...; the deprecated `--supervisor` / `--no-supervisor` aliases are hidden), and help text. |
-| **Agent CLIs** | `src/agent_cli/` | What each agent CLI is and how to drive it. `CliFamily` (closed set: `claude`, `codex`, `agy`, `qwen`, `cursor-agent`, `generic`), the `CliProvider` trait with one in-tree provider per family (its defaults are the generic Null Object), the detection `ROSTER`, and `CliProfile` — the record each agent CLI resolves into: id, launch command and `args`, family, approval flags, session-id / resume / headless templates, MCP capability, prompt profile, plus the one launch-command builder and the ambiguous-shim check. Warnings (the unsandboxed full-auto launch, an uncompilable recorded profile) are returned to the caller, never printed here. `usage.rs` is the usage facet: `CliProvider::usage` / `reports_cost` per family, read through a `UsageCache`. Code outside this module never compares a CLI name; `tests/source_audit.rs` enforces it. |
-| **Detection** | `src/detect.rs` | Scans `PATH` for the known AI CLI binaries of the `agent_cli` roster (`KNOWN_CLIS`). Resolves custom CLIs from config. Merges and deduplicates. |
-| **Git** | `src/git.rs` | Validates git repos, lists branches (local + remote, deduplicated), creates/removes worktrees, derives safe directory names. |
-| **Terminal** | `src/terminal/` | The terminal port. `mod.rs` defines `TerminalBackend` — every orchestration-path terminal operation (open/close a session from a `SessionPlan`, spawn/kill/label a surface, list surfaces with their owning worktree, send text and named keys as separate operations, read a screen tail and a surface's foreground process, relaunch a surface's CLI or answer its first-run dialog, stream output to a log, grid layout, attach/detach, and run / stop / query a detached **service** outside the agent grid — the broker host) in git-paw's terms, keyed by an opaque `SurfaceId`. `tmux.rs` is the tmux adapter (`TmuxBackend`) over the `src/tmux/` builders and the `CommandRunner` seam; it alone converts a layout position to a tmux target, implements a service as a detached named window (`new-window -d -n <name>`), and `fixtures/` pins its argv to the pre-port behaviour. `fake.rs` (`FakeBackend`) records operations and answers scripted screens, owners and processes for logic tests. |
-| **Tmux** | `src/tmux/` | Tmux orchestration. `command.rs` holds the `TmuxSessionBuilder` plus the coordinated-session, add-agent, and remove-retile command builders (pure argv assembly, pane titles, the agent grid every session uses); `layout.rs` the equal-width agent-row rebalance; `readiness.rs` the launch-readiness gate; `session.rs` runtime operations on live sessions (liveness probes, session-name resolution, attach/detach, pane and session teardown, pane-to-worktree reconciliation). |
-| **Session** | `src/session.rs`, `src/session/` | Persists session state to JSON files under `~/.local/share/git-paw/sessions/`. Atomic writes, crash recovery. Also writes the per-repo discovery file (see below). `session.rs` holds the `Session` / `WorktreeEntry` model (no serde); `session/wire.rs` is the file format — `SessionFile` / `WorktreeEntryFile`, mapped to and from the model, with a leading `schema_version`. A file declaring a newer version than the binary supports is never read as absent and never overwritten. `session/store.rs` runs every write under the per-session lock. |
-| **Surface** | `src/surface.rs` | The session's pane-layout record and the role each surface plays. `SessionLayout` — derived from a saved session or from a launch plan, never persisted — owns every reserved-index fact: which index holds the dashboard, where coding agents start, and what each launch records. No surface runs the orchestrator: it drives the session from outside it. `SurfaceRole` (`Dashboard` / `Coding(agent id)` / `Unknown`) is produced by the single resolver `SessionLayout::resolve`, which matches a surface's owning worktree path through the core owner rule `resolve_agent` (exact canonical path) before consulting the dashboard's reserved index; a pre-relocation session's old orchestrator pane resolves as `Unknown`. Decision code matches on the role instead of comparing a pane index to a literal or an agent id to the root identity; the orchestrator's broker wire identity (`orchestrator`, with the deprecated spelling `supervisor` recognised by `is_root_identity`) is defined here once. The coordinated-window grid geometry (`GridSettings`, `SupervisorLayout`, `supervisor_layout`, `layout_for`, `SUPERVISOR_PANE_OFFSET`) lives here too so `src/tmux/` depends on core rather than on `src/supervisor/`. |
-| **Config** | `src/config/` | Parses TOML from global (`~/.config/git-paw/config.toml`) and per-repo (`.git-paw/config.toml`). Merges with repo-wins semantics. `mod.rs` holds `PawConfig` (the in-memory model, no serde) and loading; `wire.rs` is the file format — serde types mirroring each section, mapped to and from the model; `migrate.rs` holds `CURRENT_CONFIG_VERSION` and the in-memory migration chain run on the parsed document before the typed deserialize; one file per section: `broker.rs`, `cli.rs` (custom CLIs and presets), `dashboard.rs`, `layout.rs`, `prompt_profile.rs` (per-CLI prompt-shape profiles), `specs.rs`, `supervisor.rs` (the version-2 `default_mode`, `[orchestrator]`, `[workers]` and `[drive]` tables). |
-| **Interactive** | `src/interactive/` | Terminal prompts, split by altitude behind the `Prompter` trait seam: `resolver.rs` (terminal-free selection logic, `PickerState`, spec grouping), `prompter.rs` (the dialoguer `TerminalPrompter`), `picker.rs` (the ratatui/crossterm fuzzy multi-select and its terminal lifecycle). The branch and spec multi-selects are fuzzy-filter pickers (type to filter, space to toggle); the mode and CLI single-selects use dialoguer. Skips prompts when flags are provided. |
-| **Error** | `src/error.rs` | `PawError` enum with thiserror. Actionable error messages and distinct exit codes. |
-| **Dirs** | `src/dirs.rs` | In-tree platform XDG path helper. Replaces the upstream `dirs` crate (removed in v0.5.0 for license reasons); see `AGENTS.md § Dependencies`. |
-| **Agents** | `src/agents.rs` | Generates the gitignored `.git-paw/AGENTS.local.md` sidecar (the combined view) per worktree; manages the `<!-- git-paw:start … end -->` marker region; leaves the tracked `AGENTS.md` committable. |
-| **Skills** | `src/skills.rs` | Resolves agent skills following the [agentskills.io specification](https://agentskills.io) through one entry point, `skills::resolve(name, repo_root)` — the main working tree's `.agents/skills/<name>/SKILL.md` first, then a user override `<config_dir>/git-paw/agent-skills/<name>/SKILL.md`, then the default embedded in the binary (`cli-setup` is never overridden; `resolve_from` over explicit `SkillRoots` is the pure core, reserved for `skills.rs` and tests) — and renders their placeholders. Injects coordination + orchestrator instructions into the worktree sidecar. Owns the compiled bundled-package registry (`skills::bundled_packages()`): each bundled skill is an agentskills.io package under `assets/agent-skills/<name>/` (`SKILL.md` plus its `scripts/`, `references/`, `assets/`; the shared `_paw_common.sh` lives once in `assets/agent-skills/_shared/scripts/`), and embedded resolution, `git paw init`'s helpers, worktree provisioning (`skills::packages_for_worktree`, a pure selection), the `.git-paw/skills/` export, doctor and the `setup-cli` grant table all derive from it. |
-| **Init** | `src/init.rs` | `git paw init` bootstrap. Creates `.git-paw/` (with `logs/`, `tmp/`), installs every bundled skill package under `.git-paw/skills/<package>/` (rendered `SKILL.md`, executable `scripts/`) with the helpers' deprecated compatibility copies under `.git-paw/scripts/`, writes the default config, and adds gitignore entries. Every file is replaced atomically (temporary file + rename) and only when its content differs; `git paw start` runs the same root install. Prompts for the spec system and records `[specs]` (no filesystem auto-detection). |
-| **Replay** | `src/replay/` | `git paw replay`. A functional core and its adapters: `timeline.rs` is pure — it merges the manifest's session entries, broker events, commits and transcript turns, orders them, collapses heartbeat runs and sanitizes every summary; `record.rs` reads a session record (manifest, `events.jsonl`, captures); `commits.rs` reads each agent's commit range through `git::commits_in_range`; `transcript.rs` holds the per-CLI `TranscriptSource` strategy (Claude-format, `NoTranscript`); `select.rs` picks the record and the agent; `player.rs` is the `CastPlayer` port with its `asciinema` adapter (resolved with `which`, run as `asciinema play <file>` with an argument vector and the terminal inherited), which `--cast` plays a recording through. The library returns a typed outcome; the entry layer renders text or JSON, or copies `--raw` bytes (a `.cast` recording's output-event data). |
-| **Per-CLI setup** | `src/cli_setup/` | `git paw setup-cli`, the only thing in git-paw that writes an agent CLI's own settings. `facts.rs` is the compiled per-CLI fact table and the fixed grant table; `plan.rs` and `undo.rs` are the pure planners over file snapshots; `render.rs` prints the plan; `record.rs` is the setup record's shape; `shell.rs` is the imperative shell (git queries through `CommandRunner`, snapshot collection, atomic writes); `doctor.rs` holds the two read-only `doctor` checks. |
-| **Doctor** | `src/doctor.rs` | `git paw doctor`. Preflight diagnostics: a probe layer gathers environment/CLI/config/spec/script/broker/coordination/session/hygiene facts, and pure check functions map them to grouped ✓/⚠/✗ results with remedies. The Session group runs `session::reconcile` over observations gathered through the terminal backend, git, the broker probe and the filesystem; `--fix` applies its `repair_plan` through the session store, then re-checks. Read-only without `--fix`. Renders human or `--json`; exits non-zero only when a check fails (warnings exit 0). `--live` folds in the `selftest` verdict. |
-| **Selftest** | `src/selftest.rs` | `git paw selftest`. Isolated end-to-end lifecycle smoke check (start → add → remove → stop) against a throwaway repo and a dummy CLI (`cat`) — private tmux socket, ephemeral broker port, isolated `HOME`, no LLM backend. The shipped form of the dogfood isolation recipe. |
-| **Logging** | `src/logging/` | Per-run session records at `.git-paw/logs/<session>-<started>/`. `record.rs` names and enumerates records (per-run and legacy) and selects old ones to prune; `manifest.rs` is the `manifest.json` wire type; `session_record.rs` resolves a session's record from its saved name and start time and makes the launch / `add` / `remove` / `purge` / recovery manifest writes; `private.rs` creates record paths owner-only (`0700` / `0600`) and refuses symbolic links. `cast.rs` is the pure asciinema v2 encoder and decoder: header, output and resize events, UTF-8 carry-over across reads, continuation of an existing recording, and the output data `--raw` writes. Capture files (`<branch>.cast`; `<branch>.log` in older records) are written by the hidden `git paw __record` (`commands/record.rs`), which the terminal backend's output stream feeds: on tmux, `pipe-pane -o` runs `<exe> __record <path> --cols #{pane_width} --rows #{pane_height}` with both paths shell-quoted and their `#` and `%` doubled. The recorder times each read with a monotonic clock, refuses a symbolic link, creates the file `0600` and writes each event line as it is made. The broker host appends `events.jsonl`. |
-| **Worktree provisioning** | `src/worktree_provision.rs` | Per-worktree runtime isolation driven by `[worktree]` config: copies declared env files into a new worktree, allocates its port block (`base + slot * stride`) into a managed `.env.local` block, links the declared `[worktree.shared_deps]` caches to the main checkout (refusing build/install output, tracked or non-ignored paths), and runs the consumer's `on_create` / `on_remove` hooks. |
-| **Process seam** | `src/command_runner.rs` | The `CommandRunner` trait every `git` / `tmux` invocation goes through: production wires `RealCommandRunner`, tests inject a fake that records argv and returns scripted output. |
-| **Domain** | `src/domain.rs` | Domain value objects — `BranchName` (the one construction point for branch-derived names), `AgentId`, `SessionName`, `BranchSlug`, `WorktreePath` — plus `shell_quote` for paths interpolated into shell commands. See [Domain value objects](#domain-value-objects). |
-| **Lock** | `src/lock.rs` | Advisory OS file lock on `<repo>/.git-paw/.add-remove.lock`, taken without waiting by `git paw add` and `git paw remove` so two concurrent pane splices cannot interleave. The OS releases it when its holder exits, so a crash never leaves it held; the file itself persists. |
-| **Random** | `src/random.rs` | Version-4 UUIDs built from OS randomness (no `uuid` dependency), used for CLI session ids. |
-| **Static regex** | `src/static_regex.rs` | The single audited compiler for regex patterns fixed at build time. `static_regex(pattern: &'static str)` carries the only `#[allow(clippy::expect_used)]` in non-test code; every pattern routed through it is compiled by a unit test, so an invalid static pattern fails `cargo test` instead of panicking at run time. Patterns that arrive at run time are compiled by their caller with the error propagated. |
-| **Dashboard** | `src/dashboard.rs`, `src/dashboard/` | The opt-in `git paw __dashboard` TUI (usage panel + Broker log panel), a thin HTTP client of the broker. Detail below. |
-| **Broker** | `src/broker/` | HTTP coordination server (axum) with watcher + conflict detector + learnings subsystems. Detail below. |
-| **Supervisor** | `src/supervisor/` | Coordinated-mode subsystems (unattended drive loop and its one-loop-per-session binding, permission-prompt detection, the live-prompt gate and per-pane claim, keystroke dispatch, manual-decision log, branch refresh). Detail below. |
-| **Specs** | `src/specs/` | Spec scanning. Four backends (`openspec`, `markdown`, `speckit`, `superpowers`); `mod.rs` holds the dispatch entry point and `resolve.rs` resolves `--specs` names. |
-| **Task prompts** | `src/task_prompts.rs` | The task-prompt template shape, its rendering, the no-spec fallback, and `templates_for`, which reads each format's templates from its `SpecBackend`. Each format declares a prose template and, optionally, a **workflow entry point** template — the single command line a launch submits as its own composer message once the agent's pane goes idle. The launch's `build_task_prompt` and the doctor's spec-workflow probe both read the same templates, so no workflow command is written in Rust and the two cannot drift. |
-| **opsx** | `src/opsx/` | OpenSpec role-gating guard (`role_guard.rs`): run by the broker on every committed `agent.artifact`, it flags archive activity by a coding agent (any agent other than the orchestrator) per `[opsx] role_gating`. Inert unless the spec engine is OpenSpec. |
-| **MCP** | `src/mcp/` | `git paw mcp`. Model Context Protocol server over stdio. Read-only tools expose coordination, governance, docs, specs, session, learnings, skills, git, and source-browsing state to MCP-aware clients; the bounded write surface is four session-scoped publish tools (a worktree publishes as its own agent, the main working tree as `orchestrator`) plus, for a root session only, the session lifecycle tools and the two verdict tools, and the spec-authoring write tools for a root session of a repository that set `[mcp] allow_repo_writes`. Runs standalone (no session/broker/orchestrator required; broker-backed reads degrade to empty results). Detail below. |
-| **Coordination** | `src/coordination/` | User→agent coordination helpers (inventory + target validation) backing the `/agents` and `/tell` orchestrator commands. Distinct from `src/broker/` peer-to-peer (agent↔agent) coordination. Detail below. |
-
-### `src/broker/` modules
-
-| File | Purpose |
-|------|---------|
-| `src/broker/mod.rs` | Public surface (start/stop entry points, shared state types). |
-| `src/broker/server.rs` | `axum` HTTP server: `/publish`, `POST /watch`, `DELETE /watch` (authority-gated withdrawal), `/messages/:agent_id`, `/status`, `/log`. Validates each incoming `/publish` body (message schema, `agent_id` pattern, unfilled-placeholder rejection) before handing it to delivery. |
-| `src/broker/messages.rs` | `BrokerMessage` enum + payload types + slug validation. The in-memory model; it derives no serde. |
-| `src/broker/wire.rs` | The broker's wire formats. `WireMessage` and the payload wire structs define every message's JSON (the source of truth for the wire format used in user-facing examples), mapped to and from `BrokerMessage` by two exhaustive matches. The HTTP bodies — `StatusResponse` / `AgentStatus`, `LogResponse` / `LogEntry`, `PollResponse`, `ErrorBody` — are defined here once: the server encodes them, every client decodes them, and `/status`, `/log` and `/messages` carry the protocol `schema_version`. |
-| `src/broker/client.rs` | `BrokerClient`: the one HTTP client every process other than the broker host uses — bounded-timeout `GET /status`, `GET /log?since=&wait=`, `POST /publish`, `POST /watch` (with an optional spec id), `DELETE /watch` (`unwatch`, sending the authority credential), and the repository-scoped stale-broker probe. The dashboard, the launcher, `add`, `status`, the drive loop and the MCP server all go through it. |
-| `src/broker/publish.rs` | Client-side helpers for callers outside the broker process (thin wrappers over `BrokerClient`): build `BrokerMessage` values and publish them over HTTP, register a live `/watch` target, fetch `/log` (by cursor, optionally long-polling), and fetch the wave-progress object from `/status`. Shared by `commands::supervisor::supervisor`, `git paw status`, and the MCP query and publish tools. |
-| `src/broker/delivery.rs` | Delivery layer: assigns each message its sequence number, updates the sender's record, appends it to the message log, and routes it into inboxes (broadcast, the orchestrator inbox `/messages/orchestrator`, targeted delivery). Also cursor-based polling, the dashboard snapshot, and the broker-log flush loop. |
-| `src/broker/watcher.rs` | Git-status polling watcher: one task per worktree runs `git --no-optional-locks status --porcelain` every 2 s (never taking `index.lock`) and publishes `agent.status` (with `modified_files`) when the reported path set changes; reads `git rev-parse HEAD` on the same tick and marks wave progress when the branch tip moves (the first observation is a baseline); publishes no status while a rebase, `git am`, merge, cherry-pick or revert is in progress; stops on its per-target cancel token (`DELETE /watch`) or prunes a worktree that has vanished. |
-| `src/broker/conflict.rs` | Forward / in-flight / ownership conflict detection. Auto-emits `[conflict-detector]`-tagged `agent.feedback` from the reserved sender `conflict-detector` and escalates via `agent.question`. |
-| `src/broker/learnings.rs` | Opt-in learnings subsystem. Aggregates the deterministic signals (stuck durations, recovery cycles, conflict events, permission patterns) plus published qualitative `agent.learning` records, and flushes them to `.git-paw/session-learnings.md`. |
-
-`src/dashboard.rs` (top-level, not inside `src/broker/`) renders the dashboard
-pane: the usage panel and the Broker log panel. It polls the broker over HTTP
-(`GET /status` for reachability and the wave status, `GET /log?since=<seq>` for
-the log) and reads usage on its own thread every 10 seconds with the same
-query as `git paw status --json` (`src/usage.rs`). It holds no broker state and
-writes no session, config or broker state. The dashboard is opt-in
-(`[dashboard] enabled` or `git paw start --dashboard`) and needs the broker; a
-session that has one keeps it at pane index 0, in coordinated and bare
-sessions alike (see the layout diagrams below).
-
-The dashboard is structured as **Model-View-Update**:
-
-| File | Purpose |
-|------|---------|
-| `src/dashboard.rs` | The **Model** (`Model` — every input to the view: the latest usage snapshot and when it was read, the configured budget caps, the Broker log buffer, filter, focus and selection, the broker-reachability and stalled-wave indicators, and the current time) and the **Update** (`Msg` + a pure `update(&mut Model, Msg)`), plus what MVU cannot own: terminal setup/teardown, the `poll_tty` FFI, the `getppid() == 1` orphan-exit gate, the broker poll, and the event loop. A failed poll sets the Model's broker-unreachable flag (rendered in the status line; the log keeps its rows and a stalled-wave warning stays, marked stale); a lower `/status` `uptime_seconds` than last seen is a restarted host, which rewinds the log cursor. |
-| `src/dashboard/view.rs` | The **View**. `view_model` is a pure function from the `Model` to the view state: usage rows, tier subtotals, the orchestrator and total rows, cap progress, the visible Broker log rows after filtering and per-agent heartbeat collapse, the status line, and the focus and selection markers. It does no I/O, reads no clock and takes no lock; the draw step only lays out what it returns, so view states are asserted in tests without a terminal. |
-| `src/dashboard/broker_log.rs` | The Broker log panel: ring buffer, filter chips, per-agent heartbeat collapse, selection/overlay state, key handling, and its own rendering. |
-
-The event loop drains crossterm key presses, the per-tick broker poll, new
-broker-log entries and usage snapshots from the reader thread into `Msg`
-values, routes each through `update`, and renders the view state of the
-resulting `Model`, rather than mutating local state inline. A slow usage read
-never delays key handling.
-
-### `src/supervisor/` modules
-
-| File | Purpose |
-|------|---------|
-| `src/supervisor/mod.rs` | Module root declaring the submodules below. The coordinated launch itself (`commands::supervisor::supervisor`) lives in `src/commands/supervisor.rs`. |
-| `src/supervisor/approval_gate.rs` | The shared live-prompt gate (`live_prompt_in_tail`) and the escalation dedup key. |
-| `src/supervisor/branch_refresh.rs` | Pure precondition check for the opt-in post-merge branch refresh (`[drive] branch_refresh`): a branch is rebased only when every gate passes. The drive loop resolves the inputs. |
-| `src/supervisor/claim.rs` | Exclusive per-pane keystroke claim. Every sender — the drive loop's nudge and buffered-input recovery, the bundled `sweep.sh approve` in its own process, and `sweep.sh tell` through the hidden `git paw __send` — atomically creates `<repo>/.git-paw/tmp/approve-pane-<N>.claim` before sending a keystroke, so two can never both type into one pane. Non-blocking (a held pane is skipped, not waited on), released by RAII, and stealable once untouched past a 10s TTL so a hard-killed sender cannot wedge a pane. |
-| `src/supervisor/drive.rs` | The `--unattended` drive loop, run in-process by the binary's entry layer once `commands::supervisor::supervisor` returns (or reports an existing session) and the drive-loop binding is taken: ~15 s sweeps of every coding-agent pane, non-blocking escalation of every live permission prompt as a broker review item (nothing is typed for it), buffered-input recovery, the optional correction loop and branch refresh, completion detection, and the exit summary. It sends no approval keystroke. |
-| `src/supervisor/drive/decide.rs` | The drive loop's functional core. The loop runs observe → decide → apply: the shell in `drive.rs` observes (surfaces and their owners through the terminal port, screen captures, `/status`, new broker messages by cursor, merge states from git, the clock) and passes those facts to the pure decisions here — `decide_prompt`, `decide_message`, `decide_nudge` with `decide_reengaged` and `decide_recovery_step`, and `summarize`. Each returns the next state and an ordered list of `DriveEffect`s (record a manual decision, publish an escalation, record a learning, submit buffered input, re-engage a worker, refresh branches, record an exhausted branch, note a judgment call; there is no approval effect). The shell applies each effect in order through the existing ports and appends it, with its `EffectOutcome`, to an in-memory effect log: `drive_loop_logged` returns `DriveRun { summary, effect_log }` and `drive_loop` returns only the summary. No decision reads a port, the clock, git or the broker. |
-| `src/supervisor/drive/budget.rs` | The budget guardrail: `BudgetGuard` compares attributed usage (workers plus the headless orchestrator invocations the loop started) against `[drive] budget_max_tokens` / `budget_max_cost`, read through the `UsageReader` port, with a `UsageLedger` that never subtracts spend already seen. |
-| `src/supervisor/keys.rs` | The `KeyDispatcher` seam (`&self`), implemented by every terminal backend (`src/terminal/`) and used directly — no adapter — by the drive loop's nudge and input-recovery paths and by `__send`. |
-| `src/supervisor/loop_binding.rs` | The drive-loop binding: a refreshed lease file (`.git-paw/tmp/drive-loop.binding`) that keeps at most one drive loop on a session instance, so a re-attach never runs a second loop beside a live one. |
-| `src/supervisor/manual_approvals.rs` | Records each prompt the drive loop escalates for a human decision to `.git-paw/sessions/<session>.manual-approvals.jsonl`, aggregates the log, and suggests which of the agent CLI's own allowlists could absorb the pattern for `git paw approvals`. Each line is written through `manual_approvals/wire.rs` with a `schema_version`; lines from a newer schema are skipped with one notice. |
-| `src/supervisor/permission_prompt.rs` | All permission-prompt detection over a screen read through the terminal port: the approval-marker scan, the live-prompt gate and its anchoring windows, input-box and rule-line parsing, and extraction of the prompted command slice or file-operation target path. Reports what is on screen; decides nothing about the command. Every detector is a pure function of `(captured text, &CompiledPromptProfile)` — e.g. `is_live_prompt(capture, profile)`, `extract_command_slice(capture, profile)` — taking the profile of the CLI on the surface it reads, so a recorded capture replays through it with no terminal or broker. |
-| `src/supervisor/screen.rs` | Pure readers `__send` consults before it presses a key: whether a selection menu shows (the profile's `menu_cursor_glyphs` / `menu_footer_markers`) and whether the input box's text is drawn dim (a prompt suggestion, not typed text). |
-
-### Per-surface prompt-shape profiles
-
-Every prompt-shape decision reads the profile of the CLI on the surface it
-inspects. `CliProfile::compiled_prompt_profile` resolves a CLI's
-`CompiledPromptProfile` (the `[clis.<name>].prompt_profile` override over the
-family's profile, with its pattern fields compiled once; config load rejects
-an invalid pattern first). The drive loop keeps an `AgentProfiles` map —
-agent id → profile and settle delay — built at loop start from each roster
-entry's launch-recorded CLI (`AgentPane::cli`, from the session state) and
-extended when the roster adds an agent; an agent with no recorded CLI
-resolves the `generic` family. The broker's agent-published `cli` is display
-only. The embedded default is read only by this resolution, never by a
-detector (guarded in `tests/source_audit.rs`). The launch gate's first-run
-dialogs come from the CLI's provider (`CliProfile::dialog_markers`), compiled
-and never profile-sourced.
-
-### Support rows and `read_surface`
-
-Each roster entry carries a `SupportRow` (`src/agent_cli/support.rs`): the
-CLI version and date it was verified against, and a status per lifecycle step
-(`verified`, `gap` with a note, or `unverified`). The tier is derived from the
-statuses by `derive_tier`, never stored. `src/surface_reading.rs` holds
-`read_surface`, a pure function that runs every screen detector — readiness,
-start-up dialogs, approval marker, live prompt, option 1, mode, mid-response,
-buffered input, stuck shape, CLI unavailable — over one capture under a CLI's
-profile. The conformance suite (`tests/cli_conformance.rs`) replays committed
-captures under `tests/fixtures/clis/` through it, and through `sweep.sh` for
-the cases the helper also reads, so a CLI release that changes a screen fails
-offline. `src/live_cli.rs` is `doctor --live --cli`: it launches a named CLI
-at `manual` on a private tmux server and reports the lifecycle checks.
-
-### `src/specs/` modules
-
-| File | Purpose |
-|------|---------|
-| `src/specs/mod.rs` | Public surface (`SpecBackend` trait, `SpecBackendKind`, `SpecEntry`) and the dispatch entry point (`scan_specs` / `scan_specs_with_override`). `resolve_specs_config` parses the `--specs-format` override or the `[specs] type` config — the only two sources (no filesystem auto-detection) — into a `SpecBackendKind` and a directory, once. |
-| `src/specs/resolve.rs` | Resolves `--specs NAME[,NAME...]` against the scanned entries: exact id match, then Spec Kit feature-name and numeric-prefix matches; an unknown or ambiguous name fails the whole resolution. |
-| `src/specs/openspec.rs` | OpenSpec backend: scans `<dir>/<change>/tasks.md` directories, skips `<dir>/archive/`. |
-| `src/specs/markdown.rs` | Markdown backend: scans flat `.md` files with YAML frontmatter; only `paw_status: pending` is picked up. |
-| `src/specs/speckit.rs` | Spec Kit backend: scans `specs/<feature>/` (legacy `.specify/specs/` when only it exists), decomposes the current phase into `[P]`-task worktrees plus one consolidated `phase/…` worktree; probes `<dir>/../memory/constitution.md`, then `<dir>/../.specify/memory/constitution.md`, for the governance auto-wire. |
-| `src/specs/superpowers.rs` | Superpowers backend: scans `docs/superpowers/plans/*.md` plan files; each plan with incomplete steps becomes one entry (one worktree), never fanned out per task. |
-| `src/specs/backend_pin_tests.rs` | Test-only: pins every per-format output (task prompt, path doctrine, MCP spec payloads, task parsing, opsx gating, governance auto-wire) for one fixture spec of each format. |
-
-**The spec backend Strategy.** `SpecBackendKind` is the closed identity of a
-spec format: every `SpecEntry` carries it, and it parses from and renders to
-the wire name used by `[specs] type`, `--specs-format` and the MCP `backend`
-field. `SpecBackend` is the Strategy that carries everything a format decides:
-its conventional directory, scanning, the path-doctrine sentence, the task
-prompt, a spec's location (its directory or single file, and the files its
-tasks and title are read from), the artifacts and task list the MCP server
-serves, whether the opsx role-gating applies, and governance
-discovery (Spec Kit's constitution). `SpecBackendKind::backend()` is the only
-exhaustive match from a kind to its behaviour; skills, the launch, the MCP
-server, config loading, `init` and `doctor` all ask the kind for its backend
-instead of matching on it or comparing strings, and
-`tests/source_audit.rs` enforces that.
-
-### `src/mcp/` modules
-
-The MCP subsystem follows a strict one-way dependency direction — `query` knows
-nothing about MCP, `tools` knows about MCP and `query`, and `server` only wires
-`tools` onto a transport — so a future HTTP transport stays additive.
-
-| File | Purpose |
-|------|---------|
-| `src/mcp/mod.rs` | Entry point: `cmd_mcp()`, `RepoContext`, and repository resolution (`--repo` wins, else nearest `.git` ancestor). `RepoContext` also records whether the server runs in the main working tree (a root session, decided once with `RepoLayout::is_linked_worktree`) and, for a root session only, the session's authority credential (redacted from `Debug`), plus the startup-resolved `allow_repo_writes` consent. |
-| `src/mcp/server.rs` | stdio transport setup, tool-registry wiring, and process lifecycle (exits when stdin closes). The lifecycle and verdict routers are merged only for a root session; `call_tool` answers a worktree's by-name call to a root-only tool with an error naming the restriction. The spec-authoring write router is merged only when `repo_write_access` passes, and a by-name call otherwise gets the refusal (the switch, or the worktree restriction). |
-| `src/mcp/repo_write.rs` | The repository-write gate (`repo_write_access`, a pure decision over root session × `allow_repo_writes`) and write confinement: lexical checks on `change`/`path`, canonical checks that the spec directory lies inside the repository (not the root, `.git` or `.git-paw`), per-component symlink checks against the change directory, temp file + rename. |
-| `src/mcp/logging.rs` | Minimal in-tree logger (no tracing dependency) — diagnostics to stderr at a `RUST_LOG`-controlled level (default `warn`) and, with `--log-file`, tee'd to a file; stdout stays reserved for the JSON-RPC stream. |
-| `src/mcp/query/*` | Data-layer reads (no MCP types): `conflicts.rs`, `docs.rs`, `events.rs`, `git.rs`, `governance.rs`, `intents.rs`, `learnings.rs`, `session.rs`, `source.rs`, `specs.rs`, plus `mod.rs`. Built from broker HTTP state, files on disk, and git output. `events.rs` is the cursor read behind `wait_for_events`: it long-polls `/log` and returns the new entries, the new cursor, the broker epoch, and the wave. |
-| `src/mcp/tools/*` | MCP tool surfaces (one file per category): `coordination.rs`, `docs.rs`, `git.rs`, `governance.rs`, `project.rs`, `publish.rs`, `session.rs`, `source.rs`, `spec_authoring.rs`, plus `mod.rs`. Each read tool maps a `query` reader onto an MCP tool definition. `publish.rs` holds the publish tools: `publish_status`, `publish_artifact`, `publish_blocked`, and `publish_question`, built with the `src/broker/publish.rs` helpers, with the publishing id derived from the session (a worktree's branch, or `orchestrator` in the main working tree; no tool accepts one), plus the root-only `publish_verified` / `publish_feedback`, which attach the session credential read from the receipt at call time. `session.rs` adds the root-only lifecycle tools (`start_session`, `pause_session`, `stop_session`, `purge_session`), each an in-process call into `git_paw::commands` with a capturing output sink — never prompting, never attaching, never running the drive loop. `spec_authoring.rs` adds the gated `create_spec` / `write_spec_artifact` and the read-only `validate_spec`, thin adapters over the pure scaffold and structural check in `src/specs/openspec.rs`. |
-
-### `src/coordination/` modules
-
-| File | Purpose |
-|------|---------|
-| `src/coordination/mod.rs` | Public surface for the user→agent coordination helpers. |
-| `src/coordination/inventory.rs` | Agent inventory + target-validation helpers (unknown-target rejection) shared by the orchestrator routing commands. |
-| `src/coordination/tell.rs` | Pure logic behind the `/tell` orchestrator command — argument parsing and delivery-mode selection. The send itself (`sweep.sh tell` or a broker publish) is driven by the orchestrator skill. |
-
-## Domain value objects
-
-`src/domain.rs` holds the types that carry identifiers git-paw builds from user-influenced
-input. Each is built once, at a named constructor, so downstream code never re-derives or
-re-sanitizes a raw string.
-
-| Type | Built by | Feeds |
-|------|----------|-------|
-| `BranchName` | `BranchName::new(branch)`; `BranchName::from_log_file_stem(stem)` | every branch-derived name below |
-| `AgentId` | `BranchName::agent_id()`, `AgentId::root()`, `AgentId::from_wire(id)` | broker `agent_id`, boot blocks, skills, MCP publish identity |
-| `BranchSlug` | `BranchName::worktree_slug()` | `.git-paw/worktrees/<slug>/` |
-| log file stem (`String`) | `BranchName::log_file_stem()` | `.git-paw/logs/<record>/<stem>.cast` (`.log` in older records), read back by `replay --raw` and `--cast` |
-| `SessionName` | `SessionName::from_project(project)`; `SessionName::from_recorded(name)` for a name read back from a session file | the tmux session name and the session file stem |
-| `WorktreePath` | `WorktreePath::new(path)` | the worktree directory |
-
-The three branch derivations differ on purpose, and each output is persisted or on the
-wire. For `feat/Auth#2`:
-
-- `agent_id()` gives `feat-auth-2`: lowercase, every character outside `[a-z0-9]` becomes
-  `-`, runs collapse, ends trim, nothing left gives `agent-unnamed`, a single word gets an
-  `agent-` prefix.
-- `worktree_slug()` gives `feat-Auth2`: `/` becomes `-`, `[A-Za-z0-9._-]` is kept, anything
-  else is dropped.
-- `log_file_stem()` gives `feat--Auth#2`: `/` becomes `--`, and `from_log_file_stem` reverses
-  it.
-
-The older free functions (`broker::messages::slugify_branch`,
-`logging::sanitize_branch_for_filename` / `unsanitize_branch_from_filename`,
-`git::branch_slug`) delegate to `BranchName`. The bundled helpers' one shell copy of the
-agent-id rule, `_paw_common.sh`'s `slugify`, is pinned to `BranchName::agent_id` by
-`tests/slugify_parity.rs`.
-
-These types are also what crosses a boundary. The terminal backend port, the session store
-(`Session.session_name`, `WorktreeEntry.worktree_path`), the command entry points and the
-broker publish identity take `SessionName`, `AgentId` and `WorktreePath`. They are turned back
-into strings and paths only at a seam: tmux argv in the adapter (`src/tmux/`,
-`src/terminal/tmux.rs`), filesystem path joins, the session-file wire DTOs, and output structs.
-The session file keeps the same bytes: the wire types in `src/session/wire.rs` hold plain
-strings and paths, and decoding wraps the recorded name with `SessionName::from_recorded`
-(the constructor for any recorded or operator-supplied name, such as `--session`),
-verbatim, so a session recorded before project-name sanitisation (`paw-my.app`) still
-recovers under its own name.
-
-## Start Flow
-
-The `start` command is the primary flow. `main.rs` resolves the start mode and
-dispatches it to one of three use cases in `git_paw::commands`: `supervisor::supervisor` when coordinated mode
-resolves on (`--coordinated` or `--unattended`, else `default_mode`, else bare
-on `--dry-run`, else the prompt "Start in coordinated mode?"; `--bare`
-always wins), `start::start_with_specs` for a spec-driven launch
-(`--from-all-specs` / `--specs`) in bare mode, and `start::start`
-otherwise. All three run the same existing-session check first, and all three
-return a `LaunchOutcome` instead of touching the terminal — `main.rs` attaches,
-reattaches or refuses, or runs the unattended drive loop from it. Here's what
-`start::start` does step by step:
-
-```
-git paw start
-     │
-     ▼
-┌─ Validate git repo ──────────────────────────────────────┐
-│  git::validate_repo() → repo root path                   │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─ Check for existing session ─────────────────────────────┐
-│                                                          │
-│  Active, tmux session gone?  ──yes──► Recover on the     │
-│         │ no                           recorded          │
-│         │                              worktrees         │
-│  Paused + tmux alive?        ──yes──► Restart broker,    │
-│         │ no                           reattach          │
-│  Active + tmux alive?        ──yes──► Reattach           │
-│         │ no                                             │
-│  Stopped session?            ──yes──► Recover            │
-│         │ no                                             │
-│  No session                  ──────► Fresh start         │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼ (fresh start)
-┌─ Load config ────────────────────────────────────────────┐
-│  config::load_config() → merged PawConfig                │
-│  (default_mode = "coordinated" → supervisor())           │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─ Detect CLIs ────────────────────────────────────────────┐
-│  detect::detect_clis() → Vec<CliInfo>                    │
-│  (auto-detected + custom, deduplicated)                  │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─ Interactive selection ──────────────────────────────────┐
-│  interactive::run_selection()                            │
-│  → Vec<(branch, cli)> mappings                           │
-│  (skipped if --cli + --branches provided)                │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─ Create worktrees ───────────────────────────────────────┐
-│  git::create_worktree() for each branch                  │
-│  → .git-paw/worktrees/<slug>/   (child placement)        │
-│    or ../<project>-<slug>/       (sibling placement)     │
-│  worktree_provision::provision_worktree()                │
-│  → env-file copies, port slot, on_create hook            │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─ Build tmux session ─────────────────────────────────────┐
-│  TmuxSessionBuilder::new(project)                        │
-│    .session_name("paw-project")                          │
-│    .mouse_mode(true)                                     │
-│    .border_affordances(true)                             │
-│    .add_pane(PaneSpec { branch, worktree,                │
-│                         cli_command }) × N               │
-│    .build() → TmuxSession with command sequence          │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─ Pane layout by mode ────────────────────────────────────┐
-│  dashboard    → Pane 0 = `git paw __dashboard`           │
-│  (broker on and                                          │
-│   [dashboard] enabled                                    │
-│   or --dashboard)                                        │
-│                 Pane 1..N = per-agent CLIs               │
-│  no dashboard → Pane 0..N-1 = per-agent CLIs             │
-│                 (also when the broker runs)              │
-│                                                          │
-│  Coordinated mode builds it with                         │
-│  tmux::build_supervisor_session; the orchestrator runs   │
-│  outside the session. With the broker on, the tmux       │
-│  session environment carries GIT_PAW_BROKER_URL into     │
-│  every pane, and a dashboard pane is a client of the     │
-│  broker host started next.                               │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─ Start the broker host (broker on) ──────────────────────┐
-│  helpers::start_broker_host()                            │
-│  → detached window `broker` (outside window 0's grid)    │
-│    running `git paw __broker --session <name>            │
-│                              --log-path <log>`           │
-│  → wait ≤10s for GET /status (git_paw + repo_root);      │
-│    a host that exits or never answers fails the launch   │
-│    naming the port, before any receipt is saved          │
-│  helpers::register_agents_with_host()                    │
-│  → POST /watch per agent (agent id, worktree, CLI,       │
-│    spec id)                                              │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─ Save session state ─────────────────────────────────────┐
-│  SessionStore::create() → locked atomic JSON write       │
-│  + per-repo discovery file, under the same lock          │
-└──────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─ Attach (entry layer, from LaunchOutcome::Attach) ───────┐
-│  attach_or_print_hint() → user enters tmux session       │
-│  (prints an attach hint when stdin is not a TTY)         │
-└──────────────────────────────────────────────────────────┘
-```
-
-### Per-repo session discovery file
-
-Alongside the global receipt under `~/.local/share/git-paw/sessions/`, `git paw
-start` writes a **per-repo** discovery file at
-`<repo>/.git-paw/sessions/<session>.json`. This is the surface the bundled
-`sweep.sh` orchestrator helper reads to find the active session and its agent
-roster from inside the repo (without reaching into the XDG state dir). `git paw
-add` / `remove` rewrite it with the updated roster; `purge` removes it.
-
-**Every path that creates or rebuilds the session's panes (re)writes it**, not
-just the first launch — the bare launch, the spec-driven launch with or
-without coordinated mode, the coordinated launch, **recovery of a stopped
-session**, and **restart of a paused session**. The last two matter because
-they change the layout: recovery rebuilds every pane from the saved receipt,
-and a resume of a session with a dashboard splits a fresh dashboard pane into
-the live session at whatever index tmux assigns when the old one is gone. A file left by the original launch would then record pane
-indices that no longer describe the session. Recovery rewrites it from the
-offsets of the layout it just rebuilt; the resume path reads each agent's pane
-index back from the running session (`list-panes` matched on
-`pane_current_path`) rather than assuming the launch-time offsets.
-
-Its shape — stable for sweep.sh and forward-compatible (consumers ignore
-unknown keys):
-
-```json
-{
-  "session_name": "paw-myproject",
-  "agents": [
-    {
-      "branch_id": "feat-add-auth",
-      "worktree_path": "/abs/path/to/myproject/.git-paw/worktrees/feat-add-auth",
-      "cli": "claude",
-      "pane_index": 1
-    }
-  ]
-}
-```
-
-`branch_id` is the broker agent id (slugified branch); `pane_index` is the
-agent's tmux pane within the session window. When the file is absent (e.g. a
-orchestrator attached to a pre-existing `paw-*` session), `sweep.sh` falls back to
-resolving the session name from `$TMUX` / `tmux display-message -p '#S'`, so the
-file never needs to be hand-authored.
-
-The `agents` roster lists coding agents only. No `orchestrator` entry is
-written: the orchestrator runs outside the session, so no pane is its own. A
-file written by an earlier release may still carry one; it deserializes with
-`#[serde(default)]`, so such a file loads unchanged, and `sweep.sh` — which
-reads `agents` and `session_name` by name — ignores it.
-
-## Broker Architecture
-
-When `[broker] enabled = true`, the broker runs in its own process, `git paw __broker`, in a detached service surface of the session — on tmux, a window named `broker`, outside window 0's pane grid, so pane indices are untouched. The launcher hands it the session name and the per-session log path on argv (a fresh launch saves its receipt only after the panes exist); when a saved receipt with that name exists (recovery, restart from pause) the host seeds its watch targets, the agent → spec mapping, and the broker port and bind from it. On a fresh launch the agents arrive through `POST /watch` instead, each with its spec id. The dashboard pane runs `git paw __dashboard`, a thin client that polls the host over HTTP; closing it never affects the broker.
-
-```
-Broker host process (git paw __broker, window `broker`):
-├── tokio runtime (background threads)
-│   ├── axum HTTP server on 127.0.0.1:<port> (pinned, or per repository in 9120–9919)
-│   │   ├── POST /publish
-│   │   ├── POST /watch   (register a worktree as a live watch target,
-│   │   │                  optionally with the agent's spec id)
-│   │   ├── DELETE /watch (withdraw a worktree: stop its watcher, drop its agent
-│   │   │                  from the conflict detector; authority credential required)
-│   │   ├── GET /messages/:agent_id?since=N
-│   │   ├── GET /status
-│   │   └── GET /log?since=N[&wait=S]   (full message log, cursor-paged and
-│   │       long-pollable; read by the dashboard, the drive loop and the MCP server)
-│   ├── Worktree watchers (src/broker/watcher.rs), one task per worktree
-│   │   └── `git --no-optional-locks status --porcelain` + `rev-parse HEAD` every
-│   │       2s (never taking index.lock); publishes agent.status on change, but
-│   │       not mid rebase / merge / cherry-pick / revert; marks wave progress on
-│   │       a moved branch tip; stops on DELETE /watch or a vanished worktree
-│   └── Conflict detector (src/broker/conflict.rs), coordinated mode only
-│       └── Forward / in-flight / ownership shapes
-├── Log flush thread (std::thread, 5s interval)
-│   └── Appends new messages to <session_name>.broker.log
-├── Learnings flush thread (std::thread; opt-in via [drive.learnings] enabled = true)
-│   └── Flushes the aggregator (src/broker/learnings.rs), fed on every publish,
-│       to .git-paw/session-learnings.md (default every 60s, plus once at shutdown)
-└── Main thread
-    └── waits for SIGHUP, reparent-to-init, or its terminal hanging up
-
-Dashboard pane process (git paw __dashboard, pane 0; only when the session has a dashboard):
-└── ratatui dashboard (800ms idle tick; a keystroke wakes it immediately)
-    ├── each tick: GET /status + GET /log?since=<cursor> through BrokerClient
-    └── usage reader thread: the status --json usage query every 10s
-```
-
-**Verdict authority.** `POST /publish` refuses a verdict — any `agent.verified`, and any `agent.feedback` whose `from` is the root identity `orchestrator` (or its deprecated spelling `supervisor`) — — and `DELETE /watch`, which withdraws an agent from the conflict detector — unless the request's `X-Paw-Authority` header matches the session's authority credential (constant-time compare; `403 {"error":"authority required"}`, no state change). The launcher mints the credential, persists it in the user-data `Session` (`0600`) with the receipt, and hands it to the host through a one-shot `0600` file in the sessions directory (never argv or env); the host reads it from there, else from the saved `Session`, and back-fills one only for a session saved before the credential existed. `BrokerState` holds it as an `Option` — `None` accepts no verdict. In-process publishers (conflict detector, role guard) are not gated; root-side HTTP publishers (the drive loop, `sweep.sh` verdict verbs via `git paw __authority`) attach the header. See [Security Posture](user-guide/security-posture.md#broker-verdict-authority).
-
-The host renders nothing and needs no `$TMUX`. It exits — dropping `BrokerHandle`, so the final broker-log flush and the learnings flush run — on `SIGHUP` (tmux kills its window on `pause` and every window on `stop`), on reparent-to-init (`getppid() == 1`, Unix only), or when a terminal it was given hangs up. It ignores `SIGINT`, sends no keystrokes to any surface, and a bind or probe failure exits non-zero with a diagnostic naming the port rather than retrying.
-
-The dashboard's render loop is bound to the session's lifecycle the same way: a single exit gate checked every iteration (on all paths, including the degraded branch) terminates it on reparent-to-init or when the controlling terminal is gone (a poll error or a failed terminal write — catching reparent-to-a-lingering-shell). An unreachable broker is never an exit condition: the dashboard keeps its broker-log rows, keeps refreshing usage, shows "broker unreachable" in its status line, and reconnects on its own. See the [Dashboard chapter](user-guide/dashboard.md#lifecycle-and-exit-conditions) for the user-facing description.
-
-### Broker state
-
-The broker state is an `Arc<BrokerState>` defined in `src/broker/mod.rs`: an
-`RwLock` around the agent records, inboxes, and message log, plus a
-lock-free `AtomicU64` sequence counter. Lock guards are never held across an
-`.await` (the `clippy::await_holding_lock` lint is set to deny). The state is
-shared between the axum server handlers, the watchers, the conflict detector,
-and the learnings aggregator, all inside the broker host. The server
-validates incoming messages (`src/broker/server.rs`) and hands them to
-`src/broker/delivery.rs`, which sequences, logs, and routes them; the dashboard
-reads `GET /status` and new log entries each tick.
-
-The log flush thread periodically appends new messages to the session's broker
-log in the session-state directory
-(`~/.local/share/git-paw/sessions/<session_name>.broker.log`, recorded as
-`broker_log_path` in the session file — one log per session, so two
-repositories never write to or purge the same file), one human-readable line
-per message
-(`[seq] <unix-seconds> [agent_id] <summary>`). This runs on a plain
-`std::thread` to avoid contention with the tokio runtime.
-
-### Environment injection
-
-When the broker is enabled, git-paw sets `GIT_PAW_BROKER_URL=http://<bind>:<port>` (the port it bound: pinned, or the per-repository default) in the tmux environment for the session when it builds it. Each agent pane inherits this variable and can use it to communicate with the broker.
-
-## Coordinated Mode Layout
-
-When `--coordinated` is active (or `default_mode = "coordinated"`), the tmux
-session is laid out as a row-major agent grid, below the dashboard's
-full-width top row when the session has a dashboard. No pane runs an
-orchestrator CLI. With a dashboard:
-
-```
-┌─────────────────────────────────────────────────────┐
-│  pane 0: dashboard                                  │
-├──┬──┬──┬──┬──┬──────────────────────────────────────┤
-│ 1│ 2│ 3│ 4│ 5│  agent grid (row 1)                  │
-├──┴──┴──┴──┴──┤                                      │
-│ 6│..│..│..│ N│  agent grid (row 2..M)               │
-└──┴──┴──┴──┴──┴──────────────────────────────────────┘
-```
-
-Without a dashboard (the default, also when the broker runs) there is no top
-row: the agents start at pane 0 and the grid uses the whole window.
-
-```
-┌──┬──┬──┬──┬──┬──────────────────────────────────────┐
-│ 0│ 1│ 2│ 3│ 4│  agent grid (row 1)                  │
-├──┴──┴──┴──┴──┤                                      │
-│ 5│..│..│..│ N│  agent grid (row 2..M)               │
-└──┴──┴──┴──┴──┴──────────────────────────────────────┘
-```
-
-With a dashboard, pane 0 hosts it and pane indices 1 onwards host one CLI per
-agent; without one, pane 0 onwards do. The dashboard needs the broker and is
-opt-in (`[dashboard] enabled = true` or `git paw start --dashboard`). The
-broker host never takes a grid pane: it runs in the detached `broker` window.
-The **orchestrator runs outside the tmux session** — the operator's own
-agent session, pointed at the repo-root sidecar `.git-paw/AGENTS.local.md` that
-the launch writes and names. It drives the run through the broker, the bundled
-helpers (`.git-paw/skills/orchestrator/scripts/sweep.sh`, `broker.sh`) or the MCP server;
-`git paw status` shows each agent's broker-reported state, and the dashboard,
-when present, shows usage and the broker log.
-
-A live session saved by an earlier release (orchestrator CLI at pane 0,
-dashboard at pane 1, agents from 2) keeps resolving until it ends: every
-consumer derives the first agent pane from the recorded `dashboard_pane`
-(`n` → agents from `n + 1`), and neither of that session's first two panes is
-ever treated as a coding agent. Recovering such a session rebuilds the layout
-above.
-
-### One layout for every session
-
-There is a single pane layout. Bare `start`, spec-driven `start` and
-coordinated-mode `start` — and the recovery of any of them — all build the grid
-above through one routine, so the geometry never depends on how the session
-was launched. Without a dashboard (not enabled, or no broker) the agent rows
-start at pane 0 and share the full window height instead of the 50% the
-dashboard row leaves.
-
-A session keeps the dashboard it was built with. It records `dashboard_pane`
-only when its launch created a dashboard pane, alongside its layout, and
-recovery and restart from pause rebuild exactly what it recorded: a session
-started without a dashboard never gains one, and one started with a
-dashboard gets it back, whatever the current `[dashboard] enabled` or
-`--dashboard` would select. A session saved before the layout record existed
-is treated as having a dashboard when it recorded a broker.
-
-This is why `git paw add` and `git paw remove` work on every session. The grid
-is laid out by explicit `split-window` + `resize-pane` calls with predictable,
-stable pane indices, which is what lets it be re-tiled incrementally for a new
-agent count. Bare sessions were previously laid out with tmux's whole-window
-`select-layout tiled` / `main-horizontal` layouts, which cannot be extended in
-place; those layouts are no longer used for coding agents anywhere.
-
-Each session records the layout it was built with (`Session.layout`), so a
-live session started by an earlier binary — which recorded none, and for a
-bare session therefore was tiled — is refused by `add` / `remove` rather than
-re-tiled under the user. Recovery rebuilds such a session as a grid and
-records it.
-
-### Row-height proportions
-
-With a dashboard, the top row is always half the session height — the
-dashboard spans its full width — and the agent rows share the remaining 50%
-evenly, each taking `50 / agent_rows` percent. This is a fixed rule rather
-than a per-agent-count table: adding agents shrinks the agent rows, never the
-top row. Without a dashboard the agent rows share the full height, each
-taking `100 / agent_rows` percent.
-
-| Agent rows | Top row | Each agent row |
-|------------|---------|----------------|
-| 1 | 50% | 50% |
-| 2 | 50% | 25% |
-| 3 | 50% | 16.7% |
-| 4 | 50% | 12.5% |
-| 5 | 50% | 10% |
-
-### Pane order
-
-Every agent's pane index is its row-major position: agent *i* is pane
-`first_agent + i`. That holds because every split targets the session's
-**last** pane, and tmux places a split's new pane right after its target in
-the pane list: a sibling in the current row is `split-window -h` off the
-previous pane, and a new row is a full-width `split-window -v -f` off the
-previous pane, so the row spans the window below the rows above it. Splitting
-a new row off the previous row's *first* pane instead would put the new pane
-mid-list and shift every later pane by one, so each launch command and prompt
-typed by index would land in the wrong agent's pane. `git paw add` uses the
-same two splits, so an added agent takes the next index without renumbering
-any existing pane.
-
-### Equal-width agent columns
-
-Agent panes are spliced into a row by successive `tmux split-window -h`. At
-launch each split is sized in columns of the 480-column launch canvas so the
-split pane keeps one share of the row (a plain split halves the pane, which
-would render a 3-agent row 50/25/25 and leave no room past about nine panes);
-`git paw add` halves the row's last pane once. Neither leaves the row exactly
-even, and attaching a terminal rescales it. `select-layout tiled` is deliberately **not** used for the whole
-window because it would scramble the predictable pane-index ordering the rest
-of the system relies on. Instead, after the panes for a row exist, git-paw
-rebalances that row to equal width: `tmux::rebalance_agent_rows` queries the
-live window width and issues `tmux resize-pane -x <cols>` so each pane in the
-row gets an equal column share (the last pane absorbs the rounding remainder),
-leaving the row equal-width within a one-column tolerance. The rebalance runs
-on every path that changes the grid — `git paw start` (bare, spec-driven and
-coordinated, and the recovery of each), `git paw add`, and `git paw remove` —
-so an incrementally-built grid matches a start-time grid of
-the same agent count. It never touches the full-width dashboard row nor the
-per-row vertical heights. Each row's share is computed from the row's full
-width — never from the pane a split just cut — and the division's
-remainder is spread one column per pane, so any sequence of `add` and
-`remove` leaves every row equal-width within one column. No agent row exceeds
-the session's `agents_per_row` panes, bounding the smallest equal-width target
-to `100 / agents_per_row` percent of the window.
-
-### Grid settings
-
-The grid's two numbers are `GridSettings { max_agents, agents_per_row }`,
-resolved once per launch: `max_agents` from `git paw start --max-agents`, else
-`[layout] max_agents`, else 25; `agents_per_row` from `[layout]
-agents_per_row`, else 5. The launch records them on the session (`grid`, an
-additive field), and `add`, `remove` and recovery read the recorded values —
-a session saved without them uses the defaults that built it — so a session
-keeps its grid whatever the config says later. The launching command checks
-the cap before any worktree exists; the tmux builders never do, which lets
-recovery rebuild a session past a since-lowered cap. `src/surface.rs` and the rebalance in `src/tmux/layout.rs`
-are the source of truth.
-
-### Launch-readiness gate
-
-Before injecting an agent's boot block (the initial prompt, paste-handling
-notes, and the task prose; the spec format's workflow entry point follows
-later, as its own message once the pane is idle) into a pane, git-paw verifies the pane's CLI
-has actually reached an interactive state rather than relying on a fixed
-wall-clock sleep. `tmux::gate_pane_for_injection` polls the pane with
-`tmux capture-pane` for a CLI-readiness marker; only once the marker appears is
-the boot block injected. If the readiness budget elapses while the pane is
-still a bare shell (the CLI never started), git-paw relaunches the CLI command
-into that pane and polls again, up to a small relaunch budget, before falling
-back to injection. The gate is conservative: an unrecognised CLI whose UI
-matches no known marker simply falls back to injecting after the budget, so
-launch behaviour is never worse than the previous fixed-sleep launch. This
-prevents the multi-line boot block from being typed into a bare shell, where
-it would be interpreted line-by-line as failing commands. The same gate also
-recognises a first-run trust/bypass acceptance dialog and fails the launch
-loudly rather than risk a blind `Enter` accepting it. Before readiness markers
-it checks two more provider-declared kinds: a *notice* (a post-update banner),
-dismissed with its declared key at most once per attempt — the only place
-git-paw sends `Escape`, which interrupts a running turn in some CLIs — and a
-*blocking* dialog (a usage limit), never answered: the launch fails quoting
-the line the CLI drew. The gate guards every
-pane that receives an injected prompt: bare `git paw start` (with the broker
-enabled), a spec-driven launch (`--specs` / `--from-all-specs`, with or
-without `--coordinated`), and `git paw add`. Session recovery and a
-broker-less bare launch spawn panes without ever calling the gate — harmless,
-since neither path injects anything into them.
-
-## Bare Mode Layout
-
-When coordinated mode is off (bare mode), the layout is the same agent grid.
-With the broker on and the dashboard enabled, the dashboard occupies pane 0 as
-the full-width top row and the agent CLIs occupy panes 1 onwards:
-
-```
-┌───────────────────────────────────────────────────────┐
-│  pane 0: dashboard                                    │
-├──┬──┬──┬──┬──┬────────────────────────────────────────┤
-│ 1│ 2│ 3│ 4│ 5│  agent grid (row 1)                   │
-├──┴──┴──┴──┴──┤                                       │
-│ 6│..│..│..│ N│  agent grid (row 2..M)                │
-└──┴──┴──┴──┴──┴───────────────────────────────────────┘
-```
-
-Without a dashboard (not enabled, or the broker is off), every pane from 0 is
-an agent CLI and the grid uses the whole window.
-
-## Worktree Lifecycle
-
-Git worktrees are the foundation of git-paw's parallel workflow.
-
-### Creation
-
-Where a worktree goes is set by `worktree_placement` in the config
-(`git::worktree_path_for`). `git paw init` writes `worktree_placement = "child"`,
-which nests worktrees inside the repo. For a project named `my-app` and
-branches `feature/auth-flow` and `feat/api`:
-
-```
-my-app/                             ← main repo (current directory)
-└── .git-paw/worktrees/
-    ├── feature-auth-flow/          ← worktree (created by git-paw)
-    └── feat-api/                   ← worktree (created by git-paw)
-```
-
-A child worktree is named by the branch slug: slashes become hyphens and
-characters outside `[A-Za-z0-9._-]` are dropped.
-
-A config with no `worktree_placement` key resolves to `"sibling"`, the earlier
-layout, which creates worktrees beside the main repo directory:
-
-```
-my-app/                         ← main repo (current directory)
-my-app-feature-auth-flow/       ← worktree (created by git-paw)
-my-app-feat-api/                ← worktree (created by git-paw)
-```
-
-The sibling naming convention is `<project>-<sanitized-branch>`, where every
-non-alphanumeric character becomes a hyphen.
-
-### Lifecycle states
-
-```
-create_worktree()          stop              start (recover)
-     │                      │                     │
-     ▼                      ▼                     ▼
-  [exists on disk]  →  [still on disk]  →  [reused as-is]
-                                                  │
-                                            purge │
-                                                  ▼
-                                          [removed from disk]
-```
-
-Key points:
-- **Stop** preserves worktrees — uncommitted work survives
-- **Recover** reuses existing worktrees — no data loss
-- **Purge** removes worktrees — per worktree it removes the
-  `[worktree.shared_deps]` cache links, runs the configured
-  `[worktree.hooks] on_remove` command, then `git worktree remove --force`, then
-  decides the branch's fate. There is no prune step. The branch is deleted only
-  when git-paw created it **and** `git merge-base --is-ancestor
-  refs/heads/<branch> refs/heads/<target>` succeeds for the default branch or
-  for the branch recorded as the worktree's base; otherwise it is kept and
-  printed with its tip SHA and a resume/discard hint. Each step is best-effort:
-  a failure is reported as a `warning:` and never aborts the teardown.
-- **Start** prunes stale worktree registrations (`git worktree prune`) before creating new worktrees
-
-## Session State
-
-Session state is persisted as JSON under `~/.local/share/git-paw/sessions/`
-(`~/Library/Application Support/git-paw/sessions/` on macOS):
-
-```json
-{
-  "schema_version": 1,
-  "session_name": "paw-my-app",
-  "repo_path": "/home/you/projects/my-app",
-  "project_name": "my-app",
-  "created_at": "2025-01-15T10:30:00Z",
-  "status": "active",
-  "worktrees": [
-    {
-      "branch": "feat/auth",
-      "worktree_path": "/home/you/projects/my-app/.git-paw/worktrees/feat-auth",
-      "cli": "claude",
-      "branch_created": true
-    },
-    {
-      "branch": "feat/api",
-      "worktree_path": "/home/you/projects/my-app/.git-paw/worktrees/feat-api",
-      "cli": "codex",
-      "branch_created": false
-    }
-  ],
-  "broker_port": 9119,
-  "broker_bind": "127.0.0.1",
-  "broker_log_path": "/home/you/.local/share/git-paw/sessions/paw-myproject.broker.log",
-  "mode": "bare",
-  "dashboard_pane": 0
-}
-```
-
-`status` is `active`, `paused`, or `stopped`. `broker_port`, `broker_bind`,
-and `broker_log_path` are present only when the broker is enabled.
-`dashboard_pane` is present only when the launch created a dashboard pane;
-recovery and restart from pause rebuild the dashboard from it, never from the
-current config.
-`orchestrator_invocations` lists each headless orchestrator invocation the
-unattended drive loop started (`cli` and, when its CLI assigns one,
-`cli_session_id`), so `git paw status --json` and the dashboard can attribute
-its usage; it is omitted when empty. `git paw status` uses the bind and port to probe the broker, and
-`git paw purge` uses `broker_log_path` to clean up that session's broker log. `mode` (`bare`
-or `supervisor`, the coordinated spelling git-paw keeps writing until v1.0.0 so older releases can read the file; `coordinated` is read as the same) records the pane layout so recovery rebuilds the same shape.
-`branch_created` records whether git-paw created the branch (rather than
-reusing an existing one). A worktree entry can also carry `base_branch` (the
-branch a git-paw-created branch started from, so teardown can tell an
-already-merged branch from an unmerged one), `pending_boot_prompt`,
-`runtime_slot`, `cli_session_id`, and `spec_id` (the id of the spec the agent
-was launched from, absent for a bare `git paw start` or a `git paw add`
-without `--from-spec`); each is omitted when unset.
-
-`schema_version` is the file format's version, written first. A file without
-it was written before the field existed and reads as version 1. The format
-grows only additively within a version. When the session lookup finds a file
-for the current repository that declares a newer version than this binary
-supports, the command fails with an error naming the file and both versions
-and asking you to upgrade git-paw. It does not report "no session", and
-`git paw start` never overwrites that file. A newer file belonging to another
-repository is skipped. The per-repo discovery file
-(`.git-paw/sessions/<session>.json`) carries a `schema_version` too; `sweep.sh`
-ignores it.
-
-### Atomic writes
-
-Session state is written atomically. Each write serializes to a temporary file
-named for the writing process and call (`<name>.json.<pid>.<counter>.tmp`),
-flushes it to disk, then renames it over `<name>.json`. A failed write removes
-its temporary file. Two writers never share a temporary file, and a reader
-always sees a complete session file. Temporary files are never read as
-sessions.
-
-### The session store and its lock
-
-Every write to a session file goes through the session store
-(`src/session/store.rs`, `SessionStore`): `create` for a new session, `update`
-for a read-modify-write, and `delete` for purge. Each one runs under an
-exclusive OS advisory lock on `<name>.lock` beside the session files.
-
-- `update` loads the session after taking the lock, applies its change, and
-  saves. It never saves a session loaded before the lock was taken, so two
-  git-paw processes changing one session (say `add` appending a worktree while
-  `pause` records its status) both keep their change.
-- When an operation rewrites the per-repo discovery file, it does so inside the
-  same `create` or `update`, after the session file and before the lock is
-  released. The discovery file therefore always matches the session file.
-- A writer that finds the lock held retries every 50 ms for up to 10 s. It
-  then fails with an error naming the session and the lock file.
-- Readers (`status`, `attach`, the drive loop, MCP) take no lock.
-- The OS releases the lock when its holder exits, including on a crash, so no
-  stale lock ever needs clearing by hand.
-
-**Lock order.** An operation that needs both locks (`add`, `remove`) takes the
-repository's add/remove lock first and the session lock second, never the
-reverse. `add` and `remove` take the add/remove lock before they read the
-session. A session lock is held only for the file write itself, never across
-tmux calls, readiness waits, sleeps, or a drive-loop sweep — except the single
-non-waiting liveness probe `git paw doctor --fix` makes under the lock before it
-marks a session stopped or drops a worktree entry. This rules out
-deadlock and keeps the 10 s wait theoretical in practice.
-
-**Lock files persist by design.** Neither `delete` nor `purge` removes a lock
-file. Unlinking a lock file while another process waits on it would let a third
-process lock a fresh file, so two holders would exist at once. A lock file is
-empty and costs nothing to keep.
-
-### Effective status
-
-The on-disk status may not reflect reality (e.g., tmux was killed externally). git-paw checks the actual tmux state:
-
-| File status | tmux alive? | Effective status |
-|-------------|-------------|-----------------|
-| `active` | Yes | Active (reattach) |
-| `active` | No (session gone) | Stale — `start` invalidates the receipt and launches fresh |
-| `paused` | Yes | Paused (restart the broker, reattach) |
-| `paused` | No | Stopped (recover) |
-| `stopped` | N/A | Stopped (recover) |
-| No file | N/A | No session |
-
-For an `active` receipt, "alive" also requires at least one agent pane running
-something other than a bare shell once the session is past a ~30-second launch
-grace period; a session whose every agent CLI has exited is treated as Stopped
-and recovered.
-
-## Tmux Builder Pattern
-
-The tmux module uses a builder pattern that accumulates operations as data structures rather than immediately executing shell commands. This enables:
-
-- **Testability** — generate commands without executing them
-- **Dry run** — render the plan (`command_strings()`) without side effects
-- **Atomicity** — validate the full plan before running anything
+git-paw is one Rust binary that lands branches, and from v0.25.0 runs batches of agent tasks.
+It knows git, processes and its config file. Everything it knows about an agent CLI, a code
+host, a multiplexer, a task source or a project's checks comes from the config, or from presets
+that ship with git-paw as data and that the config can override.
+
+This page describes the design v0.24.0 is built on. Parts marked v0.25.0 or later are planned
+and not in this release. In the diagrams, a solid outline is v0.24.0, a dashed one v0.25.0 and
+a dotted one v0.25.x or later; the blue outline marks the part the diagram is about, as its
+legend says.
+
+## The shape
+
+- **One binary, four ways to run.** The command you type; from v0.25.0 a detached run loop and
+  one wrapper process per worker; from v0.25.x an MCP server over stdin and stdout.
+- **A pure core behind six ports.** The core decides; it never touches files or processes.
+  Everything outside goes through six ports: `Git`, `Files`, `Procs`, `Store`, `Clock` and
+  `Ask` (the person at the terminal). `cli/wire.rs` builds the real ones once and hands each use
+  case its environment, so a test hands it fakes instead.
+- **State outside the repository.** JSON files in the person's own state folder, never in the
+  working tree, and nothing a worker can write to.
+- **No vendor code.** Agent output is read by selectors in preset data, a request's state comes
+  from a host preset's command in one documented form, and the keep-awake check is a config
+  command with a default per OS.
+- **Commands are argument lists.** No shell, no screen reading, no typing into panes, no async
+  runtime and no network server.
+
+## System context
+
+<figure style="--w:max(100%, min(1400px, calc(100vw - 360px)));width:var(--w);margin-left:calc((100% - var(--w)) / 2);margin-right:0">
+<div style="overflow-x:auto">
+<svg style="display:block;width:100%;min-width:900px;height:auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 700" role="img" aria-label="git-paw sits between the person's orchestrator session and git, agent CLIs, code host CLIs and config-named commands" font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+<defs><marker id="c1-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.2">
+<circle cx="160" cy="26" r="11"/>
+<rect x="60" y="40" width="200" height="80" rx="6"/>
+<rect x="450" y="40" width="200" height="80" rx="6"/>
+<rect x="840" y="40" width="200" height="80" rx="6" stroke-dasharray="2 3"/>
+<rect x="60" y="310" width="200" height="80" rx="6" stroke-dasharray="6 4"/>
+<rect x="840" y="310" width="200" height="80" rx="6"/>
+<rect x="40" y="560" width="200" height="80" rx="6" stroke-dasharray="6 4"/>
+<rect x="300" y="560" width="200" height="80" rx="6" stroke-dasharray="6 4"/>
+<rect x="600" y="560" width="200" height="80" rx="6" stroke-dasharray="2 3"/>
+<rect x="860" y="560" width="200" height="80" rx="6"/>
+</g>
+<rect x="430" y="300" width="240" height="100" rx="6" fill="currentColor" fill-opacity="0.04" stroke="#2f7fd8" stroke-width="2"/>
+<g fill="none" stroke="currentColor" stroke-width="1.2" marker-end="url(#c1-arrow)">
+<line x1="260" y1="80" x2="450" y2="80"/>
+<polyline points="200,120 200,200 470,200 470,300"/>
+<line x1="550" y1="120" x2="550" y2="300"/>
+<polyline points="940,120 940,200 630,200 630,300"/>
+<line x1="430" y1="350" x2="260" y2="350"/>
+<line x1="670" y1="350" x2="840" y2="350"/>
+<polyline points="460,400 460,480 140,480 140,560"/>
+<line x1="490" y1="400" x2="490" y2="560"/>
+<line x1="610" y1="400" x2="610" y2="560"/>
+<polyline points="640,400 640,480 960,480 960,560"/>
+</g>
+<g text-anchor="middle">
+<text x="160" y="66" font-size="13" font-weight="600">Person</text>
+<text x="160" y="84">[Person]</text>
+<text x="160" y="102">lands agent-built branches</text>
+<text x="550" y="66" font-size="13" font-weight="600">Harness session</text>
+<text x="550" y="84">[External: orchestrator]</text>
+<text x="550" y="102">the person's own agent session</text>
+<text x="940" y="66" font-size="13" font-weight="600">Desktop app</text>
+<text x="940" y="84">[External: MCP client]</text>
+<text x="940" y="102">cannot run commands itself</text>
+<text x="160" y="336" font-size="13" font-weight="600">Agent CLIs</text>
+<text x="160" y="354">[External: any vendor]</text>
+<text x="160" y="372">workers, reviewer, headless calls</text>
+<text x="550" y="336" font-size="13" font-weight="600">git-paw</text>
+<text x="550" y="356">[Software system]</text>
+<text x="550" y="376">provisions, verifies, lands; runs batches</text>
+<text x="940" y="336" font-size="13" font-weight="600">Git and the repository</text>
+<text x="940" y="354">[External: system git]</text>
+<text x="940" y="372">branches, worktrees, a remote</text>
+<text x="140" y="586" font-size="13" font-weight="600">Task sources</text>
+<text x="140" y="604">[External: files or a command]</text>
+<text x="140" y="622">specs, a task list, a script</text>
+<text x="400" y="586" font-size="13" font-weight="600">Notifier</text>
+<text x="400" y="604">[External: config command]</text>
+<text x="400" y="622">reaches the person</text>
+<text x="700" y="586" font-size="13" font-weight="600">Display command</text>
+<text x="700" y="604">[External: config command]</text>
+<text x="700" y="622">a multiplexer, display only</text>
+<text x="960" y="586" font-size="13" font-weight="600">Code host CLIs</text>
+<text x="960" y="604">[External: host preset]</text>
+<text x="960" y="622">gh or glab, with their own --jq</text>
+<text x="355" y="72">asks, reads answers</text>
+<text x="345" y="328">starts headless,</text>
+<text x="345" y="342">reads JSON lines</text>
+<text x="755" y="328">fetches, rebases,</text>
+<text x="755" y="342">pushes with lease</text>
+</g>
+<text x="210" y="192">may type any command directly</text>
+<text x="558" y="146">runs land and status; from v0.25.0</text>
+<text x="558" y="162">starts runs, waits, answers calls</text>
+<text x="930" y="192" text-anchor="end">calls tools of git paw mcp over stdio</text>
+<text x="150" y="472">lists tasks from a glob, a file or a command</text>
+<text x="482" y="516" text-anchor="end">sends one notice</text>
+<text x="482" y="530" text-anchor="end">when nobody is attached</text>
+<text x="618" y="516">opens and closes</text>
+<text x="618" y="530">a window per task</text>
+<text x="950" y="472" text-anchor="end">runs request, state and retarget commands</text>
+<g stroke="currentColor" stroke-width="1.2">
+<line x1="40" y1="676" x2="70" y2="676"/>
+<line x1="150" y1="676" x2="180" y2="676" stroke-dasharray="6 4"/>
+<line x1="260" y1="676" x2="290" y2="676" stroke-dasharray="2 3"/>
+</g>
+<rect x="420" y="670" width="30" height="12" fill="none" stroke="#2f7fd8" stroke-width="2"/>
+<text x="76" y="680">v0.24.0</text>
+<text x="186" y="680">v0.25.0</text>
+<text x="296" y="680">v0.25.x or later</text>
+<text x="456" y="680">the system in scope</text>
+</svg>
+</div>
+<figcaption>System Context: the person talks to one orchestrator session, which drives git-paw; git-paw in turn uses git, agent CLIs, code host CLIs and commands named in config, and a desktop app can drive it over MCP from v0.25.x.</figcaption>
+</figure>
+
+| Outside git-paw | How git-paw works with it | From |
+|---|---|---|
+| The person | Talks to the orchestrator; can type any command | v0.24.0 |
+| The orchestrator session | The person's own agent session in any harness, pointed at `git paw help agents` (or opened by `git paw orchestrate`); runs `land` and `status`, and from v0.25.0 starts runs, keeps `git paw wait` running and answers calls | v0.24.0 |
+| Git and the repository | Fetch, forecast with `git merge-tree`, rebase, fast-forward, push with a lease; the base branch also holds the repository's config | v0.24.0 |
+| Code host CLIs | `request`, `state`, `retarget` and `login` commands from a host preset (`gh`, `glab`) or the config | v0.24.0 |
+| Agent CLIs | Started headless as workers, reviewer and headless orchestrator; output read as JSON lines through preset selectors | v0.25.0 |
+| Task sources | A glob, a list file or a command that prints tasks | v0.25.0 |
+| Notifier | A config command, used when no orchestrator is attached | v0.25.0 |
+| Display command | A config command that opens and closes a window per task, display only | v0.25.x |
+| Desktop app | Drives a run through `git paw mcp` | v0.25.x |
+
+## Containers
+
+<figure style="--w:max(100%, min(1400px, calc(100vw - 360px)));width:var(--w);margin-left:calc((100% - var(--w)) / 2);margin-right:0">
+<div style="overflow-x:auto">
+<svg style="display:block;width:100%;min-width:900px;height:auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 630" role="img" aria-label="One binary runs as four kinds of process over a state store, three config layers, compiled presets and worktrees" font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+<defs><marker id="c2-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect x="200" y="116" width="958" height="320" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.4"/>
+<g fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.2">
+<rect x="220" y="20" width="180" height="70" rx="6" stroke-dasharray="2 3"/>
+<rect x="470" y="20" width="180" height="70" rx="6"/>
+<rect x="1220" y="150" width="160" height="80" rx="6" stroke-dasharray="6 4"/>
+<rect x="720" y="500" width="180" height="80" rx="6"/>
+<rect x="970" y="500" width="180" height="80" rx="6"/>
+</g>
+<g fill="currentColor" fill-opacity="0.04" stroke="currentColor" stroke-width="1.2">
+<rect x="220" y="150" width="180" height="80" rx="6" stroke-dasharray="2 3"/>
+<rect x="720" y="150" width="180" height="80" rx="6" stroke-dasharray="6 4"/>
+<rect x="970" y="150" width="180" height="80" rx="6" stroke-dasharray="6 4"/>
+<rect x="220" y="330" width="180" height="80" rx="6"/>
+<rect x="470" y="330" width="180" height="80" rx="6"/>
+<rect x="970" y="330" width="180" height="80" rx="6"/>
+</g>
+<g fill="currentColor" fill-opacity="0.04" stroke="#2f7fd8" stroke-width="2">
+<rect x="470" y="150" width="180" height="80" rx="6"/>
+<rect x="720" y="330" width="180" height="80" rx="6"/>
+</g>
+<g fill="none" stroke="currentColor" stroke-width="1.2" marker-end="url(#c2-arrow)">
+<line x1="310" y1="90" x2="310" y2="150"/>
+<line x1="560" y1="90" x2="560" y2="150"/>
+<line x1="400" y1="190" x2="470" y2="190"/>
+<line x1="650" y1="190" x2="720" y2="190"/>
+<line x1="900" y1="190" x2="970" y2="190"/>
+<line x1="1150" y1="190" x2="1220" y2="190"/>
+<polyline points="510,230 510,282 310,282 310,330"/>
+<line x1="560" y1="230" x2="560" y2="330"/>
+<polyline points="610,230 610,282 770,282 770,330"/>
+<line x1="830" y1="230" x2="830" y2="330"/>
+<polyline points="1010,230 1010,292 870,292 870,330"/>
+<polyline points="1300,230 1300,370 1150,370"/>
+<line x1="810" y1="436" x2="810" y2="500"/>
+<line x1="1060" y1="436" x2="1060" y2="500"/>
+<polyline points="310,410 310,540 720,540"/>
+</g>
+<g text-anchor="middle">
+<text x="310" y="46" font-size="13" font-weight="600">Desktop app</text>
+<text x="310" y="64">[External: MCP client]</text>
+<text x="560" y="46" font-size="13" font-weight="600">Person and harness</text>
+<text x="560" y="64">[Person, External]</text>
+<text x="310" y="176" font-size="13" font-weight="600">git paw mcp</text>
+<text x="310" y="194">[Container: stdio JSON-RPC]</text>
+<text x="310" y="212">one tool per command</text>
+<text x="560" y="176" font-size="13" font-weight="600">git paw &lt;command&gt;</text>
+<text x="560" y="194">[Container: Rust binary]</text>
+<text x="560" y="212">land, verify, provision, status</text>
+<text x="810" y="176" font-size="13" font-weight="600">Run loop</text>
+<text x="810" y="194">[Container: detached process]</text>
+<text x="810" y="212">one thread, polls every 5 s</text>
+<text x="1060" y="176" font-size="13" font-weight="600">__exec wrapper</text>
+<text x="1060" y="194">[Container: one per worker]</text>
+<text x="1060" y="212">own process group</text>
+<text x="1300" y="176" font-size="13" font-weight="600">Agent CLI</text>
+<text x="1300" y="194">[External: any vendor]</text>
+<text x="1300" y="212">headless worker</text>
+<text x="310" y="356" font-size="13" font-weight="600">Config layers</text>
+<text x="310" y="374">[Store: three TOML files]</text>
+<text x="310" y="392">user, base branch, local</text>
+<text x="560" y="356" font-size="13" font-weight="600">Compiled presets</text>
+<text x="560" y="374">[Data: TOML in the binary]</text>
+<text x="560" y="392">host and OS defaults</text>
+<text x="810" y="356" font-size="13" font-weight="600">State store</text>
+<text x="810" y="374">[Store: JSON files, XDG state]</text>
+<text x="810" y="392">repo-level and per-run records</text>
+<text x="1060" y="356" font-size="13" font-weight="600">Worktrees</text>
+<text x="1060" y="374">[Store: linked git worktrees]</text>
+<text x="1060" y="392">one per branch, plus scratch</text>
+<text x="810" y="526" font-size="13" font-weight="600">Git repository</text>
+<text x="810" y="544">[External: clone and remote]</text>
+<text x="810" y="562">base branch, refs/paw/held</text>
+<text x="1060" y="526" font-size="13" font-weight="600">Code host CLI</text>
+<text x="1060" y="544">[External: host preset]</text>
+<text x="1060" y="562">gh or glab</text>
+<text x="435" y="170">calls same</text>
+<text x="435" y="183">use cases</text>
+<text x="685" y="170">starts,</text>
+<text x="685" y="183">detached</text>
+<text x="935" y="170">spawns,</text>
+<text x="935" y="183">reads files</text>
+<text x="1189" y="170">runs,</text>
+<text x="1189" y="183">waits</text>
+</g>
+<text x="318" y="108">speaks MCP over stdio</text>
+<text x="568" y="108">run commands, read --json</text>
+<text x="320" y="274">reads three layers</text>
+<text x="568" y="312">expands presets</text>
+<text x="618" y="274">reads, writes under locks</text>
+<text x="838" y="256">saves the batch</text>
+<text x="1002" y="284" text-anchor="end">writes pid, log, exit</text>
+<text x="1166" y="362">edits, commits</text>
+<text x="802" y="472" text-anchor="end">runs system git through the Git port</text>
+<text x="1068" y="472">runs request, state, retarget</text>
+<text x="320" y="532">reads the base-branch layer with git show</text>
+<text x="1148" y="428" text-anchor="end" font-weight="600">git-paw [System boundary]</text>
+<g stroke="currentColor" stroke-width="1.2">
+<line x1="40" y1="612" x2="70" y2="612"/>
+<line x1="150" y1="612" x2="180" y2="612" stroke-dasharray="6 4"/>
+<line x1="260" y1="612" x2="290" y2="612" stroke-dasharray="2 3"/>
+</g>
+<rect x="420" y="606" width="30" height="12" fill="none" stroke="#2f7fd8" stroke-width="2"/>
+<text x="76" y="616">v0.24.0</text>
+<text x="186" y="616">v0.25.0</text>
+<text x="296" y="616">v0.25.x or later</text>
+<text x="456" y="616">where v0.24.0's new work sits</text>
+</svg>
+</div>
+<figcaption>Containers: one Rust binary runs as the foreground command (v0.24.0), the detached run loop and its <code>__exec</code> wrappers (v0.25.0) and the stdio MCP server (v0.25.x), all over the same state store, config layers, compiled presets and worktrees.</figcaption>
+</figure>
+
+| Container | What it is | From |
+|---|---|---|
+| `git paw <command>` | The foreground process: one command, one use case, text or versioned JSON out, an exit code | v0.24.0 |
+| Run loop | The same binary, detached with `setsid`; one thread polling every five seconds; one per repository, under a lock | v0.25.0 |
+| `__exec` wrapper | One hidden process per worker turn, in its own process group; waits for the agent and writes its exit code atomically, so the loop only reads pid, log and exit files | v0.25.0 |
+| `git paw mcp` | A JSON-RPC loop on stdin and stdout, one tool per command | v0.25.x |
+| State store | JSON files under `$XDG_STATE_HOME/git-paw/<repo>/` (see "The store") | v0.24.0 |
+| Config layers | A user-level file, the repository's file read from the base branch, and a local file for one clone | v0.24.0 |
+| Compiled presets | TOML compiled into the binary: host presets and per-OS defaults, then agent and task presets | v0.24.0, v0.25.0 |
+| Worktrees | Linked git worktrees, one per branch or task, plus scratch ones | v0.24.0 |
+
+In the git folder git-paw writes only exclude entries, `refs/paw/held/` refs for failed gates
+and, with `[guards] provisioned`, per-worktree config; that needs `extensions.worktreeConfig`
+set in the repository's own config, which guards turn on.
+
+## Components
+
+<figure style="--w:max(100%, min(1400px, calc(100vw - 360px)));width:var(--w);margin-left:calc((100% - var(--w)) / 2);margin-right:0">
+<div style="overflow-x:auto">
+<svg style="display:block;width:100%;min-width:900px;height:auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1220 830" role="img" aria-label="The binary is cli over app use cases, a pure core, six ports and thin adapters" font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+<defs><marker id="c3-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g fill="currentColor" fill-opacity="0.04" stroke="currentColor" stroke-width="1.2">
+<rect x="40" y="30" width="1120" height="80" rx="6"/>
+<rect x="40" y="170" width="320" height="130" rx="6"/>
+<rect x="440" y="170" width="720" height="130" rx="6"/>
+<rect x="40" y="370" width="960" height="200" rx="6"/>
+<rect x="40" y="600" width="1120" height="80" rx="6"/>
+</g>
+<g fill="none" stroke="currentColor" stroke-width="1.2">
+<rect x="456" y="222" width="688" height="20" rx="3"/>
+<rect x="456" y="246" width="688" height="20" rx="3" stroke-dasharray="6 4"/>
+<rect x="456" y="270" width="688" height="20" rx="3" stroke-dasharray="2 3"/>
+<rect x="60" y="486" width="215" height="64" rx="5" stroke-dasharray="6 4"/>
+<rect x="295" y="486" width="215" height="64" rx="5" stroke-dasharray="6 4"/>
+<rect x="530" y="486" width="215" height="64" rx="5" stroke-dasharray="6 4"/>
+<rect x="765" y="486" width="215" height="64" rx="5" stroke-dasharray="6 4"/>
+<rect x="240" y="612" width="140" height="56" rx="5"/>
+<rect x="392" y="612" width="140" height="56" rx="5"/>
+<rect x="544" y="612" width="140" height="56" rx="5"/>
+<rect x="696" y="612" width="140" height="56" rx="5"/>
+<rect x="848" y="612" width="140" height="56" rx="5"/>
+<rect x="1000" y="612" width="140" height="56" rx="5"/>
+<rect x="240" y="732" width="140" height="56" rx="5"/>
+<rect x="392" y="732" width="140" height="56" rx="5"/>
+<rect x="544" y="732" width="140" height="56" rx="5"/>
+<rect x="696" y="732" width="140" height="56" rx="5"/>
+<rect x="848" y="732" width="140" height="56" rx="5"/>
+<rect x="1000" y="732" width="140" height="56" rx="5"/>
+</g>
+<g fill="none" stroke="#2f7fd8" stroke-width="2">
+<rect x="60" y="406" width="215" height="64" rx="5"/>
+<rect x="295" y="406" width="215" height="64" rx="5"/>
+<rect x="530" y="406" width="215" height="64" rx="5"/>
+<rect x="765" y="406" width="215" height="64" rx="5"/>
+</g>
+<g fill="none" stroke="currentColor" stroke-width="1.2" marker-end="url(#c3-arrow)">
+<line x1="800" y1="110" x2="800" y2="170"/>
+<line x1="440" y1="235" x2="360" y2="235"/>
+<line x1="720" y1="300" x2="720" y2="370"/>
+<line x1="1080" y1="300" x2="1080" y2="600"/>
+<line x1="310" y1="732" x2="310" y2="668"/>
+<line x1="462" y1="732" x2="462" y2="668"/>
+<line x1="614" y1="732" x2="614" y2="668"/>
+<line x1="766" y1="732" x2="766" y2="668"/>
+<line x1="918" y1="732" x2="918" y2="668"/>
+<line x1="1070" y1="732" x2="1070" y2="668"/>
+</g>
+<text x="56" y="54" font-size="13" font-weight="600">main.rs and cli/</text>
+<text x="56" y="72">[Component: clap, text or versioned JSON, exit codes]</text>
+<text x="56" y="92">Cli (clap), wire.rs, removed-command answers; args.rs and output.rs beside it hold what every layer shares</text>
+<text x="56" y="194" font-size="13" font-weight="600">config/</text>
+<text x="56" y="212">[Component: pure parse and merge]</text>
+<text x="56" y="234">load(): three layers -&gt; Loaded { config }</text>
+<text x="56" y="252">Provenance, presets compiled in as data</text>
+<text x="56" y="270">expand(template, vars) -&gt; Argv</text>
+<text x="56" y="288">check: unknown keys; v2: what became of old ones</text>
+<text x="456" y="194" font-size="13" font-weight="600">app/</text>
+<text x="500" y="194">[Component: use cases over the ports]</text>
+<text x="466" y="236">land · verify · provision · clean · status · doctor · init · config_check</text>
+<text x="466" y="260">run_loop · exec · wait · answer · instruct · add · remove · logs · attach · stop</text>
+<text x="466" y="284">mcp::serve · status --watch · display</text>
+<text x="56" y="392" font-size="13" font-weight="600">core/</text>
+<text x="100" y="392">[Component: pure functions; an architecture test bans std::fs, std::process and adapters]</text>
+<g font-size="12" font-weight="600">
+<text x="70" y="424">Landing planner</text>
+<text x="305" y="424">Forecast, collision scoring</text>
+<text x="540" y="424">Verify rules</text>
+<text x="775" y="424">Provision rules</text>
+<text x="70" y="504">Batch state machine</text>
+<text x="305" y="504">Selectors</text>
+<text x="540" y="504">Brief and prompt text</text>
+<text x="775" y="504">Task rules</text>
+</g>
+<text x="70" y="442">parents(), order(), host_action()</text>
+<text x="70" y="458">pick() a request, has_landed()</text>
+<text x="305" y="442">standings(pairs), overlap()</text>
+<text x="305" y="458">tick-only overlaps ignored</text>
+<text x="540" y="442">checks_to_run(), reusable()</text>
+<text x="540" y="458">base_broken(): whose failure</text>
+<text x="775" y="442">free_slot(), unique_id()</text>
+<text x="775" y="458">port values, the .env.local block</text>
+<text x="70" y="522">step(batch, event, policy)</text>
+<text x="70" y="538">-&gt; (batch, effects); stop rules</text>
+<text x="305" y="522">Selector { from_event, where, path }</text>
+<text x="305" y="538">final, session, usage, outcome</text>
+<text x="540" y="522">brief(), handover(), call_prompt()</text>
+<text x="540" y="538">parse_answer(): one JSON shape</text>
+<text x="775" y="522">skip reasons, after-cycles</text>
+<text x="775" y="538">slots under the parallel limits</text>
+<text x="56" y="634" font-size="13" font-weight="600">ports.rs</text>
+<text x="56" y="652">[Component: six traits]</text>
+<text x="56" y="754" font-size="13" font-weight="600">adapters/</text>
+<text x="56" y="772">[Component: thin I/O]</text>
+<g text-anchor="middle">
+<text x="310" y="634" font-size="12" font-weight="600">Git</text>
+<text x="310" y="652">refs, merge-tree, rebase</text>
+<text x="462" y="634" font-size="12" font-weight="600">Files</text>
+<text x="462" y="652">read, write, links</text>
+<text x="614" y="634" font-size="12" font-weight="600">Procs</text>
+<text x="614" y="652">argv, activity, signals</text>
+<text x="766" y="634" font-size="12" font-weight="600">Store</text>
+<text x="766" y="652">records, locks, journal</text>
+<text x="918" y="634" font-size="12" font-weight="600">Clock</text>
+<text x="918" y="652">wall and awake time</text>
+<text x="1070" y="634" font-size="12" font-weight="600">Ask</text>
+<text x="1070" y="652">yes or no, a choice</text>
+<text x="310" y="754" font-size="12" font-weight="600">git_cli.rs</text>
+<text x="310" y="772">system git, argv only</text>
+<text x="462" y="754" font-size="12" font-weight="600">files_fs.rs</text>
+<text x="462" y="772">files in worktrees</text>
+<text x="614" y="754" font-size="12" font-weight="600">procs_unix.rs</text>
+<text x="614" y="772">groups; /proc or lsof</text>
+<text x="766" y="754" font-size="12" font-weight="600">store_fs.rs</text>
+<text x="766" y="772">JSON, rename, locks</text>
+<text x="918" y="754" font-size="12" font-weight="600">clock_sys.rs</text>
+<text x="918" y="772">Instant, SystemTime</text>
+<text x="1070" y="754" font-size="12" font-weight="600">term.rs</text>
+<text x="1070" y="772">the terminal</text>
+<text x="400" y="214">resolves</text>
+<text x="400" y="227">config</text>
+</g>
+<text x="808" y="144">parses arguments, calls one use case, renders its result</text>
+<text x="728" y="340">gives facts, gets a plan or effects</text>
+<text x="1088" y="440">reads facts,</text>
+<text x="1088" y="454">carries out</text>
+<text x="1088" y="468">effects,</text>
+<text x="1088" y="482">saves state</text>
+<text x="353" y="706">implements</text>
+<text x="583" y="706">implements</text>
+<text x="813" y="706">implements</text>
+<text x="1043" y="706">implements</text>
+<g stroke="currentColor" stroke-width="1.2">
+<line x1="40" y1="812" x2="70" y2="812"/>
+<line x1="150" y1="812" x2="180" y2="812" stroke-dasharray="6 4"/>
+<line x1="260" y1="812" x2="290" y2="812" stroke-dasharray="2 3"/>
+</g>
+<rect x="420" y="806" width="30" height="12" fill="none" stroke="#2f7fd8" stroke-width="2"/>
+<text x="76" y="816">v0.24.0</text>
+<text x="186" y="816">v0.25.0</text>
+<text x="296" y="816">v0.25.x or later</text>
+<text x="456" y="816">the pure core v0.24.0 fills first</text>
+</svg>
+</div>
+<figcaption>Components: <code>cli/</code> calls one <code>app/</code> use case, which resolves config, asks the pure <code>core/</code> for a plan or effects and carries them out through the six ports that <code>adapters/</code> implement and <code>cli/wire.rs</code> builds.</figcaption>
+</figure>
+
+| Component | Responsibility | From |
+|---|---|---|
+| `main.rs`, `cli/` | Arguments, text or versioned JSON output, exit codes; the stubs that name what replaces each removed v0.23.0 command | v0.24.0 |
+| `cli/wire.rs` | The composition root: finds the repository and the person's folders, builds the real adapters once and hands them to the use case as its `Env` | v0.24.0 |
+| `args.rs`, `output.rs` | The arguments of each command as plain values, and `Output`, which prints text or one JSON document; `cli/` fills them in and `app/` uses them, so `app/` never reaches into `cli/` | v0.24.0 |
+| `config/` | Parse and merge the three layers with provenance, presets as data, templates expanded to argument lists, unknown-key and version checks, and what became of each version 2 key (`v2`) | v0.24.0 |
+| `core/land` | Targets, stacks, the order, what to do with a branch and its request in host mode, whether a branch has landed, the exit code | v0.24.0 |
+| `core/requests` | A request's state in its one form, and which of a branch's requests is its own | v0.24.0 |
+| `core/forecast` | Collisions from merge-tree results | v0.24.0 |
+| `core/ticks` | Conflicts made only of ticks, and the file that keeps every tick | v0.24.0 |
+| `core/verify` | Which checks run, when a kept result counts, whether a failure is the branch's or the base's | v0.24.0 |
+| `core/provision` | Worktree ids and paths, port slots and values, the block in `.env.local` | v0.24.0 |
+| `core/batch` | The batch state machine and the stop rules: `step(batch, event, policy) -> (batch, effects)` | v0.25.0 |
+| `core/selectors` | Picking values out of an agent's JSON lines: `final`, `session`, `usage`, and `outcome` matching | v0.25.0 |
+| `core/brief`, `core/tasks` | Brief, handover and call prompts, the answer shape; skip rules and slots | v0.25.0 |
+| `app/` | Use cases, one file per command (`land/` is a folder: the plan, one branch's attempt, local mode, host mode): each takes an `Env` (its ports, folders and config) and an `Output`, reads facts through the ports, calls the core, carries out its effects and saves state | v0.24.0 |
+| `ports.rs` | The six traits | v0.24.0 |
+| `adapters/` | System git, files in worktrees, process spawning and activity per OS, JSON state files and locks, the system clock, the terminal | v0.24.0 |
+| `error.rs` | Typed errors and the exit-code contract | v0.24.0 |
+
+**The dependency rule.** `core/` uses no `std::process`, no `std::fs`, no environment, no clock,
+no printing and nothing in `adapters/`, `app/`, `cli/`, `args.rs` or `output.rs`. `app/` reaches
+the outside only through the ports in the `Env` it is handed: no processes, files, environment
+variables, terminal or adapters, and it prints only through `Output`. It may ask whether a path
+exists and what its real name is, since tests give it real folders. Only `adapters/` implements
+the ports, and only `cli/wire.rs` builds them. `tests/architecture.rs` fails the build on a break of either rule. Host commands, check commands, hooks, the notifier
+and agent CLIs all run through `Procs` as argument lists, so no port knows a host or a vendor.
+
+The ports, shortened (`src/ports.rs` is the reference):
 
 ```rust
-TmuxSessionBuilder::new("my-app")
-    .session_name(resolved_name)   // e.g. "paw-my-app"
-    .mouse_mode(true)
-    .border_affordances(true)
-    .set_environment("GIT_PAW_BROKER_URL", &broker_url)
-    .add_pane(PaneSpec { branch, worktree, cli_command })
-    .add_pane(PaneSpec { ... })
-    .build()?
-    // → TmuxSession { name, commands: Vec<TmuxCommand> }
+trait Git {
+    fn tip(&self, rev: &str) -> Result<Option<Sha>>;
+    fn merge_tree(&self, a: &str, b: &str) -> Result<MergeTree>;             // clean tree or conflicting paths
+    fn show_file(&self, rev: &str, path: &str) -> Result<Option<String>>;    // the base branch's config
+    fn rebase(&self, wt: &Path, onto: &str, upstream: Option<&str>) -> Result<RebaseOutcome>;
+    fn update_ref(&self, name: &str, new: &str, expect: Option<&str>) -> Result<()>;
+    fn push(&self, remote: &str, branch: &str, sha: &str, lease: &Lease) -> Result<()>;
+    fn worktrees(&self) -> Result<Vec<WorktreeEntry>>;                       // with one stopped in a rebase or bisect
+    fn own_merges(&self, rev: &str, target: &str) -> Result<Vec<(Sha, Vec<String>)>>; // merges a rebase would lose
+    fn newest_change(&self, wt: &Path) -> Result<Option<u64>>;               // for the in-use check
+    // fetch, ahead_behind, worktree_add and _remove, dirty_paths, config_set, is_ignored, ...
+}
+trait Files {
+    fn read_file(&self, dir: &Path, rel: &str) -> Result<Option<String>>;
+    fn write_file(&self, dir: &Path, rel: &str, text: &str) -> Result<()>;
+    fn link_shared(&self, main: &Path, wt: &Path, rel: &str) -> Result<bool>; // [worktree] shared
+    fn copy_file(&self, from: &Path, to: &Path, rel: &str) -> Result<bool>;   // never over a real file, or out of `to`
+    // unlink_shared, exists, list_dir, remove_path, make_executable
+}
+trait Procs {
+    fn run(&self, argv: &[String], opts: &RunOpts) -> Result<RunOutput>;     // cwd, env, stdin, timeout, own group
+    fn which(&self, program: &str) -> Option<PathBuf>;
+    fn working_under(&self, dir: &Path) -> Activity;                         // found, none found, or unknown
+    fn interrupted(&self) -> Option<i32>;                                    // SIGINT, SIGTERM, SIGHUP
+    fn own_pid(&self) -> u32;                                                // recorded in journals
+    fn pid_alive(&self, pid: u32) -> bool;                                   // a scratch worktree's command still running
+    // v0.25.0: spawn_detached, alive (with the pid's start time)
+}
+trait Store {
+    fn read(&self, rel: &str) -> Result<Option<String>>;
+    fn write(&self, rel: &str, text: &str) -> Result<()>;                    // temp file, fsync, rename
+    fn append(&self, rel: &str, line: &str) -> Result<()>;
+    fn lock(&self, name: &str, wait: Duration) -> Result<Box<dyn LockGuard>>;
+    // root, remove, list; typed, versioned records sit on top in app/records.rs
+}
+trait Clock {
+    fn now(&self) -> u64;          // wall time, seconds
+    fn awake(&self) -> Duration;   // does not advance while the machine sleeps
+}
+trait Ask {
+    fn can_ask(&self) -> bool;     // a terminal on stdin and stderr, where questions go
+    fn yes_no(&self, question: &str) -> bool;
+    fn choice(&self, question: &str, options: &[&str]) -> Option<usize>;
+}
 ```
 
-The built `TmuxSession` can be inspected (`command_strings()`) or executed
-(`execute()`). Coordinated-mode sessions are assembled the same way by
-`tmux::build_supervisor_session`; `git paw add` splices a pane in with
-`build_add_agent_commands` and `git paw remove` retiles with
-`build_remove_retile_commands` — all in `src/tmux/command.rs`.
+### How it is tested
 
-### CLI-launch robustness
+The layers are tested where each is cheapest to run:
 
-Coordinated-mode sessions and panes hot-added by `git paw add` are created with
-shell auto-update prompts suppressed
-(`new-session`/session env set `DISABLE_AUTO_UPDATE=true` and
-`DISABLE_UPDATE_PROMPT=true`) so an interactive framework prompt (e.g.
-oh-my-zsh's `Would you like to update? [Y/n]`) cannot fire as the pane's
-shell reads its rc and swallow the first keystroke of the CLI-launch command.
-As a second layer, those builders send a `C-u` line-clear immediately before
-each CLI-launch command, so any stray pending input cannot corrupt it. Every
-headless `new-session` canvas is sized (480×140) to tile a coordinated session
-with several agents when no client is attached; a real terminal resizes the
-session on attach.
+- **`core/`**: plain functions with facts in and a plan out; no repository, no processes.
+- **`app/`**: each use case runs in-process against a scratch repository driven by real git
+  (merge-tree, rebase and worktrees are git's behaviour, not ours to fake), with fakes for the
+  rest from `src/testing.rs`: scripted check, hook and host commands, worktrees that look busy,
+  a signal after the nth command, a clock set by hand, the person's answers at a terminal, and
+  `Output` captured in memory. A test asserts on the JSON document, the refs and the records.
+- **`tests/`**: a few runs of the built binary for what only a real process shows: argument
+  parsing, exit codes, a real signal, a real check process timing out, the activity lookup.
+- **`tests/architecture.rs`**: the dependency rule, with a check that it catches a break.
 
-## Error Strategy
+## Task states (v0.25.0)
 
-All errors flow through `PawError` (defined with `thiserror`). Each variant carries an actionable message telling the user what went wrong and how to fix it. No panics in non-test code — all `Result` propagation.
+<figure style="--w:max(100%, min(1400px, calc(100vw - 360px)));width:var(--w);margin-left:calc((100% - var(--w)) / 2);margin-right:0">
+<div style="overflow-x:auto">
+<svg style="display:block;width:100%;min-width:900px;height:auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 800" role="img" aria-label="A task moves from pending to landed through fixed events, with held as the only state that waits on the person" font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+<defs><marker id="c4-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2" stroke-dasharray="6 4">
+<rect x="470" y="40" width="140" height="40" rx="20"/>
+<rect x="470" y="120" width="140" height="40" rx="20"/>
+<rect x="470" y="200" width="140" height="40" rx="20"/>
+<rect x="470" y="280" width="140" height="40" rx="20"/>
+<rect x="470" y="360" width="140" height="40" rx="20"/>
+<rect x="470" y="440" width="140" height="40" rx="20"/>
+<rect x="470" y="520" width="140" height="40" rx="20"/>
+<rect x="380" y="620" width="140" height="40" rx="20"/>
+<rect x="560" y="620" width="140" height="40" rx="20"/>
+<rect x="760" y="360" width="140" height="40" rx="20"/>
+<rect x="1000" y="360" width="120" height="40" rx="20"/>
+</g>
+<rect x="470" y="710" width="140" height="40" rx="20" fill="currentColor" fill-opacity="0.05" stroke="#2f7fd8" stroke-width="2"/>
+<g fill="none" stroke="currentColor" stroke-width="1.2" marker-end="url(#c4-arrow)">
+<line x1="540" y1="80" x2="540" y2="120"/>
+<line x1="540" y1="160" x2="540" y2="200"/>
+<line x1="540" y1="240" x2="540" y2="280"/>
+<line x1="540" y1="320" x2="540" y2="360"/>
+<line x1="540" y1="400" x2="540" y2="440"/>
+<line x1="540" y1="480" x2="540" y2="520"/>
+<polyline points="510,560 510,590 450,590 450,620"/>
+<polyline points="570,560 570,590 630,590 630,620"/>
+<polyline points="450,660 450,730 470,730"/>
+<polyline points="630,660 630,730 610,730"/>
+<polyline points="470,300 390,300 390,234 470,234"/>
+<polyline points="470,380 250,380 250,220 470,220"/>
+<polyline points="470,540 110,540 110,206 470,206"/>
+<polyline points="610,300 800,300 800,360"/>
+<line x1="610" y1="380" x2="760" y2="380"/>
+<polyline points="860,360 860,220 610,220"/>
+<polyline points="610,540 860,540 860,400"/>
+<polyline points="800,400 800,460 610,460"/>
+<line x1="900" y1="380" x2="1000" y2="380"/>
+</g>
+<g text-anchor="middle" font-size="13" font-weight="600">
+<text x="540" y="65">pending</text>
+<text x="540" y="145">provisioning</text>
+<text x="540" y="225">running</text>
+<text x="540" y="305">stopped</text>
+<text x="540" y="385">reviewing</text>
+<text x="540" y="465">ready</text>
+<text x="540" y="545">integrating</text>
+<text x="450" y="645">integrated</text>
+<text x="630" y="645">requested</text>
+<text x="540" y="735">landed</text>
+<text x="830" y="385">held</text>
+<text x="1060" y="385">dropped</text>
+</g>
+<text x="548" y="104">slot free, tasks it waits on integrated</text>
+<text x="548" y="184">worktree provisioned, worker started</text>
+<text x="548" y="264">process exited or task timeout</text>
+<text x="548" y="344">finished (no reviewer: on to ready)</text>
+<text x="548" y="424">approved</text>
+<text x="548" y="504">target free, hooks compare passed</text>
+<text x="442" y="596" text-anchor="end">local: gate passed,</text>
+<text x="442" y="609" text-anchor="end">fast-forwarded to paw/&lt;base&gt;</text>
+<text x="638" y="596">host: gate passed,</text>
+<text x="638" y="609">pushed, request open</text>
+<text x="442" y="700" text-anchor="end">land lands paw/&lt;base&gt;</text>
+<text x="638" y="700">state reports merged</text>
+<text x="382" y="262" text-anchor="end">resumed: fixed rule</text>
+<text x="382" y="276" text-anchor="end">or answered call</text>
+<text x="242" y="296" text-anchor="end">blocking finding:</text>
+<text x="242" y="310" text-anchor="end">worker resumed</text>
+<text x="118" y="460">gate check failed or rebase conflict: worker resumed</text>
+<text x="618" y="292">a stop rule reached its limit</text>
+<text x="618" y="372">rounds used, tip moved</text>
+<text x="618" y="212">person: retry or move (counters reset)</text>
+<text x="618" y="532">follow-ups used up</text>
+<text x="618" y="452">person: accept findings</text>
+<text x="950" y="372" text-anchor="middle">person: drop</text>
+<text x="1060" y="418" text-anchor="middle">remove: from any state</text>
+<g stroke="currentColor" stroke-width="1.2">
+<line x1="40" y1="782" x2="70" y2="782"/>
+<line x1="150" y1="782" x2="180" y2="782" stroke-dasharray="6 4"/>
+</g>
+<rect x="260" y="776" width="30" height="12" fill="none" stroke="#2f7fd8" stroke-width="2"/>
+<text x="76" y="786">v0.24.0</text>
+<text x="186" y="786">v0.25.0</text>
+<text x="296" y="786">landed: already recorded by v0.24.0's land</text>
+</svg>
+</div>
+<figcaption>Task states: each task follows <code>pending → provisioning → running → stopped → reviewing → ready | held → integrating → integrated or requested → landed</code> on process exits, reviews, check results and merged requests, and only <code>held</code> waits on the person (whose <code>done</code> answer, not drawn, sends a held task back to its review).</figcaption>
+</figure>
 
-Exit codes:
-- **0** — success
-- **1** — operational error, including `PawError::BudgetExhausted`, an
-  unattended run abandoned on a budget cap (`error: Budget: …`)
-- **2** — not attempted (`PawError::NotAttempted`): the user cancelled, or a
-  check refused before anything changed, such as a spec-mode `start` whose
-  specs have uncommitted changes
-- **3** — `finish` refused the integration under its merge policy
+Each task in a run moves through these states inside `step`. A task that lands in host mode
+stops at `requested` until `state` reports its request merged; in local mode it stops at
+`integrated`, on the integration branch `paw/<base>`, until `land` lands that branch. `landed`
+is recorded by v0.24.0's `land` already.
 
-## Configuration warnings
+## Landing over two days
 
-Loading configuration never prints. `config::load_config`,
-`load_config_from`, `load_repo_config` and the file loader return a
-`#[must_use]` `Loaded { config, warnings }`, where each `ConfigWarning` names
-its file and carries the line to show: a migration note, a worktree-runtime
-warning, or a deprecated key or table. The loader keeps no process-global
-state, so two loads in one process each return the same warnings.
+<figure style="--w:max(100%, min(1400px, calc(100vw - 360px)));width:var(--w);margin-left:calc((100% - var(--w)) / 2);margin-right:0">
+<div style="overflow-x:auto">
+<svg style="display:block;width:100%;min-width:900px;height:auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1340 860" role="img" aria-label="Host-mode land opens one request per stacked branch on day one and restacks the child with rebase --onto after the parent merges" font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+<defs><marker id="f5-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g stroke="currentColor" stroke-opacity="0.35">
+<line x1="80" y1="64" x2="80" y2="815"/>
+<line x1="300" y1="64" x2="300" y2="815"/>
+<line x1="520" y1="64" x2="520" y2="815"/>
+<line x1="760" y1="64" x2="760" y2="815"/>
+<line x1="1000" y1="64" x2="1000" y2="815"/>
+<line x1="1240" y1="64" x2="1240" y2="815"/>
+<line x1="20" y1="470" x2="1320" y2="470"/>
+</g>
+<g fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.2">
+<rect x="10" y="20" width="140" height="44" rx="6"/>
+<rect x="920" y="20" width="160" height="44" rx="6"/>
+<rect x="680" y="20" width="160" height="44" rx="6"/>
+</g>
+<g fill="currentColor" fill-opacity="0.04" stroke="currentColor" stroke-width="1.2">
+<rect x="220" y="20" width="160" height="44" rx="6"/>
+<rect x="1160" y="20" width="160" height="44" rx="6"/>
+</g>
+<rect x="440" y="20" width="160" height="44" rx="6" fill="currentColor" fill-opacity="0.04" stroke="#2f7fd8" stroke-width="2"/>
+<g text-anchor="middle">
+<text x="80" y="39" font-size="13" font-weight="600">Person or agent</text>
+<text x="80" y="55">[Person]</text>
+<text x="300" y="39" font-size="13" font-weight="600">core planner</text>
+<text x="300" y="55">[Component: pure]</text>
+<text x="520" y="39" font-size="13" font-weight="600">git paw land</text>
+<text x="520" y="55">[Component: app use case]</text>
+<text x="760" y="39" font-size="13" font-weight="600">Git</text>
+<text x="760" y="55">[External: clone, remote]</text>
+<text x="1000" y="39" font-size="13" font-weight="600">Host CLI or stub</text>
+<text x="1000" y="55">[External]</text>
+<text x="1240" y="39" font-size="13" font-weight="600">State store</text>
+<text x="1240" y="55">[Store: repo-level files]</text>
+</g>
+<g fill="none" stroke="currentColor" stroke-width="1.2" marker-end="url(#f5-arrow)">
+<line x1="80" y1="110" x2="520" y2="110"/>
+<line x1="520" y1="138" x2="760" y2="138"/>
+<line x1="520" y1="166" x2="1000" y2="166"/>
+<line x1="520" y1="194" x2="300" y2="194"/>
+<line x1="300" y1="222" x2="520" y2="222"/>
+<line x1="520" y1="250" x2="1240" y2="250"/>
+<line x1="520" y1="278" x2="760" y2="278"/>
+<line x1="520" y1="306" x2="760" y2="306"/>
+<line x1="520" y1="334" x2="1000" y2="334"/>
+<line x1="520" y1="362" x2="760" y2="362"/>
+<line x1="520" y1="390" x2="1000" y2="390"/>
+<line x1="520" y1="418" x2="1240" y2="418"/>
+<line x1="520" y1="446" x2="80" y2="446"/>
+<line x1="80" y1="516" x2="520" y2="516"/>
+<line x1="520" y1="544" x2="760" y2="544"/>
+<line x1="520" y1="572" x2="1000" y2="572"/>
+<line x1="520" y1="600" x2="300" y2="600"/>
+<line x1="300" y1="628" x2="520" y2="628"/>
+<line x1="520" y1="656" x2="1240" y2="656"/>
+<line x1="520" y1="684" x2="760" y2="684"/>
+<line x1="520" y1="712" x2="760" y2="712"/>
+<line x1="520" y1="740" x2="1000" y2="740"/>
+<line x1="520" y1="768" x2="1240" y2="768"/>
+<line x1="520" y1="796" x2="80" y2="796"/>
+</g>
+<text x="20" y="88" font-size="12" font-weight="600">Day 1</text>
+<text x="88" y="105">runs git paw land A B</text>
+<text x="528" y="133">fetches the base and both branches</text>
+<text x="528" y="161">asks state of A and B: no request</text>
+<text x="512" y="189" text-anchor="end">gives facts, asks for a plan</text>
+<text x="308" y="217">plan: A onto main, B onto A</text>
+<text x="528" y="245">locks target, journals old tips</text>
+<text x="528" y="273">rebases A onto origin/main, gates it</text>
+<text x="528" y="301">pushes A with a lease</text>
+<text x="528" y="329">opens request: A into main</text>
+<text x="528" y="357">rebases B onto A, gates, pushes</text>
+<text x="528" y="385">opens request: B into A</text>
+<text x="528" y="413">records parent tip, pushed tips, ids</text>
+<text x="512" y="441" text-anchor="end">prints links and the next command</text>
+<text x="20" y="492" font-size="12" font-weight="600">Day 2</text>
+<text x="88" y="511">runs git paw land</text>
+<text x="528" y="539">fetches</text>
+<text x="528" y="567">asks state: A merged, B open</text>
+<text x="512" y="595" text-anchor="end">gives facts, asks for a plan</text>
+<text x="308" y="623">plan: A landed, B onto main</text>
+<text x="528" y="651">records A landed, journals B's tip</text>
+<text x="528" y="679">rebase --onto origin/main &lt;A's tip&gt; B</text>
+<text x="528" y="707">gates B, pushes with a lease</text>
+<text x="528" y="735">retargets request B to main</text>
+<text x="528" y="763">saves tips, clears journal, logs use</text>
+<text x="512" y="791" text-anchor="end">prints what landed and what moved</text>
+<line x1="40" y1="842" x2="70" y2="842" stroke="currentColor" stroke-width="1.2"/>
+<rect x="150" y="836" width="30" height="12" fill="none" stroke="#2f7fd8" stroke-width="2"/>
+<text x="76" y="846">v0.24.0</text>
+<text x="186" y="846">the use case this flow follows</text>
+</svg>
+</div>
+<figcaption>Host-mode <code>land</code> over two days: day one plans, rebases, gates, pushes with a lease and opens a request per branch with the child targeting its parent; day two sees the parent merged through <code>state</code>, restacks the child with <code>git rebase --onto</code> from the recorded parent tip and retargets its request.</figcaption>
+</figure>
 
-The command emits them through its output sink, once:
-`CommandContext::config(out)` writes them on the load that reads the files,
-and returns the cached config afterwards. A second load in the same command,
-a background process (the broker host, the dashboard), an agent helper and
-the MCP server call `Loaded::discard_warnings` instead, so dropping them is a
-visible choice rather than a forgotten value. An in-process caller with a
-`CaptureOutput` sink holds the warnings, and nothing reaches stderr.
+Day one, `git paw land A B`, where B contains A's commits:
 
-## Struct-literal rule
+1. Read the config from the base branch and the local file.
+2. Fetch the base and each branch; run `state` for each: no request yet.
+3. Plan: A targets `main`, B targets A; A lands first.
+4. Lock the target and write the journal of old tips before any rebase.
+5. A: rebase onto the remote's `main`, gate the rebased commit, push with its upstream set, open
+   a request.
+6. B: rebase onto A's new tip, gate, push, open a request that targets A.
+7. Save each branch's parent, parent tip, pushed tips and request id; delete the journal; log
+   the landing.
 
-A struct built by a literal at more than three sites outside its defining
-module is built from a base outside it, so adding a field with a default
-edits only the struct, its default and the code that reads the field:
+Day two, after someone squash-merged A, `git paw land`:
 
-- Most such structs implement `Default`, and every literal of them outside
-  the module ends with `..Default::default()`.
-- A struct that persists to disk or crosses the wire (`Session`,
-  `WorktreeEntry`, the broker's status records), or that holds a value with
-  no neutral default (a domain enum, a borrowed package), has a fixture
-  builder in its module's `test_support`. Test literals end with
-  `..test_support::<builder>()`; production literals stay exhaustive, so the
-  compiler still flags a forgotten field where it matters.
+1. Fetch; `state` says A is merged and B is open.
+2. Record A as landed (by `state`, not by its commits, since a squash merge leaves A's tip out
+   of `main`).
+3. Journal B's old tip, then `git rebase --onto origin/main <A's recorded tip> B`, so A's
+   squashed commits aren't replayed.
+4. Gate B, push it with `--force-with-lease=B:<the tip just fetched>`, retarget its request to
+   `main`.
+5. Save the tips, clear the journal, log the landing.
 
-`tests/struct_literal_audit.rs` enforces it. Its `COVERED` table lists the
-structs (adding one is one line), it fails naming the file, line and struct
-of an exhaustive literal outside the module, and it fails when a struct not
-in the table crosses the threshold. `clippy::needless_update` is allowed, so a
-literal that lists every field today keeps its base.
+A conflict, a failed gate, Ctrl-C or a kill at any point puts each rebased branch back on its
+journaled tip; a failed gate also keeps `refs/paw/held/<branch>` for the person.
+
+## The run loop (v0.25.0)
+
+<figure style="--w:max(100%, min(1400px, calc(100vw - 360px)));width:var(--w);margin-left:calc((100% - var(--w)) / 2);margin-right:0">
+<div style="overflow-x:auto">
+<svg style="display:block;width:100%;min-width:900px;height:auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1260 740" role="img" aria-label="The detached loop turns events from files into effects through one pure step function, and reaches the orchestrator only through the state store" font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+<defs><marker id="f6-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect x="540" y="150" width="380" height="480" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.5" stroke-dasharray="6 4"/>
+<g fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.2">
+<circle cx="120" cy="187" r="10"/>
+<rect x="20" y="200" width="200" height="60" rx="6"/>
+<rect x="20" y="330" width="200" height="80" rx="6" stroke-dasharray="6 4"/>
+<rect x="1020" y="190" width="220" height="70" rx="6" stroke-dasharray="6 4"/>
+<rect x="1020" y="360" width="220" height="70" rx="6" stroke-dasharray="6 4"/>
+<rect x="1020" y="500" width="220" height="70" rx="6" stroke-dasharray="6 4"/>
+</g>
+<g fill="currentColor" fill-opacity="0.04" stroke="currentColor" stroke-width="1.2" stroke-dasharray="6 4">
+<rect x="20" y="60" width="200" height="70" rx="6"/>
+<rect x="300" y="180" width="140" height="440" rx="6"/>
+<rect x="640" y="200" width="240" height="50" rx="6"/>
+<rect x="640" y="400" width="240" height="50" rx="6"/>
+<rect x="640" y="500" width="240" height="50" rx="6"/>
+</g>
+<rect x="640" y="300" width="240" height="50" rx="6" fill="currentColor" fill-opacity="0.04" stroke="#2f7fd8" stroke-width="2" stroke-dasharray="6 4"/>
+<g fill="none" stroke="currentColor" stroke-width="1.2" marker-end="url(#f6-arrow)">
+<polyline points="220,95 730,95 730,150"/>
+<line x1="120" y1="260" x2="120" y2="330"/>
+<line x1="300" y1="348" x2="220" y2="348"/>
+<line x1="220" y1="392" x2="300" y2="392"/>
+<line x1="440" y1="225" x2="540" y2="225"/>
+<line x1="540" y1="525" x2="440" y2="525"/>
+<line x1="760" y1="250" x2="760" y2="300"/>
+<line x1="760" y1="350" x2="760" y2="400"/>
+<line x1="760" y1="450" x2="760" y2="500"/>
+<polyline points="760,550 760,600 590,600 590,225 640,225"/>
+<line x1="920" y1="225" x2="1020" y2="225"/>
+<line x1="920" y1="395" x2="1020" y2="395"/>
+<line x1="920" y1="535" x2="1020" y2="535"/>
+<polyline points="1130,570 1130,680 370,680 370,620"/>
+</g>
+<g text-anchor="middle">
+<text x="120" y="84" font-size="13" font-weight="600">git paw run</text>
+<text x="120" y="101">[Container: command]</text>
+<text x="120" y="118">checks, starts, returns</text>
+<text x="120" y="226" font-size="13" font-weight="600">Person</text>
+<text x="120" y="244">[Person]</text>
+<text x="120" y="356" font-size="13" font-weight="600">Orchestrator session</text>
+<text x="120" y="374">[External: harness]</text>
+<text x="120" y="392">runs wait and answer</text>
+<text x="370" y="204" font-size="13" font-weight="600">State store</text>
+<text x="370" y="222">[Store: run folder]</text>
+<text x="370" y="270">inbox/</text>
+<text x="370" y="292">calls/, lease.json</text>
+<text x="370" y="436">tasks/&lt;id&gt;.json</text>
+<text x="370" y="458">pid, log, exit files</text>
+<text x="370" y="480">events.jsonl</text>
+<text x="370" y="570">instructions.json</text>
+<text x="760" y="222" font-size="13" font-weight="600">Gather events</text>
+<text x="760" y="239">exits, inbox, commits, timeouts, wake</text>
+<text x="760" y="322" font-size="13" font-weight="600">step(batch, event, policy)</text>
+<text x="760" y="339">[Component: pure core]</text>
+<text x="760" y="422" font-size="13" font-weight="600">Carry out effects</text>
+<text x="760" y="439">through Git, Procs, Store, Clock</text>
+<text x="760" y="522" font-size="13" font-weight="600">Save the batch</text>
+<text x="760" y="539">a restart continues from here</text>
+<text x="1130" y="216" font-size="13" font-weight="600">Git and check commands</text>
+<text x="1130" y="233">[External]</text>
+<text x="1130" y="250">one task at a time per target</text>
+<text x="1130" y="386" font-size="13" font-weight="600">Headless agent call</text>
+<text x="1130" y="403">[External: agent CLI]</text>
+<text x="1130" y="420">orchestrator fallback, reviewer</text>
+<text x="1130" y="526" font-size="13" font-weight="600">__exec and worker CLI</text>
+<text x="1130" y="543">[Container, External]</text>
+<text x="1130" y="560">own process group, outlives the loop</text>
+<text x="260" y="340">wait reads</text>
+<text x="260" y="384">answer writes</text>
+<text x="490" y="204">reads inbox,</text>
+<text x="490" y="217">exit files</text>
+<text x="490" y="504">saves batch,</text>
+<text x="490" y="517">log, calls</text>
+<text x="970" y="204">rebases, gates,</text>
+<text x="970" y="217">pushes</text>
+<text x="970" y="374">asks or reviews,</text>
+<text x="970" y="387">one at a time</text>
+<text x="970" y="514">starts, resumes,</text>
+<text x="970" y="527">never waits</text>
+</g>
+<text x="552" y="172" font-size="13" font-weight="600">Run loop</text>
+<text x="552" y="188">[Container: detached process, polls every 5 s]</text>
+<text x="230" y="87">starts detached (setsid), prints the pid, returns</text>
+<text x="128" y="300">talks to</text>
+<text x="768" y="280">one event at a time</text>
+<text x="768" y="380">returns batch, effects</text>
+<text x="768" y="480">then saves</text>
+<text x="600" y="592">sleeps, then polls again</text>
+<text x="380" y="672">writes pid, log and exit files; the loop only reads them</text>
+<g stroke="currentColor" stroke-width="1.2">
+<line x1="40" y1="718" x2="70" y2="718"/>
+<line x1="150" y1="718" x2="180" y2="718" stroke-dasharray="6 4"/>
+</g>
+<rect x="260" y="712" width="30" height="12" fill="none" stroke="#2f7fd8" stroke-width="2"/>
+<text x="76" y="722">v0.24.0</text>
+<text x="186" y="722">v0.25.0</text>
+<text x="296" y="722">the pure step this flow turns on</text>
+</svg>
+</div>
+<figcaption>The run loop: <code>run</code> starts a detached loop that gathers events from files, calls the pure <code>step</code>, carries out its effects (git and checks, one headless call at a time, workers through <code>__exec</code>) and saves the batch, while the orchestrator session reaches it only through <code>wait</code> and <code>answer</code> on the state store.</figcaption>
+</figure>
+
+1. `git paw run` checks it can write the state folder, takes the run lock, starts the loop
+   detached and returns its pid.
+2. Each poll gathers events: exit files that appeared, inbox files, answered calls, new commits,
+   request states, timeouts, and a wake (the wall clock moved further than the awake time).
+3. For one event at a time, `step` returns the new batch and its effects.
+4. The loop carries out the effects through the ports: provision, start or resume a worker
+   through `__exec`, run a check, review, rebase, open a call, notify, integrate, push, record a
+   landing. Headless orchestrator and reviewer calls run one at a time.
+5. It saves the batch before the next event, so a restarted `run` goes on where it stopped.
+6. A call goes to the attached orchestrator through `git paw wait`. With no answer in
+   `answer_timeout`, the same prompt goes to the orchestrator role headless. Calls for the
+   person never go headless.
+7. The loop ends itself when nothing can move without the person; `add` or `answer` starts it
+   again.
+
+## The store
+
+Everything lives under `$XDG_STATE_HOME/git-paw/<repo>/` (by default
+`~/.local/state/git-paw/<repo>/`), folders `0700` and files `0600`, never written through a
+symlink. Rules for every file:
+
+- Every JSON file starts with `"version": 1`, and a git-paw that reads a higher number refuses,
+  naming the file.
+- Every JSON file is written to a temporary file, then fsynced and renamed, under
+  `locks/state.lock`, held only for that write. Logs (`usage.jsonl`, `events.jsonl`, check and
+  turn logs) are only appended to, a whole line at a time, so a reader following one sees whole
+  lines. Locks are the OS's file locks, so a killed command leaves none.
+- Files for the repository serve v0.24.0, which has no run; run folders sit under `runs/`.
+- During a run only the loop writes task files. `add`, `instruct`, `remove` and `stop` each
+  drop one request in the run's `inbox/`, which the loop reads on its next poll. `answer` writes
+  the call's answer file with a create-only open, so the first answer wins and a later one is
+  refused at once.
+
+**For the repository, `<repo>/`**
+
+| File | Written by | Holds |
+|---|---|---|
+| `repo.json` | the first command that writes state | the clone's canonical path, so `doctor` can tell a moved clone, and the logins that requests git-paw opened show as their author, which tell your branches from others' |
+| `worktrees.json` | `provision`, `land` and `verify` (scratch worktrees), `clean`, `doctor --fix`; from v0.25.0 the loop and `remove` | per worktree: id, path, branch, type, purpose, who made it, whether git-paw created the branch, port slot, the `setup` it last ran with, the branch's tip when it was set up, and for a scratch one the pid of the command using it. Changed under its own lock, so worktrees set up at once keep their records and slots apart |
+| `branches/<id>.json` | `land`, `clean`, `doctor --fix` | target, parent and parent tip, the tips git-paw pushed (the last 20), the one whose push nobody saw arrive, and whether it pushed the branch first, the request (id, link, head, target, author, whether git-paw opened it), the last gate, a hold with its kind (`gate`, `conflict`, `other`), files, failed checks and next steps, the tip that landed, the ids of merged requests, and when git-paw last changed its worktree. `clean` removes it, but keeps a landed branch's while an unlanded one is stacked on it or its remote copy is still to delete |
+| `land/<target>.journal.json` | `land`, before its first rebase | per branch: worktree, old tip, the commit it is rebased onto, rebased tip and phase, so the next `land` or `doctor --fix` puts back what a killed one left. A branch with commits or edits since is never reset; the target's lock says whether that `land` still runs |
+| `verify/<commit>.json`, `verify/<commit>/<check>.log` | `verify`, `land` | when the first command started, each check's result (pass, fail or timeout), time taken, the argument lists it ran with, and its output. `clean` drops those over 30 days old, except a followed branch's last gate |
+| `landed.json` | `land`; from v0.25.0 the loop | branch, task, tip, target, how it landed and when |
+| `usage.jsonl` | `land`, one line per run that landed, opened or updated something | time, mode, branches landed, requests opened and updated |
+| `notices.json` | any command | when each once-a-day warning was last shown |
+| `v023-sessions.json` | `doctor --fix` | each v0.23.0 worktree's branch, path, CLI and session id |
+| `locks/` | | `state.lock` for single writes, `target-<id>.lock` for a whole landing, one each for `worktrees.json`, `landed.json` and git's exclude file while it is changed, `run.lock` (v0.25.0). A command waits up to a minute for a lock held for one write, and two seconds for a landing's |
+
+**For each run, `<repo>/runs/<run>/` (v0.25.0)**
+
+| File | Written by | Holds |
+|---|---|---|
+| `run.json` | the loop | its pid and start time, the last poll, awake and slept totals, the hooks-and-config baseline |
+| `tasks/<id>.json` | the loop only | state and reason, branch, worktree, agent, session id, counters, awake time, usage, last check, findings |
+| `tasks/<id>/` | the loop (brief), `__exec` (each turn's pid, log and exit file) | the brief and one set of files per turn |
+| `calls/<id>.json`, `calls/<id>.answer.json` | the loop opens the call; `answer` writes the answer file with a create-only open, so the first answer wins | who it is for, the task, options, prompt, and the answer with who gave it and why |
+| `lease.json` | `git paw wait` | the lease token and when the last `wait` ended |
+| `inbox/` | `add`, `instruct`, `remove`, `stop` | one request per file |
+| `instructions.json` | the loop | standing instructions |
+| `events.jsonl` | the loop | one event or decision per line, with who decided and why |
+
+The last `keep_runs` finished runs are kept, and `clean --all` removes them.
+
+## Contracts
+
+### A request's state
+
+`[land] state` prints a JSON array, one object per request whose source branch is `{branch}`,
+and `[]` when there is none; a single object is read as an array of one.
+
+```json
+[
+  { "state": "open", "id": "412", "head": "9f2c1e…", "target": "main",
+    "checks": "failing", "failing": ["test"], "conflicting": false,
+    "review": "approved", "author": "octo", "fork": false,
+    "url": "https://…" }
+]
+```
+
+`state` (`open`, `merged` or `closed`) is required; every other field is optional. A
+protection that needs a field the command doesn't print is off for that host. `doctor` reads the
+`state` command, without running it, and names what is lost when `id`, `head`, `review`, `author`,
+`fork` or `target` isn't in it; when a script prints the fields, it says it can't tell.
+
+Requests git-paw already recorded as merged are dropped first (without ids, every merged request once
+the branch is recorded as landed), and so are requests from a fork, unless it is the recorded one, or
+the person's own login opened it from a commit git-paw pushed. git-paw then picks the branch's request in this order:
+
+1. The request it recorded, by id or by the link `request` printed; if that request is gone, the
+   branch is held, naming it.
+2. Otherwise one whose head is a commit git-paw pushed for this branch: an open one first, then
+   the newest.
+3. Otherwise an open request whose head is in the local branch's history, which git-paw adopts
+   and records: one the person opened by hand after pushing the branch themselves.
+4. For a host that gives no ids or heads, the only open request, or the only request.
+5. With several left, the branch is held and they are listed. With none, `request` runs.
+
+### The landing order
+
+A branch is stacked on another when the other's tip is in its history and the other is ahead of
+the base; its parent is the nearest such branch, and a child always lands after its parent.
+Branches named land in the order named, moved only to keep a child after its parent. A bare or
+`--all` land orders the rest by, in turn: no conflict with its target before a conflict, fewer
+branches it collides with, fewer conflicting paths, then the branch name.
+
+Two branches collide when one in-memory `git merge-tree --write-tree` of their tips conflicts in
+a path that isn't a tick-only overlap in a `[land] ticks` file. Both changing a file that merges
+cleanly is shown in the plan but not counted. The later of two colliding branches is marked
+"needs a restack once the earlier branch merges".
+
+### Reusing check results
+
+A result is kept per commit and check, and counts only while the check's argument list and
+`[verify] setup`'s are the ones it ran with. Editing one check's command reruns only that check;
+no other config change reruns anything. A result isn't kept when files changed or appeared in the
+worktree while the checks ran, or its commit is no longer the one checked out. `verify` runs where `land` would: in a branch's clean
+worktree, refusing one with uncommitted changes or untracked files git doesn't ignore, or in a
+scratch worktree for a branch checked out nowhere, so a result belongs to a commit and a new file an
+agent never added can't sway it. Files git-paw puts in a worktree itself (env copies, shared links)
+are kept out of `git status`, so they never count. Only `land <branch> --force` runs the checks with
+untracked files there. git-paw's git and every command it runs start without the variables git sets
+for hooks and aliases, such as `GIT_DIR`, so neither works on another repository by accident.
+
+### Telling that a worktree is in use
+
+In v0.24.0 a harness starts the agents and git-paw can't see them, so a bare `land` skips a
+worktree that looks in use, and a named branch lands with a warning, but for git's index lock, or a
+rebase or bisect stopped halfway, which skip it too (`clean` keeps a worktree for a process in it and
+for a stopped rebase or bisect):
+
+- another process of the person's, not git-paw or its children, has its working directory in the
+  worktree: read from `/proc/<pid>/cwd` on Linux and from one `lsof -a -u <uid> -d cwd -F pcn`
+  call on macOS;
+- the worktree's index, its `HEAD` log or a file `git status` lists as changed or untracked was
+  modified in the last two minutes, not counting git-paw's own rebases, restores and checks
+  (ignored folders are never scanned, and git-paw reads status without refreshing the index, so
+  looking never counts as a change);
+- git's index lock is there.
+
+When the process lookup fails, the other two checks still apply and the output says so. This is
+the only per-OS code in v0.24.0, and it sits in `adapters/`.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Done. A `land` whose only branches left wait for a parent's request to merge also exits `0`. |
+| `1` | Error, including `config check --strict` failing on a warning, and a `land` refused after it landed or tried a branch. |
+| `2` | Nothing attempted: a refused config, a declined plan prompt, every branch skipped as in use, a removed command, a missing role. |
+| `3` | Ran but stopped short: a held branch or task, a branch skipped as in use or at a no to rewriting its remote copy, a named branch left out, something `clean` kept that should have gone, a failed `verify` check (a failure the base shares says `base broken`). |
+| `4` | `git paw wait` only: something needs the orchestrator (v0.25.0). |
+| `129`, `130`, `143` | `land` or `verify` stopped by `SIGHUP`, Ctrl-C or `SIGTERM`: `land` puts back what it rebased first, `verify` removes its scratch worktree. |
+
+## Requirements
+
+- Linux and macOS; Windows through WSL. The code relies on Unix process groups, signals and
+  atomic renames.
+- git 2.38 or newer, for `git merge-tree --write-tree`. `doctor` checks it, and every command
+  refuses an older git, naming the version found.
+- Dependencies: clap with clap_complete, serde, serde_json, toml, signal-hook, which
+  catches Ctrl-C, `SIGTERM` and `SIGHUP` so `land` can put back what it rebased, and libc, which
+  signal-hook already pulls in, to stop a timed-out check's whole process group. Prompts, colour,
+  `PATH` lookup, globs, timestamps and the fixed hash in `<repo>` are small helpers. `regex`
+  comes in with v0.25.0, for `outcome` and `open` patterns.

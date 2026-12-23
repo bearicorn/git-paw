@@ -2,34 +2,10 @@
 
 ## Prerequisites
 
-Before installing git-paw, ensure you have:
-
-- **Git** 2.5 or later (worktree support)
-- **tmux** 1.8 or later
-
-`git paw doctor` checks both versions for you.
-
-### Installing tmux
-
-**macOS:**
-```bash
-brew install tmux
-```
-
-**Ubuntu / Debian:**
-```bash
-sudo apt install tmux
-```
-
-**Fedora:**
-```bash
-sudo dnf install tmux
-```
-
-**Arch Linux:**
-```bash
-sudo pacman -S tmux
-```
+- **git** 2.38 or later, for `git merge-tree --write-tree`, which the forecast uses. Every
+  command refuses an older git and names the version it found; `git paw doctor` checks it too.
+- In host mode, your host's CLI, logged in: `gh` for GitHub, `glab` for GitLab, or the commands
+  you configure.
 
 ## Install git-paw
 
@@ -68,7 +44,7 @@ git-paw --version
 You should see output like:
 
 ```
-git-paw 0.16.0
+git-paw 0.24.0
 ```
 
 Since git-paw is named with the `git-` prefix, git recognizes it as a subcommand. Both of these work:
@@ -112,54 +88,20 @@ Open a new shell (or re-source your shell config) to pick up the completions.
 | Linux (ARM64 / aarch64) | Full support |
 | Windows | WSL only |
 
-### Terminal support
+### Terminal output
 
-git-paw assumes a UTF-8 terminal (status symbols and box-drawing borders). Its
-own output degrades cleanly elsewhere:
-
-- **Piped or redirected output** (CI logs, `| less`, `> file`) carries no
-  terminal escape sequences. Only `git paw replay <agent> --raw` passes a
-  recording's escape sequences through, because you asked for the raw bytes.
-- **`NO_COLOR`** set to a non-empty value turns off every colour git-paw
-  renders: help text, the dashboard and the tmux pane borders. State stays
-  visible through bold and reverse video.
-- **Limited palettes**: the dashboard uses only the 16 named ANSI colours, never
-  256-colour or truecolor values.
-- **Small panes**: below its minimum size the dashboard shows a "terminal too
-  small" notice instead of a clipped layout. See
-  [Dashboard](user-guide/dashboard.md#small-terminals).
+Output written to a pipe or a file carries no escape sequences, and `NO_COLOR` set to any value
+turns colour off. Text git-paw echoes from git, checks or hosts has escape and control sequences
+removed. For scripts, `land`, `verify`, `provision`, `status`, `clean`, `doctor` and `config check` take
+`--json`.
 
 ### Windows (WSL)
 
-git-paw requires tmux, which is not natively available on Windows. Use [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/install):
+git-paw relies on Unix process groups and signals, so on Windows it runs inside the
+[Windows Subsystem for Linux](https://learn.microsoft.com/en-us/windows/wsl/install). Install
+git-paw, git and your host's CLI inside WSL.
 
-```powershell
-# Install WSL (PowerShell as admin)
-wsl --install
+## Next steps
 
-# Then inside WSL:
-sudo apt install tmux
-cargo install git-paw
-```
-
-All git-paw features work inside WSL. Your AI CLIs must also be installed within the WSL environment.
-
-## Install an AI CLI
-
-git-paw needs at least one AI coding CLI installed. See [Supported AI CLIs](supported-clis.md) for the full list. Some popular options:
-
-```bash
-# Claude Code
-npm install -g @anthropic-ai/claude-code
-
-# OpenAI Codex
-npm install -g @openai/codex
-
-# Aider
-pip install aider-chat
-```
-
-## Next Steps
-
-- [Quick Start: Same CLI Mode](quick-start-same-cli.md)
-- [Quick Start: Per-Branch CLI Mode](quick-start-per-branch.md)
+- [The First Hour](first-hour.md)
+- [Moving from v0.23.0](user-guide/migration.md), if you used an earlier version

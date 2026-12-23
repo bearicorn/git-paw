@@ -1,135 +1,98 @@
 ---
 name: test-strategy
-description: Decide the right test type for a git-paw behavior and write it so it survives refactors. Use when adding, reviewing, or consolidating tests — it maps each OpenSpec scenario or behavior to the correct layer (unit table / integration / e2e-PTY / asset-parity), enforces behavioral-only assertions, lists the anti-patterns (source-grep, per-field batteries, brittle prose pins, fixed sleeps) to avoid, and — when consolidating a suite — applies the net-first discipline (establish each domain's behavioral guard before collapsing units into it).
+description: Decide the right test type for a git-paw behavior and write it so it survives refactors. Use when adding, reviewing, or consolidating tests — it maps each OpenSpec scenario or behavior to the lowest layer that sees it (a core table, an in-process use case with real git and fakes, an adapter test, the built binary), enforces behavioral-only assertions, lists the anti-patterns to avoid, and — when consolidating a suite — guards each behavior before cutting.
 license: MIT
-compatibility: git-paw (Rust, cargo, tmux, OpenSpec)
+compatibility: git-paw (Rust, cargo-nextest, OpenSpec)
 ---
 
 # Test Strategy
 
-Use this when you **add**, **review**, or **consolidate** a git-paw test. It answers two
-questions: *what kind of test does this behavior need?* and *how do I write it so a later
-refactor can't falsely break it?*
+Use this when you **add**, **review**, or **consolidate** a git-paw test. It answers two questions:
+*which layer does this behavior need?* and *how do I write the test so a later refactor can't falsely
+break it?*
 
-## Prime directive — behavioral only
+## Prime directive: behavioral only
 
-Every test asserts **observable behavior**: inputs → outputs, public API contracts, error
-conditions, and the CLI / wire / file / TOML surfaces. Never assert internal structure —
-private fields, source layout, function call counts, or mock interactions. Every OpenSpec
-scenario maps to at least one test. (This operationalizes the `AGENTS.md` standard; it does
-not replace it.)
+Every test asserts **observable behavior**: inputs and outputs, errors, exit codes, `--json`, files, and
+what git shows afterwards. Never private fields, source layout, call counts or mock interactions. Every
+OpenSpec scenario maps to at least one test.
 
-If a test would still pass after you *rename an internal function* but fail after you *move
-it to another file*, it is testing structure, not behavior — rewrite or delete it.
+## Step 1: pick the layer
 
-## Step 1 — Pick the layer
+Ask: **what is the lowest layer that sees this behavior?** Test there.
 
-Ask: **what is the smallest layer at which this behavior is observable?** Test there.
-
-| The behavior is… | Layer | Where in git-paw |
+| The behavior is… | Layer | Where |
 |---|---|---|
-| A pure / deterministic function — prompt-detection rules, layout math, slugify, region-normalization, flag→value maps | **unit, table-driven** | `#[cfg(test)] mod tests {}` at the bottom of the module |
-| A seam / boundary contract — config load+merge, session persist/recover, broker routing, an HTTP round-trip, git/worktree ops | **integration** | `tests/*.rs` with `assert_cmd` / `predicates` / `tempfile`; or the broker `oneshot` layer |
-| A whole flow / process-wiring / interactive path — tmux orchestration, prompt gating, `launch → session.json → panes`, `--from-specs` | **e2e** | `assert_cmd` for exit/stdout/state; the **PTY harness** for interactive prompts |
-| A shipped asset or prose contract — bundled skills, `sweep.sh`↔Rust live-prompt-gate parity | **asset / parity** | `*_skill_content.rs`, `sweep_sh_*.rs` — assert stable anchors, never exact substrings |
+| A decision from facts: order, targets, which request, reuse of a result, a slug | **core table** | `#[cfg(test)] mod tests` in the `src/core/` or `src/config/` module |
+| What a command does: lands, holds, restores, refuses, prints | **use case, in-process** | The tests in `src/app/`, with `crate::testing::Repo` (real git in a temporary folder), `Repo::env(&fakes)` and `Output::capture` |
+| How an adapter meets the real system: process groups, locks, links, git's output | **adapter** | The tests in `src/adapters/` |
+| What needs the real process: argument parsing, exit codes, signals, time limits, who works in a folder | **built binary** | `tests/*.rs`, with `tests/common/` |
+| The dependency rule | **architecture** | `tests/architecture.rs` |
 
-Prefer the **lowest** layer that still observes the behavior: it is faster and less flaky.
-Do **not** push pure logic up into e2e "to be realistic" — that just makes the suite slow
-and brittle. Keep the base wide with fast unit tables. But because git-paw is an
-**orchestration tool**, most real behavior (tmux, broker, subprocess, git hooks) only manifests
-at the integration/e2e layer — so the behavioral cap there is not a thin formality; it carries
-the real confidence (a "trophy" shape fattened at integration, not a tall thin pyramid). The
-rule is: **match the layer to the thing** — pure logic → the unit base; system behavior → the
-integration/e2e cap.
+Most behavior belongs in the second row: real git, because git's own behavior is the point, and fakes for
+processes, the clock and the person. Fake git only when it isn't. Keep `tests/` small; it is the slowest
+layer.
 
-## Step 2 — Write it robustly
+## Step 2: write it robustly
 
-**Unit (table-driven).** One test, many rows — never one test per variant/field/flag.
+**Table.** One test, many rows, never one test per variant, field or flag. A new rule adds a row.
+
+**Use case.** Build the repository, script the fakes, run, then look at the exit code, the JSON and the
+repository:
+
 ```rust
 #[test]
-fn live_prompt_gate_covers_each_anchor_shape() {
-    for (capture, expected) in [
-        (footer_at_tail(), true),
-        (prompt_scrolled_away(), false),
-        // one row per behavioral rule — a new rule adds a row, not a test
-    ] {
-        assert_eq!(is_live_prompt(&capture), expected, "capture: {capture}");
-    }
+fn a_failed_check_leaves_main_where_it_was() {
+    let r = Repo::new();
+    r.config(crate::testing::GATED);
+    r.branch("feat/x", "x.txt", "x\n");
+    // script the check to fail through Fakes, land, then:
+    // the exit code, the outcome's JSON, r.tip("main") and r.tip("feat/x")
 }
 ```
 
-**Integration.** Exercise the seam at its observable contract in a `tempfile` sandbox; assert
-the written file / JSON / exit code, not internal calls. For the broker, prefer the `server.rs`
-`oneshot` layer over raw TCP unless you are specifically testing lifecycle/concurrency.
+- Script what happens *during* a check (a commit, an edit, a signal, a push by someone else) through the
+  fake process. That is how the races are tested without racing.
+- Move the clock by hand. Never sleep to wait for time to pass.
+- Assert a message by the words a person needs (the file, the command, the reason), not the whole line.
 
-**E2E / PTY.** For interactive prompts, drive the real binary in a detached tmux pane via the
-shared PTY harness. Always: `#[serial]`, socket isolation (`helpers::TmuxTestEnv`), a
-tmux-availability skip guard, and **poll-until-rendered** (never a fixed sleep as the sync
-gate). Assert outcomes (config / `session.json` / panes); use `capture-pane` only to detect a
-prompt and to synchronise — never to pixel-match.
+**Built binary.** The home folder and the XDG folders are sealed per test. Poll for the state you wait
+for, with a limit; never a fixed sleep. `cargo nextest run` runs each test in its own process, many at
+once, so nothing may be shared.
 
-**Asset / parity.** Assert **stable anchors** (a required key, a command name, a structural
-marker) or keyword-sets — never a full exact substring of a bundled asset, which breaks on
-any wording edit. `sweep_sh_*` guards the *shipped bash artifact*, a different artifact from
-the Rust gate it mirrors — it is a sole guard, not a duplicate.
+**Prove it.** Break the code the test guards and see it fail, once, before you trust it.
 
-## Step 3 — Consolidating a suite (net-first)
+## Step 3: consolidating a suite
 
-You are refactoring the *tests*, so the suite cannot be its own safety net — deleting the sole
-guard of a branch fails silently. Before you collapse anything in a domain, **establish or verify
-that domain's behavioral guard first**: the integration/e2e cap at the domain seam (bounded
-context) that pins the observable contract. This is characterization-testing discipline — net
-first, then refactor beneath it.
+The suite can't be its own safety net: deleting the only guard of a behavior fails silently. For each
+area, **find or write the test that guards its behavior first**, then cut beneath it.
 
-**Triage each domain before cutting:**
-- **STRONG** — a solid integration/e2e guard already exercises the domain's key flows → collapse
-  the redundant units into it now.
-- **PARTIAL / GAP** — no trustworthy behavioral guard for a flow → **build that guard first**, then
-  collapse. Never collapse beneath a gap.
-- **Exception:** behavior-neutral **table-ifications** (pure-logic units → one table, every case a
-  row) preserve every assertion, so they need no new net — gate them on coverage alone.
+Then every test gets one outcome:
 
-**Why the domain seam:** one integration test at a module/bounded-context boundary exercises many
-internal paths at once, so it is the highest-confidence-per-test guard and the natural home for
-the cap (git-paw's namespaces are those seams).
+- **delete**: it asserts the language or a `derive`.
+- **make it a table row**: one test per variant, field or flag.
+- **collapse**: a lower or higher layer already guards the same behavior.
+- **keep**: a fast table of real rules.
+- **protect**: the only test of a scenario. Rewrite it if brittle; never delete it.
 
-**The gate.** Coverage ≥ the pre-consolidation baseline is a regression **floor, not a target** (a
-target invites gaming — Goodhart's law); it catches a cut that silently drops a real branch.
-Coverage only proves a line *ran*, not that a test would *catch* a bug in it — so on risky cuts
-(broker routing/messages) add a `cargo-mutants` spot-check: the retained tests must still kill the
-mutants the deleted ones killed.
+Coverage at or above the level before is a **floor, not a target**: it shows a line ran, not that a test
+would catch a bug in it. On a risky cut, break the code by hand and see that a kept test fails. A removal
+that drops coverage of a real branch cut a sole guard: put it back.
 
-Then route every remaining test to exactly one outcome:
+## Anti-patterns
 
-- **delete** — tautologies (`derive` works, a getter round-trips, `assert!(file_I_wrote.exists())`).
-- **table-ify** — one-test-per-{variant, field, flag} batteries → a single table test.
-- **collapse to integration** — a unit test that only re-checks a contract the integration/HTTP
-  layer already guards.
-- **replace with e2e** — source-grep / brace-walk introspection tests → a real behavioral e2e
-  (the PTY matrix supplies these for the interactive surface).
-- **keep as unit** — fast pure-logic tables. The right tool; leave them.
-- **protect as sole guard** — the only test covering a spec scenario, a bundled-asset parity
-  test, or a prose-only scenario. Rewrite to stable anchors if brittle; **never delete**.
+- **Reading the source** to assert structure. The architecture test is the one exception.
+- **One test per field or variant.** Use a table.
+- **Tautologies.**
+- **Whole-line text pins.** Assert the words that matter.
+- **A fixed `sleep`** to wait for something.
+- **Call counts**, unless the count is the behavior ("the gate ran once", "no second request").
 
-Rule: a removal that drops coverage on a real branch means a sole guard was cut — restore it
-(as a table row if needed).
+## Checklist
 
-## Anti-patterns — never write these
-
-- **Source-grep / structure assertions** — `include_str!("../src/foo.rs")` + brace-walking, or
-  "function X exists in file Y". Zero runtime protection; breaks on any refactor. Test behavior.
-- **Per-field / per-variant batteries** — 14 near-identical getter tests. Use a table.
-- **Tautologies** — asserting the language/`derive`/a pure fn's determinism.
-- **Exact-substring prose pins** on bundled assets. Use stable anchors.
-- **Fixed `sleep` as the sync gate** in e2e. Poll until the observable state appears.
-- **Private-state / call-count / mock-interaction assertions.** Behavioral only.
-
-## Robustness checklist (before committing a test)
-
-- [ ] Asserts observable behavior, not internal structure.
-- [ ] At the lowest layer that observes the behavior.
-- [ ] Maps to an OpenSpec scenario (or documents the behavior it pins).
-- [ ] Table-driven if it is one-per-{variant/field/flag}.
-- [ ] e2e: `#[serial]`, socket-isolated, tmux-skip-guarded, poll-not-sleep.
-- [ ] Does not duplicate a higher layer's guard; does not remove a sole guard.
-- [ ] Verified by real exit code (`cmd; echo $?`), not piped output.
+- [ ] Asserts observable behavior, at the lowest layer that sees it.
+- [ ] Maps to an OpenSpec scenario, or its name says the behavior it pins.
+- [ ] A table when it is one per variant, field or flag.
+- [ ] Shares nothing with another test; no fixed sleep.
+- [ ] Failed once with the code broken.
+- [ ] Checked by the real exit code, not piped output.

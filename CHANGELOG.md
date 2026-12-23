@@ -5,6 +5,67 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.0] - Unreleased
+
+git-paw is rebuilt around landing the branches agents built. It no longer starts or drives AI
+CLIs: v0.23.0's tmux layer was most of the code and most of the upkeep, and every major harness
+now starts agents in worktrees by itself. Agents come back, vendor-neutral, in v0.25.0; stay on
+v0.23.0 until then if you rely on git-paw to start them (`brew pin git-paw`). See
+[why git-paw changed](https://github.com/bearicorn/git-paw#why-git-paw-changed) and
+[Moving from v0.23.0](https://bearicorn.github.io/git-paw/user-guide/migration.html), which says what
+replaces each removed part and what became of each config key.
+
+### Features
+
+- *(land)* `git paw land` forecasts collisions with `git merge-tree`, orders branches (named, or
+  clean first, a child after its parent), rebases each onto its target, runs the gate once on the
+  rebased commit, and fast-forwards the target (local mode) or pushes and opens one request per
+  branch (host mode). A conflict, failed gate or signal puts the branch back on its old tip, and a
+  failed gate keeps the rebased commit under `refs/paw/held/<branch>`; a branch someone worked on
+  meanwhile is never reset. Run again later, it records merged requests and restacks children with a lease, even
+  after a squash merge, and never overwrites commits on the remote that the local branch lacks.
+  Conflicts made only of `tasks.md` checkbox ticks keep every tick. `--dry-run` shows the plan with
+  each branch's old tip and changes nothing; a bare `land` leaves out branches and requests that
+  aren't yours until you name them
+- *(verify)* `git paw verify` runs named checks where `land` would, runs every gate check after a
+  failure, keeps results per commit, stops a check past its time limit with its process group,
+  and reports `base broken` when the target fails the same check
+- *(provision)* `git paw provision` sets up a worktree: env files copied, shared folders linked, a
+  port slot and `on_create` values in a managed `.env.local` block, optional guards against
+  pushes and foreign-branch commits; the path is printed last. Many can run at once
+- *(status)* `git paw status` and bare `git paw` list held branches first, each branch's gate,
+  request and next command; `git paw status <branch>` shows a hold's steps, the prompt for its agent
+  and each check's last result and output
+- *(clean)* `git paw clean` removes worktrees of landed branches, the branches git-paw created and,
+  in host mode, the remote copies it pushed; saved check output goes after 30 days
+- *(doctor)* `git paw doctor` checks git, every config layer, configured commands, the host login,
+  the worktree folder and git-paw's records; `--fix` repairs git-paw's own and clears what
+  v0.23.0 left (session records, hook blocks, marker and helper files, `AGENTS.md` sections and
+  `.gitignore` lines), taking its worktrees over and printing the session ids it recorded, so you can
+  resume by hand
+- *(config)* Config version 3 (`[branches.*]`, `[worktree]`, `[verify]`, `[land]`, `[guards]`),
+  read in three layers with provenance; every command an argument list run without a shell;
+  `host = "github"` and `"gitlab"` presets; `git paw config check` names the key you meant, and says
+  what became of a v0.23.0 key
+- *(init)* `git paw init` writes a commented version 3 file (with `--local`, this clone's local
+  file) and keeps a version 2 file, and v0.23.0's user-level one, as `config.v2.toml` with a
+  carry-over list
+- *(cli)* Every command that reports takes `--json` (`schema_version: 1`); exit codes are `0` done, `1` error,
+  `2` nothing attempted, `3` stopped short, `129`/`130`/`143` for a `land` or `verify` stopped by a signal;
+  `git paw help agents` is the page an agent session reads
+
+### Removed
+
+- **BREAKING** tmux sessions and everything that drove them: `start`, `stop`, `pause`, `attach`,
+  `add`, `remove`, `purge`, `forget`, `finish`, `delegate`, `replay`, `approvals`, `mcp`,
+  `setup-cli`, `list-clis`, `add-cli`, `remove-cli`, `selftest`, the helper commands agents
+  called, `config migrate` and `doctor --live`. Each prints the command that replaces it and exits 2
+- **BREAKING** The broker, the dashboard, the MCP server, CLI families and screen reading, agent
+  profiles, spec providers, skills and `AGENTS.md` injection, and the deprecation registry
+- **BREAKING** Config version 2 is refused with the steps to move; nothing migrates it
+  automatically. State moves out of the repository to `$XDG_STATE_HOME/git-paw/`
+- **BREAKING** git 2.38 or newer is required
+
 ## [0.23.0] - 2026-12-10
 
 ### Features

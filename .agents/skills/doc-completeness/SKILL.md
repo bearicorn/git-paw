@@ -1,18 +1,18 @@
 ---
 name: doc-completeness
-description: Verify everything built is documented across git-paw's four doc layers (the Gate-4 doc audit). Use when a change adds or alters any user-facing surface — a CLI command or flag, a config field, a capability, or a module. Maps each change type to the layers it must update, requires the layers stay consistent and `mdbook build` passes, and gives the doc-audit checklist.
+description: Verify everything built is documented across git-paw's four doc layers (the doc audit). Use when a change adds or alters any user-facing surface — a CLI command or flag, a config field, a capability, or a module. Maps each change type to the layers it must update, requires the layers stay consistent and `mdbook build` passes, and gives the doc-audit checklist.
 license: MIT
 compatibility: git-paw
 ---
 
 # Documentation Completeness
 
-Use when a change adds or alters any user-facing surface. The Gate-4 doc audit fails a change whose
-docs lag its behavior.
+Use when a change adds or alters any user-facing surface. A change whose docs lag its behavior is not
+done.
 
 ## The four doc layers (all must stay consistent)
 
-1. **`--help`** — every command/flag has `about` + `long_about` + examples (`src/cli.rs`).
+1. **`--help`** — every command/flag has `about` + `long_about` + examples (`src/cli/mod.rs`, `src/args.rs`).
 2. **README** — the landing page (highlights, command table, quick start).
 3. **mdBook** — the user guide under `docs/src/`, one chapter per feature.
 4. **Rustdoc + configuration reference** — every public item `///`-documented; every config field in
@@ -28,8 +28,10 @@ docs lag its behavior.
 - **New capability/feature** → a mdBook chapter (+ cross-link from the user-guide index) + a README
   Highlights line when it adds a capability family.
 - **Module/architecture change** → `docs/src/architecture.md`.
-- **Removed command/flag** → purge it from **all** layers (no phantom references — e.g. the
-  `git paw resume` / deprecated `--from-specs` cases).
+- **Removed command/flag** → purge it from **all** layers, and give it a line in `src/cli/removed.rs`
+  that names what replaces it.
+- **New/changed key, exit code or `--json` key** → also `src/app/help_agents.md` when an agent session
+  relies on it.
 
 ## Rules
 
@@ -37,7 +39,7 @@ docs lag its behavior.
 - `mdbook build docs/` MUST pass.
 - Machine surfaces (`--json`, the agent-friendly docs site) are the stable contract — keep them in step.
 
-## Gate-4 review checklist
+## Review checklist
 
 - [ ] Does this change alter a user-facing surface? If so, which layers does it touch?
 - [ ] `--help` / README / mdBook / config-reference all updated and consistent?

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-**git-paw** (Parallel AI Worktrees) is a Rust CLI tool that orchestrates multiple AI coding CLI sessions across git worktrees from a single terminal using tmux.
+**git-paw** (Parallel AI Worktrees) is a headless Rust CLI that lands the branches agents built: it forecasts collisions, orders branches, rebases each onto its target, gates the rebased commit once, then fast-forwards the target or pushes and follows one request per branch. It also provisions worktrees and runs named checks. It starts no agents (they return, vendor-neutral, in v0.25.0) and is driven by one config file, version 3.
 
 Repository: `bearicorn/git-paw`
 Crate: `git-paw`
@@ -79,28 +79,50 @@ These guidelines are working if: fewer unnecessary changes in diffs, fewer rewri
 
 Durable principles that govern this project.
 
-### Exported assets must be project-agnostic
+### What git-paw writes into other projects stays project-agnostic
 
-Anything the binary EXPORTS to a consumer — bundled skills (`assets/agent-skills/*`), helper scripts, boot blocks, the `git paw init` default config — MUST be project-agnostic. Per-project *conventions* (commit-message format, stack/test/build commands, governance docs, spec-workflow tooling) belong to the CONSUMER via their injected `AGENTS.md`/config, and must never be baked into the export. git-paw's OWN conventions (Conventional Commits for its changelog, its cargo/just/openspec stack) are repo-specific and live ONLY in this file / `cliff.toml` — never in `assets/`. Check every new bundled asset against this before shipping. Vendor product names and paths are likewise kept out of exports: a bundled asset may name a specific agent CLI only inside an `<!-- allowlist-prose -->` span or in that CLI family's own per-CLI fragment (`assets/agent-skills/<pkg>/assets/cli/<family>/`, rendered through `{{CLI_NOTES}}` / `{{CLI_BOOT_NOTES}}` only for agents of that family). The retired auto-approve classifier was the canonical violation of this rule: it hard-coded a verb set, and any such set is either git-paw's own toolchain or a guess at the consumer's. If an export needs to name a consumer's commands, source them from the consumer's own config (the `[supervisor]` gate-command keys) or leave the naming to the consumer's agent CLI.
+Everything git-paw writes into a consumer's repository or prints for its agents (the `git paw init`
+template, the `help agents` page, the `AGENTS.md` line, the guard hooks, the host presets) MUST be
+project-agnostic and vendor-neutral. A consumer's own conventions (its checks, branch names, commit
+format) come from its config, never from git-paw's defaults. git-paw's OWN conventions
+(Conventional Commits, cargo, just, OpenSpec) live only in this file, `cliff.toml` and the CI
+config. Per-host behaviour is preset data (`presets/hosts/*.toml`) or a caveat in the docs, never a
+branch in the code. The `export-agnosticism` skill (`.agents/skills/export-agnosticism/SKILL.md`)
+has the checklist.
 
-**Enforcing this principle**: follow the `export-agnosticism` agent skill (`.agents/skills/export-agnosticism/SKILL.md`) — the export-surface inventory (bundled skills, shell scripts + mirrored logic, the init default config, injected `AGENTS.md` sections / boot blocks / git hooks / settings seeding, templates and their per-CLI fragments), how to stay agnostic per surface, the enforcing audits, and the review-gate checklist. Repo-local dev skill; conformance guarded by `tests/agent_skills_conform.rs`.
+### A pure core behind ports
 
-### Supervisor verification is a five-gate framework
+`src/core/` decides; it never runs a process, touches a file, reads the clock or the environment.
+`src/app/` runs one use case per command through the ports in `src/ports.rs` (`Git`, `Files`,
+`Procs`, `Store`, `Clock`, `Ask`), handed to it as an `Env`, and prints only through `Output`.
+`src/adapters/` implements the ports and `src/cli/wire.rs` builds them, the one place that does.
+`tests/architecture.rs` fails when `core/` or `app/` reaches outside. Every command from the config is an argument list, run without a shell.
 
-`/opsx:verify` is supervisor-only (coding agents never invoke it), and `agent.verified` is published only after ALL five gates pass, in order:
-1. **Testing** — the change's own tests pass (`cargo test --no-fail-fast`, so one early failure can't abort the run and mask later ones; no variable needed, and safe in a worker pane because the test runner isolates every test process from the live tmux server).
-2. **Regression** — the full suite is green diffed against the merge-base, not a stale branch tip.
-3. **Spec audit** — every OpenSpec scenario maps to a test; no SHALL/MUST requirement left unimplemented or contradicted.
-4. **Doc audit** — `--help`, README, mdBook, and the configuration reference updated to match the change.
-5. **Security** — no secrets, no unsafe shell/path handling, least-privilege preserved (path-scoped allowlists, never `curl *` / `cd *`).
+### Nothing is lost
 
-In the bundled orchestrator skill, gates 3–5 each have a self-contained per-gate reference (`assets/agent-skills/orchestrator/references/gates/{spec-audit,doc-audit,security-audit}.md`, installed under `.git-paw/skills/orchestrator/references/gates/`) that its Workflow points at, so an orchestrator CLI with subagents can delegate them; testing and regression stay inline in `SKILL.md`.
-
-Gate 5 (and the safety angle running through all five) is the `security-and-safety-review` agent skill (`.agents/skills/security-and-safety-review/SKILL.md`) — SECURITY (external attackers on the tool or the consumer's environment) + SAFETY (the blast radius of a rogue or mistaken agent git-paw itself runs, under whatever permission mode its agent CLI resolves — up to `full-auto`, where nothing prompts at all). Consult it whenever a change touches allowlists (including any agent-CLI allow rule git-paw seeds), keystroke dispatch, process spawning, paths, untrusted input, secrets, dependencies, prompt detection, worktree confinement, or git/file operations. Repo-local dev skill; conformance guarded by `tests/agent_skills_conform.rs`.
+A command that rewrites history writes a journal first and puts things back on failure or a
+signal; the target moves only by fast-forward; a force-push always carries a lease on the tip
+git-paw last fetched; a remote branch git-paw didn't push is never replaced without a yes, and
+commits the local branch lacks are never overwritten. A change that weakens one of these needs an
+explicit decision in its proposal.
 
 ## Project Structure
 
-The project follows a modular architecture with clear separation of concerns. Detailed architecture documentation can be found in the technical documentation.
+| Path | Holds |
+|------|-------|
+| `src/main.rs`, `src/cli/` | Parsing (clap), exit codes, removed-command notices; `cli/wire.rs` builds the real adapters |
+| `src/args.rs` | Each command's arguments (the clap `*Args` types), which `app/` takes as they are |
+| `src/output.rs` | `Output`: text or one `--json` object, colour, control characters stripped from echoed text |
+| `src/config/` | Config version 3: types, the three layers, templates, `config check` findings; `config/v2.rs` says what became of each v0.23.0 key, from `presets/v2-keys.toml` |
+| `src/core/` | Pure decisions: landing plan and order, forecast, tick merges, request picking, verify classification, provisioning values |
+| `src/app/` | One use case per command (`land/`, `verify`, `provision`, `status`, `clean`, `doctor`, `init`), records in the state store, worktree setup, guards |
+| `src/ports.rs`, `src/adapters/` | The `Git`, `Files`, `Procs`, `Store`, `Clock` and `Ask` ports and their system implementations |
+| `src/testing.rs` | Test-only: a scratch repository with real git, fakes for the other ports, captured output |
+| `presets/` | Compiled in: the `github` and `gitlab` host presets (`hosts/`), and the table of v0.23.0's config keys (`v2-keys.toml`) |
+| `packaging/` | Text added to a package by hand at release time |
+| `tests/` | A few runs of the built binary (`tests/common/`), and the architecture test |
+
+The design, with diagrams, is in `docs/src/architecture.md`.
 
 ## Development Tools
 
@@ -110,16 +132,15 @@ The project uses standard Rust development tools along with additional quality a
 
 ### Code Style
 
-- **Structuring, decoupling, and refactoring code**: follow the `code-standards` agent skill (`.agents/skills/code-standards/SKILL.md`) — the decided patterns (process-execution `CommandRunner` seam, domain newtypes, hidden-subcommand IPC, domain-module layout), the frozen do-not-touch list, the refactor rules, and the bundled Rust API Guidelines / CLI-design / NFR references. Repo-local dev skill; conformance guarded by `tests/agent_skills_conform.rs`.
-- **Target architecture and decoupling** (tmux, headless, the broker host vs the dashboard view, spec backends, agent CLIs, MCP): new code follows the target described in `docs/src/architecture-direction.md` — ports and adapters at the edges, pure decisions inside (functional core, imperative shell), Strategy for per-CLI / per-spec-format behavior, DTOs only at serialized contracts, and dependencies pointing inward (`entry → app → core`). Apply it with the `concept-decoupling` agent skill (`.agents/skills/concept-decoupling/SKILL.md`): map the leaked *model*, name ports in git-paw's terms (never a tool's), pull decisions out of the I/O, keep adapters compile-time and in-tree, and restructure seam-first behind the behavior-preserving `code-architecture` contract. Repo-local dev skill; conformance guarded by `tests/agent_skills_conform.rs`.
+- **Structuring, decoupling, and refactoring code**: follow the `code-standards` agent skill (`.agents/skills/code-standards/SKILL.md`).
+- **Architecture**: new code follows `docs/src/architecture.md`: decisions in `core/`, effects through the ports, dependencies pointing inward (`cli → app → core`). Apply it with the `concept-decoupling` agent skill (`.agents/skills/concept-decoupling/SKILL.md`).
 - Formatting configured in `rustfmt.toml`
 - Clippy pedantic lints enabled (configured in `Cargo.toml` under `[lints.clippy]`)
 - All public functions and types must have doc comments (`///`)
 - All modules must have module-level doc comments (`//!`)
-- No `unwrap()` or `expect()` in non-test code — propagate errors with `?`. Enforced by `just lint`: `clippy::unwrap_used` / `clippy::expect_used` are enabled at the crate roots (`src/lib.rs`, `src/main.rs`), with tests exempt via the repo-root `clippy.toml`. Build-time regex patterns go through `src/static_regex.rs`, the only non-test code allowed to `expect()`
+- No `unwrap()` or `expect()` in non-test code — propagate errors with `?`. Enforced by `just lint`: `clippy::unwrap_used` / `clippy::expect_used` are enabled at the crate roots (`src/lib.rs`, `src/main.rs`), with tests exempt via the repo-root `clippy.toml`.
 - Use `PawError` variants from `error.rs` for all error cases
-- Use `thiserror` for library-level error types (`error.rs`)
-- Prefer `std::process::Command` for calling external tools (git, tmux)
+- External programs run only through the `Git` and `Procs` adapters, never from `core/` or `app/` directly
 
 ### Linting & Supply Chain
 
@@ -137,7 +158,7 @@ This project follows **Conventional Commits** (Commitizen compatible).
 Format: `<type>(<scope>): <description>`
 
 Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `ci`, `chore`, `perf`
-Scopes: `detect`, `git`, `tmux`, `session`, `config`, `interactive`, `error`, `cli`, `docs`, `ci`, `specs`, `agents`, `logging`, `replay`, `init`, `broker`, `dashboard`, `skills`, `supervisor`, `merge-loop`, `user-guide`, `worktree`, `governance`, `learnings`, `pause`
+Scopes: `land`, `verify`, `provision`, `status`, `clean`, `doctor`, `init`, `config`, `state`, `git`, `cli`, `error`, `docs`, `user-guide`, `architecture`, `specs`, `ci`, `deps`
 
 Compound scopes are written as `(scope1,scope2,...)` when a single change cuts across multiple scopes. Example: `feat(cli,config): add new flag with config wiring`.
 
@@ -152,7 +173,7 @@ docs(readme): add quick start section
 **Commit message rules:**
 - Do not reference TODO.md, MILESTONE.md, or other project management files
 - Focus on the technical change, not the task tracking
-- Reference specifications and requirements directly (e.g., "Implements openspec/specs/dashboard/spec.md:239")
+- Reference specifications and requirements directly (e.g., "Implements openspec/specs/landing/spec.md:120")
 - Keep messages concise and technical
 
 Breaking changes: add `!` after type/scope and `BREAKING CHANGE:` footer.
@@ -166,16 +187,15 @@ The root command has `after_help` with a quick-start guide.
 
 ### Testing
 
-- **Choosing a test's type and writing it behaviorally**: follow the `test-strategy` agent skill (`.agents/skills/test-strategy/SKILL.md`) — the canonical decision procedure (unit-table / integration / e2e-PTY / asset-parity), robustness rules, and anti-pattern catalog. Repo-local dev skill; conformance guarded by `tests/agent_skills_conform.rs`.
-- Unit tests in `#[cfg(test)] mod tests {}` at bottom of each module
-- Integration tests in `tests/` directory
+- **Choosing a test's type and writing it behaviorally**: follow the `test-strategy` agent skill (`.agents/skills/test-strategy/SKILL.md`).
+- Unit tests in `#[cfg(test)] mod tests {}` at bottom of each module; decisions in `core/` are tested there, as tables
+- Use cases in `app/` are tested in-process: `crate::testing::Repo` gives a scratch repository with real git and `Repo::env(&fakes)` an `Env` whose processes, clock and terminal are fakes you script (a check's exit, a busy worktree, a signal after the nth command, the person's answers); read the result from `Output::capture`. Fake git only when git's own behaviour isn't the point
+- Integration tests in `tests/` run the built binary only for what needs a real process: argument parsing, exit codes, real signals, timeouts and the activity lookup; `HOME` and the XDG folders are sealed per test
 - `tempfile` for filesystem-touching tests
-- `assert_cmd` for CLI binary tests
-- tmux is a hard dependency — tmux tests run normally, not ignored
 - All tests independent — no shared mutable state
 - **All tests must be behavioral** — test observable inputs/outputs and public API contracts, not internal implementation details. Do not test private struct field values, internal function calls, or module-private state.
 - **Every OpenSpec scenario maps to at least one test** — if a spec requirement has a WHEN/THEN scenario, there must be a corresponding test asserting that behavior
-- **E2E tests required for cross-module features** — any feature that spans multiple modules (e.g. publish → delivery → poll → HTTP response) must have an integration test exercising the full flow
+- **E2E tests required for cross-module features** — any feature that spans multiple modules (e.g. provision → land → status → clean) must have an integration test exercising the full flow
 
 ### Dependencies
 
@@ -184,48 +204,34 @@ Only add dependencies listed in the approved set:
 | Crate | Purpose |
 |-------|---------|
 | `clap` v4 | CLI parsing with derive |
-| `clap_complete` v4 | Shell completion script generation from the clap command (`git paw completions`) |
-| `dialoguer` | Interactive terminal prompts |
-| `console` | Terminal colors/styling |
-| `which` | PATH binary detection |
-| `thiserror` | Error derive macros |
-| `serde` + `serde_json` | Session state serialization |
-| `toml` + `serde` | Config file parsing |
-| `tokio` | Async runtime (broker HTTP server) |
-| `axum` | HTTP server framework (broker endpoints) |
-| `ratatui` | TUI framework (dashboard) |
-| `crossterm` | Terminal backend for ratatui |
-| `schemars` | JSON Schema derivation for governance config |
-| `chrono` | ISO timestamp formatting in broker messages and learnings aggregator |
-| `regex` | Broker `agent_id` validation + supervisor `sweep.sh` phantom filter |
-| `rmcp` v1.7 | Official MCP Rust SDK (Apache-2.0) — stdio MCP server for `git paw mcp`; needs active upstream version tracking (protocol churn) |
+| `clap_complete` v4 | Shell completion scripts (`git paw completions`) |
+| `serde` + `serde_json` | JSON output and state records |
+| `toml` | Config files and host presets |
+| `signal-hook` | Ctrl-C, `SIGTERM` and `SIGHUP`, so `land` can put back what it rebased |
+| `libc` | `flock`, process-group kills and the awake-time clock |
 
-Dev: `assert_cmd`, `predicates`, `tempfile`, `serial_test`, `tower`, `hyper`, `hyper-util`, `http-body-util`
+Dev: `tempfile`
 
 Do not add other dependencies without explicit approval.
 
 #### Notable exclusions
 
-- `dirs` — Replaced by homegrown `src/dirs.rs` because the upstream crate's license is not FOSS-compatible. Do not re-add.
-- `serde_yaml` — Replaced by a dependency-free skill-frontmatter parser (`src/skill_frontmatter.rs`) because the crate is deprecated upstream and depends on the unmaintained `unsafe-libyaml` (RUSTSEC-2024-0449). Do not re-add.
+- `dirs` — the config and state folders come from `HOME` and the XDG variables in `src/config/load.rs`, because the upstream crate's license is not FOSS-compatible. Do not re-add.
+- `regex` — not needed until v0.25.0's `outcome` and `open` patterns.
 
 ## Configuration
 
-Project configuration follows standard patterns with a main configuration file. Refer to the technical documentation for specific configuration options and their purposes.
+git-paw reads config version 3 in three layers (user file, the repository's `.git-paw/config.toml` from the base branch, the clone's local file). Every key is in `docs/src/configuration/README.md`; a new key goes in `src/config/mod.rs`, the `KEYS` table in `src/config/check.rs`, the `init` template when users should see it, and that page.
 
 ## External Dependencies
 
-The project has external tool dependencies that are required for core functionality. These tools must be available on the system PATH for the application to work properly.
-
-### Tool Integration
-
-External tools are integrated using standard process invocation patterns. Error handling and output parsing follow consistent conventions throughout the codebase.
+git 2.38 or newer (for `git merge-tree --write-tree`) is the only hard dependency; every command checks it. In host mode the host's CLI (`gh`, `glab` or the configured commands) must be on `PATH`. On macOS, `lsof` finds processes working in a worktree; on Linux, `/proc`.
 
 ## Change Checklist
 
 Every change (feature, fix, refactor) must complete ALL of the following before it is considered done. This applies whether the work is done by a human or an AI agent.
 
-This checklist and the five-gate framework are captured as one skill — follow the `definition-of-done` agent skill (`.agents/skills/definition-of-done/SKILL.md`): a change is done only when every dimension (spec, code, tests, docs, security, safety, export-agnosticism) is satisfied, tied together via the per-dimension standards skills. Use it at author-time to self-check before publishing done, and at the supervisor review gate. Repo-local dev skill; conformance guarded by `tests/agent_skills_conform.rs`.
+This checklist is captured as one skill — follow the `definition-of-done` agent skill (`.agents/skills/definition-of-done/SKILL.md`): a change is done only when every dimension (spec, code, tests, docs, security, safety, export-agnosticism) is satisfied, tied together via the per-dimension standards skills. Use it as the author before you call the change done, and again when reviewing it.
 
 ### 1. Specs updated
 - If the change adds new behavior: create or update OpenSpec specs under `openspec/changes/` or `openspec/specs/`
@@ -241,7 +247,7 @@ This checklist and the five-gate framework are captured as one skill — follow 
 - Every spec scenario has a corresponding test
 - Tests assert observable behavior (inputs → outputs, error conditions, public API contracts)
 - Tests do NOT assert implementation details (private field values, internal function calls, mock interactions)
-- Cross-module features have E2E integration tests exercising the full flow (e.g. HTTP request → internal routing → HTTP response)
+- Cross-module features have E2E integration tests exercising the full flow (e.g. provision → land → status → clean)
 
 ### 4. Docs updated
 - `--help` text updated if CLI surface changed
@@ -256,71 +262,25 @@ This checklist and the five-gate framework are captured as one skill — follow 
 - `just deny` — license/advisory/duplicate-dep checks
 - No `unwrap()`/`expect()` in non-test code
 - All public items have doc comments
-- Coverage >= 80% on logic (TUI draw loops exempt)
+- Coverage >= 80% on logic
 - **Verify a gate by its real exit code, not piped output.** A trailing
   `| tail` (or any pipe) makes a command's reported exit status the LAST
   stage's (`tail` = 0), silently hiding a failed build, a `cargo fmt --check`
   diff, or a clippy `-D warnings` error. For a must-pass check run
   `cmd > log 2>&1; echo $?` (or `cmd; echo $?`) and confirm `$?` is 0 — then
-  read the log. (`rtk` itself propagates exit codes; the pipe is the trap.)
+  read the log.
 
 ### 6. Backward compatibility preserved
-- New optional fields use `#[serde(default)]` and `skip_serializing_if`
-- Existing v0.2.0 configs/sessions load without error
-- When a feature is disabled (e.g. `[broker] enabled = false`), behavior is identical to the previous version
+- New optional config keys and record fields use `#[serde(default)]`; a version 3 config and version 1 state records written by an earlier v0.24.x still load
+- A `--json` document only gains keys within a `schema_version`; removing or renaming one bumps it
+- Exit codes keep their meaning (`0`, `1`, `2`, `3`, `128+signal`)
 - Existing tests pass unchanged
 
-### 7. Enum-variant ripple (`BrokerMessage`, `SpecBackendKind`)
-Adding or removing a variant of a widely-matched enum ripples across many
-exhaustive `match`es. A change that touches such an enum's variant set MUST
-scope these consumers **up front in the proposal's Impact section** (a
-mid-flight discovery costs a blocked round-trip). Two enums carry this hazard:
-
-**`BrokerMessage`** (broker changes):
-- Compile-forcing exhaustive matches (build breaks if missed):
-  - `src/broker/messages.rs` — the `enum` + `agent_id()` / `status_label()` /
-    `validate()` arms.
-  - `src/dashboard/broker_log.rs` — `message_bit()`.
-  - `src/broker/summary.rs` — `type_short()`, `derive_summary()`.
-  - `src/broker/learnings.rs` — `observe()`.
-  - `src/broker/wire.rs` — the `WireMessage` enum and its two mappers
-    (model → wire, wire → model); the new variant's wire name and serde
-    attributes live here, and its golden fixture belongs in
-    `tests/fixtures/wire/broker/`.
-  - `src/broker/delivery.rs` — `message_is_progress()`, the wave-progress
-    classifier. A new variant must be placed on one side or the other:
-    counting it as progress masks a stall, and the wave signal exists to
-    expose stalls.
-- Semantic handling the compiler will NOT catch (a new variant is inert without
-  it): `src/broker/delivery.rs` routing (enqueue/broadcast), plus any reaction
-  in `src/broker/conflict.rs`, `src/broker/server.rs`, `src/broker/watcher.rs`,
-  `src/dashboard.rs`.
-
-**`SpecBackendKind`** (spec-format changes): every per-format decision lives
-behind the `SpecBackend` trait (the Strategy), so a new format touches only:
-- `src/specs/mod.rs` — the enum variant, its entry in `ALL`, its wire name in
-  `as_str` (`FromStr` and every valid-set derive from `ALL`), and its arm in
-  `SpecBackendKind::backend()`, the one exhaustive kind-to-behaviour match.
-- A new `SpecBackend` impl under `src/specs/` with its bundled assets (path
-  doctrine, task-prompt templates). Every per-format method is required, so
-  the compiler makes the new format decide each one (shared helpers such as
-  `parse_checkbox_tasks` and `single_file_artifacts` cover the common answers).
-- `src/cli.rs` — the `SpecsFormat` clap variant and its
-  `From<SpecsFormat> for SpecBackendKind` arm.
-
-Code outside `src/specs/` never compares a spec-type string or matches on
-`SpecBackendKind`; `tests/source_audit.rs`
-(`spec_format_dispatch_happens_only_inside_specs`) enforces it. Do NOT add a
-per-format match at a call site — add a trait method instead.
-
-Grep the variant name across `src/` before finishing to catch every site — but
-the point is to list them in Impact so the work is *scoped*, not *discovered*.
-
-**The same ripple applies to struct fields (GP-40).** Adding a field to a
+### 7. Struct-field ripple
+Adding a field to a
 widely constructed struct breaks every struct-literal construction site, just
 as a new variant breaks every exhaustive `match` — including the literals a
-concurrent branch adds after you rebase (as `Session::layout` and
-`WorktreeEntry::pending_entry_point` did in v0.18). Grep the struct's literal
+concurrent branch adds after you rebase. Grep the struct's literal
 sites (`StructName {`) across `src/` and `tests/` and list them in the
 proposal's Impact section up front, alongside any enum sites.
 
@@ -331,7 +291,7 @@ This project uses OpenSpec-style specifications in `openspec/changes/`.
 Specs use RFC 2119 keywords: **SHALL/MUST** (mandatory), **SHOULD** (recommended), **MAY** (optional).
 Requirements include GIVEN/WHEN/THEN scenarios. Each scenario maps to at least one test.
 
-**Keeping the spec set clean and coherent**: follow the `spec-organization` agent skill (`.agents/skills/spec-organization/SKILL.md`) — capability granularity (one change ≠ one permanent capability), contract-preserving verbatim reorganization, RFC-2119 + GIVEN/WHEN/THEN authoring (including the SHALL-on-first-line validator trap and the `## Purpose` placeholder guard), the requirement→test traceability doctrine, the docs `{{#include}}` coupling, and the errors a pre-freeze audit must catch. It is the Gate-3 spec audit. Repo-local dev skill; conformance guarded by `tests/agent_skills_conform.rs`.
+**Keeping the spec set clean and coherent**: follow the `spec-organization` agent skill (`.agents/skills/spec-organization/SKILL.md`) — capability granularity (one change ≠ one permanent capability), contract-preserving verbatim reorganization, RFC-2119 + GIVEN/WHEN/THEN authoring (including the SHALL-on-first-line validator trap and the `## Purpose` placeholder guard), the requirement→test traceability doctrine, the docs `{{#include}}` coupling, and the errors a pre-freeze audit must catch. It is the Gate-3 spec audit.
 
 ### opsx skills are the canonical interface
 
@@ -343,8 +303,8 @@ Agents MUST drive the OpenSpec workflow through the `opsx:*` slash-command skill
 | Create next artifact (proposal → specs → design → tasks) | `/opsx:continue <change>` | After the previous artifact lands; ONE artifact per invocation |
 | Generate all artifacts in one pass | `/opsx:ff <change>` | When you know the change shape up-front and want to skip the per-artifact prompt cycle |
 | Implement tasks | `/opsx:apply <change>` | After tasks.md is complete; walks tasks one at a time and marks `- [ ]` → `- [x]` |
-| Verify before archive | `/opsx:verify <change>` | **Supervisor-only.** Coding agents do NOT invoke this — verification is supervisor responsibility (five-gate framework). |
-| Archive a complete change | `/opsx:archive <change>` | **Supervisor-only**, post-cherry-pick on the release branch. Coding agents do NOT invoke this. |
+| Verify before archive | `/opsx:verify <change>` | **Reviewer-only.** The author does NOT invoke this; whoever reviews the change does. |
+| Archive a complete change | `/opsx:archive <change>` | **Reviewer-only**, on the release branch. The author does NOT invoke this. |
 
 Direct file writes to `openspec/changes/<change>/{proposal,design,tasks}.md` or `specs/<capability>/spec.md` are reserved for amendments to an already-validated change (e.g. folding new findings into an in-flight change) — they SHALL NOT be the primary authoring path. When in doubt, run `/opsx:continue` and let the skill prompt.
 
@@ -359,15 +319,14 @@ Direct file writes to `openspec/changes/<change>/{proposal,design,tasks}.md` or 
 
 ### Integration Tests
 - In `tests/` directory
-- `assert_cmd` for CLI binary tests
-- `predicates` for output assertions
-- Tmux-dependent tests run normally (tmux is a hard dependency)
-- E2E tests required for cross-module features (HTTP round-trips, session lifecycle, etc.)
+- The built binary against real temporary repositories, through `tests/common/`
+- Host mode against a bare remote and a fake host command that keeps requests in files
+- E2E tests required for cross-module features (a landing over two days, a hold and its restore)
 
 ### Coverage
 - Run: `just coverage`
 - Target: >= 80% line coverage
-- TUI draw loops and terminal I/O exempt from coverage gate (tested manually via smoke tests)
+- Linux paths (`/proc`) run in CI and locally with `just smoke-container`
 
 ## Documentation
 
@@ -379,13 +338,13 @@ Direct file writes to `openspec/changes/<change>/{proposal,design,tasks}.md` or 
 
 All layers must be consistent.
 
-**Verifying doc completeness**: follow the `doc-completeness` agent skill (`.agents/skills/doc-completeness/SKILL.md`) — the Gate-4 doc audit. It maps each change type (a CLI command/flag, a config field, a capability, a module) to the layers it must update, requires the four layers stay consistent and `mdbook build` passes, and gives the doc-audit checklist. Repo-local dev skill; conformance guarded by `tests/agent_skills_conform.rs`.
+**Verifying doc completeness**: follow the `doc-completeness` agent skill (`.agents/skills/doc-completeness/SKILL.md`) — the Gate-4 doc audit. It maps each change type (a CLI command/flag, a config field, a capability, a module) to the layers it must update, requires the four layers stay consistent and `mdbook build` passes, and gives the doc-audit checklist.
 
 ## Platform Support
 
 - **macOS** (ARM + x86) — fully supported
 - **Linux** (x86_64 + ARM64) — fully supported
-- **Windows** — WSL only. Native Windows is not supported (tmux is Unix-only).
+- **Windows** — WSL only. Native Windows is not supported (git-paw relies on Unix process groups and signals).
 
 ## Release & Distribution
 
@@ -396,7 +355,8 @@ Handled by cargo-dist. Config: `[workspace.metadata.dist]` in `Cargo.toml`.
 - **Homebrew tap:** `bearicorn/homebrew-tap`
 - **Manual:** `cargo publish` to crates.io is **not** wired into cargo-dist
   (`dist-workspace.toml` lists only `publish-jobs = ["homebrew"]`). The
-  maintainer runs `cargo publish` locally after the tag — see step 7 below.
+  maintainer runs `cargo publish` locally after the tag — see step 8 below.
+- **Manual, for 0.24.0:** the Homebrew formula's caveats, which dist has no setting for — see step 7.
 
 ### Curating the release history
 
@@ -408,8 +368,7 @@ skill (`.agents/skills/release-history-curation/SKILL.md`) — map the
 first-parent backbone, reshape to one commit per change via a
 content-preserving `commit-tree` replay (the agent harness has no
 `git rebase -i`), gate on an empty `git diff <old-tip> <new-tip>`, and verify
-each commit builds. Repo-local dev skill; conformance guarded by
-`tests/agent_skills_conform.rs`.
+each commit builds.
 
 ### Cutting a release
 
@@ -468,6 +427,12 @@ own merge into the release branch.
    `git cliff --tag vX.Y.Z -o CHANGELOG.md`. The new section appears
    under a `## [X.Y.Z] - YYYY-MM-DD` header at the top.
 
+   **Not for 0.24.0.** Its section is written by hand, since it describes a
+   rebuild and not a list of commits, and the recipe writes the whole file
+   anew, so it would replace the section. Put the release date in its header
+   instead. Later releases have to keep it: add their generated section above
+   it rather than let the recipe rewrite the file.
+
 5. **One commit captures version + changelog only** (NOT archives):
 
    ```bash
@@ -509,7 +474,16 @@ own merge into the release branch.
    version bump, or cargo-dist sees a mismatched manifest version and
    the release fails.
 
-7. **Publish to crates.io** (manual — not part of cargo-dist):
+7. **Add the Homebrew caveats** (0.24.0 only, by hand). dist writes the
+   formula and has no setting for caveats, so `packaging/homebrew-caveats.rb`
+   holds them as a `def caveats` block. Once the release's
+   `publish-homebrew-formula` job has committed `Formula/git-paw.rb` to
+   `bearicorn/homebrew-tap`, paste the block into the formula's class there,
+   and commit it to the tap. Check it with `brew info bearicorn/tap/git-paw`,
+   which prints the caveats. The next release's job writes the formula anew,
+   without them.
+
+8. **Publish to crates.io** (manual — not part of cargo-dist):
 
    ```bash
    cargo publish --dry-run   # verify package contents
@@ -525,7 +499,7 @@ own merge into the release branch.
    yanked, never deleted, and the same `vX.Y.Z` can never be re-uploaded.
    Always run `--dry-run` first.
 
-8. **Verify** the release on every channel:
+9. **Verify** the release on every channel:
    - GitHub: `https://github.com/bearicorn/git-paw/releases` shows the
      new tag with binaries for `aarch64-apple-darwin`,
      `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`,
