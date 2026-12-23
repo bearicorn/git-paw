@@ -164,7 +164,8 @@ there. In host mode a stacked branch's request still targets its parent. git-paw
 
 A branch is **stacked** on another when the other's tip is in its history and the other has
 commits the base lacks. Its **parent** is the nearest such branch. A child always lands after its
-parent, and the child's rebase skips the parent's commits, so they land once.
+parent, and the child's rebase skips the parent's commits, so they land once. A branch built on
+several others, by merging them in, lands after all of them, and is held when one of them is.
 
 The order:
 
@@ -222,6 +223,19 @@ means only that, "despite untracked files": it never overrides another hold.
 A checkout with a rebase or bisect stopped halfway is skipped, even when you name its branch: finish
 it or abort it first.
 
+A branch is also held before its rebase when the target now tracks a file that git ignores in the
+branch's worktree, such as a `.env`: the rebase would write over it. Move the file away first. When a
+rebase moves a submodule to another commit, the hold names it: run `git submodule update` in the
+worktree, then land again.
+
+**Commits the target has already.** A commit whose change is on the target under another id drops out
+of the rebase. One the target took and reverted since is applied again, and one that differs, even only
+in its spacing, stops at a conflict rather than being taken for the same.
+
+**Branches others land on.** The default branch and the ones your types name as `land` or `base` are
+never rebased. `git paw land main --into release` lands when `release` only has to move forward, and
+holds `main` otherwise.
+
 **Merge commits.** A rebase leaves merge commits out. When one holds changes of its own, such as a
 conflict someone resolved in it, git-paw holds the branch rather than lose them: `its merge commit
 3f1c9a2b4d holds changes of its own, which rebasing onto main would drop`. The hold shows how to see
@@ -235,7 +249,8 @@ stopped with its whole process group and counts as failed.
 
 The checks must leave the worktree as they found it. When one leaves a file git neither tracks nor
 ignores, the branch is held, naming the files: a check may have needed them, and the commit wouldn't
-have them. Ignore them (in `.gitignore`, or `.git/info/exclude` for this clone) or commit them.
+have them. Ignore them, in the branch's own `.gitignore` or in `.git/info/exclude` for this clone, or
+commit them. A line added to `.gitignore` on `main` doesn't reach a branch that lacks that commit.
 `--force` on a named branch lands it anyway.
 
 Worktrees live inside the repository by default, under `.git-paw/worktrees/`. git ignores that folder,
@@ -354,7 +369,9 @@ fix/typo: held — main is checked out in /home/you/src/app with uncommitted cha
 
 Commit or stash those changes and land again. When you make such a change while the checks run, the
 branch is held after them: it stays rebased and its gate result is kept, so the second run lands it
-without running the checks again. Uncommitted changes to other files don't block a landing.
+without running the checks again. Uncommitted changes to other files don't block a landing. A file git ignores there is
+never written over either: when the branch brings a file of that name, the branch is held. So is every
+branch while a rebase or bisect of the target is stopped halfway, or the target's worktree is gone.
 
 When the branch has a copy on a remote, the output says so: the copy is behind it, or is now stale
 because it has the commits from before the rebase.
@@ -400,7 +417,8 @@ tip and exits 130, 143 or 129. What landed before that stays landed, and the out
 `land` is killed outright, the next `git paw land` puts the branches back before it plans (`a land
 was killed: feat/x is back on its old tip, 1b2c3d4e5f`) and removes its scratch worktrees, and so
 does `git paw doctor --fix`. A branch it can't put back yet is tried again the next time. One that
-gained commits since is left as it is, with both tips named.
+gained commits since is left as it is, with both tips named, and so is one that had landed just
+before.
 
 ## Host mode
 
@@ -425,6 +443,8 @@ What changes from local mode:
   local `main` is never moved: the plan says `the local base is never moved`.
 - Each gated branch is pushed with its upstream set.
 - Each branch gets one request. A stacked child's request targets its parent.
+- When the remote's target already has all of a branch's changes, git-paw holds the branch instead of
+  pushing an empty one.
 - `[land] checks` picks what runs before a push: `"gate"` (the default), `"quick"` (the
   `[verify] quick` checks), or `"none"` when the request's CI is the gate of record.
 
@@ -599,7 +619,8 @@ commits since it landed counts as not landed.
 
 What it keeps, it names, with the reason: a worktree with a process working in it, a rebase or bisect
 under way or uncommitted changes; a branch you made yourself; a remote copy with commits git-paw
-didn't push; everything of a branch whose request it can't read; and a remote copy it couldn't
+didn't push; a worktree with a commit on no branch, with another branch checked out, or with commits in
+a submodule that none of its remotes has, even with `--force`; everything of a branch whose request it can't read; and a remote copy it couldn't
 delete, or what is left of a branch whose cleaning failed, such as at its `on_remove` hook. The next
 `clean` tries those last three again. While a branch stacked on the landed one still has to land, git-paw keeps its own record
 of where the parent landed, since the child's rebase needs it, and the parent's remote copy, which the

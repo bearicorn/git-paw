@@ -147,7 +147,7 @@ fn a_real_land_refuses_an_uncommitted_config_and_a_dry_run_goes_on() {
     r.branch("feat/x", "x.txt", "x\n");
     r.write(".git-paw/config.toml", &format!("{GATED}\n# edited\n"));
     let run = r.paw(&["land", "feat/x"]).expect(2);
-    assert!(run.err().contains("init --local"), "{}", run.err());
+    assert!(run.err().contains("undo the edit"), "{}", run.err());
     let run = r.paw(&["land", "feat/x", "--dry-run"]).expect(0);
     assert!(run.err().contains("not committed"), "{}", run.err());
 }

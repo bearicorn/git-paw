@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::app::Env;
 use crate::app::records::{BranchRec, WorktreeRec, Worktrees};
-use crate::app::worktree::{SetUp, new_location, set_up, stopped, tear_down};
+use crate::app::worktree::{SetUp, at_risk, new_location, set_up, stopped, tear_down};
 use crate::args::ProvisionArgs;
 use crate::config::TypeMatch;
 use crate::error::{Exit, PawError, Result};
@@ -157,8 +157,13 @@ pub fn provision_branch(
     } else {
         let (id, path) = new_location(env, branch, "")?;
         let exists = env.tip_of(branch)?.is_some();
+        // Someone's branch that is only on the remote so far: go on from there.
+        let copy = format!("refs/remotes/{}/{branch}", cfg.land.remote);
+        let theirs = !exists && env.git.tip(&copy)?.is_some();
         let start = if exists {
             None
+        } else if theirs {
+            Some(copy)
         } else {
             let base = env.loaded.base_name()?;
             Some(cfg.start_point(kind.as_deref(), &base))
@@ -176,7 +181,7 @@ pub fn provision_branch(
             kind: before.as_ref().and_then(|r| r.kind.clone()),
             purpose: "provision".into(),
             made_worktree: true,
-            made_branch: !exists || before.as_ref().is_some_and(|r| r.made_branch),
+            made_branch: !(exists || theirs) || before.as_ref().is_some_and(|r| r.made_branch),
             slot: before.and_then(|r| r.slot),
             setup: None,
             at: env.clock.now(),
@@ -227,6 +232,9 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
                 rec.path,
                 crate::util::names(&dirty)
             )));
+        }
+        if let Some(why) = at_risk(env, &rec)? {
+            return Err(PawError::refused(format!("{} stays: {why}", rec.path)));
         }
     }
     let landed = super::clean::is_landed(env, &rec.branch, Some(&rec))?.unwrap_or(false);

@@ -30,6 +30,14 @@ beyond that page.
   refuses after two seconds.
 - **v0.23.0's keys** are data, `presets/v2-keys.toml`: `init`, `config check` and the migration page say
   the same about each, and a test compares the page with the table.
+- **A bare repository with worktrees** has no main checkout; the folder around it stands in, so every
+  worktree shares one state folder, and `land` can tell a task worktree from the person's own.
+- **Same change, other id.** git's patch ids leave out spacing, so git-paw compares the patches byte for
+  byte and lets the rebase replay every commit; one the target holds already drops out as empty.
+- **Where the build differs from the roadmap's plan.** The harness page shows generic hook commands, not
+  one per harness; the README links to the migration page rather than repeating its tables; `status`
+  prints what merged since the last `land` after the rows; the usage log counts a landing that only
+  moved a request to another target as none.
 - **No shell.** Every command from config is an argument list; a single string is refused by
   `config check` with the `["sh", "-c", "..."]` form.
 

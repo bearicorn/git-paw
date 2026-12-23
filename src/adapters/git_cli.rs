@@ -159,6 +159,36 @@ impl SystemGit {
         )?))
     }
 
+    /// The change each commit in `to` and not in `from` or `not` makes, without
+    /// the lines that say where; none for a merge. Compared byte for byte:
+    /// git's own patch ids leave out spacing, which can be all a commit is for.
+    fn patches(&self, from: &str, to: &str, not: Option<&str>) -> Result<Vec<Option<Vec<u8>>>> {
+        let mut args = vec!["-c", "log.showSignature=false", "log", "--format=%x00%P"];
+        args.extend([
+            "-p",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+        ]);
+        args.extend([to, "--not", from]);
+        args.extend(not);
+        let out = self.command(&self.dir, &args).output()?;
+        if !out.status.success() {
+            let why = String::from_utf8_lossy(&out.stderr);
+            return Err(PawError::failed(format!("git log failed: {}", why.trim())));
+        }
+        let place = |l: &&[u8]| !(l.starts_with(b"@@") || l.starts_with(b"index "));
+        let commits = out.stdout.split(|b| *b == 0).skip(1);
+        Ok(commits
+            .map(|c| {
+                let mut lines = c.split_inclusive(|b| *b == b'\n');
+                let merge = lines.next().is_some_and(|parents| parents.contains(&b' '));
+                (!merge).then(|| lines.filter(place).collect::<Vec<_>>().concat())
+            })
+            .collect())
+    }
+
     fn rebase_result(&self, wt: &Path, out: &Out) -> Result<RebaseOutcome> {
         if out.code == 0 {
             let head = self.run_in(wt, &["rev-parse", "HEAD"])?;
@@ -273,7 +303,29 @@ impl Git for SystemGit {
         if common.file_name().is_some_and(|n| n == ".git") {
             return Ok(common.parent().map(Path::to_path_buf).unwrap_or(common));
         }
-        // A bare repository or an unusual layout: fall back to the top level.
+        // A bare repository with worktrees has none. The folder around it does
+        // when git works there: one place for every worktree's records and locks.
+        if self
+            .run_in(&common, &["rev-parse", "--is-bare-repository"])?
+            .trim()
+            == "true"
+        {
+            let around = common.parent().unwrap_or(&common);
+            let found = self.raw(
+                around,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?;
+            if found.code == 0 && Path::new(found.stdout.trim()) == common {
+                return Ok(around.to_path_buf());
+            }
+            return Err(PawError::refused(format!(
+                "{} is a bare repository, and git doesn't find it from {}: put a file `.git` there with the line `gitdir: {}`",
+                common.display(),
+                around.display(),
+                common.display()
+            )));
+        }
+        // An unusual layout, such as a submodule: fall back to the top level.
         let top = self.run_in(dir, &["rev-parse", "--show-toplevel"])?;
         Ok(PathBuf::from(top.trim()))
     }
@@ -344,6 +396,9 @@ impl Git for SystemGit {
             1 => Ok(MergeTree {
                 conflicts: names(&out.stdout).split_off(1),
             }),
+            _ if self.merge_base(a, b)?.is_none() => Ok(MergeTree {
+                conflicts: vec!["every file, since they share no history".into()],
+            }),
             _ => Err(PawError::failed(format!(
                 "git merge-tree failed: {}",
                 out.stderr.trim()
@@ -372,7 +427,7 @@ impl Git for SystemGit {
     fn branches(&self) -> Result<Vec<BranchInfo>> {
         let out = self.run(&[
             "for-each-ref",
-            "--format=%(refname:short)%00%(objectname)%00%(upstream:short)",
+            "--format=%(refname:lstrip=2)%00%(objectname)%00%(upstream:lstrip=2)",
             "refs/heads",
         ])?;
         Ok(out
@@ -497,7 +552,14 @@ impl Git for SystemGit {
     }
 
     fn rebase(&self, wt: &Path, onto: &str, upstream: Option<&str>) -> Result<RebaseOutcome> {
-        let mut args = vec!["rebase", "--no-autostash", "--no-update-refs"];
+        // Git would leave out a commit the target has under another id, also
+        // when only the spacing is the same, or the target undid it since.
+        let mut args = vec!["-c", "rebase.rebaseMerges=false", "rebase", "--merge"];
+        args.extend([
+            "--no-autostash",
+            "--no-update-refs",
+            "--reapply-cherry-picks",
+        ]);
         match upstream {
             Some(up) => args.extend(["--onto", onto, up]),
             None => args.push(onto),
@@ -558,18 +620,12 @@ impl Git for SystemGit {
     }
 
     fn lacking(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize> {
-        let range = format!("{have}...{other}");
-        let mut args = vec![
-            "rev-list",
-            "--count",
-            "--right-only",
-            "--cherry-pick",
-            &range,
-        ];
-        if let Some(n) = not {
-            args.extend(["--not", n]);
-        }
-        Ok(self.run(&args)?.trim().parse().unwrap_or(0))
+        let (ours, theirs) = (
+            self.patches(other, have, not)?,
+            self.patches(have, other, not)?,
+        );
+        let new = |p: &&Option<Vec<u8>>| p.is_none() || !ours.contains(p);
+        Ok(theirs.iter().filter(new).count())
     }
 
     fn under_merges_of(&self, rev: &str, target: &str) -> Result<Sha> {
@@ -622,7 +678,7 @@ impl Git for SystemGit {
         let merged = format!("--merged={rev}");
         let out = self.run(&[
             "for-each-ref",
-            "--format=%(refname:short)",
+            "--format=%(refname:lstrip=2)",
             &merged,
             "refs/heads",
         ])?;
@@ -641,7 +697,13 @@ impl Git for SystemGit {
     }
 
     fn merge_ff(&self, wt: &Path, rev: &str) -> Result<()> {
-        let args = ["merge", "--quiet", "--ff-only", rev];
+        let args = [
+            "merge",
+            "--quiet",
+            "--ff-only",
+            "--no-overwrite-ignore",
+            rev,
+        ];
         finished(&args, self.waiting(wt, &args, HOOK_LIMIT, false)?).map(|_| ())
     }
 
@@ -709,7 +771,8 @@ impl Git for SystemGit {
     fn conflict_versions(&self, wt: &Path, path: &str) -> Result<[Option<String>; 3]> {
         let stage = |n: u8| -> Result<Option<String>> {
             let out = self.raw(wt, &["show", &format!(":{n}:{path}")])?;
-            Ok((out.code == 0).then_some(out.stdout))
+            // Bytes that aren't UTF-8 were lost on the way here.
+            Ok((out.code == 0 && !out.stdout.contains('\u{fffd}')).then_some(out.stdout))
         };
         Ok([stage(1)?, stage(2)?, stage(3)?])
     }
@@ -717,6 +780,36 @@ impl Git for SystemGit {
     fn is_ignored(&self, rel: &str) -> Result<bool> {
         let dir = self.dir.clone();
         Ok(self.raw(&dir, &["check-ignore", "-q", rel])?.code == 0)
+    }
+
+    fn ignored_among(&self, wt: &Path, paths: &[String]) -> Result<Vec<String>> {
+        let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--others"];
+        args.extend(["--ignored", "--exclude-standard", "--"]);
+        args.extend(paths.iter().map(String::as_str));
+        Ok(names(&self.run_in(wt, &args)?))
+    }
+
+    fn on_a_ref(&self, sha: &str) -> Result<bool> {
+        let has = format!("--contains={sha}");
+        let args = [
+            "for-each-ref",
+            "--count=1",
+            &has,
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ];
+        Ok(!self.run(&args)?.is_empty())
+    }
+
+    fn unpushed_submodules(&self, wt: &Path) -> Result<Vec<String>> {
+        let ask = "test -z \"$(git rev-list -n 1 HEAD --branches --glob=refs/stash --not --remotes)\" || echo \"$displaypath\"";
+        let args = ["submodule", "--quiet", "foreach", "--recursive", ask];
+        Ok(self
+            .run_in(wt, &args)?
+            .lines()
+            .map(str::to_string)
+            .collect())
     }
 
     fn tracks(&self, wt: &Path, rel: &str) -> Result<bool> {

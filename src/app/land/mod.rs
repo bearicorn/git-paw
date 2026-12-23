@@ -117,9 +117,20 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     refuse_in_task_worktree(env)?;
     if env.loaded.uncommitted && !args.dry_run {
         return Err(PawError::refused(format!(
-            "{} in the working tree is not committed, and a real land reads the base's copy: commit it on {}, or move it to your local file with `git paw init --local`",
+            "{} in the working tree is not committed, and a real land reads the base's copy: commit it on {}, or {}",
             crate::config::REPO_FILE,
-            env.loaded.base_name().unwrap_or_else(|_| "the base".into())
+            env.loaded.base_name().unwrap_or_else(|_| "the base".into()),
+            if env
+                .git
+                .show_file("HEAD", crate::config::REPO_FILE)?
+                .is_some()
+            {
+                "undo the edit"
+            } else if env.files.exists(&env.places.local_file(&env.main)) {
+                "delete it, since you have a local file"
+            } else {
+                "move it to your local file with `git paw init --local`"
+            }
         )));
     }
     super::records::touch_repo(env)?;
@@ -329,13 +340,21 @@ pub fn has_landed(
         ),
         None => None,
     };
+    let in_target = match &into {
+        Some(t) => env.git.is_ancestor(tip, t)?,
+        None => false,
+    };
+    // Someone may have undone a local landing since. One the target still has
+    // under other ids, after a rebase of its own, is still landed.
+    let kept = || match &into {
+        Some(t) if !in_target => Ok(env.git.lacking(t, tip, None)? == 0),
+        i => Ok::<_, PawError>(i.is_some()),
+    };
+    let host = env.loaded.config.land.mode == Mode::Host;
     Ok(core::has_landed(&LandedFacts {
-        recorded: rec.landed_at(tip),
+        recorded: rec.landed_at(tip) && (host || kept()?),
         request: merged,
-        in_target: match &into {
-            Some(t) => env.git.is_ancestor(tip, t)?,
-            None => false,
-        },
+        in_target,
         worked_on: start != Some(tip) && env.git.worked_on(&rec.branch)?,
     }))
 }
@@ -391,8 +410,8 @@ type Step<'e, 's> = dyn FnMut(&Item, &mut Journaled<'e>, &BTreeMap<String, Sha>,
     + 's;
 
 /// Takes each branch in the plan's order through `step`, holding its target's
-/// lock. A branch waits when its parent didn't land, or it would carry the
-/// parent's commits along. An error or a signal puts back what is open and
+/// lock. A branch waits when one it is built on didn't land, or it would carry
+/// that one's commits along. An error or a signal puts back what is open and
 /// ends the run, keeping what already landed.
 fn each<'e>(env: &'e Env, plan: &Plan, step: &mut Step<'e, '_>, out: &mut Output) -> Result<Went> {
     let mut went = Went {
@@ -405,10 +424,8 @@ fn each<'e>(env: &'e Env, plan: &Plan, step: &mut Step<'e, '_>, out: &mut Output
     let mut locks = Vec::new();
     for item in &plan.items {
         let b = &item.branch;
-        let waits = item
-            .parent
-            .as_ref()
-            .and_then(|p| stopped.get(p).map(|e| (p, *e)));
+        let mut under = item.under.iter();
+        let waits = under.find_map(|p| stopped.get(p).map(|e| (p, *e)));
         if let Some((p, e)) = waits {
             went.outcomes.push(waits_on(b, p, e));
             stopped.insert(b.clone(), e);

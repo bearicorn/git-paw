@@ -143,21 +143,28 @@ impl Env {
 }
 
 impl Env {
-    /// A local branch's tip.
+    /// A local branch's tip. It goes by the list of branches: a disk that
+    /// doesn't tell `Feat/x` from `feat/x` would find one under both names.
     pub fn tip_of(&self, branch: &str) -> Result<Option<crate::ports::Sha>> {
-        self.git.tip(&format!("refs/heads/{branch}"))
+        let all = self.git.branches()?;
+        Ok(all.into_iter().find(|b| b.name == branch).map(|b| b.tip))
     }
 
-    /// The branch checked out where the command runs.
-    pub fn current_branch(&self) -> Result<String> {
+    /// The worktree the command runs in.
+    pub fn here(&self) -> Result<Option<crate::ports::WorktreeEntry>> {
         let here = self.cwd.canonicalize().unwrap_or_else(|_| self.cwd.clone());
-        let wt = self
+        Ok(self
             .git
             .worktrees()?
             .into_iter()
             .filter(|w| here.starts_with(w.path.canonicalize().unwrap_or_else(|_| w.path.clone())))
-            .max_by_key(|w| w.path.as_os_str().len());
-        wt.and_then(|w| w.branch)
+            .max_by_key(|w| w.path.as_os_str().len()))
+    }
+
+    /// The branch checked out where the command runs.
+    pub fn current_branch(&self) -> Result<String> {
+        self.here()?
+            .and_then(|w| w.branch)
             .ok_or_else(|| PawError::refused("no branch is checked out here; name the branches"))
     }
 

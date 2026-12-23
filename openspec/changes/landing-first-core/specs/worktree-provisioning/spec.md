@@ -9,7 +9,8 @@ keep an agent in it from pushing or committing elsewhere.
 ### Requirement: Provision a branch
 
 `git paw provision <branch>` SHALL create a worktree for the branch, or adopt the one it is checked
-out in, creating the branch from its type's base when it doesn't exist; `--name <name> --type
+out in, creating the branch when it doesn't exist, from the remote's copy, which stays someone else's branch, or
+else from its type's base; `--name <name> --type
 <type>` SHALL build the branch name from the type's `name` template with the name made lower-case
 and slugged. The worktree's path SHALL be the last line printed. When the branch's worktree is
 recorded and its folder is gone, git-paw SHALL undo what is left of it, with its `on_remove`, and
@@ -110,7 +111,7 @@ ignores.
 ### Requirement: Removing a setup
 
 `git paw provision --remove <path>` SHALL run `on_remove` and remove git-paw's setup; with
-`--delete` it SHALL remove the worktree, refusing when it has uncommitted changes, and delete the
+`--delete` it SHALL remove the worktree, refusing when it has uncommitted changes or work that is nowhere else, as `clean` does, and delete the
 branch only when git-paw created it and it has landed. For a path that is already gone it SHALL do
 nothing and exit 0; a folder git-paw has no record of it SHALL refuse.
 

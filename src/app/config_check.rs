@@ -34,7 +34,8 @@ struct Value {
 /// Runs `config check`.
 pub fn run(env: &Env, strict: bool, file: Option<&str>, out: &mut Output) -> Result<Exit> {
     let main = &env.main;
-    let working = file.map_or_else(|| main.join(REPO_FILE), |f| env.cwd.join(f));
+    let here = env.here()?.map_or_else(|| main.clone(), |w| w.path);
+    let working = file.map_or_else(|| here.join(REPO_FILE), |f| env.cwd.join(f));
     if file.is_some() && !env.files.exists(&working) {
         return Err(PawError::refused(format!(
             "{} does not exist",

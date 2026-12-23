@@ -9,6 +9,7 @@ use super::plan::{Item, Plan};
 use super::{Outcome, Went, each, short};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec};
+use crate::app::worktree::{gone, stopped};
 use crate::args::LandArgs;
 use crate::core::land::Ending;
 use crate::error::Result;
@@ -27,28 +28,43 @@ pub(super) fn land(env: &Env, args: &LandArgs, plan: &Plan, out: &mut Output) ->
     )
 }
 
-/// Uncommitted changes in the target's checkout, in files a move of the
-/// target from `from` to `to` changes.
+/// Where the target is checked out, or the hold when it can't move there from
+/// `from` to `to`: a rebase of it is under way, or files that changes have
+/// uncommitted changes.
 fn in_the_way(
     env: &Env,
-    target: &str,
+    item: &Item,
     from: &str,
     to: &str,
-) -> Result<(Option<PathBuf>, Vec<String>)> {
+) -> Result<std::result::Result<Option<PathBuf>, Outcome>> {
+    let target = Some(&item.target);
     let Some(at) = env
         .git
         .worktrees()?
         .into_iter()
-        .find(|w| w.branch.as_deref() == Some(target))
+        .find(|w| w.branch.as_ref() == target || w.stopped.as_ref() == target)
     else {
-        return Ok((None, Vec::new()));
+        return Ok(Ok(None));
     };
+    let why = match (at.prunable, &at.stopped) {
+        (true, _) => Some(gone(&at.path)),
+        (_, Some(_)) => Some(stopped(&at.path)),
+        _ => None,
+    };
+    if let Some(why) = why {
+        let why = format!("{} can't move: {why}", item.target);
+        return Ok(Err(Outcome::held(&item.branch, why)));
+    }
     let mut dirty = env.git.dirty_paths(&at.path, false)?;
     if !dirty.is_empty() {
         let changes = env.git.changed_paths(from, to)?;
         dirty.retain(|d| changes.contains(d));
     }
-    Ok((Some(at.path), dirty))
+    Ok(if dirty.is_empty() {
+        Ok(Some(at.path))
+    } else {
+        Err(blocked(item, &at.path, dirty))
+    })
 }
 
 fn blocked(item: &Item, at: &std::path::Path, files: Vec<String>) -> Outcome {
@@ -93,10 +109,8 @@ fn one<'e>(
     }
     // Known before the gate runs, so nobody waits for it in vain.
     let base = env.git.merge_base(&target_tip, &old)?;
-    if let (Some(at), files) = in_the_way(env, &item.target, base.as_deref().unwrap_or(&old), &old)?
-        && !files.is_empty()
-    {
-        return super::hold_as_is(env, blocked(item, &at, files), &old);
+    if let Err(o) = in_the_way(env, item, base.as_deref().unwrap_or(&old), &old)? {
+        return super::hold_as_is(env, o, &old);
     }
     // Rebase onto the target unless the branch already sits on it; a stacked
     // branch whose parent was rebased here skips the parent's old commits.
@@ -116,15 +130,15 @@ fn one<'e>(
     };
     let tip = a.tip.clone();
     // Fast-forward the target, where it is checked out or as a ref.
-    let moved = match in_the_way(env, &item.target, &target_tip, &tip)? {
-        (Some(at), files) if !files.is_empty() => Err(blocked(item, &at, files)),
-        (Some(at), _) => env.git.merge_ff(&at, &tip).map_err(|e| {
+    let moved = match in_the_way(env, item, &target_tip, &tip)? {
+        Err(o) => Err(o),
+        Ok(Some(at)) => env.git.merge_ff(&at, &tip).map_err(|e| {
             Outcome::held(
                 b,
                 format!("{} couldn't be fast-forwarded: {e}", item.target),
             )
         }),
-        (None, _) => env
+        Ok(None) => env
             .git
             .update_ref(&target_ref, &tip, Some(&target_tip))
             .map_err(|_| {
@@ -167,7 +181,7 @@ fn one<'e>(
 
 fn record_landed(env: &Env, item: &Item, tip: &str, how: &str) -> Result<()> {
     let mut rec = BranchRec::load(&*env.store, &item.branch)?;
-    rec.landed = true;
+    (rec.landed, rec.cleaned) = (true, false);
     rec.landed_tip = Some(tip.to_string());
     rec.hold = None;
     rec.target = Some(item.target.clone());

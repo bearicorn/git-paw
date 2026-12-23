@@ -95,6 +95,9 @@ single named branch, and with several branches only the target of those that wou
 default branch; in host mode a stacked branch SHALL keep its parent, and a request already sent to
 a branch SHALL stay there in later runs until another `--into` moves it. A branch whose target doesn't
 exist SHALL be left out, named or not, saying what to do about it, and the others SHALL still land.
+The default branch, and each branch a type lands on or starts from, SHALL never be rebased: naming one
+SHALL land it only when its target can move forward to it, and hold it otherwise. Branch names SHALL
+match exactly, also on a disk that ignores case.
 
 #### Scenario: Landing into another branch
 
@@ -150,7 +153,14 @@ retarget and merge to record, and mark a force-push that rewrites an approved re
 
 Branches SHALL land in the order named, or else ordered so that branches without conflicts go
 first; a branch built on another branch in the set (its parent) SHALL land after it and SHALL NOT
-replay the parent's commits.
+replay the parent's commits. A branch built on several SHALL land after all of them, and wait when one
+of them doesn't land.
+
+#### Scenario: A branch built on two
+
+- **GIVEN** `feat/c` built on `feat/a` with `feat/b` merged in, and a gate `feat/b` fails
+- **WHEN** all three are landed
+- **THEN** `feat/a` lands, `feat/b` and `feat/c` are held, and `main` has none of `feat/b`
 
 #### Scenario: A stacked child
 
@@ -224,7 +234,29 @@ it stays as it is, and the hold names both tips.
 
 A merge commit on the branch that holds changes neither side made SHALL hold the branch naming the
 files, since a rebase would drop them; any other merge commit SHALL be dropped by the rebase. When
-git refuses a rebase without a conflict, the hold SHALL say what git said.
+git refuses a rebase without a conflict, the hold SHALL say what git said. Only a commit whose exact
+change the target still holds SHALL drop out: one that differs in spacing, or that the target reverted,
+SHALL be applied. A rebase or fast-forward SHALL NOT write over a file git ignores: the branch SHALL be
+held naming it. One branch that can't be rebased or compared, such as one with no history in common or
+with a `git am` stopped in its worktree, SHALL be held and the others SHALL still land.
+
+#### Scenario: A fix to the spacing only
+
+- **GIVEN** `main` with an early copy of a commit, and a branch that amended it to change its indentation
+- **WHEN** the branch is landed
+- **THEN** it is held on the conflict, its tip unchanged
+
+#### Scenario: A change the target reverted
+
+- **GIVEN** `main` that took and reverted the first of a branch's two commits
+- **WHEN** the branch is landed
+- **THEN** `main` has both commits' changes
+
+#### Scenario: An ignored file in the way
+
+- **GIVEN** an ignored `.env` in the branch's worktree, and `main` that tracks `.env` now
+- **WHEN** the branch is landed
+- **THEN** it is held naming `.env` before its gate, and the file is as it was
 
 #### Scenario: A merge with changes of its own
 
@@ -247,7 +279,9 @@ git refuses a rebase without a conflict, the hold SHALL say what git said.
 ### Requirement: Local mode moves the target by fast-forward only
 
 In local mode a gated branch SHALL land by fast-forwarding its target; when the target is checked
-out with uncommitted changes to files the landing changes, the branch SHALL be held naming them.
+out with uncommitted changes to files the landing changes, the branch SHALL be held naming them. While
+a rebase or bisect of the target is stopped halfway, or its worktree's folder is gone, the branch SHALL
+be held saying so.
 
 #### Scenario: Uncommitted changes in the main checkout
 
@@ -327,7 +361,7 @@ a landing that still runs.
 
 ### Requirement: Host mode pushes and follows requests
 
-In host mode git-paw SHALL fetch, push each gated branch with its upstream set, open one request per
+A branch whose changes its target already has SHALL be held, not pushed. In host mode git-paw SHALL fetch, push each gated branch with its upstream set, open one request per
 branch with `[land] request` (a child's targeting its parent), and on later runs read each request
 with `[land] state`: a merged request marks the branch landed, a closed one holds it. A request from
 a fork, whose branch only shares the name, SHALL NOT count as the branch's unless git-paw followed

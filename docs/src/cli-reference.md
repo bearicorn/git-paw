@@ -96,6 +96,7 @@ the command to run.
 - A real `land` that names no branch in a repository with no git-paw config, `--all` included.
 - A real `land` while `.git-paw/config.toml` in the working tree is not committed. It reads the
   copy on the base branch; commit yours, or move it to your local file with `git paw init --local`.
+  A file git ignores counts as not committed.
   A `--dry-run` goes on with a note.
 - Another `land` onto the same target is running. git-paw waits two seconds, then names its pid.
   When this `land` already landed or tried a branch onto another target, it stops there, reports
@@ -209,12 +210,12 @@ path is the last line it prints, so `cd "$(git paw provision feat/login | tail -
 
 | Argument or flag | Does |
 |---|---|
-| `<branch>` | Makes a worktree for this branch, creating the branch from its type's `base` (or the default branch) when it doesn't exist. When the branch is already checked out in a linked worktree, sets that one up instead. |
+| `<branch>` | Makes a worktree for this branch, creating the branch when it doesn't exist: from the remote's copy when there is one, else from its type's `base` or the default branch. When the branch is already checked out in a linked worktree, sets that one up instead. |
 | `<path>` | Sets up a worktree another tool made, at this path. With no argument, the worktree you are in. |
 | `--name <slug>` | Builds the branch name from a type's `name` template; the name is made lower-case and slugged, so `"Login Page"` gives `feat/login-page`. Needs `--type`. |
 | `--type <type>` | The branch type for `--name`. Needs `--name`. |
 | `--remove <path>` | Undoes the setup of the worktree at this path: runs `on_remove`, unlinks shared folders, frees the port slot and drops git-paw's record. |
-| `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes, and deletes the branch when git-paw created it and it has landed. |
+| `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes or something `clean` would keep it for, and deletes the branch when git-paw created it and it has landed. |
 | `--json` | Prints one JSON document on stdout. |
 
 New worktrees go under `[worktree] location`, by default `.git-paw/worktrees/<id>`, where the id is
@@ -333,7 +334,8 @@ branch that hasn't landed.
 With no names, it cleans every branch git-paw follows that has landed. A branch has landed when
 git-paw recorded it so, when its request merged (host mode asks `[land] state`, since a squash merge
 leaves the tip out of the target), or when its tip is in its target and it has commits of its own. A
-branch with commits since it landed has not landed.
+branch with commits since it landed has not landed. In local mode neither has one whose landing you
+undid on the target.
 
 When a worktree's folder is already gone, `clean` still runs its `on_remove` hook, from the main
 checkout, frees its port slot and drops its record; the branch stays unless it landed. A branch whose
@@ -346,7 +348,8 @@ says why it kept the branch and how to delete it yourself. In host mode, with
 `[land] delete_remote` (on by default), it deletes the remote copy with a lease, and only while it
 is still at a commit git-paw pushed.
 
-It keeps a worktree with a process working in it, or a rebase or bisect stopped halfway. For
+It keeps a worktree with a process working in it, or a rebase or bisect stopped halfway. It also keeps
+one that has another branch checked out, a commit on no branch, or submodule commits on no remote. For
 worktrees with uncommitted changes it lists the files and asks at a terminal; off one, it keeps them.
 While an unlanded branch is stacked on a landed one, git-paw keeps its own record of the landed one,
 which that branch's rebase needs, and its remote copy, which that branch's request may target; a later
@@ -431,7 +434,7 @@ says so.
 - **The local file** lives under `$XDG_CONFIG_HOME/git-paw/repos/` (by default
   `~/.config/git-paw/repos/`), named after the clone. `init --local` adds `/.git-paw/worktrees/` to
   `.git/info/exclude`. When the repository's file is version 3 and not committed, `init --local`
-  moves it to the local file.
+  moves it to the local file; an edit to one you committed is copied there, and the file stays.
 
 When the file is a version 2 config, `init` keeps it beside the new one as `config.v2.toml` and prints
 what became of each setting it has. It moves v0.23.0's user-level config aside the same way, with or
@@ -452,7 +455,7 @@ git paw config check [--strict] [--file <path>] [--json]
 ```
 
 Checks the config without running anything, and prints where each value comes from. It reads the
-repository's file from the working tree, not from the base branch, so you can check an edit before
+repository's file from the worktree you are in, not from the base branch, so you can check an edit before
 you commit it.
 
 | Flag | Does |

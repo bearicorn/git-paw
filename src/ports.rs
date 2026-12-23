@@ -145,8 +145,8 @@ pub trait Git {
     fn create_branch(&self, name: &str, start: &str) -> Result<()>;
     /// Deletes a local branch.
     fn delete_branch(&self, name: &str) -> Result<()>;
-    /// How many commits `other` has that `have` lacks, as such or as the same
-    /// change under another id, leaving out those in `not`.
+    /// How many commits `other` has that `have` lacks, as such or as the very
+    /// same change under another id, leaving out those in `not`.
     fn lacking(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
     /// The commit under the merges of `target` on top of `rev`, such as those
     /// a host's "update branch" button makes; a merge that holds anything
@@ -176,6 +176,12 @@ pub trait Git {
 
     /// Whether git ignores this path, relative to the main checkout.
     fn is_ignored(&self, rel: &str) -> Result<bool>;
+    /// The files at these paths in `wt`, or below them, that git ignores.
+    fn ignored_among(&self, wt: &Path, paths: &[String]) -> Result<Vec<String>>;
+    /// Whether a branch, a remote's copy of one or a tag holds this commit.
+    fn on_a_ref(&self, sha: &str) -> Result<bool>;
+    /// The submodules checked out in `wt` with commits none of their remotes has.
+    fn unpushed_submodules(&self, wt: &Path) -> Result<Vec<String>>;
     /// Whether git tracks this file, or anything in this folder, in `wt`.
     fn tracks(&self, wt: &Path, rel: &str) -> Result<bool>;
     /// The newest change in a worktree, in seconds since the epoch: its

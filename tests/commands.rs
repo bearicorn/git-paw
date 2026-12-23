@@ -273,6 +273,54 @@ fn a_version_2_base_is_skipped_for_a_version_3_local_file() {
 }
 
 #[test]
+fn doctor_leaves_tracked_files_alone_while_the_base_is_version_2() {
+    let r = Repo::new();
+    r.write(".gitignore", ".git-paw/logs/\n");
+    r.write(
+        "AGENTS.md",
+        "# Mine\n<!-- git-paw:start -->\nold\n<!-- git-paw:end -->\n",
+    );
+    r.config("[broker]\nenabled = true\n");
+    r.paw(&["init", "--local"]).expect(0);
+    r.paw(&["doctor", "--fix"]);
+    assert_eq!(r.git(&["status", "--porcelain", "-uno"]), "");
+}
+
+#[test]
+fn config_check_reads_the_file_of_the_worktree_it_runs_in() {
+    let r = Repo::new();
+    r.config(GATED);
+    r.git(&["worktree", "add", "-q", "-b", "feat/x", "../wt"]);
+    let wt = r.tmp.path().join("wt");
+    std::fs::write(wt.join(".git-paw/config.toml"), "version = 3\nbroken\n").unwrap();
+    assert_ne!(r.paw_in(&wt, &["config", "check"]).code(), 0);
+    r.paw(&["config", "check"]).expect(0);
+}
+
+#[test]
+fn worktrees_of_a_bare_repository_share_their_records() {
+    let r = Repo::new();
+    r.config(GATED);
+    let proj = r.tmp.path().join("proj");
+    let bare = proj.join(".bare");
+    r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    r.git_in(&bare, &["worktree", "add", "-q", "../main", "main"]);
+    let main = proj.join("main");
+    let run = r.paw_in(&main, &["status"]);
+    assert!(run.err().contains("gitdir: "), "{}", run.err());
+    std::fs::write(proj.join(".git"), "gitdir: ./.bare\n").unwrap();
+    let made = r.paw_in(&main, &["provision", "feat/x"]).expect(0);
+    let wt = std::path::PathBuf::from(made.out().lines().last().unwrap());
+    std::fs::write(wt.join("x.txt"), "x\n").unwrap();
+    r.git_in(&wt, &["add", "x.txt"]);
+    r.git_in(&wt, &["commit", "-q", "-m", "x"]);
+    let run = r.paw_in(&wt, &["land", "feat/x"]).expect(2);
+    assert!(run.err().contains("set up for feat/x"), "{}", run.err());
+    r.paw_in(&main, &["land", "feat/x"]).expect(0);
+    assert!(main.join("x.txt").exists());
+}
+
+#[test]
 fn doctor_finds_and_fixes_v023_leftovers_and_stale_records() {
     let r = Repo::new();
     r.config(GATED);

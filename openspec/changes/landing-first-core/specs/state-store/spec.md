@@ -10,7 +10,8 @@ behind.
 
 State SHALL live in `$XDG_STATE_HOME/git-paw/<repo>/` (default `~/.local/state`), where
 `<repo>` is the clone's folder name and a hash of its canonical path, so two clones of the same
-name never share state; nothing SHALL be written inside the repository's tracked tree.
+name never share state; nothing SHALL be written inside the repository's tracked tree. The worktrees of a bare repository SHALL
+share one folder, named after the folder around it, which needs a `.git` file that leads to it.
 
 #### Scenario: Two clones named alike
 

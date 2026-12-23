@@ -45,6 +45,10 @@ pub struct Item {
     pub forecast: Standing,
     /// The earlier branch it collides with: it needs a restack once that merges.
     pub restack_after: Option<String>,
+    /// Every unlanded branch it is built on: when one doesn't land, neither
+    /// does this one.
+    #[serde(skip)]
+    pub under: Vec<String>,
     /// Unlanded branches it is built on that this landing doesn't take: their
     /// commits go along with it.
     pub carries: Vec<String>,
@@ -109,6 +113,24 @@ pub fn target_ref(env: &Env, target: &str) -> String {
         Mode::Host => format!("refs/remotes/{}/{target}", env.loaded.config.land.remote),
         Mode::Local => format!("refs/heads/{target}"),
     }
+}
+
+/// The commit a branch would land on now. A local target goes by its exact
+/// name, as [`Env::tip_of`] does.
+fn target_tip(env: &Env, target: &str) -> Result<Option<Sha>> {
+    match env.loaded.config.land.mode {
+        Mode::Host => env.git.tip(&target_ref(env, target)),
+        Mode::Local => env.tip_of(target),
+    }
+}
+
+/// The branches other branches land on: the default one and each type's.
+pub(super) fn targets(env: &Env) -> BTreeSet<String> {
+    let types = env.loaded.config.branches.values();
+    types
+        .filter_map(|t| t.land.clone().or_else(|| t.base.clone()))
+        .chain(env.loaded.base_name())
+        .collect()
 }
 
 /// Every local branch with commits the base lacks.
@@ -192,17 +214,13 @@ fn bare_set(
             );
         }
     }
-    let targets: BTreeSet<String> = cfg
-        .branches
-        .values()
-        .filter_map(|t| t.land.clone().or_else(|| t.base.clone()))
-        .collect();
+    let targets = targets(env);
     let mut keep = Vec::new();
     for name in set {
         let Some(info) = all.iter().find(|b| b.name == name) else {
             continue;
         };
-        if name == base || targets.contains(&name) {
+        if targets.contains(&name) {
             continue;
         }
         let rec = recs.iter().find(|r| r.branch == name);
@@ -233,7 +251,7 @@ fn bare_set(
 /// parent, which is no answer.
 fn own_target(env: &Env, rec: &BranchRec, kind: Option<&str>, base: &str) -> String {
     let open = env.loaded.config.land.mode == Mode::Host && rec.request.is_some();
-    let there = |t: &str| matches!(env.git.tip(&target_ref(env, t)), Ok(Some(_)));
+    let there = |t: &str| matches!(target_tip(env, t), Ok(Some(_)));
     let sent = rec.target.clone();
     let sent = sent.filter(|t| open && rec.parent.is_none() && there(t));
     sent.unwrap_or_else(|| env.loaded.config.land_target(kind, base))
@@ -277,7 +295,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         return Err(PawError::refused(no_target(env, &base, &base)?));
     }
     if let Some(into) = &args.into
-        && env.git.tip(&target_ref(env, into))?.is_none()
+        && target_tip(env, into)?.is_none()
     {
         let (make, push) = (arg(into), if host { " and push it" } else { "" });
         return Err(PawError::refused(format!(
@@ -325,7 +343,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         let rec = BranchRec::load(&*env.store, b)?;
         let kt = own_target(env, &rec, kind.as_deref(), &base);
         let t = into_for(&kt).map_or_else(|| kt.clone(), str::to_string);
-        if env.git.tip(&target_ref(env, &t))?.is_none() {
+        if target_tip(env, &t)?.is_none() {
             left_out.push(Left::stuck(b, no_target(env, &t, &base)?));
             continue;
         }
@@ -410,7 +428,11 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         })
         .collect();
     let (standing, changed) = forecast(env, &looks, &within)?;
-    let ordered = order(&cands, &stack, &standing);
+    let mut under = on.clone();
+    for (b, p) in &stack {
+        under.entry(b.clone()).or_default().push(p.clone());
+    }
+    let ordered = order(&cands, &under, &standing);
     let marks = restack_marks(&ordered, &standing);
     let mut items = Vec::new();
     for b in &ordered {
@@ -431,6 +453,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             behind,
             forecast: standing.get(b).cloned().unwrap_or_default(),
             restack_after: marks.get(b).cloned(),
+            under: under.remove(b).unwrap_or_default(),
             carries: match stack.get(b) {
                 // Its request is into its parent, so only its own commits go.
                 Some(_) if host => Vec::new(),

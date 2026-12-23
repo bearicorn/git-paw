@@ -63,6 +63,9 @@ pub struct Row {
     pub in_use: Option<String>,
     /// Landed.
     pub landed: bool,
+    /// Landed and cleaned: only the branch is left.
+    #[serde(skip)]
+    pub cleaned: bool,
     /// The request, in host mode.
     pub request: Option<Request>,
     /// Why the request couldn't be read, or told apart from others.
@@ -322,6 +325,7 @@ fn row(
         waiting: Vec::new(),
         in_use: busy,
         landed: landed && !to_record,
+        cleaned: rec.cleaned,
         request,
         request_error: None,
         no_target: None,
@@ -363,6 +367,9 @@ fn note_others(env: &Env, rows: &mut [Row], mut looks: Vec<Look>) -> Result<()> 
 /// would do with it.
 fn next_step(r: &Row, action: Option<&HostAction>) -> String {
     let b = arg(&r.branch);
+    if r.landed && r.cleaned && r.worktree.is_none() {
+        return format!("nothing; delete it when you like: git branch -D {b}");
+    }
     if r.landed {
         return format!("git paw clean {b}");
     }

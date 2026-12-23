@@ -41,10 +41,11 @@ pub fn parents(cands: &[Cand], contains: &dyn Fn(&str, &str) -> bool) -> BTreeMa
 
 /// The landing order. Named branches keep the order named; the rest go
 /// without a conflict with their target first, then by fewer collisions,
-/// fewer conflicting paths and name. Either way a child follows its parent.
+/// fewer conflicting paths and name. Either way a branch follows every one it
+/// is built on, `under`.
 pub fn order(
     cands: &[Cand],
-    parents: &BTreeMap<String, String>,
+    under: &BTreeMap<String, Vec<String>>,
     standing: &BTreeMap<String, Standing>,
 ) -> Vec<String> {
     let mut list: Vec<&Cand> = cands.iter().collect();
@@ -77,12 +78,11 @@ pub fn order(
     let mut waiting: Vec<&str> = Vec::new();
     for c in list {
         waiting.push(&c.name);
-        // Emit everything whose parent is out or done, as often as that frees more.
+        // Emit everything whose parents are out or done, as often as that frees more.
         loop {
             let ready = waiting.iter().position(|w| {
-                parents
-                    .get(*w)
-                    .is_none_or(|p| !in_set.contains(p.as_str()) || done.contains(p))
+                let mut below = under.get(*w).into_iter().flatten();
+                below.all(|p| !in_set.contains(p.as_str()) || done.contains(p))
             });
             let Some(i) = ready else { break };
             done.push(waiting.remove(i).to_string());
@@ -506,7 +506,7 @@ mod tests {
             c("parent", 1, Some(2)),
         ];
         let mut p = BTreeMap::new();
-        p.insert("child".to_string(), "parent".to_string());
+        p.insert("child".to_string(), vec!["parent".to_string()]);
         assert_eq!(
             order(&cands, &p, &BTreeMap::new()),
             vec!["x", "parent", "child"]

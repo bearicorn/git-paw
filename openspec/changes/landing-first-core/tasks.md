@@ -136,7 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [x] 10.1 `just verify` passes; production lines under 12k: 11,997, against v0.23.0's 87,025.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 12,320, over by the fixes under 10.2 ah to
+      an, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -197,6 +198,20 @@
   - [x] ae. A request whose recorded target was deleted goes where its type lands.
   - [x] af. The forecast asks git about a shared folder only when one side deleted files in it.
   - [x] ag. Fourteen gaps the test review found have a test, each seen to fail on broken code.
+
+      From two fresh reviewers with real repositories, each with a test:
+  - [x] ah. A commit that differs only in spacing, or was reverted on the target, is never left out.
+  - [x] ai. `clean` and `provision --remove --delete` keep a commit on no branch, a worktree switched to
+        another branch, and submodule commits on no remote.
+  - [x] aj. Files git ignores are never written over; a branch built on two waits for both; names match
+        exactly, and a tag of the same name hides nothing.
+  - [x] ak. A landing someone undid hasn't landed; a target that is being rebased isn't moved; the
+        default branch isn't rebased.
+  - [x] al. One odd branch (no common history, a stopped `git am`, a stale held ref) is held, and the rest
+        land.
+  - [x] am. Worktrees of a bare repository share their records; a config git ignores isn't passed over;
+        `init --local` leaves a committed file; `config check` reads the worktree it runs in.
+  - [x] an. A landed branch that stays after `clean` is never landed again empty.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

@@ -710,7 +710,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
         .and_then(|r| r.target.clone())
         .unwrap_or_else(|| l.target.clone());
     let mut rec = l.rec.clone();
-    rec.landed = true;
+    (rec.landed, rec.cleaned) = (true, false);
     rec.landed_tip = Some(l.merged_tip.clone());
     rec.merged_requests.extend(request.clone());
     rec.request = None;
@@ -788,6 +788,12 @@ fn push_one<'e>(
         Err(o) => return Ok(o),
     };
     let tip = a.tip.clone();
+    if let Some(t) = &seen.target_tip
+        && env.git.is_ancestor(&tip, t)?
+    {
+        let why = format!("nothing is left to push: {onto} already has all its changes");
+        return a.give_up(Outcome::held(b, why), out);
+    }
     let lease = match &how.lease {
         Some(sha) => Lease::Expect(Some(sha.clone())),
         // The host may have merged and deleted the branch while the gate ran.

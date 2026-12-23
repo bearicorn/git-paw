@@ -285,6 +285,9 @@ Then run `git paw doctor`: it checks each program is found and runs `login`.
 | `"quick"` | The `[verify] quick` checks |
 | `"none"` | Nothing: the request's CI is the gate of record |
 
+With `"quick"` or `"none"`, the request's CI should run on the commit that lands: turn on your host's
+rule that a branch must be up to date with its target before it merges.
+
 Local mode ignores `checks` and always runs the gate.
 
 With `"gate"` and no gate configured, a branch that needed a rebase is put back and held:

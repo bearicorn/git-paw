@@ -503,6 +503,7 @@ pub fn load(git: &dyn Git, from: &LoadFrom<'_>) -> Result<Loaded> {
         if dirty
             .iter()
             .any(|p| p == REPO_FILE || REPO_FILE.starts_with(p.as_str()))
+            || git.is_ignored(REPO_FILE)?
         {
             out.uncommitted = true;
             let on = base

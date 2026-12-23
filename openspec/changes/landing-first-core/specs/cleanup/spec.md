@@ -10,7 +10,8 @@ pushed, held refs and records) without ever losing work that hasn't landed.
 `git paw clean [--json]` SHALL remove the worktree of every branch that has landed, and delete the
 branch only when git-paw created it. A branch has landed when git-paw recorded it so, its request
 merged, or its tip is in the target and it holds work of its own; commits made since SHALL make it
-count as not landed. A worktree whose folder is already gone SHALL still have `on_remove` run, from
+count as not landed, and so SHALL undoing its landing on a local target. A branch that stays SHALL keep
+the note that it landed, so it is never landed again as it is. A worktree whose folder is already gone SHALL still have `on_remove` run, from
 the main checkout, and its port slot freed, and its branch SHALL stay unless it landed. A branch
 whose target a running `land` holds SHALL be kept, exiting 3 when it would have been cleaned. The
 record of a landed branch SHALL stay while a branch stacked on it hasn't landed, since moving that
@@ -86,13 +87,20 @@ branches and following them no longer, also when others are stacked on them; `--
 branch git-paw follows. A worktree with uncommitted changes
 SHALL be kept, exiting 3, unless the person says yes at a terminal or passes `--force`; a worktree
 with a process working in it, or a rebase or bisect stopped halfway, SHALL be kept, even with `--all
---force`. A worktree git-paw only adopted SHALL stay, with its setup undone.
+--force`; so SHALL one that has another branch checked out, a commit that no branch, tag or remote copy
+holds, or submodule commits that none of its remotes has. A worktree git-paw only adopted SHALL stay, with its setup undone.
 
 #### Scenario: Uncommitted changes
 
 - **GIVEN** a provisioned, unlanded branch with an uncommitted file
 - **WHEN** `git paw clean <branch>` runs off a terminal, then with `--force`
 - **THEN** the first exits 3 keeping the worktree; the second removes it and keeps the branch
+
+#### Scenario: A commit on no branch
+
+- **GIVEN** a landed branch whose worktree is on a detached `HEAD` with a new commit
+- **WHEN** `git paw clean --force` runs
+- **THEN** the worktree stays, naming the commit, and it exits 3
 
 #### Scenario: Someone works in it
 

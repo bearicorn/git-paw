@@ -61,6 +61,12 @@ Uncommitted changes are different: the branch is held naming the files until the
 discarded. Untracked files hold it too, unless git ignores them; `git paw land <branch> --force`
 lands it without them.
 
+### Does it work with a bare repository and worktrees?
+
+Yes, when git finds the repository from the folder around it: `proj/.bare` with the worktrees beside it
+needs a file `proj/.git` with the line `gitdir: ./.bare`. All its worktrees then share git-paw's
+records. Without that file git-paw refuses and says what to write.
+
 ### Why did a bare `land` leave my branch out?
 
 The plan says why on its `left out:` line. The usual reasons: it failed on this very commit before,

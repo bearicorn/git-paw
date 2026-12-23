@@ -370,7 +370,7 @@ fn repo_of(env: &Env, dir: &Path) -> Option<String> {
 /// What v0.23.0 left behind: listed, or with `--fix` cleared.
 fn v023(env: &Env, fix: bool, checks: &mut Checks) -> Result<()> {
     let mut left = leftovers::find(env)?;
-    let deferred = env.loaded.old_version;
+    let deferred = env.loaded.old_version || env.loaded.skipped_v2_base;
     if fix && !left.is_empty() {
         for said in leftovers::clear(env, &left, deferred)? {
             checks.fixed("v0.23.0", said);

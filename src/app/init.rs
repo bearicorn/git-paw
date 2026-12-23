@@ -252,7 +252,7 @@ fn write_local(env: &Env, dir: &Path, name: &str, out: &mut Output) -> Result<Ex
         1,
     );
     env.files.write_file(dir, name, &body)?;
-    if moved.is_some() {
+    if moved.is_some() && env.git.show_file("HEAD", REPO_FILE)?.is_none() {
         env.files.remove_path(&env.main.join(REPO_FILE))?;
         out.line(&format!(
             "moved the uncommitted {REPO_FILE} to the local file"
@@ -277,6 +277,25 @@ mod tests {
         assert_eq!(v.get("version").and_then(toml::Value::as_integer), Some(3));
         assert!(crate::config::check::check_value_tree(&v).is_empty());
         let _: crate::config::Config = toml::from_str(TEMPLATE).unwrap();
+    }
+
+    #[test]
+    fn only_a_config_nobody_committed_moves_to_the_local_file() {
+        for committed in [true, false] {
+            let r = crate::testing::Repo::new();
+            if committed {
+                r.config(crate::testing::GATED);
+            }
+            let edited = format!("{}# edited\n", crate::testing::GATED);
+            r.write(REPO_FILE, &edited);
+            let f = crate::testing::Fakes::default();
+            let (mut out, _cap) = crate::testing::text();
+            let local = crate::args::InitArgs { local: true };
+            super::run(&r.env(&f), &local, &mut out).unwrap();
+            assert_eq!(r.dir.join(REPO_FILE).exists(), committed);
+            let file = r.env(&f).places.local_file(&r.dir);
+            assert!(std::fs::read_to_string(file).unwrap().contains("# edited"));
+        }
     }
 
     #[test]

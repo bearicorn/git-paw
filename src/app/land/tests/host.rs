@@ -7,7 +7,7 @@ use crate::app::records::BranchRec;
 use crate::args::{CleanArgs, ProvisionArgs, StatusArgs, VerifyArgs};
 use crate::ports::RunOutput;
 
-fn rows(r: &Repo, f: &Fakes) -> serde_json::Value {
+pub fn rows(r: &Repo, f: &Fakes) -> serde_json::Value {
     let (mut out, cap) = json();
     let args = StatusArgs {
         json: true,
@@ -17,13 +17,13 @@ fn rows(r: &Repo, f: &Fakes) -> serde_json::Value {
     cap.json()["rows"].clone()
 }
 
-fn clean(r: &Repo, f: &Fakes) -> (Exit, serde_json::Value) {
+pub fn clean(r: &Repo, f: &Fakes) -> (Exit, serde_json::Value) {
     let (mut out, cap) = json();
     let exit = crate::app::clean::run(&r.env(f), &CleanArgs::default(), &mut out).unwrap();
     (exit, cap.json())
 }
 
-fn provision(r: &Repo, f: &Fakes, branch: &str) -> std::path::PathBuf {
+pub fn provision(r: &Repo, f: &Fakes, branch: &str) -> std::path::PathBuf {
     let (mut out, cap) = text();
     let args = ProvisionArgs {
         target: Some(branch.into()),
@@ -33,15 +33,15 @@ fn provision(r: &Repo, f: &Fakes, branch: &str) -> std::path::PathBuf {
     cap.stdout().lines().last().unwrap().into()
 }
 
-fn load(r: &Repo, f: &Fakes, branch: &str) -> BranchRec {
+pub fn load(r: &Repo, f: &Fakes, branch: &str) -> BranchRec {
     BranchRec::load(&*r.env(f).store, branch).unwrap()
 }
 
-fn exists(r: &Repo, branch: &str) -> bool {
+pub fn exists(r: &Repo, branch: &str) -> bool {
     !r.git(&["branch", "--list", branch]).is_empty()
 }
 
-fn edit(reqs: &Requests, branch: &str, key: &str, value: serde_json::Value) {
+pub fn edit(reqs: &Requests, branch: &str, key: &str, value: serde_json::Value) {
     reqs.borrow_mut().get_mut(branch).unwrap()[key] = value;
 }
 
@@ -318,7 +318,7 @@ fn the_persons_login_is_remembered_once_their_request_is_cleaned_away() {
     land(&r, &f, &every_branch());
     clean(&r, &f);
     let env = r.env(&f);
-    assert!(BranchRec::all(&*env.store).unwrap().is_empty());
+    assert!(load(&r, &f, "feat/a").request.is_none());
     assert_eq!(crate::app::records::logins(&env).unwrap(), ["me"]);
 }
 
@@ -483,13 +483,14 @@ fn a_landed_parent_goes_once_its_child_was_deleted_by_hand() {
     r.git(&["branch", "-D", "feat/child"]);
     let (_, doc) = clean(&r, &f);
     let left = BranchRec::all(&*r.env(&f).store).unwrap();
-    assert!(left.is_empty(), "{doc}");
+    assert_eq!(left.len(), 1, "the note that the parent landed: {doc}");
+    assert!(left[0].cleaned && left[0].pushed.is_empty(), "{doc}");
     assert!(remote_tip(&r, "feat/parent").is_empty(), "{doc}");
 }
 
 // ---- What the third review round found -----------------------------------------
 
-fn clean_named(r: &Repo, f: &Fakes, names: &[&str]) -> (Exit, serde_json::Value) {
+pub fn clean_named(r: &Repo, f: &Fakes, names: &[&str]) -> (Exit, serde_json::Value) {
     let (mut out, cap) = json();
     let args = CleanArgs {
         branches: names.iter().map(ToString::to_string).collect(),

@@ -71,6 +71,31 @@ fn a_rebase_that_ended_before_it_was_noted_is_undone() {
 }
 
 #[test]
+fn a_branch_that_landed_just_before_the_kill_stays_landed() {
+    let r = behind();
+    let old = r.tip("feat/x");
+    r.git(&["checkout", "-q", "feat/x"]);
+    r.git(&["rebase", "-q", "main"]);
+    r.git(&["checkout", "-q", "main"]);
+    r.git(&["merge", "-q", "--ff-only", "feat/x"]);
+    let f = Fakes::default();
+    let new = r.tip("feat/x");
+    let entry = JournalEntry {
+        branch: "feat/x".into(),
+        worktree: "/nowhere".into(),
+        old_tip: old,
+        new_tip: Some(new.clone()),
+        phase: "rebased".into(),
+        ..JournalEntry::default()
+    };
+    journal(&r, &f, entry);
+    let (mut out, _cap) = text();
+    let said = crate::app::land::restore_killed(&r.env(&f), &mut out).unwrap();
+    assert!(said[0].contains("had landed on main"), "{said:?}");
+    assert_eq!(r.tip("feat/x"), new);
+}
+
+#[test]
 fn a_land_that_died_while_this_one_asked_is_put_back_before_it_starts() {
     let r = behind();
     let old = r.tip("feat/x");

@@ -54,7 +54,7 @@ worktree in `v023-sessions.json` with its CLI and session id, record those still
 own with their port slots, remove the records, strip git-paw's blocks from hooks (deleting a hook
 left empty), remove its marker and helper files, print each session id it saved, and name the `tmux
 kill-session` command for each session and each rule left in a CLI's settings. Files git tracks
-SHALL change only once the base branch has a version 3 config, with the commit to make printed.
+SHALL change only once the base branch has a version 3 config, whatever the local file is, with the commit to make printed.
 Files the person added, logs, the session summary and learnings, and `.gitignore` lines that still
 hide one of them SHALL stay, and so SHALL everything a symbolic link in `.git-paw/` leads to outside
 the repository. While v0.23.0's hooks are in place, `land` SHALL say so, naming `doctor

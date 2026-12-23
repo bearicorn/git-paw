@@ -281,6 +281,44 @@ pub fn scratch(env: &Env, branch: &str) -> Result<WorktreeRec> {
     }
 }
 
+/// Work that would go with a worktree and is nowhere else: another branch
+/// checked out in it, a commit on none, or commits only its submodules have.
+pub fn at_risk(env: &Env, rec: &WorktreeRec) -> Result<Option<String>> {
+    let wt = Path::new(&rec.path);
+    let list = env.git.worktrees()?;
+    let Some(w) = list.iter().find(|w| w.path == wt && !w.prunable) else {
+        return Ok(None);
+    };
+    let on = [&w.branch, &w.stopped].into_iter().flatten().next();
+    if let Some(other) = on.filter(|b| **b != rec.branch) {
+        return Ok(Some(format!("its worktree has {other} checked out now")));
+    }
+    if let (None, Some(at)) = (on, &w.head)
+        && !env.git.on_a_ref(at)?
+    {
+        return Ok(Some(format!(
+            "its worktree is at commit {at}, which is on no branch: keep it with `git branch <name> {at}`"
+        )));
+    }
+    if !has_submodules(env, wt)? {
+        return Ok(None);
+    }
+    let subs = env.git.unpushed_submodules(wt)?;
+    Ok((!subs.is_empty()).then(|| {
+        let subs = crate::util::names(&subs);
+        format!(
+            "commits in its worktree's submodules ({subs}) that are on no remote: push them first"
+        )
+    }))
+}
+
+/// Whether a worktree has submodules of its own, which git only removes with
+/// it when told to.
+fn has_submodules(env: &Env, wt: &Path) -> Result<bool> {
+    let modules = env.git.git_dir(wt)?.join("modules");
+    Ok(!env.files.list_dir(&modules).is_empty())
+}
+
 /// Removes a worktree git-paw set up: `on_remove`, shared links unlinked,
 /// the worktree removed, the record dropped. For one already gone, the hook
 /// still runs, so what `on_create` made elsewhere goes too.
@@ -295,7 +333,8 @@ pub fn tear_down(env: &Env, rec: &WorktreeRec, remove_worktree: bool, force: boo
             env.files.unlink_shared(wt, s)?;
         }
         if remove_worktree {
-            env.git.worktree_remove(wt, force)?;
+            env.git
+                .worktree_remove(wt, force || has_submodules(env, wt)?)?;
         }
     } else if env.git.worktrees()?.iter().any(|w| w.path == wt) {
         env.git.worktree_remove(wt, true)?;

@@ -34,13 +34,13 @@ naming the file, since the settings in it would be missed.
 ### Requirement: An uncommitted repository file blocks a real landing
 
 A real `land` SHALL refuse, exiting 2, while the repository's config file in the working tree
-differs from the committed one, and SHALL name `git paw init --local` as the way to try a config
-without committing it.
+differs from the committed one or is ignored by git. It SHALL name `git paw init --local` for a file
+never committed, and undoing the edit for one that was.
 
 #### Scenario: Edited, uncommitted config
 
 - **WHEN** the person edits `.git-paw/config.toml` without committing and runs `git paw land feat/x`
-- **THEN** git-paw exits 2 and names `git paw init --local`; `land --dry-run` goes on with a note
+- **THEN** git-paw exits 2 and says to commit it or undo the edit; `land --dry-run` goes on with a note
 
 ### Requirement: Versions
 
@@ -100,7 +100,7 @@ key of v0.23.0 with what became of it.
 ### Requirement: Config check
 
 `git paw config check [--strict] [--file <path>] [--json]` SHALL report each finding with its
-layer and exit 1 on an error, or on a warning with `--strict`, and 0 otherwise.
+layer, reading the repository's file from the worktree it runs in, and exit 1 on an error, or on a warning with `--strict`, and 0 otherwise.
 
 #### Scenario: Strict mode fails on a warning
 
@@ -114,7 +114,8 @@ layer and exit 1 on an error, or on a warning with `--strict`, and 0 otherwise.
 added to `.gitignore`) or with `--local` to this clone's local file (with the folder in
 `.git/info/exclude`), print the `AGENTS.md` line and the commit to make, and keep a version 2 file
 as `config.v2.toml` with a list of what became of each key it sets. v0.23.0's user-level files SHALL
-be kept aside the same way. `init` SHALL refuse, exiting 2, when nothing is to be moved and the file
+be kept aside the same way. `init --local` SHALL move a repository file nobody committed to the
+local file, and only copy the edits of one that was. `init` SHALL refuse, exiting 2, when nothing is to be moved and the file
 is already version 3, when the file is from a newer release, when it isn't valid TOML, and when
 `.git-paw`, or the config in it, is a symbolic link out of the repository; a file it refuses SHALL stay where it is.
 

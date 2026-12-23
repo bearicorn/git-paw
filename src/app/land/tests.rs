@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 mod host;
 mod killed;
+mod odd;
 mod safety;
 
 use super::run;

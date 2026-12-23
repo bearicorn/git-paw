@@ -10,8 +10,8 @@ use serde::Serialize;
 use crate::app::Env;
 use crate::app::land::host::request_of;
 use crate::app::land::{has_landed, target_of};
-use crate::app::records::{BranchRec, WorktreeRec, Worktrees, branch_key, depth};
-use crate::app::worktree::{Place, place, stopped, tear_down};
+use crate::app::records::{BranchRec, Journal, WorktreeRec, Worktrees, branch_key, depth, read};
+use crate::app::worktree::{Place, at_risk, place, stopped, tear_down};
 use crate::args::CleanArgs;
 use crate::config::Mode;
 use crate::core::requests::Pick;
@@ -190,7 +190,8 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
     // that never landed is new work under the same name.
     let same = env.tip_of(b)?.is_none_or(|t| rec.landed_at(&t));
     let cleaned = wt.is_none() && !named && rec.cleaned && same;
-    if cleaned && has_children(env, b)? {
+    let settled = rec.pushed.is_empty() && env.tip_of(b)?.is_some();
+    if cleaned && (settled || has_children(env, b)?) {
         return Ok(Step::Nothing);
     }
     let gone = wt.is_none() && env.tip_of(b)?.is_none();
@@ -256,6 +257,12 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
             return Ok(Step::Short(stays));
         }
         // An adopted worktree stays, so its changes are never at risk.
+        if w.made_worktree
+            && let Some(why) = at_risk(env, w)?
+        {
+            stays.keep(&why);
+            return Ok(Step::Short(stays));
+        }
         if w.made_worktree && !force {
             let dirty = env.git.dirty_paths(path, true)?;
             if !dirty.is_empty() {
@@ -269,6 +276,13 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
 /// The lock of the target a branch lands on, so `clean` never takes away a
 /// branch while it is being landed; `None` when a `land` holds it.
 fn landing_lock(env: &Env, rec: &BranchRec) -> Result<Option<Box<dyn LockGuard>>> {
+    // With `--into`, that is another target than its own.
+    for f in env.store.list("land")? {
+        let j = read::<Journal>(&*env.store, &format!("land/{f}"))?.unwrap_or_default();
+        if env.procs.pid_alive(j.pid) && j.entries.iter().any(|e| e.branch == rec.branch) {
+            return Ok(None);
+        }
+    }
     let target = target_of(env, rec)?;
     match env
         .store
@@ -291,7 +305,7 @@ pub fn is_landed(
     let Some(tip) = env.tip_of(b)? else {
         return Ok(Ok(rec.landed));
     };
-    if rec.landed_at(&tip) {
+    if rec.landed_at(&tip) && env.loaded.config.land.mode == Mode::Host {
         return Ok(Ok(true));
     }
     let target = target_of(env, &rec)?;
@@ -393,7 +407,8 @@ fn forget(env: &Env, b: &str) -> Result<bool> {
 /// Drops a branch's record and the commit its last failed gate ran on. While
 /// another branch is stacked on it the record stays, for that one is rebased
 /// from the commit that landed, maybe days later; and so it does while its
-/// remote copy is still to delete. Tells whether it went.
+/// remote copy is still to delete. A branch that stays keeps the note that it
+/// landed. Tells whether the record went.
 pub(super) fn drop_record(
     env: &Env,
     mut rec: BranchRec,
@@ -402,7 +417,10 @@ pub(super) fn drop_record(
     remote_left: bool,
 ) -> Result<bool> {
     if !remote_left && !has_children(env, &rec.branch)? {
-        return forget(env, &rec.branch);
+        if !(landed && env.tip_of(&rec.branch)?.is_some()) {
+            return forget(env, &rec.branch);
+        }
+        rec.pushed.clear();
     }
     let _ = env.git.delete_ref(&format!("refs/paw/held/{}", rec.branch));
     if landed {

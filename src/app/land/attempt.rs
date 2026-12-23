@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::plan::Item;
+use super::plan::{Item, targets};
 use super::{Outcome, hold, short};
 use crate::app::Env;
 use crate::app::checks::{GateInput, GateRun, run_gate};
@@ -80,7 +80,7 @@ impl<'a> Journaled<'a> {
         let Some(e) = self.j.entries.iter().find(|e| e.branch == branch).cloned() else {
             return Ok(None);
         };
-        let left = put_back(self.env, &e, out)?;
+        let left = put_back(self.env, &e, None, out)?;
         let phase = if left.is_some() { "left" } else { "restored" };
         self.change(branch, |e| e.phase = phase.into())?;
         Ok(left)
@@ -107,7 +107,7 @@ impl<'a> Journaled<'a> {
 fn restore(env: &Env, j: &mut Journal, out: &mut Output) -> Vec<String> {
     let mut said = Vec::new();
     for e in j.entries.iter_mut().filter(|e| open(e)) {
-        said.push(match put_back(env, e, out) {
+        said.push(match put_back(env, e, Some(&j.target), out) {
             Ok(left) => {
                 e.phase = if left.is_some() { "left" } else { "restored" }.into();
                 left.unwrap_or_else(|| {
@@ -126,8 +126,14 @@ fn restore(env: &Env, j: &mut Journal, out: &mut Output) -> Vec<String> {
 /// Puts a branch back on the tip it had before a landing rebased it. Its own
 /// work is never reset: when the branch gained commits since, or its worktree
 /// has uncommitted changes, it stays as it is and the text says why, naming
-/// both tips.
-fn put_back(env: &Env, e: &JournalEntry, out: &mut Output) -> Result<Option<String>> {
+/// both tips. So does one that is on `target` already: a `land` was killed
+/// right after it moved the target.
+fn put_back(
+    env: &Env,
+    e: &JournalEntry,
+    target: Option<&str>,
+    out: &mut Output,
+) -> Result<Option<String>> {
     let (b, wt) = (e.branch.as_str(), Path::new(&e.worktree));
     if e.scratch {
         drop_scratch(env, &e.worktree, out)?;
@@ -165,6 +171,14 @@ fn put_back(env: &Env, e: &JournalEntry, out: &mut Output) -> Result<Option<Stri
         return left("gained commits meanwhile");
     }
     let cfg = &env.loaded.config.land;
+    if let Some(t) = target.filter(|_| cfg.mode == Mode::Local)
+        && env
+            .git
+            .is_ancestor(&now, &format!("refs/heads/{t}"))
+            .unwrap_or(false)
+    {
+        return left(&format!("had landed on {t}"));
+    }
     if cfg.mode == Mode::Host
         && env.git.tip(&format!("refs/remotes/{}/{b}", cfg.remote))? == Some(now.clone())
     {
@@ -308,19 +322,18 @@ fn spot(
             return Ok(Err(Outcome::in_use(b, stopped(&wt))));
         }
         Place::Dirty(wt, files) => {
-            return held(
-                files,
-                format!(
-                    "uncommitted changes in {}: commit or discard them, then land again",
-                    wt.display()
-                ),
+            let why = format!(
+                "uncommitted changes in {}: commit or discard them, then land again{}",
+                wt.display(),
+                submodules(env, &wt, &files)
             );
+            return held(files, why);
         }
         Place::Untracked(wt, files) if !(item.named && force) => {
             return held(
                 files,
                 format!(
-                    "untracked files in {}, which its checks would see and the commit wouldn't have: commit, ignore or delete them, or leave them out with: git paw land {} --force",
+                    "untracked files in {}, which its checks would see and the commit wouldn't have: commit, delete or ignore them ({IGNORE}), or leave them out with: git paw land {} --force",
                     wt.display(),
                     arg(b)
                 ),
@@ -357,6 +370,55 @@ fn spot(
         }
         None => Ok(Ok(Spot::Own(wt))),
     }
+}
+
+/// Where to ignore a file so that a landing sees it.
+const IGNORE: &str = "in this branch's own .gitignore, or in .git/info/exclude for this clone";
+
+/// What to do instead about a submodule that shows as changed because the
+/// commit it should be at moved.
+fn submodules(env: &Env, wt: &Path, files: &[String]) -> String {
+    let subs = files
+        .iter()
+        .filter(|f| env.files.exists(&wt.join(f).join(".git")));
+    let subs: Vec<String> = subs.cloned().collect();
+    if subs.is_empty() {
+        return String::new();
+    }
+    let list = names(&subs);
+    format!(
+        "; if you didn't change submodule {list} yourself, run `git submodule update` there instead"
+    )
+}
+
+/// The hold for a rebase that would write over files git ignores in the
+/// branch's own worktree, such as a `.env` the target tracks now.
+fn overwrites(
+    env: &Env,
+    b: &str,
+    wt: &Path,
+    old: &str,
+    onto: (&str, &str),
+) -> Result<Option<Outcome>> {
+    let mut new = env.git.deleted_paths(onto.0, old)?;
+    new.retain(|p| env.files.exists(&wt.join(p)));
+    if new.is_empty() {
+        return Ok(None);
+    }
+    let files = env.git.ignored_among(wt, &new)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut o = Outcome::held(
+        b,
+        format!(
+            "{} has files now that git ignores in {}, and rebasing would write over them: move them away, then land again",
+            onto.1,
+            wt.display()
+        ),
+    );
+    o.files = files;
+    Ok(Some(o))
 }
 
 /// What a branch needs before it can land.
@@ -397,9 +459,7 @@ pub(super) fn prepare<'a, 'e>(
     out: &mut Output,
 ) -> Result<std::result::Result<Attempt<'a, 'e>, Outcome>> {
     let b = item.branch.as_str();
-    if let Some((sha, name)) = want.onto
-        && let Some(o) = own_merge(env, b, want.old, want.upstream.unwrap_or(sha), name)?
-    {
+    if let Some(o) = not_rebased(env, b, &want)? {
         hold(env, &o, want.old)?;
         return Ok(Err(o));
     }
@@ -412,6 +472,12 @@ pub(super) fn prepare<'a, 'e>(
             return Ok(Err(o));
         }
     };
+    if let (Some(onto), Spot::Own(wt)) = (want.onto, &spot)
+        && let Some(o) = overwrites(env, b, wt, want.old, onto)?
+    {
+        hold(env, &o, want.old)?;
+        return Ok(Err(o));
+    }
     j.start(b, &spot, want.old)?;
     let mut a = Attempt {
         env,
@@ -460,8 +526,19 @@ pub(super) fn prepare<'a, 'e>(
     let run = gate(env, item, &a.spot.path(), &a.tip, &names, &changed, out)?;
     touched(env, b)?;
     if let Some(run) = run.as_ref().filter(|r| !r.passed()) {
-        env.git
-            .update_ref(&format!("refs/paw/held/{b}"), &a.tip, None)?;
+        // One left by a branch `topic`, gone by now, keeps `topic/one` from
+        // having its own.
+        for (i, _) in b.match_indices('/') {
+            let _ = env.git.delete_ref(&format!("refs/paw/held/{}", &b[..i]));
+        }
+        if let Err(e) = env
+            .git
+            .update_ref(&format!("refs/paw/held/{b}"), &a.tip, None)
+        {
+            out.note(&format!(
+                "{b}: the commit that failed has no ref to keep it: {e}"
+            ));
+        }
         let o = gate_hold(item, run, a.own(), &a.tip, a.tip != a.old);
         return a.give_up(o, out).map(Err);
     }
@@ -473,7 +550,9 @@ pub(super) fn prepare<'a, 'e>(
     if !(made.is_empty() || allowed) {
         let mut o = Outcome::held(
             b,
-            "its checks left files that git neither tracks nor ignores, and the commit wouldn't have what a check may have needed: ignore them (.gitignore, or .git/info/exclude for this clone) or commit them, then land again",
+            format!(
+                "its checks left files that git neither tracks nor ignores, and the commit wouldn't have what a check may have needed: ignore them ({IGNORE}) or commit them, then land again"
+            ),
         );
         o.files = made;
         return a.give_up(o, out).map(Err);
@@ -523,8 +602,9 @@ impl Attempt<'_, '_> {
         let mut o = Outcome::held(
             b,
             format!(
-                "files changed in {} while its checks ran, so it didn't land and {both}; commit or discard them (a check that writes tracked files does this every time)",
-                wt.display()
+                "files changed in {} while its checks ran, so it didn't land and {both}; commit or discard them (a check that writes tracked files does this every time){}",
+                wt.display(),
+                submodules(self.env, wt, &files)
             ),
         );
         o.files = files;
@@ -568,6 +648,21 @@ impl Attempt<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// The hold for a branch that must not be rebased: others land on it, or a
+/// merge commit of its own would lose something.
+fn not_rebased(env: &Env, b: &str, want: &Want<'_>) -> Result<Option<Outcome>> {
+    let Some((sha, name)) = want.onto else {
+        return Ok(None);
+    };
+    if targets(env).contains(b) {
+        let why = format!(
+            "other branches land on it, so it isn't rebased onto {name}: merge {name} into it first"
+        );
+        return Ok(Some(Outcome::held(b, why)));
+    }
+    own_merge(env, b, want.old, want.upstream.unwrap_or(sha), name)
 }
 
 /// The hold for a branch with a merge commit that holds changes of its own:
@@ -642,7 +737,8 @@ fn rebase(
         match outcome {
             RebaseOutcome::Done(sha) => return Ok(Ok(sha)),
             RebaseOutcome::Failed(why) => {
-                if env.git.rebase_in_progress(wt)?.is_some() {
+                // Another one, or a `git am`, is someone else's to end.
+                if env.git.rebase_in_progress(wt)?.as_deref() == Some(onto) {
                     env.git.rebase_abort(wt)?;
                 }
                 return Ok(Err(Stop::Git(why)));
