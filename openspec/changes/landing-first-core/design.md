@@ -1,0 +1,40 @@
+## Context
+
+The design is described for readers in `docs/src/architecture.md` (the shape, C4 diagrams, the
+store, the contracts, exit codes and requirements). This file records only what the build needs
+beyond that page.
+
+## Decisions
+
+- **Layout.** `main.rs` parses and calls one `app` use case; `cli/` dispatches and maps errors to exit
+  codes; `args.rs` holds each command's arguments and `output.rs` renders text or versioned JSON, both
+  outside `cli/` because `app/` takes them; `config/` loads version 3; `core/` is pure; `app/` reaches
+  the outside only through the six ports in `ports.rs` (`Git`, `Files`, `Procs`, `Store`, `Clock`,
+  `Ask`); `adapters/` implements the ports.
+- **Exit codes.** `0` done, `1` error, `2` nothing attempted, `3` ran but stopped short, `129`,
+  `130`, `143` for a `land` stopped by a signal after restoring what it rebased. A refusal partway
+  through a `land` that already landed or tried a branch is an error, so `2` always means that nothing
+  was attempted.
+- **`land --force`** means "despite untracked files", for named branches only. It overrides nothing
+  else: uncommitted changes, a stopped rebase and git's index lock still stop a branch, and commits on
+  the remote copy that the local branch lacks are never overwritten.
+- **Whose branches a bare `land` takes.** A branch or request that somebody else pushed or opened is
+  landed only when named. Being checked out here doesn't make it ours.
+- **One rule for "landed"**, shared by `clean` and `status`, so one never deletes what the other shows
+  as unlanded.
+- **Git floor 2.38**, for `git merge-tree --write-tree`, checked once per command.
+- **Awake time** for check timeouts: `Clock::awake` uses `CLOCK_UPTIME_RAW` on macOS and
+  `CLOCK_MONOTONIC` on Linux, both of which stop while the machine sleeps.
+- **Locks** are `flock` on files under `locks/`, so a killed command leaves none. A lock held for one
+  write is worth waiting for, up to a minute; one held for a whole landing isn't, so a second `land`
+  refuses after two seconds.
+- **v0.23.0's keys** are data, `presets/v2-keys.toml`: `init`, `config check` and the migration page say
+  the same about each, and a test compares the page with the table.
+- **No shell.** Every command from config is an argument list; a single string is refused by
+  `config check` with the `["sh", "-c", "..."]` form.
+
+## Risks
+
+- The line budget (12k production lines, counted as tasks.md 10.1 says). Overruns move, in order: shell completions,
+  `provision`'s guards, `verify` telling base failures apart, `doctor --fix` for the rarer
+  v0.23.0 leftovers, then host-mode restacking.

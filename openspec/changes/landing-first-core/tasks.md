@@ -1,0 +1,202 @@
+## 1. Clear the ground
+
+- [x] 1.1 Remove v0.23.0's `src/`, `tests/`, `assets/` and its tmux test wrapper; keep the
+      carried-over modules readable from `main` (`git show main:src/git.rs`) as reference only.
+- [x] 1.2 `Cargo.toml`: dependencies clap (derive), clap_complete, serde, serde_json, toml,
+      signal-hook, libc; dev-dependency tempfile (integration tests run the binary through
+      `std::process::Command`, so assert_cmd and predicates are not needed). Keep the
+      clippy pedantic lints and the `dist` profile; drop `tmux` from keywords.
+- [x] 1.3 Remove every capability spec under `openspec/specs/` (they describe v0.23.0) and point
+      the docs' Specifications page at this change's specs.
+
+## 2. Skeleton
+
+- [x] 2.1 `error.rs`: `PawError` with an exit code per kind (1 error, 2 nothing
+      attempted, 3 stopped short, 129/130/143 signals); `main.rs` maps it.
+- [x] 2.2 `cli/`: clap tree for `land`, `verify`, `provision`, `status`, `clean`, `doctor`, `init`,
+      `config check`, `help agents`, `completions`, bare `git paw`; hidden stubs for every removed
+      v0.23.0 command and flag that print their replacement and exit 2.
+- [x] 2.3 `output.rs`: text or `--json` (one versioned object, `null` not missing keys),
+      `NO_COLOR` and terminal detection, escape and control sequences stripped from echoed text.
+- [x] 2.4 `ports.rs` (`Git`, `Files`, `Procs`, `Store`, `Clock`, `Ask`) and `adapters/` (system git,
+      the files put in worktrees, Unix processes with process groups and timeouts, JSON files with
+      atomic writes and `flock`, the system clock with awake time, the terminal).
+- [x] 2.5 Architecture test: `core/` uses no `std::process`, `std::fs` or `adapters`, and `app/`
+      reaches the outside only through its ports.
+
+## 3. Config version 3
+
+- [x] 3.1 Types for `version`, `[branches.*]`, `[worktree]`, `[verify]`, `[land]`, `[guards]`;
+      later-release sections (`[agents]`, `[roles]`, `[tasks]`, `[review]`, `[limits]`,
+      `[notify]`, `[display]`, `[mcp]`) accepted and reported as read from that release.
+- [x] 3.2 Three layers (user file honouring `XDG_CONFIG_HOME`, the base branch's
+      `.git-paw/config.toml` via `git show`, the local file `~/.config/git-paw/repos/<repo>.toml`),
+      merged field by field with provenance; base resolution (remote default, else `main`; local
+      vs remote-tracking, whichever is ahead).
+- [x] 3.3 Version handling: unknown version refused with the fix; version 2 or no version
+      refused with the move steps, except a version 2 base with a version 3 local file (skipped
+      with a once-a-day warning); an uncommitted working-tree file noted, and refused by a real
+      `land`.
+- [x] 3.4 Templates: placeholders expanded to argument lists; unknown placeholders and
+      one-string commands reported; relative program paths with `/` resolved from the main
+      checkout.
+- [x] 3.5 Host presets `github` and `gitlab` as compiled-in TOML (request, state with `--jq`,
+      retarget, login).
+- [x] 3.6 `git paw config check [--strict] [--file] [--json]`.
+- [x] 3.7 `git paw init [--local]`: the terminal question, the file written, `.gitignore` or
+      `.git/info/exclude` for the worktree folder, the `AGENTS.md` line; version 2 moved to
+      `config.v2.toml` with the carry-over list; a version 3 file refused.
+
+## 4. State store
+
+- [x] 4.1 `<repo>` = folder name + FNV-1a hash of the canonical path; folders 0700, files 0600,
+      never through a symlink; `"version": 1` on every file, newer refused.
+- [x] 4.2 Records: `repo.json`, `worktrees.json`, `branches/<id>.json`,
+      `land/<target>.journal.json`, `verify/<commit>.json` and logs, `landed.json`,
+      `usage.jsonl`, `notices.json`, `v023-sessions.json`; locks `state.lock` and
+      `target-<id>.lock`.
+
+## 5. Provisioning
+
+- [x] 5.1 Core: location template (`{repo}`, `{id}`), id slugs, lowest free port slot, the
+      `.env.local` managed block (hook `KEY=value` lines, copied keys commented out).
+- [x] 5.2 `git paw provision [<branch or path>] [--name --type] [--remove <path> [--delete]]`:
+      create or adopt, env copy, shared links, ports, `on_create`; path printed last; `--json`.
+- [x] 5.3 `[guards] provisioned`: per-worktree hooks path refusing push and foreign-branch
+      commits, then chaining the project's own hook.
+
+## 6. Verification
+
+- [x] 6.1 Core: which checks run, placeholders per branch (`{target}`, `{base}`, `{name}`), the
+      cache key (commit, check, argv, setup argv), base-broken classification.
+- [x] 6.2 Runner: setup and `setup_on`, timeouts in awake time, process-group kill, output saved
+      per check, every gate check run even after a failure.
+- [x] 6.3 `git paw verify [<branch>...] [--check] [--json]`: where `land` would run (clean
+      worktree, refusal when dirty, scratch worktree otherwise).
+
+## 7. Landing
+
+- [x] 7.1 Core: branch set (named, bare, `--all`, no-config dry run), targets (`[branches.*]`,
+      `--into`), stacking and parents, forecast from merge-tree results with tick-only overlaps,
+      the order, the plan text and JSON.
+- [x] 7.2 Tick merge: a conflict over checkbox ticks alone in a `[land] ticks` file keeps every
+      tick.
+- [x] 7.3 Local mode: journal, rebase where the branch is (clean worktree, scratch worktree),
+      gate, fast-forward the target (refusing when a checked-out target has dirty files it would
+      change), restore on conflict, failed gate and signal, `refs/paw/held/<branch>`, holds.
+- [x] 7.4 Activity: process working directories (`/proc` on Linux, one `lsof` call on macOS),
+      recent changes (index, `HEAD` log, changed files) not counting git-paw's own writes, index
+      lock; skip, warn or exit codes as specified.
+- [x] 7.5 Host mode: fetch, the `state` contract and request picking, push with upstream, push
+      with lease, request opening, merged requests recorded (`landed.json`, `usage.jsonl`),
+      retarget, restack with `--onto <recorded tip>`, approved rewrites marked, remote copies
+      (`--rewrite-remote`, fast-forward first, refuse when behind).
+- [x] 7.6 `git paw land [<branch>...] [--all] [--dry-run] [--into] [--force] [--rewrite-remote]
+      [--json]` and its prompts; `--strategy` reserved for v0.25.x.
+
+## 8. Status, clean, doctor, help
+
+- [x] 8.1 `git paw status [<branch>] [--json]` and bare `git paw`.
+- [x] 8.2 `git paw clean [<branch>...] [--all] [--force] [--json]`, including remote deletes in
+      host mode.
+- [x] 8.3 `git paw doctor [--fix] [--json]`: git version, config, commands found, host login,
+      worktree folder ignored, moved clone, recorded worktrees vs git and disk, journals left by a
+      killed `land`, usage counts per week and project, v0.23.0 leftovers and `--fix`.
+- [x] 8.4 `git paw help agents` and `git paw completions <shell>`.
+
+## 9. Docs and release
+
+- [x] 9.1 README: what changed and why, who should stay on v0.23.0, how to move.
+- [x] 9.2 Docs: first-hour page, config reference, CLI reference, landing guide, host presets,
+      harness hook snippets, migration page; remove pages for removed features.
+- [x] 9.3 CHANGELOG BREAKING entry; CI without tmux; `AGENTS.md` for contributors.
+
+## 10. Done
+
+- [x] 10.0 Gaps against the plan, found by reading the finished code (2026-12-23). Each with a test:
+  - [x] a. A restore never resets a branch that gained commits or has uncommitted changes: it is
+        left and reported with both tips; a killed `land`'s scratch worktrees are removed.
+  - [x] b. `clean` and `status` count a branch as landed only while its tip is the one that landed;
+        a merged request with newer local commits starts a new request.
+  - [x] c. A remote copy with commits the local branch lacks is never overwritten, not even with
+        `--rewrite-remote`; a branch with none of its own is fast-forwarded first; a merge of the
+        target the host added is dropped when restacking.
+  - [x] d. A bare `land` leaves out a branch stacked on a held one that it left out.
+  - [x] e. Parallel `provision`s never share a port slot or lose a record.
+  - [x] f. Untracked files hold a landing and refuse a `verify`: the gate would see them, the commit
+        wouldn't.
+  - [x] g. A named branch lands with a warning while a process works in its worktree; a bare
+        host-mode `land` takes only branches git-paw pushed or follows.
+  - [x] h. A failed host command or a refused push is tried again by the next bare `land`; only a
+        failed gate or a conflict keeps a branch out.
+  - [x] i. An error midway still reports and logs what already landed; Ctrl-C at a prompt stops.
+  - [x] j. A check whose background child keeps its output open can't hang `land`.
+  - [x] k. Host mode's plan lists each push, force-push and retarget, and marks approved requests.
+  - [x] l. `doctor --fix` clears the rest of v0.23.0's leftovers, adopts its worktrees, keeps a gone
+        worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
+  - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
+        project.
+- [x] 10.1 `just verify` passes; production lines under 12k: 11,997, against v0.23.0's 87,025.
+      Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
+      `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
+- [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
+      unless it says otherwise:
+  - [x] a. A bare `land` leaves out branches and requests that aren't ours, and a fork's request never
+        counts as the branch's own.
+  - [x] b. A missing target leaves out that branch only, with the command that makes it; `--into` moves
+        only what would land on the default branch.
+  - [x] c. The plan names each branch's tip and a change to git-paw's own config.
+  - [x] d. A merge commit with changes of its own, files the checks leave, and a rebase git refuses hold
+        the branch with the reason; a rebase stopped halfway is left alone by every command.
+  - [x] e. A killed `land` is undone also when the worktree was deleted since.
+  - [x] f. A `land` refused after it landed or tried a branch exits 1, and still says what it did.
+  - [x] g. A failed push that arrived counts as pushed; host commands have a time limit, and say what
+        failed.
+  - [x] h. `clean` and `status` agree on what landed; `clean` keeps a parent's record while a child
+        needs it, and a remote copy with someone else's commits or a child's request; old check output
+        goes.
+  - [x] i. `provision` makes a deleted worktree again, never overwrites a copied file that was edited,
+        and waits its turn when many run at once.
+  - [x] j. A config file that can't be read stops the command; `init` moves v0.23.0's user-level files
+        aside; each v0.23.0 key says what became of it.
+  - [x] k. `status <branch>` shows a hold in full; `doctor` names a moved clone, a host `state` that
+        prints too little and a failing login.
+  - [x] l. git's own variables from a hook don't lead git-paw to another repository.
+  - [x] m. Docs and specs in line with all of this.
+
+      From the second round, each with a test:
+  - [x] n. A push nobody saw arrive, or a merge whose head is unknown, never lets `clean` or `land` take
+        unlanded commits for landed.
+  - [x] o. A stack of any depth lands one branch at a time with a `clean` after each, also when a parent
+        was removed by its harness, or merged and deleted by hand.
+  - [x] p. `doctor --fix` and `init` change nothing behind a `.git-paw` that links out of the repository.
+  - [x] q. `clean` keeps everything of a branch whose request can't be read, tries a refused remote
+        delete again, and forgets a branch deleted by hand.
+  - [x] r. Every git command that can wait on a remote, a hook or a signing key stops on a signal and
+        after a limit; a signal between two checks starts no other.
+  - [x] s. `land` with no config lands only named branches; a named branch left out makes the run exit 3;
+        `stopped_by` says what ended one early.
+  - [x] t. `status` takes its next step from the rule `land` uses, names a missing target, and compares
+        only branches that share a file.
+  - [x] u. A fork's request counts only when followed or opened by the person's own login, which is
+        remembered; `doctor` names every field a host's `state` leaves out.
+  - [x] v. A worktree made again keeps its port slot; one beside the repository is one record.
+
+      From the third round, each with a test unless it is only wording:
+  - [x] w. A request updated on the host, squash-merged and deleted there counts as landed, with no
+        second request.
+  - [x] x. A request sent to a branch with `--into` stays there; a retarget with no push is recorded.
+  - [x] y. A host that prints no links doesn't hold every branch, and one that can't answer for a
+        deleted parent holds the child instead of moving its request back.
+  - [x] z. `clean` gives up a named parent that hasn't landed, never calls new work under an old name
+        landed, goes on after a branch that fails, and always says what it did.
+  - [x] aa. The plan names children that will be force-pushed, and the forecast sees a renamed folder.
+  - [x] ab. A file name can't print a line of its own; `init` copies nothing in through a linked config.
+  - [x] ac. `status` shows a merge it can't match to a commit as unclear, not as one to record.
+  - [x] ad. A fix pushed after the host merged and deleted the branch is refused, not taken as landed.
+  - [x] ae. A request whose recorded target was deleted goes where its type lands.
+  - [x] af. The forecast asks git about a shared folder only when one side deleted files in it.
+  - [x] ag. Fourteen gaps the test review found have a test, each seen to fail on broken code.
+- [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
+- [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
+      a first landed branch.

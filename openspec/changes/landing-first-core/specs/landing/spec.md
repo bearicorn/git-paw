@@ -1,0 +1,486 @@
+## Purpose
+
+Landing finished branches safely: which branches, onto what, in what order, rebased and gated
+once on the commit that lands, then fast-forwarded (local mode) or pushed and followed through
+their requests until they merge (host mode), with every failure put back where it was.
+
+## ADDED Requirements
+
+### Requirement: Which branches
+
+`git paw land <branch>...` SHALL land the named branches in that order; `--all` SHALL take, in
+local mode, every branch with a worktree git-paw set up or adopted or of a configured type, and in
+host mode every branch git-paw pushed or follows a request for (another branch is taken by naming
+it); a bare `land` SHALL take the same set, show the plan and ask at a terminal, and off one SHALL
+refuse, exiting 2, naming branch names or `--all`. A named branch built on an unlanded branch that
+isn't taken SHALL say in the plan whose commits go along. In a repository with no git-paw config, a
+real `land` that names no branch SHALL refuse, exiting 2 and naming the branches ahead of the base,
+since nothing says which are the person's; a `--dry-run` SHALL show them all.
+
+#### Scenario: Bare land off a terminal
+
+- **WHEN** `git paw land` runs with stdin not a terminal
+- **THEN** it exits 2 and its message names `--all`
+
+#### Scenario: No config yet
+
+- **GIVEN** a repository with no git-paw config and `feat/x` ahead of `main`
+- **WHEN** `git paw land --all` runs, then `git paw land --all --dry-run`, then `git paw land feat/x`
+- **THEN** the first exits 2 naming `feat/x`, with `main` unchanged; the second plans it; the third lands it
+
+#### Scenario: Whose commits go along
+
+- **GIVEN** `feat/child` built on `feat/parent`, which hasn't landed
+- **WHEN** `git paw land feat/child` runs
+- **THEN** the plan says that `feat/parent`'s commits go along
+
+### Requirement: What is left out
+
+A `land` that names no branch SHALL leave out, listing each with the reason and the way on: a branch
+unchanged since a failed gate or a conflict held it; a branch built on one left out; a branch whose
+remote copy git-paw neither made nor pushed first; and, once git-paw knows who opens its own
+requests, a branch whose request someone else opened. git-paw SHALL remember the person's login from the
+requests it opened, also once those branches are cleaned away. Naming such a branch SHALL land it. A
+branch held for any other reason SHALL be tried again. A named branch left out although it has work,
+because its target is missing or its name matches two types, SHALL make the run exit 3 when the
+others land.
+
+#### Scenario: A held branch is left out
+
+- **GIVEN** a branch held by a failed gate and unchanged since
+- **WHEN** `git paw land --dry-run --json` runs
+- **THEN** the plan has no items, and `left_out` gives the hold as the reason
+
+#### Scenario: A branch built on a held one
+
+- **GIVEN** `feat/child` built on `feat/parent`, which a failed gate holds
+- **WHEN** `git paw land --all` runs
+- **THEN** both are left out, `feat/child` as waiting on `feat/parent`, and the target is unchanged
+
+#### Scenario: A named branch with no target
+
+- **GIVEN** a type whose branches land on `release`, which doesn't exist
+- **WHEN** `git paw land feat/a fix/b` runs, with `fix/b` of that type
+- **THEN** `feat/a` lands, `fix/b` is left out with the command that makes `release`, and it exits 3
+
+#### Scenario: A hold no commit would fix
+
+- **GIVEN** a branch held because `[land] request` failed after its push
+- **WHEN** `git paw land --all` runs once the host answers again
+- **THEN** its request is opened
+
+#### Scenario: Host mode's bare set
+
+- **GIVEN** host mode, `feat/a` pushed by git-paw and `feat/private` never pushed
+- **WHEN** `git paw land --all` runs
+- **THEN** only `feat/a` is taken, and the plan lists `feat/private` among the other branches
+
+#### Scenario: A branch someone else pushed
+
+- **GIVEN** local mode and `feat/theirs`, whose remote copy git-paw didn't push
+- **WHEN** `git paw land --all` runs, then `git paw land feat/theirs`
+- **THEN** the first exits 2 with `feat/theirs` left out, saying to name it to land it; the second lands it
+
+#### Scenario: A request someone else opened
+
+- **GIVEN** host mode, a request git-paw opened for `feat/mine`, and one that `them` opened for `feat/theirs`
+- **WHEN** `git paw land --all` runs
+- **THEN** it takes `feat/mine` and leaves out `feat/theirs`, saying that `them` opened its request
+
+### Requirement: Targets
+
+Each branch SHALL land on its type's `land` branch, or else on the default branch; in host mode a
+stacked branch's request SHALL target its parent. `--into <branch>` SHALL replace the target of a
+single named branch, and with several branches only the target of those that would land on the
+default branch; in host mode a stacked branch SHALL keep its parent, and a request already sent to
+a branch SHALL stay there in later runs until another `--into` moves it. A branch whose target doesn't
+exist SHALL be left out, named or not, saying what to do about it, and the others SHALL still land.
+
+#### Scenario: Landing into another branch
+
+- **GIVEN** `feat/a`, which lands on `main`, and `fix/b`, whose type lands on `release`
+- **WHEN** `git paw land feat/a fix/b --into next --dry-run` runs, then `git paw land fix/b --into next --dry-run`
+- **THEN** the first plan lands `feat/a` on `next` and `fix/b` on `release`; the second lands `fix/b` on `next`
+
+#### Scenario: Into another branch, over several days
+
+- **GIVEN** host mode and a request that `git paw land feat/a --into release` opened
+- **WHEN** `git paw land --all` runs later
+- **THEN** the request still targets `release`
+
+#### Scenario: The branch an earlier `--into` chose is gone
+
+- **GIVEN** that request, and `release` deleted on the remote since
+- **WHEN** `git paw land` runs
+- **THEN** the branch goes where its type lands, and its merge there is recorded
+
+#### Scenario: A target that doesn't exist
+
+- **GIVEN** `fix/b`, whose type lands on `release`, and no branch `release`
+- **WHEN** `git paw land feat/a fix/b` runs
+- **THEN** `feat/a` lands, and `fix/b` is left out with the command `git branch release main`
+
+### Requirement: Dry run
+
+`git paw land --dry-run` SHALL print the plan (order, each branch's tip, targets, parents, forecast
+collisions) and change nothing; with no config it SHALL take every branch ahead of the base. The
+plan SHALL say when a branch changes `.git-paw/config.toml`, which counts only once it landed. In
+host mode the plan SHALL list each push, force-push with the remote tip it replaces, new request,
+retarget and merge to record, and mark a force-push that rewrites an approved request.
+
+#### Scenario: Old tips and git-paw's own config
+
+- **GIVEN** a branch that changes `.git-paw/config.toml`
+- **WHEN** `git paw land <branch> --dry-run` runs
+- **THEN** the plan names the branch's tip and says that it changes `.git-paw/config.toml`
+
+#### Scenario: Host mode's steps
+
+- **GIVEN** a parent whose request merged and a child whose request is approved
+- **WHEN** `git paw land --dry-run` runs
+- **THEN** the plan records the parent's merge, force-pushes the child marked as rewriting an approved request, and retargets it, and nothing is pushed
+
+#### Scenario: No config
+
+- **GIVEN** a repository with no git-paw config and two branches ahead of `main`
+- **WHEN** `git paw land --dry-run --json` runs
+- **THEN** it exits 0, lists both branches, says no branch type matched, and `main` is unchanged
+
+### Requirement: Order and stacking
+
+Branches SHALL land in the order named, or else ordered so that branches without conflicts go
+first; a branch built on another branch in the set (its parent) SHALL land after it and SHALL NOT
+replay the parent's commits.
+
+#### Scenario: A stacked child
+
+- **GIVEN** `feat/child` built on `feat/parent`, both named child first
+- **WHEN** `git paw land feat/child feat/parent` runs
+- **THEN** `feat/parent` lands first, and `main`'s history holds the parent's commit once
+
+### Requirement: Forecast
+
+Before landing, git-paw SHALL forecast, without touching any worktree, which branches conflict
+with the target or with each other, and mark a branch that collides with an earlier one to
+restack after it.
+
+#### Scenario: Two branches change one file
+
+- **GIVEN** `feat/a` and `feat/b` both write `same.txt`
+- **WHEN** both are landed in that order
+- **THEN** the plan shows `feat/b` colliding with `feat/a`, `feat/a` lands, and `feat/b` is held naming `same.txt`, its tip unchanged
+
+#### Scenario: A file with an odd name
+
+- **GIVEN** a branch and its target that both write a file whose name has a space, quotes and an `å`
+- **WHEN** `git paw land <branch> --json` runs
+- **THEN** the forecast and the hold name the file as it is, without git's quoting
+
+### Requirement: Tick merges
+
+git-paw SHALL resolve a rebase conflict in a `[land] ticks` file (default every `tasks.md`) that is
+made only of checkbox ticks by keeping every tick.
+
+#### Scenario: Two branches tick different boxes
+
+- **GIVEN** `feat/one` ticks the first box of `tasks.md` and `feat/two` the second
+- **WHEN** both land
+- **THEN** `tasks.md` on `main` has both boxes ticked
+
+### Requirement: The gate runs once on the commit that lands
+
+Each branch SHALL be rebased onto its target, then gated on the rebased commit with the gate the
+target's side configures, never one the branch brings. On a conflict the branch SHALL stay on its
+old tip; on a failed gate it SHALL be put back there, the rebased commit kept as
+`refs/paw/held/<branch>`, and the hold recorded with the failed checks and their saved output. A
+branch that gained commits or uncommitted changes meanwhile SHALL NOT land and SHALL never be reset:
+it stays as it is, and the hold names both tips.
+
+#### Scenario: A failed gate
+
+- **GIVEN** a branch that fails the gate after rebasing
+- **WHEN** `git paw land <branch> --json` runs
+- **THEN** it exits 3, the branch is back on its old tip, the target is unchanged, `refs/paw/held/<branch>` is the rebased commit, and the outcome names the check and its output file
+
+#### Scenario: A commit made while the gate ran
+
+- **GIVEN** an agent that commits in the branch's worktree while its gate runs and fails
+- **WHEN** the landing ends
+- **THEN** the branch is on the agent's commit, and the hold names it and the tip from before the landing
+
+#### Scenario: A branch that loosens the gate
+
+- **GIVEN** a branch that sets `gate = []` in `.git-paw/config.toml`, and a gate on the base that fails for it
+- **WHEN** the branch is landed
+- **THEN** it is held
+
+#### Scenario: Files the checks leave behind
+
+- **GIVEN** a check that passes and leaves a file git neither tracks nor ignores
+- **WHEN** `git paw land <branch>` runs, then, with the file deleted, `git paw land <branch> --force`
+- **THEN** the first holds the branch naming the file, its tip unchanged, and keeps no result; the second runs the check again and lands the branch
+
+### Requirement: Nothing is lost by the rebase
+
+A merge commit on the branch that holds changes neither side made SHALL hold the branch naming the
+files, since a rebase would drop them; any other merge commit SHALL be dropped by the rebase. When
+git refuses a rebase without a conflict, the hold SHALL say what git said.
+
+#### Scenario: A merge with changes of its own
+
+- **GIVEN** a branch that merged `main` and added a file in the merge commit
+- **WHEN** the branch is landed
+- **THEN** it exits 3 naming the file, and the branch keeps its tip
+
+#### Scenario: A plain merge
+
+- **GIVEN** a branch that merged `main` with nothing added
+- **WHEN** the branch is landed
+- **THEN** it lands, and `main` has no merge commit
+
+#### Scenario: A hook that refuses the rebase
+
+- **GIVEN** a `pre-rebase` hook that fails with a message
+- **WHEN** the branch is landed
+- **THEN** it is held with that message and no conflicted files, its tip unchanged
+
+### Requirement: Local mode moves the target by fast-forward only
+
+In local mode a gated branch SHALL land by fast-forwarding its target; when the target is checked
+out with uncommitted changes to files the landing changes, the branch SHALL be held naming them.
+
+#### Scenario: Uncommitted changes in the main checkout
+
+- **GIVEN** `main` checked out with an uncommitted edit to `README.md`, and a branch that changes it
+- **WHEN** the branch is landed
+- **THEN** it exits 3, `main` is unchanged, and the outcome names `README.md`
+
+#### Scenario: The target edited while the gate ran
+
+- **GIVEN** `main` checked out, and `README.md` edited there while the gate of a branch that changes it runs
+- **WHEN** the gate passes
+- **THEN** the branch is held naming `README.md`, `main` is unchanged and the edit is still there
+
+### Requirement: Worktrees in use
+
+A branch whose worktree has a process working in it or changes in the last two minutes SHALL be
+skipped as in use, unless named, when it SHALL land with a warning naming what is there; git's index
+lock, and a rebase or bisect stopped halfway there, SHALL skip a named one too. One with uncommitted
+changes SHALL be held naming the files, even with `--force`, and one with untracked files that git
+doesn't ignore SHALL be held naming them, unless named with `--force`. `land` SHALL refuse to run
+from a task worktree, and a bare land whose branches were all skipped as in use SHALL exit 2.
+
+#### Scenario: A process working in the worktree
+
+- **GIVEN** a process whose working directory is the branch's worktree
+- **WHEN** `git paw land --all --json` runs
+- **THEN** the outcome is `skipped` and it exits 2; named, the branch lands with a warning
+
+#### Scenario: A rebase stopped halfway
+
+- **GIVEN** a branch whose worktree has a rebase stopped at a conflict
+- **WHEN** `git paw land <branch>` runs
+- **THEN** the outcome is `skipped`, and the branch and the stopped rebase are as they were
+
+#### Scenario: Untracked files
+
+- **GIVEN** a branch whose worktree has a file git neither tracks nor ignores
+- **WHEN** `git paw land <branch>` runs, then with `--force`
+- **THEN** the first exits 3 naming the file, with no check run; the second lands the branch and leaves the file
+
+#### Scenario: Uncommitted changes in the branch's worktree
+
+- **GIVEN** a provisioned branch with an uncommitted edit
+- **WHEN** `git paw land <branch> --force --json` runs
+- **THEN** it exits 3 and the outcome names the edited file
+
+#### Scenario: Landing from a task worktree
+
+- **WHEN** `git paw land <branch>` runs inside a worktree git-paw provisioned
+- **THEN** it exits 2 saying to run it from the main checkout
+
+### Requirement: Signals put back what was rebased
+
+On Ctrl-C, `SIGTERM` or `SIGHUP`, at a question too, `land` SHALL put every branch it rebased back
+on its old tip and exit 128 plus the signal number; after a signal or an error it SHALL still
+report and record what landed before. A journal written before each rebase SHALL let the next
+`land` or `doctor --fix` restore after a kill and remove its scratch worktrees; neither SHALL touch
+a landing that still runs.
+
+#### Scenario: Interrupted during the gate
+
+- **GIVEN** a gate check that sends `SIGINT` to `land`
+- **WHEN** the branch is landed
+- **THEN** it exits 130, the branch and target are unchanged and no journal is left
+
+#### Scenario: Killed during the gate
+
+- **GIVEN** a `land` killed while a check ran in a scratch worktree
+- **WHEN** the next `land` runs
+- **THEN** it first puts the branch back on its old tip and removes the scratch worktree
+
+#### Scenario: Killed, and the worktree deleted since
+
+- **GIVEN** a `land` killed after it rebased a branch in its worktree, whose folder was then deleted
+- **WHEN** the next `land` or `doctor --fix` runs
+- **THEN** the branch is back on its old tip
+
+### Requirement: Host mode pushes and follows requests
+
+In host mode git-paw SHALL fetch, push each gated branch with its upstream set, open one request per
+branch with `[land] request` (a child's targeting its parent), and on later runs read each request
+with `[land] state`: a merged request marks the branch landed, a closed one holds it. A request from
+a fork, whose branch only shares the name, SHALL NOT count as the branch's unless git-paw followed
+it, or the person's own login opened it from a commit git-paw pushed. Commits made since a request
+merged SHALL get a request of their own; when nothing tells which commits a merge took in, the branch
+SHALL be held and nothing deleted. With
+`[land] checks = "none"` no check SHALL run, the request's CI being the gate. A host command that
+fails or gives no answer in two minutes, and a refused push, SHALL hold the branch with the reason:
+what the command said on stderr, or else on stdout, or that it said nothing; after one host command
+gave no answer, the rest of the run SHALL NOT wait for another. A push git reports as failed SHALL
+count as pushed when the remote has the commit; while that can't be seen, its commits SHALL NOT be
+taken for merged. A git command that waits on a remote or on a program of the project's SHALL stop on
+a signal, except the fast-forward of the target's own checkout, and after 10 minutes for a fetch or
+60 for the rest.
+
+#### Scenario: Running again changes nothing
+
+- **GIVEN** two branches pushed with open requests
+- **WHEN** `git paw land --all` runs again
+- **THEN** the outcomes are `up_to_date` and `waiting`, and no second request is opened
+
+#### Scenario: A closed request
+
+- **GIVEN** a branch whose request was closed unmerged
+- **WHEN** `git paw land <branch>` runs
+- **THEN** it exits 3, naming reopening the request as the way on
+
+#### Scenario: A fork's branch of the same name
+
+- **GIVEN** a branch with no request, and an open one from a fork whose branch has the same name
+- **WHEN** git-paw picks the branch's request
+- **THEN** it finds none
+
+#### Scenario: The request's CI is the gate
+
+- **GIVEN** `[land] checks = "none"`
+- **WHEN** a branch is landed
+- **THEN** it is pushed and no check runs
+
+#### Scenario: A host that doesn't answer
+
+- **GIVEN** a `[land] state` command that runs past two minutes
+- **WHEN** a branch is landed
+- **THEN** it is held saying there was no answer, and nothing is pushed
+
+#### Scenario: A failed push that arrived
+
+- **GIVEN** a push that reaches the remote although git reports a failure
+- **WHEN** a branch is landed
+- **THEN** its request is opened, and it exits 0
+
+#### Scenario: A push nobody saw arrive
+
+- **GIVEN** a request at a branch's first commit, and a push of its second that was cut off with the remote out of reach
+- **WHEN** the request merges and `git paw clean` runs
+- **THEN** the branch stays at its second commit
+
+#### Scenario: Commits after the merge
+
+- **GIVEN** a branch whose request was squash-merged and that gained a commit since
+- **WHEN** `git paw land --all` runs, then `git paw land <branch>`
+- **THEN** the first records it as landed and says it has a commit since; the second opens a new request with only that commit
+
+### Requirement: Restacking after a parent merges
+
+When a parent's request merges, a child SHALL be rebased with `--onto` the target from its
+recorded parent tip, so a squash merge leaves no parent commits in it, force-pushed with a lease
+on the tip git-paw pushed, and its request retargeted. That SHALL also hold for a parent that was
+cleaned away, removed with `provision --remove --delete`, or deleted by hand before git-paw saw its
+merge, and at each level of a deeper stack.
+
+#### Scenario: Squash-merged parent
+
+- **GIVEN** `feat/a` squash-merged on the host and `feat/b` stacked on it
+- **WHEN** `git paw land --all` runs
+- **THEN** `feat/a` is `landed`, `feat/b` is `pushed` with only its own commit above `main`, and its request targets `main`
+
+#### Scenario: The host merges and deletes the branch while the gate runs
+
+- **GIVEN** a branch with an open request and a new commit, which the host merges and deletes during the gate
+- **WHEN** the gate passes
+- **THEN** the push is refused and it exits 3, and a later `clean` keeps the branch with its new commit
+
+#### Scenario: A parent deleted by hand
+
+- **GIVEN** a merged parent whose local branch the person deleted, and a child stacked on it
+- **WHEN** `git paw land <child>` runs
+- **THEN** the child is `pushed` with only its own commit above `main`, and its request targets `main`
+
+#### Scenario: Three levels
+
+- **GIVEN** three stacked branches with a request each
+- **WHEN** they merge one at a time, with `git paw land --all` and `git paw clean` after each
+- **THEN** each next one is left with only its own commits, and at the end no record is left
+
+#### Scenario: A retarget the host refuses
+
+- **GIVEN** a merged parent and a `[land] retarget` command that fails
+- **WHEN** `git paw land --all` runs, then again once the command works
+- **THEN** the first exits 3 with what the command said; the second retargets the child's request
+
+### Requirement: Commits git-paw didn't push
+
+Commits the remote copy has and the local branch lacks SHALL never be overwritten: a branch with
+none of its own SHALL be fast-forwarded to them first, and any other held, naming the
+`git pull --rebase` command. A push that rewrites other commits git-paw didn't push SHALL be
+skipped, unless the person says yes at a terminal or passes `--rewrite-remote`. A merge of the
+target the host added to the remote copy SHALL count as nothing new, and SHALL be dropped, saying
+so, by the next push.
+
+#### Scenario: A copy the person pushed
+
+- **GIVEN** a branch the person pushed, behind a target that moved
+- **WHEN** `git paw land <branch>` runs off a terminal, then with `--rewrite-remote`
+- **THEN** the first skips it, exiting 3, leaving the remote copy; the second replaces it
+
+#### Scenario: Commits on both sides
+
+- **GIVEN** a reviewer's commit on the remote copy and a new local commit
+- **WHEN** `git paw land <branch> --rewrite-remote` runs
+- **THEN** it exits 3 naming the `git pull --rebase` command, and the remote copy is unchanged
+
+#### Scenario: A push while the gate ran
+
+- **GIVEN** someone who pushes to the remote copy while the branch's gate runs
+- **WHEN** the gate passes
+- **THEN** it exits 3, the remote copy keeps their commit, and the branch is back on its old tip
+
+#### Scenario: The host's update-branch merge
+
+- **GIVEN** a host that merged the target into the remote copy
+- **WHEN** `git paw land --all` runs, then again after a new local commit
+- **THEN** the first pushes nothing; the second pushes the branch's own commits without that merge
+
+### Requirement: Exit codes
+
+`land` SHALL exit 0 when every branch is done or waits on a parent's request, 3 when any is held
+or skipped, 2 when nothing was attempted, and 1 on an error. A refusal after a branch was landed or
+tried SHALL count as an error, and the output SHALL still list what was done before it.
+
+#### Scenario: Nothing left to land
+
+- **WHEN** `git paw land --all` finds no branch ahead of its target
+- **THEN** it exits 2
+
+#### Scenario: Another land holds the only target
+
+- **GIVEN** a `land` onto `main` that still runs
+- **WHEN** a second `git paw land feat/x` onto `main` runs
+- **THEN** it exits 2, with no check run and `main` unchanged
+
+#### Scenario: Another land holds the second target
+
+- **GIVEN** `feat/a`, which lands on `main`, `fix/b`, which lands on `release`, and another `land` onto `release` that still runs
+- **WHEN** `git paw land feat/a fix/b` runs
+- **THEN** `feat/a` is reported as `landed`, and it exits 1

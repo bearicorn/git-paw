@@ -1,0 +1,150 @@
+## Purpose
+
+Removing what landed branches leave behind (worktrees, branches git-paw created, remote copies it
+pushed, held refs and records) without ever losing work that hasn't landed.
+
+## ADDED Requirements
+
+### Requirement: Clean landed branches
+
+`git paw clean [--json]` SHALL remove the worktree of every branch that has landed, and delete the
+branch only when git-paw created it. A branch has landed when git-paw recorded it so, its request
+merged, or its tip is in the target and it holds work of its own; commits made since SHALL make it
+count as not landed. A worktree whose folder is already gone SHALL still have `on_remove` run, from
+the main checkout, and its port slot freed, and its branch SHALL stay unless it landed. A branch
+whose target a running `land` holds SHALL be kept, exiting 3 when it would have been cleaned. The
+record of a landed branch SHALL stay while a branch stacked on it hasn't landed, since moving that
+one needs it, however it is removed. When a branch's request can't be read, all of that branch SHALL
+stay, exiting 3 with the reason. The record of a branch deleted by hand before it landed SHALL go,
+unless a branch stacked on it needs it. A branch whose cleaning fails, such as at its `on_remove`
+hook, SHALL be kept with the reason, exiting 3, and the others SHALL still be cleaned. `status` SHALL use the same rule for what has landed.
+
+#### Scenario: One landed, one not
+
+- **GIVEN** two provisioned branches, one landed and one with no commits yet
+- **WHEN** `git paw clean --json` runs
+- **THEN** only the landed one is cleaned, its branch deleted; the other's worktree stays
+
+#### Scenario: New work since it landed
+
+- **GIVEN** a landed branch with one more commit
+- **WHEN** `git paw clean` runs
+- **THEN** its worktree and branch stay
+
+#### Scenario: A worktree deleted by hand
+
+- **GIVEN** a provisioned, unlanded branch whose worktree folder was deleted
+- **WHEN** `git paw clean` runs
+- **THEN** `on_remove` has run, git no longer lists the worktree, and the branch stays
+
+#### Scenario: A new branch with nothing on it
+
+- **GIVEN** a provisioned branch with no commit of its own, whose tip `main` contains
+- **WHEN** `git paw clean` runs
+- **THEN** its worktree and branch stay
+
+#### Scenario: A branch stacked on the one cleaned
+
+- **GIVEN** a parent that landed and a child that a failed gate holds
+- **WHEN** `git paw clean` runs, the parent's branch is deleted, and the child is landed after a fix
+- **THEN** the child is pushed with only its own commits above `main`
+
+#### Scenario: A request that can't be read
+
+- **GIVEN** a branch whose request merged, and a `[land] state` command that now fails
+- **WHEN** `git paw clean` runs
+- **THEN** it exits 3 with what the command said, and the worktree, branch and record stay
+
+#### Scenario: A branch deleted by hand
+
+- **GIVEN** a branch held by a failed gate, deleted with `git branch -D`
+- **WHEN** `git paw clean --json` runs
+- **THEN** its record is gone and `forgotten` is true
+
+#### Scenario: A hook that fails
+
+- **GIVEN** two landed branches, the first with an `on_remove` that fails
+- **WHEN** `git paw clean` runs
+- **THEN** it exits 3 saying why the first stays, and the second is gone
+
+#### Scenario: A name used again
+
+- **GIVEN** a parent cleaned away, its record kept for a child, and a new branch of the same name with new work
+- **WHEN** `git paw clean` runs
+- **THEN** the new branch stays, and nothing says it landed
+
+#### Scenario: A landing that still runs
+
+- **GIVEN** a running `land` onto `main`
+- **WHEN** `git paw clean <branch>` runs for a branch that lands there
+- **THEN** it exits 3 saying so, and the worktree stays
+
+### Requirement: Named and all
+
+`git paw clean <branch>...` SHALL also clean named branches that haven't landed, keeping their
+branches and following them no longer, also when others are stacked on them; `--all` SHALL clean every
+branch git-paw follows. A worktree with uncommitted changes
+SHALL be kept, exiting 3, unless the person says yes at a terminal or passes `--force`; a worktree
+with a process working in it, or a rebase or bisect stopped halfway, SHALL be kept, even with `--all
+--force`. A worktree git-paw only adopted SHALL stay, with its setup undone.
+
+#### Scenario: Uncommitted changes
+
+- **GIVEN** a provisioned, unlanded branch with an uncommitted file
+- **WHEN** `git paw clean <branch>` runs off a terminal, then with `--force`
+- **THEN** the first exits 3 keeping the worktree; the second removes it and keeps the branch
+
+#### Scenario: Someone works in it
+
+- **GIVEN** a landed branch whose worktree has a process working in it
+- **WHEN** `git paw clean --all --force` runs
+- **THEN** it exits 3 naming the process, and the worktree stays
+
+#### Scenario: A worktree another tool made
+
+- **GIVEN** a worktree git-paw adopted
+- **WHEN** `git paw clean <branch>` runs
+- **THEN** `on_remove` has run and git-paw's record is gone, and the worktree and its files stay
+
+### Requirement: Remote copies in host mode
+
+In host mode, with `[land] delete_remote` (default true), `clean` SHALL delete a landed branch's
+remote copy with a lease, only when git-paw pushed every commit on it; otherwise it SHALL keep the
+remote copy and say so. While a branch stacked on it hasn't landed or moved, the remote copy SHALL
+stay too, since a host may close a request whose target is deleted; a later `clean` deletes it. A
+remote copy that couldn't be deleted SHALL make `clean` exit 3, and the next `clean` SHALL try again.
+
+#### Scenario: After a merge
+
+- **GIVEN** a branch git-paw pushed whose request merged
+- **WHEN** `git paw clean <branch> --json` runs
+- **THEN** the remote branch is gone and `deleted_remote` is true
+
+#### Scenario: A request that still targets it
+
+- **GIVEN** a merged parent, and a child whose request still targets the parent's remote copy
+- **WHEN** `git paw clean` runs, and again after the child landed
+- **THEN** the first keeps the parent's remote copy and the second deletes it
+
+#### Scenario: A delete the remote refuses
+
+- **GIVEN** a merged branch and a push that is refused
+- **WHEN** `git paw clean` runs, and again once pushes work
+- **THEN** the first exits 3 and says so; the second deletes the remote copy and the record
+
+#### Scenario: Someone else's commit on the remote copy
+
+- **GIVEN** a merged branch whose remote copy gained a commit git-paw didn't push
+- **WHEN** `git paw clean` runs
+- **THEN** the remote copy stays, and the reason names those commits
+
+### Requirement: Old check output
+
+`clean` SHALL drop check results and output older than 30 days, also of checks that never ended, SHALL
+keep the last gate of each branch git-paw follows, and SHALL say how many commits' output went.
+
+#### Scenario: After a month
+
+- **GIVEN** saved output of a branch git-paw no longer follows and of one still held, both 31 days old
+- **WHEN** `git paw clean` runs
+- **THEN** the first is gone and the held branch's stays
