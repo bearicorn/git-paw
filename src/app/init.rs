@@ -77,7 +77,7 @@ pub fn run(env: &Env, args: &InitArgs, out: &mut Output) -> Result<Exit> {
         false
     };
     let (dir, name) = if local {
-        let file = env.places.local_file(&env.main);
+        let file = env.places.local_file(&env.home);
         (
             file.parent().map(Path::to_path_buf).unwrap_or_default(),
             name_of(&file),
@@ -245,7 +245,7 @@ fn write_local(env: &Env, dir: &Path, name: &str, out: &mut Output) -> Result<Ex
         env.loaded.uncommitted && toml::from_str(t).is_ok_and(|v| version_of(&v) == Some(VERSION))
     });
     let body = moved.clone().unwrap_or_else(|| TEMPLATE.to_string());
-    let clone = env.main.canonicalize().unwrap_or_else(|_| env.main.clone());
+    let clone = env.home.canonicalize().unwrap_or_else(|_| env.home.clone());
     let body = body.replacen(
         "version = 3\n",
         &format!("version = 3\nclone = {:?}\n", clone.display().to_string()),

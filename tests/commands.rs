@@ -298,26 +298,43 @@ fn config_check_reads_the_file_of_the_worktree_it_runs_in() {
 }
 
 #[test]
-fn worktrees_of_a_bare_repository_share_their_records() {
+fn a_bare_repository_works_from_the_worktree_with_its_default_branch() {
+    use std::os::unix::fs::PermissionsExt;
     let r = Repo::new();
-    r.config(GATED);
     let proj = r.tmp.path().join("proj");
     let bare = proj.join(".bare");
     r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    r.git_in(&bare, &["worktree", "add", "-q", "-b", "side", "../side"]);
+    let (main, side) = (proj.join("main"), proj.join("side"));
+    let run = r.paw_in(&side, &["status"]).expect(2);
+    assert!(run.err().contains("default branch, main"), "{}", run.err());
     r.git_in(&bare, &["worktree", "add", "-q", "../main", "main"]);
-    let main = proj.join("main");
-    let run = r.paw_in(&main, &["status"]);
-    assert!(run.err().contains("gitdir: "), "{}", run.err());
-    std::fs::write(proj.join(".git"), "gitdir: ./.bare\n").unwrap();
-    let made = r.paw_in(&main, &["provision", "feat/x"]).expect(0);
-    let wt = std::path::PathBuf::from(made.out().lines().last().unwrap());
-    std::fs::write(wt.join("x.txt"), "x\n").unwrap();
-    r.git_in(&wt, &["add", "x.txt"]);
-    r.git_in(&wt, &["commit", "-q", "-m", "x"]);
-    let run = r.paw_in(&wt, &["land", "feat/x"]).expect(2);
-    assert!(run.err().contains("set up for feat/x"), "{}", run.err());
-    r.paw_in(&main, &["land", "feat/x"]).expect(0);
-    assert!(main.join("x.txt").exists());
+    // From another worktree too, the config goes where it can be committed.
+    r.paw_in(&side, &["init"]).expect(0);
+    let config = main.join(".git-paw/config.toml");
+    let gate = GATED.replace(r#"["sh", "-c", "test ! -f broken"]"#, r#"["./check.sh"]"#);
+    assert!(config.exists() && gate.contains("check.sh"));
+    std::fs::write(&config, gate).unwrap();
+    let check = main.join("check.sh");
+    std::fs::write(&check, "#!/bin/sh\ntest ! -e bad.txt\n").unwrap();
+    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.git_in(
+        &main,
+        &["add", ".git-paw/config.toml", ".gitignore", "check.sh"],
+    );
+    r.git_in(&main, &["commit", "-q", "-m", "config"]);
+    for (b, code) in [("feat/x", 0), ("feat/bad", 3)] {
+        let made = r.paw_in(&side, &["provision", b]).expect(0);
+        let wt = std::path::PathBuf::from(made.out().lines().last().unwrap());
+        let file = format!("{}.txt", &b[5..]);
+        std::fs::write(wt.join(&file), "x\n").unwrap();
+        r.git_in(&wt, &["add", &file]);
+        r.git_in(&wt, &["commit", "-q", "-m", "x"]);
+        let run = r.paw_in(&wt, &["land", b]).expect(2);
+        assert!(run.err().contains("set up for feat/"), "{}", run.err());
+        r.paw_in(&main, &["land", b]).expect(code);
+        assert_eq!(main.join(&file).exists(), code == 0);
+    }
 }
 
 #[test]

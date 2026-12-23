@@ -33,18 +33,17 @@ fn a_rebase_stopped_on_a_conflict_is_aborted() {
     let (old, onto) = (r.tip("feat/x"), r.tip("main"));
     let env = r.env(&f);
     env.git.rebase(&wt, &onto, None).unwrap();
-    assert!(env.git.rebase_in_progress(&wt).unwrap().is_some());
+    assert!(env.git.own_rebase(&wt).unwrap().is_some());
     let entry = JournalEntry {
         branch: "feat/x".into(),
         worktree: wt.display().to_string(),
         old_tip: old.clone(),
-        onto: Some(onto),
         phase: "rebasing".into(),
         ..JournalEntry::default()
     };
     journal(&r, &f, entry);
     restore(&r, &f);
-    assert!(env.git.rebase_in_progress(&wt).unwrap().is_none());
+    assert!(env.git.own_rebase(&wt).unwrap().is_none());
     assert_eq!(r.git_in(&wt, &["branch", "--show-current"]), "feat/x");
     assert_eq!(r.tip("feat/x"), old);
 }
@@ -61,7 +60,6 @@ fn a_rebase_that_ended_before_it_was_noted_is_undone() {
         branch: "feat/x".into(),
         worktree: wt.display().to_string(),
         old_tip: old.clone(),
-        onto: Some(onto),
         phase: "rebasing".into(),
         ..JournalEntry::default()
     };

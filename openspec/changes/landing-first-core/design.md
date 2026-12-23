@@ -30,8 +30,11 @@ beyond that page.
   refuses after two seconds.
 - **v0.23.0's keys** are data, `presets/v2-keys.toml`: `init`, `config check` and the migration page say
   the same about each, and a test compares the page with the table.
-- **A bare repository with worktrees** has no main checkout; the folder around it stands in, so every
-  worktree shares one state folder, and `land` can tell a task worktree from the person's own.
+- **A bare repository with worktrees** has no main checkout; the worktree with the branch its `HEAD`
+  names stands in, for the config, the commands' folder and the target. State is named after the bare
+  repository itself, since that worktree may move.
+- **Whose rebase it is.** git-paw runs its rebases with `GIT_REFLOG_ACTION="git-paw rebase"`, and undoes
+  or resumes only one whose reflog says so, so a rebase the person did meanwhile is theirs.
 - **Same change, other id.** git's patch ids leave out spacing, so git-paw compares the patches byte for
   byte and lets the rebase replay every commit; one the target holds already drops out as empty.
 - **Where the build differs from the roadmap's plan.** The harness page shows generic hook commands, not

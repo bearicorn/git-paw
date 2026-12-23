@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 12,320, over by the fixes under 10.2 ah to
-      an, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 12,493, over by the fixes under 10.2 ah to
+      au, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -212,6 +212,17 @@
   - [x] am. Worktrees of a bare repository share their records; a config git ignores isn't passed over;
         `init --local` leaves a committed file; `config check` reads the worktree it runs in.
   - [x] an. A landed branch that stays after `clean` is never landed again empty.
+
+      From the fourth round, each with a test:
+  - [x] ao. A rebase the person did, while a gate ran or after a kill, is never undone.
+  - [x] ap. `clean` keeps edits, stashes and commits in any submodule, also ignored or dropped ones, and
+        lets a shallow one go.
+  - [x] aq. A child merged into a parent that had landed is held, and gets a new request; one landed in a
+        later run than its parent leaves the parent's commits out.
+  - [x] ar. A bare repository works from the worktree with its default branch, with no `.git` file.
+  - [x] as. Two alike commits count as two; a branch a type starts from is never rebased.
+  - [x] at. A branch landed on a release branch that is gone since is judged by the default branch.
+  - [x] au. `provision --name` refuses a name the remote has, and a plain name says where it starts from.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

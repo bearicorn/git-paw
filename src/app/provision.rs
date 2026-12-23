@@ -52,6 +52,16 @@ pub fn run(env: &Env, args: &ProvisionArgs, out: &mut Output) -> Result<Exit> {
         }
         _ => resolve_target(env, args.target.as_deref())?,
     };
+    if let Some(copy) = remote_copy(env, &branch)? {
+        let from = copy.trim_start_matches("refs/remotes/");
+        if args.name.is_some() {
+            return Err(PawError::refused(format!(
+                "{from} is there already, so {branch} isn't new: take another name, or set up that one with `git paw provision {}`",
+                crate::util::arg(&branch)
+            )));
+        }
+        out.note(&format!("{branch} starts from {from}, the remote's copy"));
+    }
     let (rec, done) = provision_branch(env, &branch, kind)?;
     report(&rec, &done, false, out);
     Ok(Exit::Done)
@@ -85,6 +95,13 @@ fn resolve_target(env: &Env, target: Option<&str>) -> Result<(String, Option<Str
             path.display()
         ))),
     }
+}
+
+/// The remote's copy of a branch that is only there so far.
+fn remote_copy(env: &Env, branch: &str) -> Result<Option<String>> {
+    let copy = format!("refs/remotes/{}/{branch}", env.loaded.config.land.remote);
+    let only = env.tip_of(branch)?.is_none() && env.git.tip(&copy)?.is_some();
+    Ok(only.then_some(copy))
 }
 
 /// Sets up the worktree for `branch`, making the worktree (and the branch)
@@ -158,12 +175,10 @@ pub fn provision_branch(
         let (id, path) = new_location(env, branch, "")?;
         let exists = env.tip_of(branch)?.is_some();
         // Someone's branch that is only on the remote so far: go on from there.
-        let copy = format!("refs/remotes/{}/{branch}", cfg.land.remote);
-        let theirs = !exists && env.git.tip(&copy)?.is_some();
-        let start = if exists {
-            None
-        } else if theirs {
-            Some(copy)
+        let copy = remote_copy(env, branch)?;
+        let theirs = copy.is_some();
+        let start = if exists || theirs {
+            copy
         } else {
             let base = env.loaded.base_name()?;
             Some(cfg.start_point(kind.as_deref(), &base))
@@ -225,7 +240,7 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
         )));
     };
     if delete && env.files.exists(Path::new(&rec.path)) {
-        let dirty = env.git.dirty_paths(Path::new(&rec.path), true)?;
+        let dirty = env.git.all_changes(Path::new(&rec.path))?;
         if !dirty.is_empty() {
             return Err(PawError::refused(format!(
                 "{} has uncommitted changes ({}); commit or discard them first",

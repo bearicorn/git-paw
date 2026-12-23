@@ -300,9 +300,9 @@ fn worktree_folder(env: &Env, fix: bool, checks: &mut Checks) -> Result<()> {
 
 /// A local file or state folder left behind by a moved or re-cloned repository.
 fn moved_clone(env: &Env, checks: &mut Checks) {
-    let name = crate::app::worktree::repo_name(env);
-    let here = env.main.canonicalize().unwrap_or_else(|_| env.main.clone());
-    let mine = env.places.local_file(&env.main);
+    let here = env.home.canonicalize().unwrap_or_else(|_| env.home.clone());
+    let name = here.file_name().unwrap_or_default().to_string_lossy();
+    let mine = env.places.local_file(&env.home);
     let dir = env.places.config.join("repos");
     for f in env.files.list_dir(&dir) {
         let fname = f

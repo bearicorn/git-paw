@@ -99,7 +99,7 @@ fn one<'e>(
         ));
     };
     if env.git.is_ancestor(&old, &target_tip)? {
-        record_landed(env, item, &old, "already in target")?;
+        record_landed(env, item, &old, None, "already in target")?;
         return Ok(Outcome::new(
             b,
             "landed",
@@ -114,12 +114,15 @@ fn one<'e>(
     }
     // Rebase onto the target unless the branch already sits on it; a stacked
     // branch whose parent was rebased here skips the parent's old commits.
-    let parent_old = item.parent.as_ref().and_then(|p| from.get(p));
+    let parent_old = match item.parent.as_ref().and_then(|p| from.get(p)) {
+        Some(sha) => Some(sha.clone()),
+        None => landed_under(env, item, &old, &target_tip)?,
+    };
     let rebase = parent_old.is_some() || !env.git.is_ancestor(&target_tip, &old)?;
     let want = Want {
         old: &old,
         onto: rebase.then_some((target_tip.as_str(), item.target.as_str())),
-        upstream: parent_old.map(String::as_str),
+        upstream: parent_old.as_deref(),
         checks: cfg.gate_for(item.branch_type.as_deref()),
         no_gate: NO_GATE,
         force: args.force,
@@ -154,7 +157,8 @@ fn one<'e>(
         return a.leave(o, out);
     }
     a.landed(out)?;
-    record_landed(env, item, &tip, "fast-forward")?;
+    let before = (tip != old).then(|| old.clone());
+    record_landed(env, item, &tip, before, "fast-forward")?;
     let mut o = Outcome::new(
         b,
         "landed",
@@ -179,7 +183,25 @@ fn one<'e>(
     Ok(o)
 }
 
-fn record_landed(env: &Env, item: &Item, tip: &str, how: &str) -> Result<()> {
+/// The newest commit under a branch that an earlier `land` rebased and landed:
+/// up to there its history is that branch's, which the target has already.
+fn landed_under(env: &Env, item: &Item, old: &str, target: &str) -> Result<Option<Sha>> {
+    let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
+    let all = Landed::load(&*env.store)?.list;
+    let mut before = all
+        .into_iter()
+        .rev()
+        .filter(|l| l.target == item.target)
+        .filter_map(|l| Some((l.from?, l.tip)))
+        .take(50);
+    Ok(before
+        .find(|(from, tip)| {
+            from != old && within(from, old) && !within(tip, old) && within(tip, target)
+        })
+        .map(|(from, _)| from))
+}
+
+fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str) -> Result<()> {
     let mut rec = BranchRec::load(&*env.store, &item.branch)?;
     (rec.landed, rec.cleaned) = (true, false);
     rec.landed_tip = Some(tip.to_string());
@@ -191,6 +213,7 @@ fn record_landed(env: &Env, item: &Item, tip: &str, how: &str) -> Result<()> {
         LandedRec {
             branch: item.branch.clone(),
             tip: tip.to_string(),
+            from,
             target: item.target.clone(),
             how: how.to_string(),
             request: None,

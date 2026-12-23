@@ -80,10 +80,10 @@ impl Places {
     }
 
     /// The local config file for a clone.
-    pub fn local_file(&self, main_checkout: &Path) -> PathBuf {
+    pub fn local_file(&self, home: &Path) -> PathBuf {
         self.config
             .join("repos")
-            .join(format!("{}.toml", repo_key(main_checkout)))
+            .join(format!("{}.toml", repo_key(home)))
     }
 
     /// The user-level config file.
@@ -92,17 +92,15 @@ impl Places {
     }
 
     /// The state folder for a clone.
-    pub fn state_dir(&self, main_checkout: &Path) -> PathBuf {
-        self.state.join(repo_key(main_checkout))
+    pub fn state_dir(&self, home: &Path) -> PathBuf {
+        self.state.join(repo_key(home))
     }
 }
 
 /// The repository's name in state and local-config paths: its folder name and
 /// a short hash of its canonical path, so two clones named `app` never meet.
-pub fn repo_key(main_checkout: &Path) -> String {
-    let canon = main_checkout
-        .canonicalize()
-        .unwrap_or_else(|_| main_checkout.to_path_buf());
+pub fn repo_key(home: &Path) -> String {
+    let canon = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     let name = canon
         .file_name()
         .map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
@@ -326,11 +324,11 @@ pub struct LoadFrom<'a> {
 
 impl<'a> LoadFrom<'a> {
     /// The standard locations for a clone.
-    pub fn standard(main: &'a Path, places: &Places) -> Self {
+    pub fn standard(main: &'a Path, home: &Path, places: &Places) -> Self {
         LoadFrom {
             main,
             user: places.user_file(),
-            local: places.local_file(main),
+            local: places.local_file(home),
             working_file: None,
         }
     }

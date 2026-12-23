@@ -124,11 +124,12 @@ fn target_tip(env: &Env, target: &str) -> Result<Option<Sha>> {
     }
 }
 
-/// The branches other branches land on: the default one and each type's.
+/// The branches others land on or start from: the default one and each type's.
 pub(super) fn targets(env: &Env) -> BTreeSet<String> {
     let types = env.loaded.config.branches.values();
     types
-        .filter_map(|t| t.land.clone().or_else(|| t.base.clone()))
+        .flat_map(|t| [t.land.clone(), t.base.clone()])
+        .flatten()
         .chain(env.loaded.base_name())
         .collect()
 }

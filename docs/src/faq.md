@@ -63,9 +63,10 @@ lands it without them.
 
 ### Does it work with a bare repository and worktrees?
 
-Yes, when git finds the repository from the folder around it: `proj/.bare` with the worktrees beside it
-needs a file `proj/.git` with the line `gitdir: ./.bare`. All its worktrees then share git-paw's
-records. Without that file git-paw refuses and says what to write.
+Yes. All its worktrees share git-paw's records. The worktree that has the default branch checked out,
+the one the bare repository's `HEAD` names, does what the main checkout does elsewhere: git-paw reads
+and writes `.git-paw/config.toml` there, runs commands from there, and `land` moves it. Without such a
+worktree git-paw refuses; add one with `git worktree add`.
 
 ### Why did a bare `land` leave my branch out?
 
@@ -115,8 +116,9 @@ Three layers, later ones winning field by field: your user file
 ### Why does my edit to `.git-paw/config.toml` not take effect?
 
 The repository's file is read from the base branch, so a change counts once it is committed
-there. Until then git-paw notes the uncommitted file, and a real `land` refuses. To try settings
-without committing, `git paw init --local` writes them to this clone's local file.
+there. Until then git-paw notes the uncommitted file, and a real `land` refuses; a file git ignores
+counts as uncommitted. To try settings without committing, put them in this clone's local file, which
+`git paw init --local` writes, and undo the edit to a file that is already committed.
 
 ### Where does git-paw keep its state?
 

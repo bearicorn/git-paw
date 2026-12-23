@@ -126,25 +126,27 @@ fn remove_and_delete(r: &Repo, f: &Fakes, wt: &std::path::Path) -> crate::error:
 
 #[test]
 fn a_worktree_with_a_commit_on_no_branch_stays() {
-    let r = gated();
-    let f = Fakes::default();
-    let wt = provision(&r, &f, "feat/x");
-    commit_in(&r, &wt, "x.txt");
-    land(&r, &f, &args(&["feat/x"]));
-    r.git_in(&wt, &["switch", "-q", "--detach"]);
-    let lone = commit_in(&r, &wt, "more.txt");
-    let (exit, doc) = clean(&r, &f);
-    assert_eq!(exit, Exit::StoppedShort, "{doc}");
-    assert!(
-        doc.to_string().contains(&lone),
-        "it names the commit: {doc}"
-    );
-    let err = remove_and_delete(&r, &f, &wt).unwrap_err();
-    assert!(err.to_string().contains(&lone), "{err}");
-    assert!(wt.exists());
-    r.git(&["branch", "kept", &lone]);
-    clean(&r, &f);
-    assert!(!wt.exists(), "a branch has it now");
+    for place in ["refs/heads/kept", "refs/tags/v1", "refs/remotes/origin/z"] {
+        let r = gated();
+        let f = Fakes::default();
+        let wt = provision(&r, &f, "feat/x");
+        commit_in(&r, &wt, "x.txt");
+        land(&r, &f, &args(&["feat/x"]));
+        r.git_in(&wt, &["switch", "-q", "--detach"]);
+        let lone = commit_in(&r, &wt, "more.txt");
+        let (exit, doc) = clean(&r, &f);
+        assert_eq!(exit, Exit::StoppedShort, "{doc}");
+        assert!(
+            doc.to_string().contains(&lone),
+            "it names the commit: {doc}"
+        );
+        let err = remove_and_delete(&r, &f, &wt).unwrap_err();
+        assert!(err.to_string().contains(&lone), "{err}");
+        assert!(wt.exists());
+        r.git(&["update-ref", place, &lone]);
+        clean(&r, &f);
+        assert!(!wt.exists(), "{place} has it now");
+    }
 }
 
 #[test]
@@ -537,15 +539,18 @@ fn clean_leaves_a_branch_another_land_is_taking_elsewhere() {
         }],
     };
     write(&*env.store, &Journal::rel("release"), &running).unwrap();
-    f.procs.0.borrow_mut().alive.push(77);
+    let name = format!("target-{}", crate::app::records::branch_key("release"));
+    let landing = env.store.lock(&name, std::time::Duration::ZERO).unwrap();
     let (_, doc) = clean_named(&r, &f, &["feat/x"]);
     assert!(
         wt.exists() && doc.to_string().contains("is running"),
         "{doc}"
     );
-    f.procs.0.borrow_mut().alive.clear();
+    // It was killed, and another program has its process id by now.
+    drop(landing);
+    f.procs.0.borrow_mut().alive.push(77);
     clean_named(&r, &f, &["feat/x"]);
-    assert!(!wt.exists(), "that land was killed");
+    assert!(!wt.exists(), "no land runs");
 }
 
 #[test]

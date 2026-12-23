@@ -69,7 +69,7 @@ pub fn branch_key(branch: &str) -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RepoRec {
-    /// The main checkout's canonical path.
+    /// The canonical path of [`Env::home`].
     pub path: String,
     /// When git-paw first wrote state for it.
     pub created_at: u64,
@@ -246,6 +246,9 @@ pub struct BranchRec {
     /// or the remote couldn't be asked. It may have been sent, so it says
     /// nothing about what a request holds.
     pub unsure: Option<Sha>,
+    /// The remote copy git-paw last pushed over: a merge of it that the host
+    /// made on a branch stacked on this one brings in nothing new.
+    pub replaced: Option<Sha>,
     /// The remote had no copy when git-paw first pushed it.
     pub set_upstream: bool,
     /// The request it follows.
@@ -258,6 +261,8 @@ pub struct BranchRec {
     pub landed: bool,
     /// The tip that landed: a branch with commits since has work left.
     pub landed_tip: Option<Sha>,
+    /// Its request's head when that merged, with what others merged into it.
+    pub landed_head: Option<Sha>,
     /// `clean` took away the rest of it: the record stays while branches
     /// stacked on it still need to know where it landed.
     pub cleaned: bool,
@@ -349,8 +354,6 @@ pub struct JournalEntry {
     pub scratch: bool,
     /// Its tip before the landing.
     pub old_tip: Sha,
-    /// The commit it is rebased onto.
-    pub onto: Option<Sha>,
     /// Its rebased tip.
     pub new_tip: Option<Sha>,
     /// `started`, `rebasing`, `rebased`, then `restored`, `left` (someone
@@ -387,6 +390,9 @@ pub struct LandedRec {
     pub branch: String,
     /// Its tip when it landed.
     pub tip: Sha,
+    /// Its tip before this landing rebased it: branches stacked on it still
+    /// have those commits.
+    pub from: Option<Sha>,
     /// Where.
     pub target: String,
     /// `fast-forward` or `request merged`.
@@ -448,7 +454,7 @@ pub fn once_a_day(env: &Env, key: &str) -> bool {
 /// Writes `repo.json` once, so `doctor` can tell a moved clone.
 pub fn touch_repo(env: &Env) -> Result<()> {
     if env.store.read("repo.json")?.is_none() {
-        let path = env.main.canonicalize().unwrap_or_else(|_| env.main.clone());
+        let path = env.home.canonicalize().unwrap_or_else(|_| env.home.clone());
         write(
             &*env.store,
             "repo.json",

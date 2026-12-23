@@ -63,8 +63,11 @@ the committed copy and ignore your edits:
 git-paw: .git-paw/config.toml in the working tree is not committed, and a real land reads the base's copy: commit it on main, or move it to your local file with `git paw init --local`
 ```
 
-`git paw land --dry-run` goes on with the note. To try a config without committing it, run
-`git paw init --local`: it moves an uncommitted version 3 repository file into your local file.
+The way out it names depends on the file. One that was never committed can move to your local file with
+`git paw init --local`, or out of the repository when you have a local file already. An edit to a
+committed one has to be undone or committed. A file git ignores counts as not committed.
+
+`git paw land --dry-run` goes on with the note.
 
 `git paw config check` is the exception: it reads the working-tree file, so you can check an edit
 before you commit it.

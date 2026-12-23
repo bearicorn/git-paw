@@ -126,8 +126,8 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
                 .is_some()
             {
                 "undo the edit"
-            } else if env.files.exists(&env.places.local_file(&env.main)) {
-                "delete it, since you have a local file"
+            } else if env.files.exists(&env.places.local_file(&env.home)) {
+                "move it out of the repository, since you have a local file"
             } else {
                 "move it to your local file with `git paw init --local`"
             }
@@ -331,10 +331,17 @@ pub fn has_landed(
     target: &str,
     request: Option<&Request>,
 ) -> Result<bool> {
-    let into = env.git.tip(&plan::target_ref(env, target))?;
+    let mut into = env.git.tip(&plan::target_ref(env, target))?;
+    if into.is_none() && rec.landed {
+        // A release branch goes once it is merged itself.
+        into = env
+            .git
+            .tip(&plan::target_ref(env, &env.loaded.base_name()?))?;
+    }
     let merged = match request {
         Some(q) => Some(
             q.state == State::Merged
+                && !host::stranded(env, q.target.as_deref().unwrap_or(target), tip)?
                 && host::what_merged(env, rec, q, tip, into.as_deref())?
                     .is_some_and(|(_, since)| since == 0),
         ),

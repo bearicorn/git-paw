@@ -9,10 +9,10 @@ keep an agent in it from pushing or committing elsewhere.
 ### Requirement: Provision a branch
 
 `git paw provision <branch>` SHALL create a worktree for the branch, or adopt the one it is checked
-out in, creating the branch when it doesn't exist, from the remote's copy, which stays someone else's branch, or
-else from its type's base; `--name <name> --type
+out in, creating the branch when it doesn't exist, from the remote's copy, saying so, which stays someone
+else's branch, or else from its type's base; `--name <name> --type
 <type>` SHALL build the branch name from the type's `name` template with the name made lower-case
-and slugged. The worktree's path SHALL be the last line printed. When the branch's worktree is
+and slugged, and SHALL refuse one the remote has a branch of. The worktree's path SHALL be the last line printed. When the branch's worktree is
 recorded and its folder is gone, git-paw SHALL undo what is left of it, with its `on_remove`, and
 make it again; it SHALL refuse when git keeps the missing worktree, because it is locked or its disk
 isn't there, and when a rebase or bisect stopped halfway in the worktree.
@@ -22,6 +22,12 @@ isn't there, and when a rebase or bisect stopped halfway in the worktree.
 - **GIVEN** `[branches.feature] name = "feat/{name}"`
 - **WHEN** `git paw provision --name "Login Page" --type feature` runs
 - **THEN** branch `feat/login-page` exists, checked out in `.git-paw/worktrees/feat-login-page`, and that path is the last line on stdout
+
+#### Scenario: A new name the remote has
+
+- **GIVEN** `feat/login` only on the remote
+- **WHEN** `git paw provision --name login --type feature` runs, then `git paw provision feat/login`
+- **THEN** the first exits 2 naming it; the second starts from the remote's copy and says so
 
 #### Scenario: The main checkout's branch
 

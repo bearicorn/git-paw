@@ -154,7 +154,14 @@ retarget and merge to record, and mark a force-push that rewrites an approved re
 Branches SHALL land in the order named, or else ordered so that branches without conflicts go
 first; a branch built on another branch in the set (its parent) SHALL land after it and SHALL NOT
 replay the parent's commits. A branch built on several SHALL land after all of them, and wait when one
-of them doesn't land.
+of them doesn't land. A child landed in a later run than its parent SHALL NOT replay the parent's
+commits either.
+
+#### Scenario: A child some days later
+
+- **GIVEN** a parent that was rebased as it landed, a later change on `main` to the same lines, and a child built on the parent's old tip
+- **WHEN** `git paw land <child>` runs
+- **THEN** it lands with only its own commit
 
 #### Scenario: A branch built on two
 
@@ -204,7 +211,14 @@ target's side configures, never one the branch brings. On a conflict the branch 
 old tip; on a failed gate it SHALL be put back there, the rebased commit kept as
 `refs/paw/held/<branch>`, and the hold recorded with the failed checks and their saved output. A
 branch that gained commits or uncommitted changes meanwhile SHALL NOT land and SHALL never be reset:
-it stays as it is, and the hold names both tips.
+it stays as it is, and the hold names both tips. Neither SHALL a rebase that git-paw didn't run be
+undone, whether the person did it while the gate ran or after a kill.
+
+#### Scenario: A rebase by hand while the gate ran
+
+- **GIVEN** a person who rebases the branch and resolves a conflict while its gate runs and fails
+- **WHEN** the landing ends
+- **THEN** the branch stays at the person's result, and the hold names it and the tip from before
 
 #### Scenario: A failed gate
 
@@ -236,7 +250,7 @@ A merge commit on the branch that holds changes neither side made SHALL hold the
 files, since a rebase would drop them; any other merge commit SHALL be dropped by the rebase. When
 git refuses a rebase without a conflict, the hold SHALL say what git said. Only a commit whose exact
 change the target still holds SHALL drop out: one that differs in spacing, or that the target reverted,
-SHALL be applied. A rebase or fast-forward SHALL NOT write over a file git ignores: the branch SHALL be
+SHALL be applied, and of two alike commits only as many as the target holds. A rebase or fast-forward SHALL NOT write over a file git ignores: the branch SHALL be
 held naming it. One branch that can't be rebased or compared, such as one with no history in common or
 with a `git am` stopped in its worktree, SHALL be held and the others SHALL still land.
 
@@ -431,7 +445,14 @@ When a parent's request merges, a child SHALL be rebased with `--onto` the targe
 recorded parent tip, so a squash merge leaves no parent commits in it, force-pushed with a lease
 on the tip git-paw pushed, and its request retargeted. That SHALL also hold for a parent that was
 cleaned away, removed with `provision --remove --delete`, or deleted by hand before git-paw saw its
-merge, and at each level of a deeper stack.
+merge, and at each level of a deeper stack. A child whose request merged into its parent's branch after
+the parent had landed SHALL be held, and the next `land` SHALL open a new request for it.
+
+#### Scenario: A child merged into a landed parent
+
+- **GIVEN** `feat/a` merged into `main`, then `feat/b`'s request merged into `feat/a`'s old branch
+- **WHEN** `git paw land feat/b` runs, then again
+- **THEN** the first exits 3 saying so; the second opens a request into `main` with only `feat/b`'s commit
 
 #### Scenario: Squash-merged parent
 

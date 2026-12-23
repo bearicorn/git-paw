@@ -264,7 +264,7 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
             return Ok(Step::Short(stays));
         }
         if w.made_worktree && !force {
-            let dirty = env.git.dirty_paths(path, true)?;
+            let dirty = env.git.all_changes(path)?;
             if !dirty.is_empty() {
                 return Ok(Step::Dirty(dirty));
             }
@@ -276,22 +276,22 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
 /// The lock of the target a branch lands on, so `clean` never takes away a
 /// branch while it is being landed; `None` when a `land` holds it.
 fn landing_lock(env: &Env, rec: &BranchRec) -> Result<Option<Box<dyn LockGuard>>> {
+    let lock = |target: &str| {
+        let name = format!("target-{}", branch_key(target));
+        match env.store.lock(&name, Duration::ZERO) {
+            Ok(l) => Ok(Some(l)),
+            Err(PawError::Refused(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
     // With `--into`, that is another target than its own.
     for f in env.store.list("land")? {
         let j = read::<Journal>(&*env.store, &format!("land/{f}"))?.unwrap_or_default();
-        if env.procs.pid_alive(j.pid) && j.entries.iter().any(|e| e.branch == rec.branch) {
+        if j.entries.iter().any(|e| e.branch == rec.branch) && lock(&j.target)?.is_none() {
             return Ok(None);
         }
     }
-    let target = target_of(env, rec)?;
-    match env
-        .store
-        .lock(&format!("target-{}", branch_key(&target)), Duration::ZERO)
-    {
-        Ok(l) => Ok(Some(l)),
-        Err(PawError::Refused(_)) => Ok(None),
-        Err(e) => Err(e),
-    }
+    lock(&target_of(env, rec)?)
 }
 
 /// Whether all of `b` has landed, asking the host in host mode; the inner
@@ -381,7 +381,7 @@ fn clean_one(
         }
     }
     if !landed {
-        d.keep("the branch, which has commits that never landed");
+        d.keep("the branch, which never landed");
         d.keep(&if dropped {
             format!("git-paw stops following it (land it later with `git paw land {q}`)")
         } else {
@@ -421,6 +421,7 @@ pub(super) fn drop_record(
             return forget(env, &rec.branch);
         }
         rec.pushed.clear();
+        (rec.parent, rec.parent_tip) = (None, None);
     }
     let _ = env.git.delete_ref(&format!("refs/paw/held/{}", rec.branch));
     if landed {
@@ -429,7 +430,7 @@ pub(super) fn drop_record(
         }
         rec.merged_requests
             .extend(rec.request.take().and_then(|q| q.id));
-        rec.hold = None;
+        (rec.hold, rec.gate) = (None, None);
         (rec.landed, rec.cleaned) = (true, true);
         rec.save(&*env.store)?;
     }

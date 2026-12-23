@@ -10,7 +10,8 @@ pushed, held refs and records) without ever losing work that hasn't landed.
 `git paw clean [--json]` SHALL remove the worktree of every branch that has landed, and delete the
 branch only when git-paw created it. A branch has landed when git-paw recorded it so, its request
 merged, or its tip is in the target and it holds work of its own; commits made since SHALL make it
-count as not landed, and so SHALL undoing its landing on a local target. A branch that stays SHALL keep
+count as not landed, and so SHALL undoing its landing on a local target, and a merge into a parent that
+had already landed. When the branch it landed on is gone, the default branch SHALL decide. A branch that stays SHALL keep
 the note that it landed, so it is never landed again as it is. A worktree whose folder is already gone SHALL still have `on_remove` run, from
 the main checkout, and its port slot freed, and its branch SHALL stay unless it landed. A branch
 whose target a running `land` holds SHALL be kept, exiting 3 when it would have been cleaned. The
@@ -31,6 +32,18 @@ hook, SHALL be kept with the reason, exiting 3, and the others SHALL still be cl
 - **GIVEN** a landed branch with one more commit
 - **WHEN** `git paw clean` runs
 - **THEN** its worktree and branch stay
+
+#### Scenario: A child merged too late
+
+- **GIVEN** a parent that landed, and a child's request merged into the parent's branch after that
+- **WHEN** `git paw clean` runs
+- **THEN** the child's worktree and branch stay
+
+#### Scenario: The release branch is gone
+
+- **GIVEN** a branch landed on `release`, which was merged into `main` and deleted
+- **WHEN** `git paw clean` runs
+- **THEN** the branch and its worktree are gone
 
 #### Scenario: A worktree deleted by hand
 
@@ -88,7 +101,8 @@ branch git-paw follows. A worktree with uncommitted changes
 SHALL be kept, exiting 3, unless the person says yes at a terminal or passes `--force`; a worktree
 with a process working in it, or a rebase or bisect stopped halfway, SHALL be kept, even with `--all
 --force`; so SHALL one that has another branch checked out, a commit that no branch, tag or remote copy
-holds, or submodule commits that none of its remotes has. A worktree git-paw only adopted SHALL stay, with its setup undone.
+holds, or submodule commits, a stash among them, that none of its remotes has, also in a submodule the
+branch dropped. Edits in a submodule SHALL count as uncommitted changes whatever its `ignore` says. A worktree git-paw only adopted SHALL stay, with its setup undone.
 
 #### Scenario: Uncommitted changes
 
@@ -101,6 +115,12 @@ holds, or submodule commits that none of its remotes has. A worktree git-paw onl
 - **GIVEN** a landed branch whose worktree is on a detached `HEAD` with a new commit
 - **WHEN** `git paw clean --force` runs
 - **THEN** the worktree stays, naming the commit, and it exits 3
+
+#### Scenario: Work in a submodule
+
+- **GIVEN** a landed branch whose submodule has an edit under `ignore = all`, a stash, or a commit made before the branch dropped it
+- **WHEN** `git paw clean` runs
+- **THEN** it exits 3 and the worktree stays
 
 #### Scenario: Someone works in it
 

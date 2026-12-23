@@ -154,6 +154,22 @@ pub fn what_merged(
     Ok(None)
 }
 
+/// Whether a branch, now at `tip`, merged into a branch that had landed
+/// already, so nothing takes its commits further.
+pub fn stranded(env: &Env, into: &str, tip: &str) -> Result<bool> {
+    let below = BranchRec::load(&*env.store, into)?;
+    if !below.landed || env.loaded.base_name()? == into {
+        return Ok(false);
+    }
+    let end = copy_of(env, &beyond(env, &below, &BTreeMap::new())?)?;
+    for has in [below.landed_head, end].iter().flatten() {
+        if env.git.tip(has)?.is_some() && env.git.adds_nothing(tip, has)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// What the plan already knows about a parent it hasn't acted on yet.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Parent {
@@ -230,8 +246,13 @@ fn below(
             // --delete-branch` does: only the host still knows.
             match request_of(env, &p, &item.target, &prec, "")? {
                 Ok(Pick::One(r, _)) if r.state == State::Merged => {
-                    prec.landed = true;
-                    prec.target = r.target;
+                    // It may have merged after this run's fetch.
+                    let into = r.target.clone().unwrap_or_else(|| item.target.clone());
+                    let remote = &env.loaded.config.land.remote;
+                    if let Err(why) = env.git.fetch(remote, std::slice::from_ref(&into)) {
+                        return Ok(Err(format!("{p} merged, but not fetched: {why}")));
+                    }
+                    (prec.landed, prec.target) = (true, Some(into));
                 }
                 Ok(_) => {}
                 Err(why) => return Ok(Err(format!("whether {p} merged isn't known: {why}"))),
@@ -247,7 +268,7 @@ fn below(
             // branches on top.
             let at = copy_of(env, &p)?;
             let under = match (&at, copy_of(env, &env.loaded.base_name()?)?) {
-                (Some(tip), Some(base)) => Some(env.git.under_merges_of(tip, &base)?),
+                (Some(tip), Some(base)) => Some(env.git.under_merges_of(tip, &[base])?),
                 _ => None,
             };
             on.parent_moved = known.get(&p) == Some(&Parent::Moves)
@@ -258,10 +279,10 @@ fn below(
         }
         bases.push(rec.parent_tip.clone());
     }
+    let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
     for sha in bases.into_iter().flatten().filter(|s| s != local) {
-        if env.git.is_ancestor(&sha, local).unwrap_or(false) {
+        if within(&sha, local) && on.upstream.as_ref().is_none_or(|up| within(up, &sha)) {
             on.upstream = Some(sha);
-            break;
         }
     }
     Ok(Ok(on))
@@ -335,10 +356,17 @@ fn look(
             Some(t) => Some(t.clone()),
             None => copy_of(env, &env.loaded.base_name()?)?,
         };
-        let u = match merged_in {
-            Some(t) => env.git.under_merges_of(r, &t)?,
-            None => r.clone(),
-        };
+        let mut known: Vec<Sha> = merged_in
+            .into_iter()
+            .chain(rec.parent_tip.clone())
+            .collect();
+        if let Some(p) = &rec.parent {
+            // The host may have merged a parent as it was before it moved.
+            let p = BranchRec::load(&*env.store, p)?;
+            known.extend(p.pushed);
+            known.extend([p.replaced, p.landed_head].into_iter().flatten());
+        }
+        let u = env.git.under_merges_of(r, &known)?;
         lacking = env.git.lacking(&local, &u, target_tip.as_deref())?;
         under = Some(u);
     }
@@ -616,6 +644,9 @@ fn one<'e>(
         HostAction::Landed { request, since } => {
             let mut o = merged(env, b, &l, request, since)?;
             o.request = url;
+            if o.ending == Some(Ending::Held) {
+                return hold_as_is(env, o, &l.local);
+            }
             Ok(o)
         }
         HostAction::Hold { reason } => {
@@ -709,7 +740,24 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
         .as_ref()
         .and_then(|r| r.target.clone())
         .unwrap_or_else(|| l.target.clone());
+    // It may have merged after this run's fetch, and the branches on top are
+    // rebased onto what it merged into.
+    let remote = &env.loaded.config.land.remote;
+    if let Err(e) = env.git.fetch(remote, std::slice::from_ref(&into)) {
+        let why = format!("its request merged, but {into} couldn't be fetched: {e}");
+        return Ok(Outcome::held(b, why));
+    }
     let mut rec = l.rec.clone();
+    if stranded(env, &into, &l.merged_tip)? {
+        rec.merged_requests.extend(request);
+        rec.request = None;
+        rec.save(&*env.store)?;
+        let why = format!(
+            "its request merged into {into} after {into} had landed, so its commits went no further: land it again to open a new request for them"
+        );
+        return Ok(Outcome::held(b, why));
+    }
+    rec.landed_head = l.request.as_ref().and_then(|r| r.head.clone());
     (rec.landed, rec.cleaned) = (true, false);
     rec.landed_tip = Some(l.merged_tip.clone());
     rec.merged_requests.extend(request.clone());
@@ -722,6 +770,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
         LandedRec {
             branch: b.to_string(),
             tip: l.merged_tip.clone(),
+            from: None,
             target: into.clone(),
             how: "request merged".into(),
             request,
@@ -828,6 +877,7 @@ fn push_one<'e>(
         }
     }
     rec.arrived(&tip);
+    rec.replaced = how.lease.clone().or(rec.replaced);
     rec.target = Some(seen.target.clone());
     // What it sits on: the parent's remote copy, not a local tip that may
     // have commits nobody pushed yet.

@@ -42,7 +42,7 @@ pub fn run(env: &Env, strict: bool, file: Option<&str>, out: &mut Output) -> Res
             working.display()
         )));
     }
-    let mut from = LoadFrom::standard(main, &env.places);
+    let mut from = LoadFrom::standard(main, &env.home, &env.places);
     from.working_file = Some(working);
     let loaded = load(&*env.git, &from)?;
     report(&loaded, strict, out)

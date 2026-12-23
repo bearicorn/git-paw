@@ -95,8 +95,8 @@ the command to run.
   never lands its own branch.
 - A real `land` that names no branch in a repository with no git-paw config, `--all` included.
 - A real `land` while `.git-paw/config.toml` in the working tree is not committed. It reads the
-  copy on the base branch; commit yours, or move it to your local file with `git paw init --local`.
-  A file git ignores counts as not committed.
+  copy on the base branch: commit yours, undo the edit to a committed one, or move a new one to your
+  local file with `git paw init --local`. A file git ignores counts as not committed.
   A `--dry-run` goes on with a note.
 - Another `land` onto the same target is running. git-paw waits two seconds, then names its pid.
   When this `land` already landed or tried a branch onto another target, it stops there, reports
@@ -210,9 +210,9 @@ path is the last line it prints, so `cd "$(git paw provision feat/login | tail -
 
 | Argument or flag | Does |
 |---|---|
-| `<branch>` | Makes a worktree for this branch, creating the branch when it doesn't exist: from the remote's copy when there is one, else from its type's `base` or the default branch. When the branch is already checked out in a linked worktree, sets that one up instead. |
+| `<branch>` | Makes a worktree for this branch, creating the branch when it doesn't exist: from the remote's copy when there is one, saying so, else from its type's `base` or the default branch. When the branch is already checked out in a linked worktree, sets that one up instead. |
 | `<path>` | Sets up a worktree another tool made, at this path. With no argument, the worktree you are in. |
-| `--name <slug>` | Builds the branch name from a type's `name` template; the name is made lower-case and slugged, so `"Login Page"` gives `feat/login-page`. Needs `--type`. |
+| `--name <slug>` | Builds the branch name from a type's `name` template; the name is made lower-case and slugged, so `"Login Page"` gives `feat/login-page`. Refuses a name the remote has a branch of. Needs `--type`. |
 | `--type <type>` | The branch type for `--name`. Needs `--name`. |
 | `--remove <path>` | Undoes the setup of the worktree at this path: runs `on_remove`, unlinks shared folders, frees the port slot and drops git-paw's record. |
 | `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes or something `clean` would keep it for, and deletes the branch when git-paw created it and it has landed. |
@@ -306,7 +306,7 @@ Each row:
 | `landed`, `to_record` | Whether it landed, and whether its request merged and the next `land` still has to record that. |
 | `request`, `request_error` | Its request, in the form `[land] state` prints, or why git-paw can't tell: the host didn't answer, the recorded one is gone, several could be its own, or it merged and nothing here tells which commits that took in. |
 | `no_target` | When the branch it lands on doesn't exist: what to do about it, in words. |
-| `next` | The next command, and what it does; the branch's parent counts, as in `land`. |
+| `next` | The next command and what it does, or in words what the branch waits for; the branch's parent counts, as in `land`. |
 
 | Exit | When |
 |---|---|
@@ -335,7 +335,9 @@ With no names, it cleans every branch git-paw follows that has landed. A branch 
 git-paw recorded it so, when its request merged (host mode asks `[land] state`, since a squash merge
 leaves the tip out of the target), or when its tip is in its target and it has commits of its own. A
 branch with commits since it landed has not landed. In local mode neither has one whose landing you
-undid on the target.
+undid on the target. In host mode neither has one that merged into its parent after the parent itself
+had landed: the next `land` opens a new request for it. When the branch it landed on is gone, it has
+landed once the default branch has its work.
 
 When a worktree's folder is already gone, `clean` still runs its `on_remove` hook, from the main
 checkout, frees its port slot and drops its record; the branch stays unless it landed. A branch whose
@@ -349,11 +351,14 @@ says why it kept the branch and how to delete it yourself. In host mode, with
 is still at a commit git-paw pushed.
 
 It keeps a worktree with a process working in it, or a rebase or bisect stopped halfway. It also keeps
-one that has another branch checked out, a commit on no branch, or submodule commits on no remote. For
+one that has another branch checked out, a commit on no branch, or submodule commits (a stash too) on
+no remote, also in a submodule the branch no longer has. Edits inside a submodule count as uncommitted
+changes, also with `ignore` set for it. For
 worktrees with uncommitted changes it lists the files and asks at a terminal; off one, it keeps them.
 While an unlanded branch is stacked on a landed one, git-paw keeps its own record of the landed one,
 which that branch's rebase needs, and its remote copy, which that branch's request may target; a later
-`clean` drops both. In host mode, when a branch's request can't be read, it keeps everything of that
+`clean` drops both. It also keeps the record of a landed branch it doesn't delete, so that `land` never
+takes it again as it is. In host mode, when a branch's request can't be read, it keeps everything of that
 branch. When the remote copy can't be deleted, the next `clean` tries again. The record of a branch you
 deleted yourself before it landed is dropped.
 
@@ -371,9 +376,9 @@ gate of a branch git-paw follows, and says how many commits' output went.
 | Exit | When |
 |---|---|
 | 0 | Done, or nothing to clean. |
-| 1 | An error, such as a failed `on_remove` hook. |
+| 1 | An error, such as a state folder it can't write. |
 | 2 | A named branch git-paw doesn't know. |
-| 3 | Something was kept that should have gone: a process works in the worktree, a rebase or bisect is stopped there, a `land` is running onto its branch's target, or it has uncommitted changes you didn't agree to drop; or a branch's request couldn't be read, or its remote copy couldn't be deleted. |
+| 3 | Something was kept that should have gone: a process works in the worktree, a rebase or bisect is stopped there, a `land` is running onto its branch's target, or it holds work that is nowhere else, such as uncommitted changes you didn't agree to drop; or a branch's request couldn't be read, its `on_remove` hook failed, or its remote copy couldn't be deleted. |
 
 ## `git paw doctor`
 

@@ -41,7 +41,7 @@ impl<'a> Journaled<'a> {
     pub(super) fn new(env: &'a Env, target: &str, out: &mut Output) -> Result<Self> {
         let rel = Journal::rel(target);
         let mut j = read::<Journal>(&*env.store, &rel)?.unwrap_or_default();
-        for said in restore(env, &mut j, out) {
+        for said in restore(env, &mut j, true, out) {
             out.note(&format!("a land was killed: {said}"));
         }
         j.target = target.to_string();
@@ -80,7 +80,7 @@ impl<'a> Journaled<'a> {
         let Some(e) = self.j.entries.iter().find(|e| e.branch == branch).cloned() else {
             return Ok(None);
         };
-        let left = put_back(self.env, &e, None, out)?;
+        let left = put_back(self.env, &e, None, false, out)?;
         let phase = if left.is_some() { "left" } else { "restored" };
         self.change(branch, |e| e.phase = phase.into())?;
         Ok(left)
@@ -88,7 +88,7 @@ impl<'a> Journaled<'a> {
 
     /// Puts back whatever an error or a signal left open.
     pub(super) fn put_back_open(&mut self, out: &mut Output) -> Result<Vec<String>> {
-        let said = restore(self.env, &mut self.j, out);
+        let said = restore(self.env, &mut self.j, false, out);
         self.save()?;
         Ok(said)
     }
@@ -104,10 +104,11 @@ impl<'a> Journaled<'a> {
 
 /// Puts back every branch a journal has open, and says how each went. One
 /// that can't be put back now stays open, and doesn't keep the rest from it.
-fn restore(env: &Env, j: &mut Journal, out: &mut Output) -> Vec<String> {
+/// `killed`: the `land` that wrote it is gone, and people may have gone on.
+fn restore(env: &Env, j: &mut Journal, killed: bool, out: &mut Output) -> Vec<String> {
     let mut said = Vec::new();
     for e in j.entries.iter_mut().filter(|e| open(e)) {
-        said.push(match put_back(env, e, Some(&j.target), out) {
+        said.push(match put_back(env, e, Some(&j.target), killed, out) {
             Ok(left) => {
                 e.phase = if left.is_some() { "left" } else { "restored" }.into();
                 left.unwrap_or_else(|| {
@@ -132,16 +133,20 @@ fn put_back(
     env: &Env,
     e: &JournalEntry,
     target: Option<&str>,
+    killed: bool,
     out: &mut Output,
 ) -> Result<Option<String>> {
     let (b, wt) = (e.branch.as_str(), Path::new(&e.worktree));
     if e.scratch {
         drop_scratch(env, &e.worktree, out)?;
     } else if e.phase == "rebasing" && env.files.exists(wt) {
-        // Only a rebase onto the commit this landing chose is git-paw's own.
-        let theirs = env.git.rebase_in_progress(wt)?;
-        if theirs.is_some() && theirs == e.onto {
-            env.git.rebase_abort(wt)?;
+        match env.git.own_rebase(wt)? {
+            // Someone found it stopped, and resolved what stopped it.
+            Some(files) if killed && files.is_empty() => {
+                return Ok(Some(format!("{b} stays as it is: {}", stopped(wt))));
+            }
+            Some(_) => env.git.rebase_abort(wt)?,
+            None => {}
         }
     }
     let name = format!("refs/heads/{b}");
@@ -165,10 +170,12 @@ fn put_back(
     let ours = match &e.new_tip {
         Some(n) => *n == now,
         // Stopped between the end of the rebase and the note of its tip.
-        None => env.git.rebased_from(b)?.as_ref() == Some(&e.old_tip),
+        None if e.phase == "rebasing" => env.git.rebased_from(b)?.as_ref() == Some(&e.old_tip),
+        // git-paw never moved it.
+        None => false,
     };
     if !ours {
-        return left("gained commits meanwhile");
+        return left("was moved or gained commits meanwhile");
     }
     let cfg = &env.loaded.config.land;
     if let Some(t) = target.filter(|_| cfg.mode == Mode::Local)
@@ -270,7 +277,7 @@ pub fn restore_killed(env: &Env, out: &mut Output) -> Result<Vec<String>> {
             Err(PawError::Refused(_)) => continue,
             Err(e) => return Err(e),
         };
-        said.extend(restore(env, &mut j, out));
+        said.extend(restore(env, &mut j, true, out));
         if j.entries.iter().any(open) {
             write(&*env.store, &rel, &j)?;
         } else {
@@ -489,10 +496,7 @@ pub(super) fn prepare<'a, 'e>(
     };
     let mut changed = Vec::new();
     if let Some((sha, name)) = want.onto {
-        a.j.change(b, |e| {
-            e.phase = "rebasing".into();
-            e.onto = Some(sha.to_string());
-        })?;
+        a.j.change(b, |e| e.phase = "rebasing".into())?;
         match rebase(env, &a.spot.path(), sha, want.upstream)? {
             Ok(new) => a.tip = new,
             Err(stop) => {
@@ -738,7 +742,7 @@ fn rebase(
             RebaseOutcome::Done(sha) => return Ok(Ok(sha)),
             RebaseOutcome::Failed(why) => {
                 // Another one, or a `git am`, is someone else's to end.
-                if env.git.rebase_in_progress(wt)?.as_deref() == Some(onto) {
+                if env.git.own_rebase(wt)?.is_some() {
                     env.git.rebase_abort(wt)?;
                 }
                 return Ok(Err(Stop::Git(why)));

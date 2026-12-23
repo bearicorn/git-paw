@@ -307,7 +307,7 @@ pub fn at_risk(env: &Env, rec: &WorktreeRec) -> Result<Option<String>> {
     Ok((!subs.is_empty()).then(|| {
         let subs = crate::util::names(&subs);
         format!(
-            "commits in its worktree's submodules ({subs}) that are on no remote: push them first"
+            "commits in submodules its worktree has or had ({subs}) that are on no remote: push them first"
         )
     }))
 }

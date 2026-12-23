@@ -20,7 +20,7 @@ pub fn open(catch_signals: bool) -> Result<Env> {
     let places = Places::from_env();
     let probe = SystemGit::new(&cwd);
     check_git_version(probe.version()?)?;
-    let main = probe.main_checkout(&cwd)?;
+    let (main, home) = probe.main_checkout(&cwd)?;
     let procs = if catch_signals {
         UnixProcs::catching_signals()?
     } else {
@@ -29,7 +29,7 @@ pub fn open(catch_signals: bool) -> Result<Env> {
     let ask = Terminal {
         signals: procs.signals(),
     };
-    let store = Box::new(FsStore::new(places.state_dir(&main)));
+    let store = Box::new(FsStore::new(places.state_dir(&home)));
     Env::new(
         Ports {
             git: Box::new(SystemGit {
@@ -43,7 +43,7 @@ pub fn open(catch_signals: bool) -> Result<Env> {
         },
         store,
         places,
-        main,
+        (main, home),
         cwd,
     )
 }

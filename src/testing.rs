@@ -315,7 +315,7 @@ impl Repo {
             env: sealed(),
             ..SystemGit::new(&self.dir)
         };
-        let main = git.main_checkout(&self.dir).unwrap();
+        let (main, home) = git.main_checkout(&self.dir).unwrap();
         Env::new(
             Ports {
                 git: Box::new(git),
@@ -324,9 +324,9 @@ impl Repo {
                 clock: Box::new(fakes.clock.clone()),
                 ask: Box::new(fakes.ask.clone()),
             },
-            Box::new(FsStore::new(places.state_dir(&main))),
+            Box::new(FsStore::new(places.state_dir(&home))),
             places,
-            main.clone(),
+            (main.clone(), home),
             main,
         )
         .unwrap()

@@ -76,8 +76,11 @@ pub enum Lease {
 pub trait Git {
     /// The installed git's version.
     fn version(&self) -> Result<(u32, u32, u32)>;
-    /// The main checkout of the repository containing `dir`.
-    fn main_checkout(&self, dir: &Path) -> Result<PathBuf>;
+    /// The main checkout of the repository containing `dir`, and the folder
+    /// its records go by. They are the same one, but for a bare repository
+    /// with worktrees: the worktree with the default branch, which may move,
+    /// and the repository itself.
+    fn main_checkout(&self, dir: &Path) -> Result<(PathBuf, PathBuf)>;
     /// The repository's shared git folder.
     fn common_dir(&self) -> Result<PathBuf>;
     /// The git folder of the worktree at `wt`.
@@ -119,6 +122,9 @@ pub trait Git {
     /// `git status --porcelain` paths in a worktree, ignored files left out,
     /// untracked ones only when asked.
     fn dirty_paths(&self, wt: &Path, untracked: bool) -> Result<Vec<String>>;
+    /// Every uncommitted change in a worktree, also in submodules whose
+    /// changes the project tells git to leave out.
+    fn all_changes(&self, wt: &Path) -> Result<Vec<String>>;
     /// Rebases the branch checked out in `wt` onto `onto`; with `upstream`,
     /// only the commits after it (`git rebase --onto`).
     fn rebase(&self, wt: &Path, onto: &str, upstream: Option<&str>) -> Result<RebaseOutcome>;
@@ -126,10 +132,11 @@ pub trait Git {
     fn rebase_continue(&self, wt: &Path, paths: &[String]) -> Result<RebaseOutcome>;
     /// Aborts a rebase in progress.
     fn rebase_abort(&self, wt: &Path) -> Result<()>;
-    /// The commit a rebase in progress in `wt` goes onto, if one is.
-    fn rebase_in_progress(&self, wt: &Path) -> Result<Option<Sha>>;
+    /// The files in conflict where a rebase git-paw started stopped in `wt`;
+    /// none when no rebase is under way, or someone else's is.
+    fn own_rebase(&self, wt: &Path) -> Result<Option<Vec<String>>>;
     /// The tip a branch had before the last thing that moved it, when that
-    /// was a finished rebase.
+    /// was a rebase of git-paw's.
     fn rebased_from(&self, branch: &str) -> Result<Option<Sha>>;
     /// Moves the checked-out branch and the files in `wt` to `rev`, keeping
     /// uncommitted changes; an error, with nothing moved, when one is in a
@@ -146,12 +153,14 @@ pub trait Git {
     /// Deletes a local branch.
     fn delete_branch(&self, name: &str) -> Result<()>;
     /// How many commits `other` has that `have` lacks, as such or as the very
-    /// same change under another id, leaving out those in `not`.
+    /// same change under another id, one for one, leaving out those in `not`.
     fn lacking(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
-    /// The commit under the merges of `target` on top of `rev`, such as those
-    /// a host's "update branch" button makes; a merge that holds anything
-    /// else, like a conflict someone resolved, stays.
-    fn under_merges_of(&self, rev: &str, target: &str) -> Result<Sha>;
+    /// The commit under the merges of commits in the history of a `known` one
+    /// on top of `rev`, such as those a host's "update branch" button makes; a
+    /// merge that holds anything else, like a conflict someone resolved, stays.
+    fn under_merges_of(&self, rev: &str, known: &[Sha]) -> Result<Sha>;
+    /// Whether merging `rev` into `to` changes nothing: it has all of it.
+    fn adds_nothing(&self, rev: &str, to: &str) -> Result<bool>;
     /// Merges in `rev`'s history and not in `target`'s that hold something a
     /// clean merge of their parents wouldn't, such as a conflict someone
     /// resolved: a rebase drops it. Each with the paths; none when git can't
@@ -180,7 +189,7 @@ pub trait Git {
     fn ignored_among(&self, wt: &Path, paths: &[String]) -> Result<Vec<String>>;
     /// Whether a branch, a remote's copy of one or a tag holds this commit.
     fn on_a_ref(&self, sha: &str) -> Result<bool>;
-    /// The submodules checked out in `wt` with commits none of their remotes has.
+    /// The submodules `wt` has or had with commits none of their remotes has.
     fn unpushed_submodules(&self, wt: &Path) -> Result<Vec<String>>;
     /// Whether git tracks this file, or anything in this folder, in `wt`.
     fn tracks(&self, wt: &Path, rel: &str) -> Result<bool>;

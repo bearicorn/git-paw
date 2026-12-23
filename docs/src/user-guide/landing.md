@@ -354,7 +354,8 @@ fix before you land again.
 ## Local mode: fast-forward only
 
 In local mode (`[land] mode = "local"`, the default) a gated branch lands by fast-forwarding its
-target. git-paw never makes a merge commit.
+target. git-paw never makes a merge commit. A branch stacked on one that landed in an earlier run is
+rebased without that parent's commits, also when others changed the same lines since.
 
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.
@@ -492,6 +493,10 @@ requests that still target it (see [host presets](host-presets.md#deleting-pushe
 for GitHub and GitLab). `git paw clean` waits for that by itself. When the parent is already gone,
 here and on the host, git-paw asks the host about it and restacks the child all the same.
 
+Merging a child's request into its parent after the parent itself merged takes the child's commits
+nowhere: only the parent's old branch gets them. git-paw then holds the child and says so, and the next
+`land` opens a new request for it into the parent's target.
+
 After any force-push it prints the tip it replaced and the command that puts it back.
 
 The same restack runs when the parent's tip moved since git-paw stacked the child, for example
@@ -620,7 +625,7 @@ commits since it landed counts as not landed.
 What it keeps, it names, with the reason: a worktree with a process working in it, a rebase or bisect
 under way or uncommitted changes; a branch you made yourself; a remote copy with commits git-paw
 didn't push; a worktree with a commit on no branch, with another branch checked out, or with commits in
-a submodule that none of its remotes has, even with `--force`; everything of a branch whose request it can't read; and a remote copy it couldn't
+a submodule, now or earlier, that none of its remotes has, even with `--force`; everything of a branch whose request it can't read; and a remote copy it couldn't
 delete, or what is left of a branch whose cleaning failed, such as at its `on_remove` hook. The next
 `clean` tries those last three again. While a branch stacked on the landed one still has to land, git-paw keeps its own record
 of where the parent landed, since the child's rebase needs it, and the parent's remote copy, which the

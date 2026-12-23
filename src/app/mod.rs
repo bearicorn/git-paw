@@ -48,6 +48,9 @@ pub struct Env {
     pub places: Places,
     /// The main checkout.
     pub main: PathBuf,
+    /// The folder its records and local config go by: the main checkout, or a
+    /// bare repository itself.
+    pub home: PathBuf,
     /// Where the command was run.
     pub cwd: PathBuf,
     /// The config.
@@ -85,16 +88,17 @@ pub fn check_git_version(v: (u32, u32, u32)) -> Result<()> {
 }
 
 impl Env {
-    /// An environment for the repository whose main checkout is `main`:
-    /// reads its config through `ports.git` and opens `store`.
+    /// An environment for the repository with this main checkout and
+    /// [`Env::home`]: reads its config through `ports.git`.
     pub fn new(
         ports: Ports,
         store: Box<dyn Store>,
         places: Places,
-        main: PathBuf,
+        (main, home): (PathBuf, PathBuf),
         cwd: PathBuf,
     ) -> Result<Env> {
-        let loaded = load(&*ports.git, &LoadFrom::standard(&main, &places))?;
+        let from = LoadFrom::standard(&main, &home, &places);
+        let loaded = load(&*ports.git, &from)?;
         Ok(Env {
             git: ports.git,
             files: ports.files,
@@ -104,6 +108,7 @@ impl Env {
             ask: ports.ask,
             places,
             main,
+            home,
             cwd,
             loaded,
             host_silent: Cell::new(false),

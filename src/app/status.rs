@@ -325,7 +325,7 @@ fn row(
         waiting: Vec::new(),
         in_use: busy,
         landed: landed && !to_record,
-        cleaned: rec.cleaned,
+        cleaned: rec.cleaned && rec.pushed.is_empty(),
         request,
         request_error: None,
         no_target: None,

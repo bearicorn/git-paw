@@ -102,7 +102,7 @@ fn a_rebase_someone_stopped_midway_is_left_to_them() {
     assert!(detail(&doc, 0).contains("under way"), "{doc}");
     assert_eq!(r.tip("feat/x"), before);
     let env = r.env(&f);
-    assert!(env.git.rebase_in_progress(&wt).unwrap().is_some());
+    assert!(r.git_in(&wt, &["status"]).contains("rebase in progress"));
     let (mut out, _cap) = text();
     let again = crate::args::ProvisionArgs {
         target: Some("feat/x".into()),
