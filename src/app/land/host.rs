@@ -417,8 +417,8 @@ fn note_step(known: &mut BTreeMap<String, Parent>, b: &str, step: &HostAction) {
     known.insert(b.to_string(), then);
 }
 
-/// What `land` would do with a branch whose request was read already; the
-/// inner error is why that can't be told. Branches go through this parents first.
+/// What `land` would do with a branch whose request was read already, or, as
+/// the inner error, why that isn't known. Call it for a parent before its child.
 pub fn next_action(
     env: &Env,
     item: &Item,

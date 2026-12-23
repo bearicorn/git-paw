@@ -399,9 +399,9 @@ pub enum Ending {
     Declined,
 }
 
-/// The exit for a whole landing: a bare one that skipped every branch as in
-/// use attempted nothing; any hold or skip stops it short, and so does a
-/// `stuck` branch: one named that this landing couldn't take.
+/// The exit code of a whole landing. A bare one attempted nothing when every
+/// branch was in use. Any hold or skip stops it short, and so does a `stuck`
+/// branch: one the person named that this landing couldn't take.
 pub fn exit_for(endings: &[Ending], bare: bool, stuck: bool) -> Exit {
     if bare && !endings.is_empty() && endings.iter().all(|e| *e == Ending::InUse) {
         return Exit::NotAttempted;

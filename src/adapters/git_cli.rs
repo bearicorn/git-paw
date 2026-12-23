@@ -813,6 +813,17 @@ mod tests {
     }
 
     #[test]
+    fn untracked_files_are_listed_only_when_asked_for() {
+        let r = crate::testing::Repo::new();
+        r.write("README.md", "edited\n");
+        r.write("new.txt", "new\n");
+        let git = SystemGit::new(&r.dir);
+        assert_eq!(git.dirty_paths(&r.dir, false).unwrap(), ["README.md"]);
+        let all = git.dirty_paths(&r.dir, true).unwrap();
+        assert_eq!(all, ["README.md", "new.txt"]);
+    }
+
+    #[test]
     fn a_signal_does_not_cut_off_the_fast_forward_of_a_checkout() {
         use std::os::unix::fs::PermissionsExt;
         let r = crate::testing::Repo::new();

@@ -154,7 +154,7 @@ pub fn pick(reqs: &[Request], known: &Known<'_>, in_history: &dyn Fn(&str) -> bo
                 && r.head.as_ref().is_some_and(|h| pushed.contains(h)))
     });
     if let Some(what) = known.id.or(known.url) {
-        // A host that prints no links can't tell of one known by its link.
+        // Some hosts print no links, so go by the id whenever it is known.
         let named = |r: &Request| match known.id {
             Some(_) => r.id.is_some(),
             None => r.url.is_some(),

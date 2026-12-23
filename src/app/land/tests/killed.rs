@@ -77,6 +77,7 @@ fn a_land_that_died_while_this_one_asked_is_put_back_before_it_starts() {
     r.git(&["checkout", "-q", "feat/x"]);
     r.git(&["rebase", "-q", "main"]);
     r.git(&["checkout", "-q", "main"]);
+    assert_ne!(r.tip("feat/x"), old, "rebased");
     let f = Fakes::default();
     let entry = JournalEntry {
         branch: "feat/x".into(),

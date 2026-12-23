@@ -213,7 +213,7 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
                 };
                 match next_action(env, &item, p, &mut known)? {
                     Ok(a) => Some(a),
-                    // Such as a merge that can't be matched to a commit.
+                    // For example, a merge that can't be matched to a commit.
                     Err(why) => {
                         (row.request_error, row.to_record) = (Some(why), false);
                         None

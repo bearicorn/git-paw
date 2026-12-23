@@ -165,9 +165,9 @@ fn branches(env: &Env, args: &CleanArgs) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Cleans one branch. One that fails, such as at its `on_remove` hook, keeps
-/// neither the others from their turn nor the report of what went; a signal
-/// does end the run.
+/// Cleans one branch. When it fails, such as at its `on_remove` hook, the
+/// other branches still get their turn and the failure is reported. A signal
+/// ends the whole run.
 fn tried(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
     match one(env, args, b, force) {
         Err(e) if env.procs.interrupted().is_none() => {

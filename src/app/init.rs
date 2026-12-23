@@ -85,7 +85,7 @@ pub fn run(env: &Env, args: &InitArgs, out: &mut Output) -> Result<Exit> {
     } else {
         (env.main.join(".git-paw"), "config.toml".to_string())
     };
-    // The file itself may be the link, so ask about a place inside it.
+    // Only links above the path asked about count, so ask about one below the file.
     if !local && !env.files.within(&env.main, &format!("{REPO_FILE}/x")) {
         return Err(PawError::refused(format!(
             "{} leads out of this repository through a symlink; git-paw does not read or write its config there: remove the link, or use `git paw init --local`",
