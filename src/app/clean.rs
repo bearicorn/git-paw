@@ -1,9 +1,926 @@
-//! `git paw clean`.
+//! `git paw clean`: removes worktrees of landed branches, with their hooks,
+//! deletes only branches git-paw created once landed, and in host mode the
+//! remote branches it pushed whose requests merged.
 
-use crate::cli::output::Output;
+use std::path::Path;
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::app::Env;
+use crate::app::land::host::request_of;
+use crate::app::land::{has_landed, target_of};
+use crate::app::records::{BranchRec, WorktreeRec, Worktrees, branch_key, depth};
+use crate::app::worktree::{Place, place, stopped, tear_down};
+use crate::args::CleanArgs;
+use crate::config::Mode;
+use crate::core::requests::Pick;
 use crate::error::{Exit, PawError, Result};
+use crate::output::Output;
+use crate::ports::{Activity, LockGuard, Sha};
+use crate::util::{arg, names as listed};
 
-/// Runs the command.
-pub fn run(_args: &impl std::fmt::Debug, _out: &mut Output) -> Result<Exit> {
-    Err(PawError::failed("not built yet"))
+/// What `clean` did with one branch or worktree.
+#[derive(Debug, Clone, Default, Serialize)]
+struct Done {
+    branch: String,
+    worktree: Option<String>,
+    removed_worktree: bool,
+    deleted_branch: bool,
+    deleted_remote: bool,
+    /// The branch was gone already, so only git-paw's record of it went.
+    forgotten: bool,
+    kept: Option<String>,
+}
+
+impl Done {
+    fn new(b: &str, wt: Option<&WorktreeRec>) -> Self {
+        Done {
+            branch: b.to_string(),
+            worktree: wt.map(|w| w.path.clone()),
+            ..Done::default()
+        }
+    }
+
+    /// Adds something that stays, and why.
+    fn keep(&mut self, why: &str) {
+        let before = self.kept.take().map(|k| format!("{k}; "));
+        self.kept = Some(before.unwrap_or_default() + why);
+    }
+
+    fn line(&self) -> String {
+        let did = [
+            (self.removed_worktree, "removed its worktree"),
+            (self.deleted_branch, "deleted the branch"),
+            (self.deleted_remote, "deleted its remote copy"),
+            (self.forgotten, "forgot it, since the branch is gone"),
+        ];
+        let mut what: Vec<String> = did
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, w)| (*w).to_string())
+            .collect();
+        what.extend(self.kept.as_ref().map(|k| format!("kept: {k}")));
+        format!("{}: {}", self.branch, what.join("; "))
+    }
+}
+
+/// How far `clean` got with one branch.
+enum Step {
+    /// There was nothing to do.
+    Nothing,
+    /// Done with it.
+    Done(Done),
+    /// Something stays that a later `clean` should take.
+    Short(Done),
+    /// Its worktree has these uncommitted changes: ask first.
+    Dirty(Vec<String>),
+}
+
+/// Runs `clean`.
+pub fn run(env: &Env, args: &CleanArgs, out: &mut Output) -> Result<Exit> {
+    env.print_notes(out);
+    env.loaded.require()?;
+    let mut steps = Vec::new();
+    let mut dirty: Vec<(String, Vec<String>)> = Vec::new();
+    for b in branches(env, args)? {
+        match tried(env, args, &b, args.force)? {
+            Step::Dirty(files) => dirty.push((b, files)),
+            step => steps.push(step),
+        }
+    }
+    if !dirty.is_empty() {
+        out.line("worktrees with uncommitted changes:");
+        for (b, files) in &dirty {
+            out.line(&format!("  {b}: {}", listed(files)));
+        }
+    }
+    let yes = !dirty.is_empty()
+        && env.ask.can_ask()
+        && env.ask.yes_no("Remove them anyway, losing those changes?");
+    for (b, _) in &dirty {
+        // Asking may have taken a while: everything is looked at again.
+        steps.push(if yes {
+            tried(env, args, b, true)?
+        } else {
+            let wt = Worktrees::load(&*env.store)?.for_branch(b).cloned();
+            let mut d = Done::new(b, wt.as_ref());
+            d.keep(&format!(
+                "uncommitted changes; commit them, or `git paw clean {} --force` to drop them",
+                arg(b)
+            ));
+            Step::Short(d)
+        });
+    }
+    let stopped_short = steps.iter().any(|s| matches!(s, Step::Short(_)));
+    let mut done = Vec::new();
+    for step in steps {
+        if let Step::Done(d) | Step::Short(d) = step {
+            out.line(&d.line());
+            done.push(d);
+        }
+    }
+    let old = crate::app::checks::drop_old(env)?;
+    if old > 0 {
+        out.line(&format!(
+            "deleted the check output of {old} commit(s), more than 30 days old"
+        ));
+    }
+    if done.is_empty() && old == 0 {
+        out.line("nothing to clean: no landed branch has a worktree or record left");
+    }
+    out.doc(&serde_json::json!({ "cleaned": done, "old_check_output": old }));
+    Ok(if stopped_short {
+        Exit::StoppedShort
+    } else {
+        Exit::Done
+    })
+}
+
+/// The branches to look at, each before the one it is stacked on, whose record
+/// can go once nothing needs it.
+fn branches(env: &Env, args: &CleanArgs) -> Result<Vec<String>> {
+    let recs = Worktrees::load(&*env.store)?;
+    let followed = BranchRec::all(&*env.store)?;
+    let mut names: Vec<String> = if args.branches.is_empty() {
+        let worktrees = recs.list.iter().map(|w| w.branch.clone());
+        worktrees
+            .chain(followed.iter().map(|r| r.branch.clone()))
+            .collect()
+    } else {
+        for b in &args.branches {
+            if env.tip_of(b)?.is_none()
+                && recs.for_branch(b).is_none()
+                && !followed.iter().any(|r| &r.branch == b)
+            {
+                return Err(PawError::refused(format!("git-paw knows no branch `{b}`")));
+            }
+        }
+        args.branches.clone()
+    };
+    names.retain(|b| !b.is_empty());
+    names.sort();
+    names.dedup();
+    names.sort_by_cached_key(|b| std::cmp::Reverse(depth(&followed, b)));
+    Ok(names)
+}
+
+/// Cleans one branch. One that fails, such as at its `on_remove` hook, keeps
+/// neither the others from their turn nor the report of what went; a signal
+/// does end the run.
+fn tried(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
+    match one(env, args, b, force) {
+        Err(e) if env.procs.interrupted().is_none() => {
+            let mut d = Done::new(b, None);
+            d.keep(&format!(
+                "what is left of it, since cleaning it failed: {e}"
+            ));
+            Ok(Step::Short(d))
+        }
+        step => step,
+    }
+}
+
+/// Cleans one branch, or says why it stays.
+fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
+    let named = args.branches.iter().any(|x| x == b);
+    let wt = Worktrees::load(&*env.store)?.for_branch(b).cloned();
+    let rec = BranchRec::load(&*env.store, b)?;
+    // Cleaned before: the record is left, and maybe the remote copy. A tip
+    // that never landed is new work under the same name.
+    let same = env.tip_of(b)?.is_none_or(|t| rec.landed_at(&t));
+    let cleaned = wt.is_none() && !named && rec.cleaned && same;
+    if cleaned && has_children(env, b)? {
+        return Ok(Step::Nothing);
+    }
+    let gone = wt.is_none() && env.tip_of(b)?.is_none();
+    if gone && !rec.landed {
+        if !named && has_children(env, b)? {
+            return Ok(Step::Nothing);
+        }
+        let mut d = Done::new(b, None);
+        d.forgotten = drop_record(env, rec, false, None, false)?;
+        if !d.forgotten {
+            d.keep(NEEDED);
+        }
+        return Ok(Step::Done(d));
+    }
+    let landed = if cleaned {
+        true
+    } else {
+        match is_landed(env, b, wt.as_ref())? {
+            Ok(l) => l,
+            Err(why) => {
+                let mut d = Done::new(b, wt.as_ref());
+                d.keep(&format!(
+                    "all of it, since its request couldn't be read, so whether it landed isn't known: {why}"
+                ));
+                return Ok(Step::Short(d));
+            }
+        }
+    };
+    let there = |w: &WorktreeRec| env.files.exists(Path::new(&w.path));
+    if !(landed || named || args.all) {
+        // Its folder was deleted by hand: undo the rest of its setup, and go
+        // on following the branch.
+        return match wt.filter(|w| !there(w)) {
+            None => Ok(Step::Nothing),
+            Some(w) => {
+                tear_down(env, &w, false, false)?;
+                let mut d = Done::new(b, Some(&w));
+                d.keep("the branch; its worktree was already gone, so only what was left of its setup went");
+                Ok(Step::Done(d))
+            }
+        };
+    }
+    let mut stays = Done::new(b, wt.as_ref());
+    let Some(_lock) = landing_lock(env, &rec)? else {
+        stays.keep("a `git paw land` onto its target is running");
+        return Ok(Step::Short(stays));
+    };
+    if let Some(w) = wt.as_ref().filter(|w| there(w)) {
+        let path = Path::new(&w.path);
+        if let Place::Stopped(at) = place(env, b)? {
+            stays.keep(&stopped(&at));
+            return Ok(Step::Short(stays));
+        }
+        if let Activity::Found(p) = env.procs.working_under(path) {
+            let who: Vec<String> = p
+                .iter()
+                .map(|x| format!("{} (pid {})", x.name, x.pid))
+                .collect();
+            stays.keep(&format!(
+                "{} working in it; clean it when that ends",
+                who.join(", ")
+            ));
+            return Ok(Step::Short(stays));
+        }
+        // An adopted worktree stays, so its changes are never at risk.
+        if w.made_worktree && !force {
+            let dirty = env.git.dirty_paths(path, true)?;
+            if !dirty.is_empty() {
+                return Ok(Step::Dirty(dirty));
+            }
+        }
+    }
+    clean_one(env, rec, wt.as_ref(), landed, force)
+}
+
+/// The lock of the target a branch lands on, so `clean` never takes away a
+/// branch while it is being landed; `None` when a `land` holds it.
+fn landing_lock(env: &Env, rec: &BranchRec) -> Result<Option<Box<dyn LockGuard>>> {
+    let target = target_of(env, rec)?;
+    match env
+        .store
+        .lock(&format!("target-{}", branch_key(&target)), Duration::ZERO)
+    {
+        Ok(l) => Ok(Some(l)),
+        Err(PawError::Refused(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether all of `b` has landed, asking the host in host mode; the inner
+/// error is why the host couldn't say.
+pub fn is_landed(
+    env: &Env,
+    b: &str,
+    wt: Option<&WorktreeRec>,
+) -> Result<std::result::Result<bool, String>> {
+    let rec = BranchRec::load(&*env.store, b)?;
+    let Some(tip) = env.tip_of(b)? else {
+        return Ok(Ok(rec.landed));
+    };
+    if rec.landed_at(&tip) {
+        return Ok(Ok(true));
+    }
+    let target = target_of(env, &rec)?;
+    let (mut request, mut unread) = (None, None);
+    if env.loaded.config.land.mode == Mode::Host {
+        match request_of(env, b, &target, &rec, &tip)? {
+            Ok(Pick::One(q, _)) => request = Some(q),
+            Ok(_) => {}
+            Err(why) => unread = Some(why),
+        }
+    }
+    let start = wt.and_then(|w| w.start.as_deref());
+    let landed = has_landed(env, &rec, &tip, start, &target, request.as_ref())?;
+    Ok(match unread {
+        Some(why) if !landed => Err(why),
+        _ => Ok(landed),
+    })
+}
+
+fn clean_one(
+    env: &Env,
+    rec: BranchRec,
+    wt: Option<&WorktreeRec>,
+    landed: bool,
+    force: bool,
+) -> Result<Step> {
+    let b = rec.branch.clone();
+    let q = arg(&b);
+    let mut d = Done::new(&b, wt);
+    if let Some(w) = wt {
+        tear_down(env, w, w.made_worktree, force)?;
+        d.removed_worktree = w.made_worktree;
+        if !w.made_worktree {
+            d.keep("its worktree, which another tool made (its setup is undone)");
+        }
+    }
+    let tip = env.tip_of(&b)?;
+    let made_branch = wt.is_some_and(|w| w.made_branch);
+    let mut remote_left = false;
+    if landed {
+        remote_left = !drop_remote(env, &rec, &mut d)?;
+        if made_branch && tip.is_some() {
+            let checked_out = env
+                .git
+                .worktrees()?
+                .iter()
+                .any(|w| [&w.branch, &w.stopped].contains(&&Some(b.clone())));
+            if checked_out {
+                d.keep(&format!(
+                    "the branch, checked out elsewhere; delete it with `git branch -d {q}` once free"
+                ));
+            } else {
+                env.git.delete_branch(&b)?;
+                d.deleted_branch = true;
+            }
+        } else if tip.is_some() {
+            d.keep(&format!(
+                "the branch, which git-paw didn't create; delete it with `git branch -D {q}`"
+            ));
+        }
+    }
+    // Named without having landed, it is given up, also when others are stacked
+    // on it; the record of what did land under this name is still theirs.
+    let dropped = if landed || rec.landed {
+        drop_record(env, rec, landed, tip, remote_left)?
+    } else {
+        forget(env, &b)?
+    };
+    if landed && d.kept.is_none() && !(d.removed_worktree || d.deleted_branch || d.deleted_remote) {
+        d.forgotten = dropped;
+        if !dropped {
+            d.keep(NEEDED);
+        }
+    }
+    if !landed {
+        d.keep("the branch, which has commits that never landed");
+        d.keep(&if dropped {
+            format!("git-paw stops following it (land it later with `git paw land {q}`)")
+        } else {
+            "git-paw goes on following it for the branches stacked on it".into()
+        });
+    }
+    Ok(if remote_left {
+        Step::Short(d)
+    } else {
+        Step::Done(d)
+    })
+}
+
+const NEEDED: &str = "its record, which the branches stacked on it need";
+
+/// Removes a branch's record and the commit its last failed gate ran on.
+fn forget(env: &Env, b: &str) -> Result<bool> {
+    let _ = env.git.delete_ref(&format!("refs/paw/held/{b}"));
+    BranchRec::remove(&*env.store, b)?;
+    Ok(true)
+}
+
+/// Drops a branch's record and the commit its last failed gate ran on. While
+/// another branch is stacked on it the record stays, for that one is rebased
+/// from the commit that landed, maybe days later; and so it does while its
+/// remote copy is still to delete. Tells whether it went.
+pub(super) fn drop_record(
+    env: &Env,
+    mut rec: BranchRec,
+    landed: bool,
+    tip: Option<Sha>,
+    remote_left: bool,
+) -> Result<bool> {
+    if !remote_left && !has_children(env, &rec.branch)? {
+        return forget(env, &rec.branch);
+    }
+    let _ = env.git.delete_ref(&format!("refs/paw/held/{}", rec.branch));
+    if landed {
+        if !rec.landed {
+            rec.landed_tip = tip;
+        }
+        rec.merged_requests
+            .extend(rec.request.take().and_then(|q| q.id));
+        rec.hold = None;
+        (rec.landed, rec.cleaned) = (true, true);
+        rec.save(&*env.store)?;
+    }
+    Ok(false)
+}
+
+/// In host mode, deletes a landed branch's copy on the remote when git-paw
+/// pushed all of it: anyone's commits since stay. False when it should be
+/// gone and isn't, so a later `clean` tries again.
+fn drop_remote(env: &Env, rec: &BranchRec, d: &mut Done) -> Result<bool> {
+    let (land, b) = (&env.loaded.config.land, rec.branch.as_str());
+    let copy = || env.git.tip(&format!("refs/remotes/{}/{b}", land.remote));
+    if land.mode != Mode::Host || !land.delete_remote || rec.pushed.is_empty() || copy()?.is_none()
+    {
+        return Ok(true);
+    }
+    if has_children(env, b)? {
+        // A host closes a request when the branch it targets is deleted.
+        d.keep("its remote copy, until `git paw land` has moved the requests stacked on it");
+        return Ok(true);
+    }
+    // Hosts can delete a merged branch themselves, and anyone may have pushed.
+    let gone = env
+        .git
+        .fetch(&land.remote, &[b.to_string()])
+        .and_then(|()| {
+            let Some(at) = copy()? else {
+                return Ok(());
+            };
+            if !rec.pushed.contains(&at) {
+                d.keep("its remote copy, which has commits git-paw didn't push");
+                return Ok(());
+            }
+            env.git.delete_remote_branch(&land.remote, b, &at)?;
+            d.deleted_remote = true;
+            Ok(())
+        });
+    if let Err(e) = &gone {
+        d.keep(&format!(
+            "its remote copy, not deleted; the next `git paw clean` tries again: {e}"
+        ));
+    }
+    Ok(gone.is_ok())
+}
+
+/// Whether a branch is recorded as stacked on `b` and still needs to know
+/// where it went: one that hasn't landed, or one kept for others itself.
+fn has_children(env: &Env, b: &str) -> Result<bool> {
+    Ok(BranchRec::all(&*env.store)?
+        .iter()
+        .any(|r| r.parent.as_deref() == Some(b) && (!r.landed || r.cleaned)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run;
+    use crate::app::records::{Worktrees, branch_key};
+    use crate::args::{CleanArgs, LandArgs, ProvisionArgs};
+    use crate::error::Exit;
+    use crate::testing::{Fakes, GATED, Repo, json, text};
+
+    #[test]
+    fn an_adopted_worktree_is_kept_with_its_setup_undone_and_record_dropped() {
+        let r = Repo::new();
+        r.config("version = 3\n[branches.feature]\nname = \"feat/{name}\"\n[worktree.hooks]\non_remove = [\"undo-setup\"]\n");
+        r.branch("feat/x", "x.txt", "x\n");
+        let wt = r.tmp.path().join("their-wt");
+        r.git(&["worktree", "add", "-q", wt.to_str().unwrap(), "feat/x"]);
+        std::fs::write(wt.join("scratch.txt"), "theirs\n").unwrap();
+        let f = Fakes::default();
+        let (mut out, _cap) = text();
+        let adopt = ProvisionArgs {
+            target: Some("feat/x".into()),
+            ..ProvisionArgs::default()
+        };
+        crate::app::provision::run(&r.env(&f), &adopt, &mut out).unwrap();
+        let (mut out, cap) = json();
+        let args = CleanArgs {
+            branches: vec!["feat/x".into()],
+            json: true,
+            ..CleanArgs::default()
+        };
+        run(&r.env(&f), &args, &mut out).unwrap();
+        let doc = cap.json();
+        assert!(
+            doc["cleaned"][0]["worktree"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("/their-wt")),
+            "{doc}"
+        );
+        assert_eq!(doc["cleaned"][0]["removed_worktree"], false);
+        assert_eq!(f.procs.ran(&["undo-setup"]).len(), 1);
+        assert!(
+            wt.join("scratch.txt").exists(),
+            "their worktree and files stay"
+        );
+        let env = r.env(&f);
+        assert!(
+            crate::app::records::Worktrees::load(&*env.store)
+                .unwrap()
+                .for_branch("feat/x")
+                .is_none()
+        );
+    }
+
+    /// Provisions `feat/x` with one commit of its own; returns its worktree.
+    fn provisioned(r: &Repo, f: &Fakes) -> std::path::PathBuf {
+        let (mut out, cap) = text();
+        let new = ProvisionArgs {
+            name: Some("x".into()),
+            kind: Some("feature".into()),
+            ..ProvisionArgs::default()
+        };
+        crate::app::provision::run(&r.env(f), &new, &mut out).unwrap();
+        let wt = std::path::PathBuf::from(cap.stdout().lines().last().unwrap());
+        commit(r, &wt, "x.txt");
+        wt
+    }
+
+    fn commit(r: &Repo, wt: &std::path::Path, file: &str) {
+        std::fs::write(wt.join(file), "x\n").unwrap();
+        r.git_in(wt, &["add", file]);
+        r.git_in(wt, &["commit", "-q", "-m", file]);
+    }
+
+    fn land(r: &Repo, f: &Fakes) {
+        let (mut out, _cap) = text();
+        let args = LandArgs {
+            branches: vec!["feat/x".into()],
+            ..LandArgs::default()
+        };
+        assert_eq!(
+            crate::app::land::run(&r.env(f), &args, &mut out).unwrap(),
+            Exit::Done
+        );
+    }
+
+    #[test]
+    fn a_landed_branch_with_new_commits_stays() {
+        let r = Repo::new();
+        r.config(GATED);
+        let f = Fakes::default();
+        let wt = provisioned(&r, &f);
+        land(&r, &f);
+        commit(&r, &wt, "more.txt");
+        let tip = r.tip("feat/x");
+        let (mut out, _cap) = text();
+        run(&r.env(&f), &CleanArgs::default(), &mut out).unwrap();
+        assert!(wt.exists(), "its worktree stays");
+        assert_eq!(r.tip("feat/x"), tip, "and the branch");
+        land(&r, &f);
+        let (mut out, _cap) = text();
+        run(&r.env(&f), &CleanArgs::default(), &mut out).unwrap();
+        assert!(!wt.exists(), "landed again, it goes");
+        assert!(r.git(&["branch", "--list", "feat/x"]).is_empty());
+    }
+
+    #[test]
+    fn a_worktree_deleted_by_hand_still_gets_its_on_remove_and_keeps_its_branch() {
+        let r = Repo::new();
+        r.config(&format!(
+            "{GATED}[worktree.hooks]\non_remove = [\"undo-setup\", \"{{id}}\"]\n"
+        ));
+        let f = Fakes::default();
+        let wt = provisioned(&r, &f);
+        std::fs::remove_dir_all(&wt).unwrap();
+        let (mut out, _cap) = text();
+        run(&r.env(&f), &CleanArgs::default(), &mut out).unwrap();
+        assert_eq!(f.procs.ran(&["undo-setup"]).len(), 1);
+        assert!(!r.git(&["branch", "--list", "feat/x"]).is_empty());
+        assert_eq!(r.git(&["worktree", "list"]).lines().count(), 1);
+        let env = r.env(&f);
+        assert!(Worktrees::load(&*env.store).unwrap().list.is_empty());
+    }
+
+    #[test]
+    fn a_branch_being_landed_is_skipped() {
+        let r = Repo::new();
+        r.config(GATED);
+        let f = Fakes::default();
+        let wt = provisioned(&r, &f);
+        let env = r.env(&f);
+        let _landing = env
+            .store
+            .lock(
+                &format!("target-{}", branch_key("main")),
+                std::time::Duration::ZERO,
+            )
+            .unwrap();
+        let (mut out, cap) = text();
+        let args = CleanArgs {
+            branches: vec!["feat/x".into()],
+            ..CleanArgs::default()
+        };
+        assert_eq!(
+            run(&r.env(&f), &args, &mut out).unwrap(),
+            Exit::StoppedShort
+        );
+        assert!(wt.exists(), "{}", cap.stdout());
+        assert!(cap.stdout().contains("is running"), "{}", cap.stdout());
+    }
+
+    #[test]
+    fn a_named_branch_with_uncommitted_changes_needs_force() {
+        let r = Repo::new();
+        r.config(GATED);
+        let f = Fakes::default();
+        let wt = provisioned(&r, &f);
+        std::fs::write(wt.join("x.txt"), "edited\n").unwrap();
+        let named = |force| CleanArgs {
+            branches: vec!["feat/x".into()],
+            force,
+            ..CleanArgs::default()
+        };
+        let (mut out, _cap) = text();
+        run(&r.env(&f), &named(false), &mut out).unwrap();
+        assert!(wt.exists());
+        let (mut out, _cap) = text();
+        run(&r.env(&f), &named(true), &mut out).unwrap();
+        assert!(!wt.exists());
+    }
+
+    fn clean(r: &Repo, f: &Fakes, args: &CleanArgs) -> (Exit, serde_json::Value) {
+        let (mut out, cap) = json();
+        let exit = run(&r.env(f), args, &mut out).unwrap();
+        (exit, cap.json())
+    }
+
+    #[test]
+    fn a_new_branch_with_no_commits_is_kept_though_main_has_its_tip() {
+        let r = Repo::new();
+        r.config(GATED);
+        let f = Fakes::default();
+        let (mut out, cap) = text();
+        let new = ProvisionArgs {
+            name: Some("x".into()),
+            kind: Some("feature".into()),
+            ..ProvisionArgs::default()
+        };
+        crate::app::provision::run(&r.env(&f), &new, &mut out).unwrap();
+        let wt = std::path::PathBuf::from(cap.stdout().lines().last().unwrap());
+        // Main moves on: the branch's tip stays inside its history.
+        r.write("more.txt", "x\n");
+        r.commit_all("main moves");
+        r.git_in(&wt, &["merge", "-q", "--ff-only", "main"]);
+        clean(&r, &f, &CleanArgs::default());
+        assert!(wt.exists(), "an agent is about to start here");
+        assert!(!r.git(&["branch", "--list", "feat/x"]).is_empty());
+    }
+
+    #[test]
+    fn what_someone_works_in_stays_even_with_all() {
+        let r = Repo::new();
+        r.config(GATED);
+        let f = Fakes::default();
+        let wt = provisioned(&r, &f);
+        land(&r, &f);
+        f.procs.0.borrow_mut().busy.push(wt.clone());
+        let all = CleanArgs {
+            all: true,
+            force: true,
+            ..CleanArgs::default()
+        };
+        let (exit, doc) = clean(&r, &f, &all);
+        assert_eq!(exit, Exit::StoppedShort);
+        let why = doc["cleaned"][0]["kept"].as_str().unwrap();
+        assert!(why.contains("agent (pid 999)"), "{why}");
+        assert!(wt.exists());
+        f.procs.0.borrow_mut().busy.clear();
+        assert_eq!(clean(&r, &f, &all).0, Exit::Done);
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn a_worktree_in_the_middle_of_a_bisect_stays_even_with_all() {
+        let r = Repo::new();
+        r.config(GATED);
+        let f = Fakes::default();
+        let wt = provisioned(&r, &f);
+        land(&r, &f);
+        r.git_in(&wt, &["bisect", "start"]);
+        r.git_in(&wt, &["checkout", "-q", "--detach"]);
+        let all = CleanArgs {
+            all: true,
+            force: true,
+            ..CleanArgs::default()
+        };
+        let (exit, doc) = clean(&r, &f, &all);
+        assert_eq!(exit, Exit::StoppedShort, "{doc}");
+        let why = doc["cleaned"][0]["kept"].as_str().unwrap();
+        assert!(why.contains("under way"), "{why}");
+        assert!(wt.exists());
+    }
+
+    /// Host mode with `feat/x` pushed by git-paw and merged there.
+    fn merged_on_host(r: &Repo, f: &Fakes, land: &str) -> std::path::PathBuf {
+        let remote = r.tmp.path().join("remote.git");
+        r.git(&["init", "-q", "--bare", remote.to_str().unwrap()]);
+        r.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        r.config(&format!(
+            "{GATED}[land]\nmode = \"host\"\nrequest = [\"host\"]\nstate = [\"state\"]\n{land}"
+        ));
+        r.git(&["push", "-q", "origin", "main"]);
+        let wt = provisioned(r, f);
+        let head = r.tip("feat/x");
+        r.git(&["push", "-q", "origin", "feat/x"]);
+        let env = r.env(f);
+        let mut rec = crate::app::records::BranchRec::load(&*env.store, "feat/x").unwrap();
+        rec.pushed_tip(&head);
+        rec.save(&*env.store).unwrap();
+        f.procs.on(&["state"], move |_, _| {
+            crate::testing::exits(
+                0,
+                &format!("[{{\"state\":\"merged\",\"id\":1,\"head\":\"{head}\"}}]"),
+            )
+        });
+        wt
+    }
+
+    fn on_remote(r: &Repo) -> bool {
+        !r.git(&["ls-remote", "origin", "refs/heads/feat/x"])
+            .is_empty()
+    }
+
+    #[test]
+    fn the_remote_copy_goes_only_when_git_paw_pushed_all_of_it() {
+        let r = Repo::new();
+        let f = Fakes::default();
+        let wt = merged_on_host(&r, &f, "");
+        let (_, doc) = clean(&r, &f, &CleanArgs::default());
+        assert_eq!(doc["cleaned"][0]["deleted_remote"], true, "{doc}");
+        assert!(!wt.exists() && !on_remote(&r));
+
+        let (r, f) = (Repo::new(), Fakes::default());
+        let wt = merged_on_host(&r, &f, "delete_remote = false\n");
+        clean(&r, &f, &CleanArgs::default());
+        assert!(!wt.exists() && on_remote(&r), "switched off");
+
+        let (r, f) = (Repo::new(), Fakes::default());
+        merged_on_host(&r, &f, "");
+        // Someone adds a commit there after the merge.
+        let other = r.tmp.path().join("other");
+        let remote = r.tmp.path().join("remote.git");
+        r.git(&[
+            "clone",
+            "-q",
+            "-b",
+            "feat/x",
+            remote.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ]);
+        commit(&r, &other, "theirs.txt");
+        r.git_in(&other, &["push", "-q", "origin", "feat/x"]);
+        r.git(&["fetch", "-q", "origin"]);
+        let (_, doc) = clean(&r, &f, &CleanArgs::default());
+        let why = doc["cleaned"][0]["kept"].as_str().unwrap();
+        assert!(why.contains("commits git-paw didn't push"), "{why}");
+        assert!(on_remote(&r), "their commit stays");
+    }
+
+    #[test]
+    fn a_branch_made_again_under_a_cleaned_name_keeps_its_record() {
+        let r = Repo::new();
+        r.config(GATED);
+        r.branch("feat/x", "x.txt", "x\n");
+        let f = Fakes::default();
+        let load = |env: &crate::app::Env| {
+            crate::app::records::BranchRec::load(&*env.store, "feat/x").unwrap()
+        };
+        let env = r.env(&f);
+        let mut rec = load(&env);
+        (rec.landed, rec.cleaned) = (true, true);
+        rec.landed_tip = Some(r.tip("main"));
+        rec.save(&*env.store).unwrap();
+        f.procs
+            .on(&["run-tests"], |_, _| crate::testing::exits(1, ""));
+        let (mut out, _cap) = text();
+        let named = LandArgs {
+            branches: vec!["feat/x".into()],
+            ..LandArgs::default()
+        };
+        crate::app::land::run(&r.env(&f), &named, &mut out).unwrap();
+        clean(&r, &f, &CleanArgs::default());
+        assert!(load(&r.env(&f)).hold.is_some(), "the new branch's hold");
+    }
+
+    #[test]
+    fn check_output_goes_after_thirty_days_unless_a_branch_needs_it() {
+        let r = Repo::new();
+        r.config(GATED);
+        r.branch("feat/old", "o.txt", "o\n");
+        r.branch("feat/held", "h.txt", "h\n");
+        let f = Fakes::default();
+        f.procs
+            .on(&["run-tests"], |_, _| crate::testing::exits(1, "why"));
+        for b in ["feat/old", "feat/held"] {
+            let (mut out, _cap) = text();
+            let args = LandArgs {
+                branches: vec![b.into()],
+                ..LandArgs::default()
+            };
+            crate::app::land::run(&r.env(&f), &args, &mut out).unwrap();
+        }
+        let env = r.env(&f);
+        let kept = |env: &crate::app::Env| env.store.list("verify").unwrap().len();
+        clean(&r, &f, &CleanArgs::default());
+        assert_eq!(kept(&env), 4, "a folder and a record each");
+        crate::app::records::BranchRec::remove(&*env.store, "feat/old").unwrap();
+        f.clock.0.set(f.clock.0.get() + 31 * 86_400);
+        clean(&r, &f, &CleanArgs::default());
+        assert_eq!(kept(&env), 2, "the held branch still names its own");
+    }
+
+    #[test]
+    fn a_branch_merged_by_hand_is_cleaned() {
+        let r = Repo::new();
+        r.config(GATED);
+        let f = Fakes::default();
+        let wt = provisioned(&r, &f);
+        r.write("m.txt", "m\n");
+        r.commit_all("main moves");
+        r.git(&["merge", "-q", "--no-edit", "feat/x"]);
+        let (_, doc) = clean(&r, &f, &CleanArgs::default());
+        assert!(!wt.exists(), "{doc}");
+    }
+
+    #[test]
+    fn a_branch_whose_target_is_missing_is_not_landed() {
+        let r = Repo::new();
+        r.config(&GATED.replace(
+            "name = \"feat/{name}\"",
+            "name = \"feat/{name}\"\nland = \"release\"",
+        ));
+        let f = Fakes::default();
+        let wt = provisioned(&r, &f);
+        assert!(r.git(&["branch", "--list", "release"]).is_empty());
+        let (_, doc) = clean(&r, &f, &CleanArgs::default());
+        assert!(wt.exists(), "{doc}");
+    }
+
+    #[test]
+    fn the_commit_a_failed_gate_kept_goes_with_its_branch() {
+        let r = Repo::new();
+        r.config(GATED);
+        let wt = provisioned(&r, &Fakes::default());
+        r.write("m.txt", "m\n");
+        r.commit_all("main moves");
+        let bad = Fakes::default();
+        bad.procs
+            .on(&["run-tests"], |_, _| crate::testing::exits(1, ""));
+        let (mut out, _cap) = text();
+        let named = LandArgs {
+            branches: vec!["feat/x".into()],
+            ..LandArgs::default()
+        };
+        crate::app::land::run(&r.env(&bad), &named, &mut out).unwrap();
+        assert!(!r.git(&["for-each-ref", "refs/paw/held"]).is_empty());
+        let f = Fakes::default();
+        land(&r, &f);
+        clean(&r, &f, &CleanArgs::default());
+        assert!(!wt.exists());
+        assert_eq!(r.git(&["for-each-ref", "refs/paw/held"]), "");
+    }
+
+    #[test]
+    fn the_record_of_a_branch_deleted_by_hand_is_forgotten() {
+        let r = Repo::new();
+        r.config(GATED);
+        r.branch("feat/x", "x.txt", "x\n");
+        let f = Fakes::default();
+        f.procs
+            .on(&["run-tests"], |_, _| crate::testing::exits(1, ""));
+        let (mut out, _cap) = text();
+        let named = LandArgs {
+            branches: vec!["feat/x".into()],
+            ..LandArgs::default()
+        };
+        crate::app::land::run(&r.env(&f), &named, &mut out).unwrap();
+        r.git(&["branch", "-D", "feat/x"]);
+        let (exit, doc) = clean(&r, &f, &CleanArgs::default());
+        assert_eq!(exit, Exit::Done, "{doc}");
+        assert_eq!(doc["cleaned"][0]["forgotten"], true, "{doc}");
+        let all = crate::app::records::BranchRec::all(&*r.env(&f).store).unwrap();
+        assert!(all.is_empty(), "{all:?}");
+    }
+
+    #[test]
+    fn the_output_of_a_setup_that_never_ended_goes_after_thirty_days_too() {
+        let r = Repo::new();
+        r.config(&GATED.replace("[verify]\n", "[verify]\nsetup = [\"install\"]\n"));
+        r.branch("feat/x", "x.txt", "x\n");
+        let f = Fakes::default();
+        f.procs.on(&["install"], |_, _| panic!("killed"));
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (mut out, _cap) = text();
+            let args = crate::args::VerifyArgs {
+                branches: vec!["feat/x".into()],
+                ..crate::args::VerifyArgs::default()
+            };
+            let _ = crate::app::verify::run(&r.env(&f), &args, &mut out);
+        }));
+        assert!(died.is_err());
+        let env = r.env(&f);
+        let (_, doc) = clean(&r, &f, &CleanArgs::default());
+        assert_eq!(doc["old_check_output"], 0, "it may still run: {doc}");
+        assert!(!env.store.list("verify").unwrap().is_empty());
+        f.clock.0.set(f.clock.0.get() + 31 * 86_400);
+        let (_, doc) = clean(&r, &f, &CleanArgs::default());
+        assert_eq!(doc["old_check_output"], 1, "{doc}");
+        assert!(env.store.list("verify").unwrap().is_empty());
+    }
 }

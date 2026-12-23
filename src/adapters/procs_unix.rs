@@ -4,27 +4,59 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::adapters::REPO_VARS;
 use crate::adapters::clock_sys::awake_now;
 use crate::error::{PawError, Result};
 use crate::ports::{Activity, ProcInfo, Procs, RunOpts, RunOutput};
 
 const SIGNALS: [i32; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
+/// The signals caught so far, shared by everything that has to stop on one.
+#[derive(Clone, Default)]
+pub struct Signals(Vec<(i32, Arc<AtomicBool>)>);
+
+impl Signals {
+    /// The signal that arrived, if one did.
+    pub fn arrived(&self) -> Option<i32> {
+        self.0
+            .iter()
+            .find(|(_, f)| f.load(Ordering::SeqCst))
+            .map(|(s, _)| *s)
+    }
+
+    /// Signals where one arrives after a while.
+    #[cfg(test)]
+    pub fn arriving(signal: i32, after: Duration) -> Self {
+        let flag = Arc::new(AtomicBool::new(false));
+        let raise = Arc::clone(&flag);
+        thread::spawn(move || {
+            thread::sleep(after);
+            raise.store(true, Ordering::SeqCst);
+        });
+        Signals(vec![(signal, flag)])
+    }
+}
+
 /// Runs programs as child processes, each in its own process group.
 #[derive(Default)]
 pub struct UnixProcs {
-    flags: Vec<(i32, Arc<AtomicBool>)>,
+    signals: Signals,
 }
 
 impl UnixProcs {
     /// A runner that lets Ctrl-C, `SIGTERM` and `SIGHUP` stop git-paw at once.
     pub fn new() -> Self {
-        UnixProcs { flags: Vec::new() }
+        UnixProcs::default()
+    }
+
+    /// The signals it catches, for the terminal to stop asking on one.
+    pub fn signals(&self) -> Signals {
+        self.signals.clone()
     }
 
     /// A runner that catches Ctrl-C, `SIGTERM` and `SIGHUP` instead, so the
@@ -37,7 +69,9 @@ impl UnixProcs {
                 .map_err(|e| PawError::failed(format!("could not catch signal {sig}: {e}")))?;
             flags.push((sig, flag));
         }
-        Ok(UnixProcs { flags })
+        Ok(UnixProcs {
+            signals: Signals(flags),
+        })
     }
 }
 
@@ -51,37 +85,90 @@ fn kill_group(pid: u32, sig: i32) {
     }
 }
 
-fn pump(mut from: impl Read + Send + 'static, log: Option<PathBuf>) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut file = log.and_then(|p| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(p)
-                .ok()
+/// One output pipe being read: what came in so far, and the reader.
+pub(super) struct Pump {
+    text: Arc<Mutex<Vec<u8>>>,
+    reader: thread::JoinHandle<()>,
+}
+
+impl Pump {
+    pub(super) fn start(mut from: impl Read + Send + 'static, log: Option<PathBuf>) -> Self {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&text);
+        let reader = thread::spawn(move || {
+            let mut file = log.and_then(|p| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(p)
+                    .ok()
+            });
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = from.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if let Some(f) = file.as_mut() {
+                    let _ = f.write_all(&buf[..n]);
+                }
+                if let Ok(mut all) = into.lock() {
+                    all.extend_from_slice(&buf[..n]);
+                }
+            }
         });
-        let mut all = Vec::new();
-        let mut buf = [0u8; 8192];
-        while let Ok(n) = from.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            if let Some(f) = file.as_mut() {
-                let _ = f.write_all(&buf[..n]);
-            }
-            all.extend_from_slice(&buf[..n]);
+        Pump { text, reader }
+    }
+
+    pub(super) fn text(&self) -> String {
+        self.text
+            .lock()
+            .map(|t| String::from_utf8_lossy(&t).into_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// How long a command that undoes something still gets after a signal.
+const UNDO_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+
+/// How long a finished program's output is still read while something it
+/// started keeps the pipe open.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// Waits for the pipes of a program that ended. A background process it left
+/// (`server &`) holds them open for as long as it runs, so after [`DRAIN`]
+/// the program's group is stopped, when it has one of its own, and one that
+/// left the group is not waited for.
+pub(super) fn drain(pumps: &[&Pump], group: Option<u32>) {
+    let open = || pumps.iter().any(|p| !p.reader.is_finished());
+    for stop_first in [None, Some(libc::SIGTERM), Some(libc::SIGKILL)] {
+        if !open() {
+            return;
         }
-        String::from_utf8_lossy(&all).into_owned()
-    })
+        match (stop_first, group) {
+            (Some(_), None) => return,
+            (Some(sig), Some(pid)) => kill_group(pid, sig),
+            (None, _) => {}
+        }
+        let since = Instant::now();
+        while open() && since.elapsed() < DRAIN {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 impl Procs for UnixProcs {
     fn run(&self, argv: &[String], opts: &RunOpts) -> Result<RunOutput> {
         use std::os::unix::process::CommandExt;
+        if let Some(sig) = self.interrupted().filter(|_| !opts.cleanup) {
+            return Err(PawError::Interrupted(sig));
+        }
         let (program, rest) = argv
             .split_first()
             .ok_or_else(|| PawError::failed("an empty command was given"))?;
         let mut cmd = Command::new(program);
+        for v in REPO_VARS {
+            cmd.env_remove(v);
+        }
         cmd.args(rest).envs(&opts.env).process_group(0);
         if let Some(cwd) = &opts.cwd {
             cmd.current_dir(cwd);
@@ -91,11 +178,8 @@ impl Procs for UnixProcs {
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
         } else {
-            let stdin = if opts.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            };
+            let piped = opts.stdin.as_ref().map(|_| Stdio::piped());
+            let stdin = piped.unwrap_or_else(Stdio::null);
             cmd.stdin(stdin)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -110,18 +194,29 @@ impl Procs for UnixProcs {
                 let _ = pipe.write_all(text.as_bytes());
             });
         }
-        let out = child.stdout.take().map(|s| pump(s, opts.log.clone()));
-        let err = child.stderr.take().map(|s| pump(s, opts.log.clone()));
+        let out = child
+            .stdout
+            .take()
+            .map(|s| Pump::start(s, opts.log.clone()));
+        let err = child
+            .stderr
+            .take()
+            .map(|s| Pump::start(s, opts.log.clone()));
         let mut timed_out = false;
         let mut stopped_by_us = false;
+        let mut signalled = None;
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            let over = opts
-                .timeout
-                .is_some_and(|t| awake_now().saturating_sub(started) > t);
-            if (over || self.interrupted().is_some()) && !stopped_by_us {
+            if signalled.is_none() && self.interrupted().is_some() {
+                signalled = Some(awake_now());
+            }
+            let longer = |since: Duration, t: Duration| awake_now().saturating_sub(since) > t;
+            let over = opts.timeout.is_some_and(|t| longer(started, t))
+                || signalled.is_some_and(|s| opts.cleanup && longer(s, UNDO_LIMIT));
+            let stop = over || (!opts.cleanup && signalled.is_some());
+            if stop && !stopped_by_us {
                 timed_out = over;
                 stopped_by_us = true;
                 kill_group(child.id(), libc::SIGTERM);
@@ -130,14 +225,12 @@ impl Procs for UnixProcs {
             }
             thread::sleep(Duration::from_millis(25));
         };
+        let pumps: Vec<&Pump> = out.iter().chain(&err).collect();
+        drain(&pumps, Some(child.id()));
         Ok(RunOutput {
             code: status.code(),
-            stdout: out
-                .map(|h| h.join().unwrap_or_default())
-                .unwrap_or_default(),
-            stderr: err
-                .map(|h| h.join().unwrap_or_default())
-                .unwrap_or_default(),
+            stdout: out.map(|p| p.text()).unwrap_or_default(),
+            stderr: err.map(|p| p.text()).unwrap_or_default(),
             timed_out,
             elapsed: awake_now().saturating_sub(started),
         })
@@ -171,10 +264,18 @@ impl Procs for UnixProcs {
     }
 
     fn interrupted(&self) -> Option<i32> {
-        self.flags
-            .iter()
-            .find(|(_, f)| f.load(Ordering::SeqCst))
-            .map(|(s, _)| *s)
+        self.signals.arrived()
+    }
+
+    fn own_pid(&self) -> u32 {
+        std::process::id()
+    }
+
+    fn pid_alive(&self, pid: u32) -> bool {
+        i32::try_from(pid).is_ok_and(|p| {
+            // SAFETY: kill(2) with signal 0 only checks that the process exists.
+            unsafe { libc::kill(p, 0) == 0 }
+        })
     }
 }
 
@@ -219,6 +320,8 @@ fn from_lsof(dir: &Path) -> std::result::Result<Vec<ProcInfo>, String> {
     let (pid_self, uid) = me();
     let out = Command::new("lsof")
         .args(["-a", "-u", &uid.to_string(), "-d", "cwd", "-F", "pcn"])
+        // It lists itself too: git-paw's own child is nobody at work.
+        .current_dir("/")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -280,6 +383,43 @@ mod tests {
             .unwrap();
         assert!(out.timed_out);
         assert!(out.elapsed < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_background_child_that_keeps_the_output_open_does_not_hang_the_run() {
+        let p = UnixProcs::new();
+        let started = Instant::now();
+        let out = p
+            .run(
+                &argv(&["sh", "-c", "sleep 60 & echo done"]),
+                &RunOpts::default(),
+            )
+            .unwrap();
+        assert!(out.ok());
+        assert_eq!(out.stdout, "done\n");
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_signal_stops_what_runs_but_not_the_cleanup_that_follows() {
+        let p = UnixProcs {
+            signals: Signals::arriving(libc::SIGTERM, Duration::from_millis(300)),
+        };
+        assert_eq!(p.interrupted(), None);
+        let out = p.run(&argv(&["sleep", "30"]), &RunOpts::default()).unwrap();
+        assert!(!out.ok() && out.elapsed < Duration::from_secs(10));
+        assert_eq!(p.interrupted(), Some(libc::SIGTERM));
+        let next = argv(&["sh", "-c", "sleep 0.2; echo undone"]);
+        let err = p.run(&next, &RunOpts::default()).unwrap_err();
+        assert_eq!(err, PawError::Interrupted(libc::SIGTERM), "no next check");
+        let undo = RunOpts {
+            cleanup: true,
+            ..RunOpts::default()
+        };
+        let out = p.run(&next, &undo).unwrap();
+        assert_eq!(out.stdout, "undone\n", "a hook run after it gets to finish");
+        let out = p.run(&argv(&["sleep", "8"]), &undo).unwrap();
+        assert!(!out.ok(), "but not for ever");
     }
 
     #[test]

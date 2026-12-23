@@ -1,6 +1,6 @@
 [package]
 name = "git-paw"
-version = "0.23.0"
+version = "0.24.0"
 edition = "2024"
 rust-version = "1.96"
 description = "Land the branches any agent built: forecast, order, rebase, re-test, fast-forward or push, and follow each request until it merges"
@@ -14,7 +14,6 @@ include = ["src/**/*", "presets/**/*", "Cargo.toml", "/LICENSE", "/README.md"]
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
-thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "1.1.2"
@@ -30,8 +29,6 @@ name = "git-paw"
 path = "src/main.rs"
 
 [dev-dependencies]
-assert_cmd = "2"
-predicates = "3"
 tempfile = "3"
 
 [lints.clippy]

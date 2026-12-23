@@ -2,7 +2,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
+use crate::adapters::REPO_VARS;
+use crate::adapters::clock_sys::awake_now;
+use crate::adapters::procs_unix::{Pump, Signals, drain};
 use crate::error::{PawError, Result};
 use crate::ports::{BranchInfo, Git, Lease, MergeTree, RebaseOutcome, Sha, WorktreeEntry};
 
@@ -10,7 +15,18 @@ use crate::ports::{BranchInfo, Git, Lease, MergeTree, RebaseOutcome, Sha, Worktr
 pub struct SystemGit {
     /// The folder git runs in unless a call names a worktree.
     pub dir: PathBuf,
+    /// Variables set for every git it runs; tests seal git's global config
+    /// and identity with them.
+    pub env: Vec<(String, String)>,
+    /// The signals that stop a git waiting on a remote.
+    pub signals: Signals,
 }
+
+/// How long git may wait on a remote before git-paw gives up.
+const REMOTE_LIMIT: Duration = Duration::from_mins(10);
+/// The same for a git that runs the project's own programs: a pre-push or
+/// post-checkout hook, or a commit signer that waits for a touch.
+const HOOK_LIMIT: Duration = Duration::from_mins(60);
 
 struct Out {
     code: i32,
@@ -21,18 +37,34 @@ struct Out {
 impl SystemGit {
     /// A git for the repository containing `dir`.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        SystemGit { dir: dir.into() }
+        SystemGit {
+            dir: dir.into(),
+            env: Vec::new(),
+            signals: Signals::default(),
+        }
     }
 
-    #[allow(clippy::unused_self)]
-    fn raw(&self, cwd: &Path, args: &[&str]) -> Result<Out> {
-        let out = Command::new("git")
-            .args(args)
+    fn command(&self, cwd: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new("git");
+        for v in REPO_VARS {
+            cmd.env_remove(v);
+        }
+        cmd.args(args)
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
+            // Reading status must not rewrite a worktree's index: that bumps
+            // its newest change and makes it look in use.
+            .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_EDITOR", "true")
             .env("LC_ALL", "C")
-            .stdin(Stdio::null())
+            .stdin(Stdio::null());
+        cmd
+    }
+
+    fn raw(&self, cwd: &Path, args: &[&str]) -> Result<Out> {
+        let out = self
+            .command(cwd, args)
             .output()
             .map_err(|e| PawError::failed(format!("could not run git: {e}")))?;
         Ok(Out {
@@ -42,17 +74,78 @@ impl SystemGit {
         })
     }
 
-    fn run_in(&self, cwd: &Path, args: &[&str]) -> Result<String> {
-        let out = self.raw(cwd, args)?;
-        if out.code == 0 {
-            Ok(out.stdout)
-        } else {
-            Err(PawError::failed(format!(
-                "git {} failed: {}",
-                args.join(" "),
-                out.stderr.trim()
-            )))
+    /// Runs a git that may wait on something else, a remote or a program of
+    /// the project's: stopped once `limit` has passed, or a signal arrived. It
+    /// stays in git-paw's process group, so ssh can ask for a passphrase at
+    /// the terminal. One that moves the target's own checkout is left to end
+    /// (`stoppable` is false): half of it would be worse than a wait.
+    fn waiting(&self, cwd: &Path, args: &[&str], limit: Duration, stoppable: bool) -> Result<Out> {
+        let mut child = self
+            .command(cwd, args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| PawError::failed(format!("could not run git: {e}")))?;
+        let out = child.stdout.take().map(|s| Pump::start(s, None));
+        let err = child.stderr.take().map(|s| Pump::start(s, None));
+        let started = awake_now();
+        let stop = loop {
+            if let Some(status) = child.try_wait()? {
+                let pumps: Vec<&Pump> = out.iter().chain(&err).collect();
+                drain(&pumps, None);
+                return Ok(Out {
+                    code: status.code().unwrap_or(-1),
+                    stdout: out.map(|p| p.text()).unwrap_or_default(),
+                    stderr: err.map(|p| p.text()).unwrap_or_default(),
+                });
+            }
+            if let Some(sig) = self.signals.arrived().filter(|_| stoppable) {
+                break PawError::Interrupted(sig);
+            }
+            if awake_now().saturating_sub(started) > limit {
+                break PawError::failed(format!(
+                    "git {} didn't finish in {}",
+                    args.join(" "),
+                    crate::util::format_duration(limit)
+                ));
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+        if let Ok(pid) = i32::try_from(child.id()) {
+            // SAFETY: kill(2) signals the child we started and haven't waited
+            // for; it touches no memory of ours.
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
         }
+        for _ in 0..80 {
+            if child.try_wait()?.is_some() {
+                return Err(stop);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(stop)
+    }
+
+    /// Runs a git that waits on a remote and must succeed.
+    fn run_remote(&self, args: &[&str], limit: Duration) -> Result<String> {
+        finished(args, self.waiting(&self.dir, args, limit, true)?)
+    }
+
+    /// Runs a rebase. One stopped for taking too long failed like one git
+    /// itself gave up: only this branch is held for it.
+    fn run_rebase(&self, wt: &Path, args: &[&str], limit: Duration) -> Result<RebaseOutcome> {
+        match self.waiting(wt, args, limit, true) {
+            Ok(out) => self.rebase_result(wt, &out),
+            Err(PawError::Failed(why)) => Ok(RebaseOutcome::Failed(why)),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> Result<String> {
+        finished(args, self.raw(cwd, args)?)
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
@@ -60,8 +153,10 @@ impl SystemGit {
     }
 
     fn conflicted(&self, wt: &Path) -> Result<Vec<String>> {
-        let out = self.run_in(wt, &["diff", "--name-only", "--diff-filter=U"])?;
-        Ok(out.lines().map(str::to_string).collect())
+        Ok(names(&self.run_in(
+            wt,
+            &["diff", "--name-only", "-z", "--diff-filter=U"],
+        )?))
     }
 
     fn rebase_result(&self, wt: &Path, out: &Out) -> Result<RebaseOutcome> {
@@ -69,14 +164,50 @@ impl SystemGit {
             let head = self.run_in(wt, &["rev-parse", "HEAD"])?;
             return Ok(RebaseOutcome::Done(head.trim().to_string()));
         }
-        if self.rebase_in_progress(wt)? {
-            return Ok(RebaseOutcome::Conflict(self.conflicted(wt)?));
-        }
-        Err(PawError::failed(format!(
-            "git rebase failed: {}",
-            out.stderr.trim()
-        )))
+        let conflicted = self.conflicted(wt)?;
+        Ok(if conflicted.is_empty() {
+            RebaseOutcome::Failed(out.stderr.trim().to_string())
+        } else {
+            RebaseOutcome::Conflict(conflicted)
+        })
     }
+}
+
+/// What a git printed, or its failure.
+fn finished(args: &[&str], out: Out) -> Result<String> {
+    if out.code == 0 {
+        return Ok(out.stdout);
+    }
+    Err(PawError::failed(format!(
+        "git {} failed: {}",
+        args.join(" "),
+        out.stderr.trim()
+    )))
+}
+
+/// The names in a `-z` list, which git leaves unquoted.
+fn names(out: &str) -> Vec<String> {
+    out.split('\0')
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The branch that a rebase or bisect stopped in this worktree belongs to.
+fn stopped_branch(wt: &Path) -> Option<String> {
+    let dot = wt.join(".git");
+    let dir = match std::fs::read_to_string(&dot) {
+        Ok(t) => wt.join(t.trim().strip_prefix("gitdir: ")?),
+        Err(_) => dot,
+    };
+    [
+        "rebase-merge/head-name",
+        "rebase-apply/head-name",
+        "BISECT_START",
+    ]
+    .iter()
+    .find_map(|f| std::fs::read_to_string(dir.join(f)).ok())
+    .map(|t| t.trim().trim_start_matches("refs/heads/").to_string())
 }
 
 fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
@@ -186,8 +317,9 @@ impl Git for SystemGit {
         let mut nums = out
             .split_whitespace()
             .map(|n| n.parse::<usize>().unwrap_or(0));
-        let behind = nums.next().unwrap_or(0);
+        // `a...b --left-right`: the left count is what `a` has that `b` lacks.
         let ahead = nums.next().unwrap_or(0);
+        let behind = nums.next().unwrap_or(0);
         Ok((ahead, behind))
     }
 
@@ -199,6 +331,7 @@ impl Git for SystemGit {
                 "--write-tree",
                 "--name-only",
                 "--no-messages",
+                "-z",
                 a,
                 b,
             ],
@@ -207,14 +340,9 @@ impl Git for SystemGit {
             0 => Ok(MergeTree {
                 conflicts: Vec::new(),
             }),
+            // The merged tree's id comes first.
             1 => Ok(MergeTree {
-                conflicts: out
-                    .stdout
-                    .lines()
-                    .skip(1)
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_string)
-                    .collect(),
+                conflicts: names(&out.stdout).split_off(1),
             }),
             _ => Err(PawError::failed(format!(
                 "git merge-tree failed: {}",
@@ -230,8 +358,15 @@ impl Git for SystemGit {
     }
 
     fn changed_paths(&self, a: &str, b: &str) -> Result<Vec<String>> {
-        let out = self.run(&["diff", "--name-only", a, b])?;
-        Ok(out.lines().map(str::to_string).collect())
+        // A renamed file counts under both names.
+        let args = ["diff", "--name-only", "--no-renames", "-z", a, b];
+        Ok(names(&self.run(&args)?))
+    }
+
+    fn deleted_paths(&self, a: &str, b: &str) -> Result<Vec<String>> {
+        let only = "--diff-filter=D";
+        let args = ["diff", "--name-only", "--no-renames", only, "-z", a, b];
+        Ok(names(&self.run(&args)?))
     }
 
     fn branches(&self) -> Result<Vec<BranchInfo>> {
@@ -280,31 +415,41 @@ impl Git for SystemGit {
             args.push(format!("+refs/heads/{b}:refs/remotes/{remote}/{b}"));
         }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = self.raw(&self.dir, &refs)?;
-        if out.code == 0 {
+        if self.waiting(&self.dir, &refs, REMOTE_LIMIT, true)?.code == 0 {
             return Ok(());
         }
-        // A branch the remote doesn't have makes the whole fetch fail: fetch
-        // one by one and keep only real failures.
-        for b in branches {
-            let spec = format!("+refs/heads/{b}:refs/remotes/{remote}/{b}");
-            let one = self.raw(&self.dir, &["fetch", "--quiet", remote, &spec])?;
-            if one.code != 0 && !one.stderr.contains("couldn't find remote ref") {
-                return Err(PawError::failed(format!(
-                    "git fetch {remote} {b} failed: {}",
-                    one.stderr.trim()
-                )));
+        // A branch the remote doesn't have makes the whole fetch fail: ask
+        // which ones it has, and fetch those.
+        let names: Vec<String> = branches.iter().map(|b| format!("refs/heads/{b}")).collect();
+        let mut ask = vec!["ls-remote", remote];
+        ask.extend(names.iter().map(String::as_str));
+        let listed = self.run_remote(&ask, REMOTE_LIMIT)?;
+        let has = |name: &str| listed.lines().any(|l| l.split('\t').nth(1) == Some(name));
+        let mut again = vec!["fetch".to_string(), "--quiet".into(), remote.to_string()];
+        for (b, name) in branches.iter().zip(&names) {
+            let tracking = format!("refs/remotes/{remote}/{b}");
+            if has(name) {
+                again.push(format!("+{name}:{tracking}"));
+            } else if self.tip(&tracking)?.is_some() {
+                self.delete_ref(&tracking)?;
             }
         }
-        Ok(())
+        if again.len() == 3 {
+            return Ok(());
+        }
+        let refs: Vec<&str> = again.iter().map(String::as_str).collect();
+        self.run_remote(&refs, REMOTE_LIMIT).map(|_| ())
     }
 
     fn worktrees(&self) -> Result<Vec<WorktreeEntry>> {
-        Ok(parse_worktrees(&self.run(&[
-            "worktree",
-            "list",
-            "--porcelain",
-        ])?))
+        let mut list = parse_worktrees(&self.run(&["worktree", "list", "--porcelain"])?);
+        for w in list
+            .iter_mut()
+            .filter(|w| w.branch.is_none() && !w.prunable)
+        {
+            w.stopped = stopped_branch(&w.path);
+        }
+        Ok(list)
     }
 
     fn worktree_add(&self, path: &Path, branch: Option<&str>, start: Option<&str>) -> Result<()> {
@@ -316,7 +461,7 @@ impl Git for SystemGit {
             (None, Some(s)) => args.extend(["--detach", &p, s]),
             (None, None) => args.extend(["--detach", &p]),
         }
-        self.run(&args).map(|_| ())
+        self.run_remote(&args, HOOK_LIMIT).map(|_| ())
     }
 
     fn worktree_remove(&self, path: &Path, force: bool) -> Result<()> {
@@ -333,11 +478,9 @@ impl Git for SystemGit {
         self.run(&["worktree", "prune"]).map(|_| ())
     }
 
-    fn dirty_paths(&self, wt: &Path) -> Result<Vec<String>> {
-        let out = self.run_in(
-            wt,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
-        )?;
+    fn dirty_paths(&self, wt: &Path, untracked: bool) -> Result<Vec<String>> {
+        let mode = if untracked { "-unormal" } else { "-uno" };
+        let out = self.run_in(wt, &["status", "--porcelain=v1", "-z", mode])?;
         let mut paths = Vec::new();
         let mut fields = out.split('\0');
         while let Some(entry) = fields.next() {
@@ -354,43 +497,152 @@ impl Git for SystemGit {
     }
 
     fn rebase(&self, wt: &Path, onto: &str, upstream: Option<&str>) -> Result<RebaseOutcome> {
-        let out = match upstream {
-            Some(up) => self.raw(wt, &["rebase", "--no-autostash", "--onto", onto, up])?,
-            None => self.raw(wt, &["rebase", "--no-autostash", onto])?,
-        };
-        self.rebase_result(wt, &out)
+        let mut args = vec!["rebase", "--no-autostash", "--no-update-refs"];
+        match upstream {
+            Some(up) => args.extend(["--onto", onto, up]),
+            None => args.push(onto),
+        }
+        self.run_rebase(wt, &args, HOOK_LIMIT)
     }
 
     fn rebase_continue(&self, wt: &Path, paths: &[String]) -> Result<RebaseOutcome> {
         let mut add = vec!["add", "--"];
         add.extend(paths.iter().map(String::as_str));
         self.run_in(wt, &add)?;
-        let out = self.raw(wt, &["-c", "core.editor=true", "rebase", "--continue"])?;
-        self.rebase_result(wt, &out)
+        self.run_rebase(
+            wt,
+            &["-c", "core.editor=true", "rebase", "--continue"],
+            HOOK_LIMIT,
+        )
     }
 
     fn rebase_abort(&self, wt: &Path) -> Result<()> {
         self.run_in(wt, &["rebase", "--abort"]).map(|_| ())
     }
 
-    fn rebase_in_progress(&self, wt: &Path) -> Result<bool> {
+    fn rebase_in_progress(&self, wt: &Path) -> Result<Option<Sha>> {
         let dir = self.git_dir(wt)?;
-        Ok(dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists())
+        Ok(["rebase-merge", "rebase-apply"]
+            .iter()
+            .map(|d| dir.join(d))
+            .find(|d| d.exists())
+            .map(|d| {
+                std::fs::read_to_string(d.join("onto"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            }))
     }
 
-    fn reset_hard(&self, wt: &Path, rev: &str) -> Result<()> {
-        self.run_in(wt, &["reset", "--quiet", "--hard", rev])
+    fn rebased_from(&self, branch: &str) -> Result<Option<Sha>> {
+        let name = format!("refs/heads/{branch}");
+        let out = self.raw(
+            &self.dir,
+            &["log", "-g", "-2", "--format=%H %gs", &name, "--"],
+        )?;
+        let mut lines = out.stdout.lines();
+        let by_rebase = lines
+            .next()
+            .and_then(|l| l.split_once(' '))
+            .is_some_and(|(_, why)| why.starts_with("rebase (finish)"));
+        Ok(lines
+            .next()
+            .filter(|_| by_rebase)
+            .and_then(|l| l.split_once(' '))
+            .map(|(sha, _)| sha.to_string()))
+    }
+
+    fn reset_keep(&self, wt: &Path, rev: &str) -> Result<()> {
+        self.run_in(wt, &["reset", "--quiet", "--keep", rev])
             .map(|_| ())
     }
 
-    fn checkout_detached(&self, wt: &Path, rev: &str) -> Result<()> {
-        self.run_in(wt, &["checkout", "--quiet", "--detach", rev])
-            .map(|_| ())
+    fn lacking(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize> {
+        let range = format!("{have}...{other}");
+        let mut args = vec![
+            "rev-list",
+            "--count",
+            "--right-only",
+            "--cherry-pick",
+            &range,
+        ];
+        if let Some(n) = not {
+            args.extend(["--not", n]);
+        }
+        Ok(self.run(&args)?.trim().parse().unwrap_or(0))
+    }
+
+    fn under_merges_of(&self, rev: &str, target: &str) -> Result<Sha> {
+        let mut at = self.run(&["rev-parse", rev])?.trim().to_string();
+        loop {
+            let info = self.run(&["show", "-s", "--format=%T %P", &at])?;
+            let f: Vec<&str> = info.split_whitespace().collect();
+            let &[tree, first, second] = f.as_slice() else {
+                return Ok(at);
+            };
+            if !self.is_ancestor(second, target)? {
+                return Ok(at);
+            }
+            let again = self.raw(
+                &self.dir,
+                &["merge-tree", "--write-tree", "--no-messages", first, second],
+            )?;
+            if again.code != 0 || again.stdout.trim() != tree {
+                return Ok(at);
+            }
+            at = first.to_string();
+        }
+    }
+
+    fn own_merges(&self, rev: &str, target: &str) -> Result<Vec<(Sha, Vec<String>)>> {
+        let out = self.run(&["rev-list", "--merges", "--parents", rev, "--not", target])?;
+        let mut own = Vec::new();
+        for line in out.lines() {
+            let ids: Vec<&str> = line.split_whitespace().collect();
+            let [merge, parents @ ..] = ids.as_slice() else {
+                continue;
+            };
+            let mut paths = None;
+            if let [first, second] = parents {
+                let args = ["merge-tree", "--write-tree", "--no-messages", first, second];
+                let again = self.raw(&self.dir, &args)?;
+                if let (0 | 1, Some(tree)) = (again.code, again.stdout.lines().next()) {
+                    paths = Some(self.changed_paths(tree, &format!("{merge}^{{tree}}"))?);
+                }
+            }
+            match paths {
+                Some(p) if p.is_empty() => {}
+                p => own.push(((*merge).to_string(), p.unwrap_or_default())),
+            }
+        }
+        Ok(own)
+    }
+
+    fn branches_within(&self, rev: &str) -> Result<Vec<String>> {
+        let merged = format!("--merged={rev}");
+        let out = self.run(&[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            &merged,
+            "refs/heads",
+        ])?;
+        Ok(out.lines().map(str::to_string).collect())
+    }
+
+    fn worked_on(&self, branch: &str) -> Result<bool> {
+        let name = format!("refs/heads/{branch}");
+        let out = self.raw(&self.dir, &["log", "-g", "--format=%gs", &name, "--"])?;
+        // A rebase, a reset or a fast-forward only moves it.
+        let made = ["commit", "cherry-pick", "revert", "am:"];
+        Ok(out
+            .stdout
+            .lines()
+            .any(|why| made.iter().any(|p| why.starts_with(p)) || why.contains(": Merge made by")))
     }
 
     fn merge_ff(&self, wt: &Path, rev: &str) -> Result<()> {
-        self.run_in(wt, &["merge", "--quiet", "--ff-only", rev])
-            .map(|_| ())
+        let args = ["merge", "--quiet", "--ff-only", rev];
+        finished(&args, self.waiting(wt, &args, HOOK_LIMIT, false)?).map(|_| ())
     }
 
     fn update_ref(&self, name: &str, new: &str, expect: Option<&str>) -> Result<()> {
@@ -413,14 +665,7 @@ impl Git for SystemGit {
         self.run(&["branch", "--quiet", "-D", name]).map(|_| ())
     }
 
-    fn push(
-        &self,
-        remote: &str,
-        branch: &str,
-        sha: &str,
-        lease: &Lease,
-        upstream: bool,
-    ) -> Result<()> {
+    fn push(&self, remote: &str, branch: &str, sha: &str, lease: &Lease) -> Result<()> {
         let refspec = format!("{sha}:refs/heads/{branch}");
         let lease_arg = match lease {
             Lease::None => None,
@@ -432,20 +677,19 @@ impl Git for SystemGit {
             args.push(l);
         }
         args.extend([remote, &refspec]);
-        self.run(&args)?;
-        if upstream {
-            let up = format!("{remote}/{branch}");
-            let fetch = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
-            self.run(&["fetch", "--quiet", remote, &fetch])?;
-            self.run(&["branch", "--quiet", "--set-upstream-to", &up, branch])?;
-        }
+        self.run_remote(&args, HOOK_LIMIT)?;
+        // The push is done: a clone that tracks only some branches must not
+        // turn it into a failure.
+        let up = format!("{remote}/{branch}");
+        let _ = self.update_ref(&format!("refs/remotes/{up}"), sha, None);
+        let _ = self.run(&["branch", "--quiet", "--set-upstream-to", &up, branch]);
         Ok(())
     }
 
     fn delete_remote_branch(&self, remote: &str, branch: &str, expect: &str) -> Result<()> {
         let lease = format!("--force-with-lease={branch}:{expect}");
         let refspec = format!(":refs/heads/{branch}");
-        self.run(&["push", "--quiet", &lease, remote, &refspec])
+        self.run_remote(&["push", "--quiet", &lease, remote, &refspec], HOOK_LIMIT)
             .map(|_| ())
     }
 
@@ -461,11 +705,141 @@ impl Git for SystemGit {
         }
         .map(|_| ())
     }
+
+    fn conflict_versions(&self, wt: &Path, path: &str) -> Result<[Option<String>; 3]> {
+        let stage = |n: u8| -> Result<Option<String>> {
+            let out = self.raw(wt, &["show", &format!(":{n}:{path}")])?;
+            Ok((out.code == 0).then_some(out.stdout))
+        };
+        Ok([stage(1)?, stage(2)?, stage(3)?])
+    }
+
+    fn is_ignored(&self, rel: &str) -> Result<bool> {
+        let dir = self.dir.clone();
+        Ok(self.raw(&dir, &["check-ignore", "-q", rel])?.code == 0)
+    }
+
+    fn tracks(&self, wt: &Path, rel: &str) -> Result<bool> {
+        Ok(!self.run_in(wt, &["ls-files", "-z", "--", rel])?.is_empty())
+    }
+
+    fn newest_change(&self, wt: &Path) -> Result<Option<u64>> {
+        let git_dir = self.git_dir(wt)?;
+        let mut paths = vec![git_dir.join("index"), git_dir.join("logs").join("HEAD")];
+        let out = self.run_in(
+            wt,
+            &["status", "--porcelain", "-z", "--untracked-files=all"],
+        )?;
+        let mut entries = out.split('\0');
+        while let Some(e) = entries.next() {
+            if e.len() < 4 {
+                continue;
+            }
+            paths.push(wt.join(&e[3..]));
+            if e.starts_with('R') || e.starts_with('C') {
+                entries.next();
+            }
+        }
+        let newest = paths
+            .iter()
+            .filter_map(|p| p.symlink_metadata().ok()?.modified().ok())
+            .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .max();
+        Ok(newest)
+    }
+
+    fn index_locked(&self, wt: &Path) -> Result<bool> {
+        Ok(self.git_dir(wt)?.join("index.lock").exists())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signal_ends_a_git_that_waits_on_its_remote() {
+        let r = crate::testing::Repo::new();
+        r.git(&["remote", "add", "slow", "ext::sleep 30"]);
+        let git = SystemGit {
+            env: vec![("GIT_ALLOW_PROTOCOL".into(), "ext".into())],
+            signals: Signals::arriving(libc::SIGTERM, Duration::from_millis(300)),
+            ..SystemGit::new(&r.dir)
+        };
+        let started = std::time::Instant::now();
+        let err = git.fetch("slow", &["main".to_string()]).unwrap_err();
+        assert!(matches!(err, PawError::Interrupted(libc::SIGTERM)), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn a_git_that_waits_too_long_is_stopped() {
+        let r = crate::testing::Repo::new();
+        r.git(&["remote", "add", "slow", "ext::sleep 30"]);
+        let git = SystemGit {
+            env: vec![("GIT_ALLOW_PROTOCOL".into(), "ext".into())],
+            ..SystemGit::new(&r.dir)
+        };
+        let err = git
+            .run_remote(&["fetch", "slow"], Duration::from_millis(300))
+            .unwrap_err();
+        assert!(err.to_string().contains("didn't finish in"), "{err}");
+    }
+
+    /// A repository on a branch to rebase, with a hook that never ends.
+    fn stuck_in_a_hook() -> crate::testing::Repo {
+        use std::os::unix::fs::PermissionsExt;
+        let r = crate::testing::Repo::new();
+        r.branch("feat/x", "x.txt", "x\n");
+        r.write("base.txt", "moved\n");
+        r.commit_all("base moves");
+        let hook = r.dir.join(".git/hooks/pre-rebase");
+        std::fs::write(&hook, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.git(&["checkout", "-q", "feat/x"]);
+        r
+    }
+
+    #[test]
+    fn a_rebase_that_waits_too_long_fails_for_that_branch_only() {
+        let r = stuck_in_a_hook();
+        let git = SystemGit::new(&r.dir);
+        let out = git.run_rebase(&r.dir, &["rebase", "main"], Duration::from_millis(300));
+        assert!(
+            matches!(&out, Ok(RebaseOutcome::Failed(why)) if why.contains("didn't finish in")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_signal_does_not_cut_off_the_fast_forward_of_a_checkout() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = crate::testing::Repo::new();
+        r.branch("feat/x", "x.txt", "x\n");
+        let hook = r.dir.join(".git/hooks/post-merge");
+        std::fs::write(&hook, "#!/bin/sh\nsleep 1\necho done > .git/hooked\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = SystemGit {
+            signals: Signals::arriving(libc::SIGTERM, Duration::from_millis(100)),
+            ..SystemGit::new(&r.dir)
+        };
+        git.merge_ff(&r.dir, "feat/x").unwrap();
+        assert!(r.dir.join(".git/hooked").exists());
+    }
+
+    #[test]
+    fn a_hook_or_signer_that_never_ends_stops_with_a_signal() {
+        let r = stuck_in_a_hook();
+        let git = SystemGit {
+            signals: Signals::arriving(libc::SIGTERM, Duration::from_millis(300)),
+            ..SystemGit::new(&r.dir)
+        };
+        let started = std::time::Instant::now();
+        let err = git.rebase(&r.dir, "main", None).unwrap_err();
+        assert!(matches!(err, PawError::Interrupted(_)), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
 
     #[test]
     fn reads_the_version_with_vendor_suffixes() {

@@ -1,16 +1,13 @@
 //! `git paw config check`: validates a config without running anything.
 
-use std::path::PathBuf;
-
 use serde::Serialize;
 
-use crate::adapters::git_cli::SystemGit;
-use crate::cli::output::Output;
+use crate::app::Env;
 use crate::config::REPO_FILE;
 use crate::config::check::{Finding, Level};
 use crate::config::load::{LoadFrom, Source, load};
 use crate::error::{Exit, PawError, Result};
-use crate::ports::Git;
+use crate::output::Output;
 
 #[derive(Serialize)]
 struct Doc<'a> {
@@ -35,22 +32,18 @@ struct Value {
 }
 
 /// Runs `config check`.
-pub fn run(strict: bool, file: Option<&str>, out: &mut Output) -> Result<Exit> {
-    let cwd = std::env::current_dir()?;
-    let probe = SystemGit::new(&cwd);
-    super::check_git_version(probe.version()?)?;
-    let main = probe.main_checkout(&cwd)?;
-    let git = SystemGit::new(&main);
-    let working = file.map_or_else(|| main.join(REPO_FILE), |f| cwd.join(f));
-    if file.is_some() && !working.exists() {
+pub fn run(env: &Env, strict: bool, file: Option<&str>, out: &mut Output) -> Result<Exit> {
+    let main = &env.main;
+    let working = file.map_or_else(|| main.join(REPO_FILE), |f| env.cwd.join(f));
+    if file.is_some() && !env.files.exists(&working) {
         return Err(PawError::refused(format!(
             "{} does not exist",
             working.display()
         )));
     }
-    let mut from = LoadFrom::standard(&main);
+    let mut from = LoadFrom::standard(main, &env.places);
     from.working_file = Some(working);
-    let loaded = load(&git, &from)?;
+    let loaded = load(&*env.git, &from)?;
     report(&loaded, strict, out)
 }
 
@@ -123,11 +116,3 @@ fn report(loaded: &crate::config::load::Loaded, strict: bool, out: &mut Output) 
     }
     Ok(Exit::Done)
 }
-
-/// Where `config check` reads from by default (for docs and tests).
-pub fn default_file(main: &std::path::Path) -> PathBuf {
-    main.join(REPO_FILE)
-}
-
-#[allow(dead_code)]
-fn _uses(_: &dyn Git) {}

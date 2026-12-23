@@ -57,6 +57,12 @@ pub fn strip_controls(text: &str) -> String {
     out
 }
 
+/// File names for a line of output. git allows a line break in one, which
+/// could pass for a line git-paw wrote.
+pub fn names(files: &[String]) -> String {
+    files.join(", ").replace(char::is_control, "?")
+}
+
 /// Parses a duration such as `90s`, `30m`, `1h` or `1h30m`.
 pub fn parse_duration(text: &str) -> Option<Duration> {
     let text = text.trim();
@@ -116,6 +122,18 @@ pub fn slug(name: &str) -> String {
     }
 }
 
+/// An argument as a shell reads it back: quoted when it holds anything but
+/// plain characters. git allows `$(...)` and `;` in a branch name, and
+/// git-paw prints commands to copy.
+pub fn arg(text: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+@=:,%".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
 /// Whether `path` matches a glob: `*` and `?` stay within one path part,
 /// `**` matches any number of parts, and a pattern with no `/` matches the
 /// file name at any depth.
@@ -161,35 +179,6 @@ pub fn stdout_is_terminal() -> bool {
     std::io::stdout().is_terminal()
 }
 
-/// Whether someone can answer a question: stdin and stderr are terminals.
-pub fn can_ask() -> bool {
-    use std::io::IsTerminal;
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
-}
-
-/// Asks a yes-or-no question on stderr, default no.
-pub fn ask_yes_no(question: &str) -> bool {
-    eprint!("{question} [y/N] ");
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return false;
-    }
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-}
-
-/// Asks the person to pick one of `options` by number; `None` on no answer.
-pub fn ask_choice(question: &str, options: &[&str]) -> Option<usize> {
-    eprintln!("{question}");
-    for (i, o) in options.iter().enumerate() {
-        eprintln!("  {}. {o}", i + 1);
-    }
-    eprint!("Choose 1-{}: ", options.len());
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).ok()?;
-    let n: usize = line.trim().parse().ok()?;
-    (1..=options.len()).contains(&n).then(|| n - 1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +198,12 @@ mod tests {
     }
 
     #[test]
+    fn a_file_name_cannot_start_a_line_of_its_own() {
+        let files = ["a\nnext: rm b".to_string(), "c d".to_string()];
+        assert_eq!(names(&files), "a?next: rm b, c d");
+    }
+
+    #[test]
     fn parses_durations() {
         assert_eq!(parse_duration("30m"), Some(Duration::from_mins(30)));
         assert_eq!(parse_duration("1h30m"), Some(Duration::from_mins(90)));
@@ -217,6 +212,13 @@ mod tests {
         assert_eq!(parse_duration("3x"), None);
         assert_eq!(format_duration(Duration::from_secs(3723)), "1h2m");
         assert_eq!(format_duration(Duration::from_secs(303)), "5m3s");
+    }
+
+    #[test]
+    fn a_printed_argument_is_quoted_when_a_shell_would_read_more_into_it() {
+        assert_eq!(arg("feat/x-1.2"), "feat/x-1.2");
+        assert_eq!(arg("feat/$(id)"), "'feat/$(id)'");
+        assert_eq!(arg("it's"), r"'it'\''s'");
     }
 
     #[test]

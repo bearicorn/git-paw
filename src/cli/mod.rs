@@ -1,15 +1,18 @@
 //! The command line: arguments, the dispatch into `app/`, and exit codes.
 
-pub mod output;
 mod removed;
+pub mod wire;
 
 use std::ffi::OsString;
 
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::app;
+use crate::args::{
+    CleanArgs, DoctorArgs, InitArgs, LandArgs, ProvisionArgs, StatusArgs, VerifyArgs,
+};
 use crate::error::{Exit, PawError};
-use output::Output;
+use crate::output::Output;
 
 /// git-paw: land the branches any agent built.
 #[derive(Debug, Parser)]
@@ -18,7 +21,7 @@ use output::Output;
     bin_name = "git paw",
     version,
     about = "Land the branches any agent built: forecast collisions, order, rebase, re-test once, then fast-forward or push and follow each request until it merges.",
-    after_help = "Run `git paw` with no command for the next step, and `git paw help agents` for the page an agent session reads.",
+    after_help = "Quick start:\n  git paw init                    write the config; fill in [verify.checks] and the gate\n  git paw land --dry-run          the plan: order, collisions, parents\n  git paw land --all              land them\n  git paw status                  what is held, and the next command for each\n\nRun `git paw` with no command for the next step, and `git paw help agents` for the page an agent session reads.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -32,18 +35,37 @@ pub struct Cli {
 pub enum Cmd {
     /// Forecast, order and land branches: fast-forward (local mode) or push and open a request
     /// per branch (host mode); run again later to notice merged requests and restack.
+    #[command(
+        after_long_help = "Examples:\n  git paw land --dry-run              the plan for every branch ahead of its target\n  git paw land feat/login feat/api    land these two, in this order\n  git paw land --all --json           land every branch git-paw would take; read the outcome as JSON\n  git paw land fix/typo               land a branch skipped as in use, once you know it is idle"
+    )]
     Land(LandArgs),
     /// Run the gate's checks on branches, one at a time, naming each check that fails.
+    #[command(
+        after_long_help = "Examples:\n  git paw verify                      the gate on the current branch\n  git paw verify feat/login --check test\n  git paw verify feat/a feat/b --json"
+    )]
     Verify(VerifyArgs),
     /// Set up a worktree: env files, shared caches, a port slot and hooks; prints its path last.
+    #[command(
+        after_long_help = "Examples:\n  git paw provision feat/login                    a worktree for an existing or new branch\n  git paw provision --name login --type feature   the branch from [branches.feature] name\n  cd \"$(git paw provision feat/login | tail -n 1)\"\n  git paw provision --remove .git-paw/worktrees/feat-login --delete"
+    )]
     Provision(ProvisionArgs),
     /// Branches and requests: held items first, then each branch's state and next command.
+    #[command(after_long_help = "Examples:\n  git paw status\n  git paw status feat/login --json")]
     Status(StatusArgs),
     /// Remove worktrees of landed branches, and the branches git-paw created once landed.
+    #[command(
+        after_long_help = "Examples:\n  git paw clean                       worktrees of landed branches\n  git paw clean feat/spike            stop following a branch that won't land; keeps the branch\n  git paw clean --all --force"
+    )]
     Clean(CleanArgs),
     /// Check git, the config, commands and the state git-paw keeps; `--fix` repairs its own.
+    #[command(
+        after_long_help = "Examples:\n  git paw doctor\n  git paw doctor --fix                repair git-paw's records and clear what v0.23.0 left"
+    )]
     Doctor(DoctorArgs),
     /// Write a version 3 config: the repository's file, or with `--local` this clone's.
+    #[command(
+        after_long_help = "Examples:\n  git paw init                        the repository's .git-paw/config.toml, to commit\n  git paw init --local                this clone's own file, nothing to commit"
+    )]
     Init(InitArgs),
     /// Config commands.
     Config {
@@ -64,117 +86,6 @@ pub enum Cmd {
     /// A removed v0.23.0 command, or a later release's.
     #[command(external_subcommand)]
     Other(Vec<OsString>),
-}
-
-/// `git paw land`.
-#[derive(Debug, Args, Default)]
-pub struct LandArgs {
-    /// Branches to land, in this order.
-    pub branches: Vec<String>,
-    /// Take every branch git-paw would take, without asking.
-    #[arg(long)]
-    pub all: bool,
-    /// Print the plan only.
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Land on this branch instead of each branch's configured target.
-    #[arg(long, value_name = "BRANCH")]
-    pub into: Option<String>,
-    /// Land a named branch a skip held back; never past a refusal.
-    #[arg(long)]
-    pub force: bool,
-    /// Force-push a remote copy you pushed that the rebase rewrites.
-    #[arg(long)]
-    pub rewrite_remote: bool,
-    /// Reserved for v0.25.x.
-    #[arg(long, hide = true)]
-    pub strategy: Option<String>,
-    /// Print one JSON document.
-    #[arg(long)]
-    pub json: bool,
-}
-
-/// `git paw verify`.
-#[derive(Debug, Args, Default)]
-pub struct VerifyArgs {
-    /// Branches to check; the current branch when none is named.
-    pub branches: Vec<String>,
-    /// Run only this check.
-    #[arg(long, value_name = "NAME")]
-    pub check: Option<String>,
-    /// Print one JSON document.
-    #[arg(long)]
-    pub json: bool,
-}
-
-/// `git paw provision`.
-#[derive(Debug, Args, Default)]
-pub struct ProvisionArgs {
-    /// A branch to make a worktree for, or the path of a worktree another tool made.
-    pub target: Option<String>,
-    /// Make the branch from a type's template: the `{name}` part.
-    #[arg(long, value_name = "SLUG", requires = "kind")]
-    pub name: Option<String>,
-    /// The branch type for `--name`.
-    #[arg(long = "type", value_name = "TYPE", requires = "name")]
-    pub kind: Option<String>,
-    /// Run `on_remove` and free the port slot of the worktree at this path.
-    #[arg(long, value_name = "PATH", conflicts_with_all = ["target", "name"])]
-    pub remove: Option<String>,
-    /// With `--remove`: also remove the worktree, and its branch once landed.
-    #[arg(long, requires = "remove")]
-    pub delete: bool,
-    /// Print one JSON document.
-    #[arg(long)]
-    pub json: bool,
-}
-
-/// `git paw status`.
-#[derive(Debug, Args, Default)]
-pub struct StatusArgs {
-    /// One branch's report.
-    pub branch: Option<String>,
-    /// Print one JSON document.
-    #[arg(long)]
-    pub json: bool,
-}
-
-/// `git paw clean`.
-#[derive(Debug, Args, Default)]
-pub struct CleanArgs {
-    /// Branches to clean up; landed ones when none is named.
-    pub branches: Vec<String>,
-    /// Every worktree git-paw made.
-    #[arg(long)]
-    pub all: bool,
-    /// Don't ask about worktrees with uncommitted changes.
-    #[arg(long)]
-    pub force: bool,
-    /// Print one JSON document.
-    #[arg(long)]
-    pub json: bool,
-}
-
-/// `git paw doctor`.
-#[derive(Debug, Args, Default)]
-pub struct DoctorArgs {
-    /// Repair git-paw's own records and what v0.23.0 left behind.
-    #[arg(long)]
-    pub fix: bool,
-    /// Removed in v0.24.0.
-    #[arg(long, hide = true)]
-    pub live: bool,
-    /// Print one JSON document.
-    #[arg(long)]
-    pub json: bool,
-}
-
-/// `git paw init`.
-#[derive(Debug, Args, Default)]
-pub struct InitArgs {
-    /// Write this clone's local file instead of the repository's.
-    #[arg(long)]
-    pub local: bool,
 }
 
 /// `git paw config`.
@@ -234,28 +145,28 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
 
 fn dispatch(cmd: Option<Cmd>, out: &mut Output) -> Result<Exit, PawError> {
     match cmd {
-        None => app::status::bare(out),
+        None => app::status::bare(wire::open(false).as_ref().map_err(Clone::clone), out),
         Some(Cmd::Land(a)) => {
             if a.strategy.is_some() {
                 return Err(PawError::refused(
                     "`land --strategy` comes in v0.25.x; this release always rebases",
                 ));
             }
-            app::land::run(&a, out)
+            app::land::run(&wire::open(!a.dry_run)?, &a, out)
         }
-        Some(Cmd::Verify(a)) => app::verify::run(&a, out),
-        Some(Cmd::Provision(a)) => app::provision::run(&a, out),
-        Some(Cmd::Status(a)) => app::status::run(&a, out),
-        Some(Cmd::Clean(a)) => app::clean::run(&a, out),
+        Some(Cmd::Verify(a)) => app::verify::run(&wire::open(true)?, &a, out),
+        Some(Cmd::Provision(a)) => app::provision::run(&wire::open(false)?, &a, out),
+        Some(Cmd::Status(a)) => app::status::run(&wire::open(false)?, &a, out),
+        Some(Cmd::Clean(a)) => app::clean::run(&wire::open(false)?, &a, out),
         Some(Cmd::Doctor(a)) => {
-            if a.live {
+            if a.live || a.cli.is_some() {
                 return Err(PawError::refused(
                     "`doctor --live` is gone with the per-CLI code; `git paw doctor` checks git, the config and its commands",
                 ));
             }
-            app::doctor::run(&a, out)
+            app::doctor::run(&wire::open(false)?, &a, out)
         }
-        Some(Cmd::Init(a)) => app::init::run(&a, out),
+        Some(Cmd::Init(a)) => app::init::run(&wire::open(false)?, &a, out),
         Some(Cmd::Config {
             cmd:
                 ConfigCmd::Check {
@@ -263,11 +174,11 @@ fn dispatch(cmd: Option<Cmd>, out: &mut Output) -> Result<Exit, PawError> {
                     file,
                     json: _,
                 },
-        }) => app::config_check::run(strict, file.as_deref(), out),
+        }) => app::config_check::run(&wire::open(false)?, strict, file.as_deref(), out),
         Some(Cmd::Config {
             cmd: ConfigCmd::Migrate { .. },
         }) => Err(PawError::refused(
-            "`config migrate` is gone: run `git paw doctor --fix`, then `git paw init`, which keeps the old file as config.v2.toml and lists what to carry over",
+            "`config migrate` is gone: run `git paw doctor --fix`, then `git paw init`, which keeps the old file as config.v2.toml and lists what to carry over, then commit the new file and run `git paw doctor --fix` once more",
         )),
         Some(Cmd::Help { topic }) => help(topic.as_deref(), out),
         Some(Cmd::Completions { shell }) => {
@@ -290,10 +201,12 @@ fn help(topic: Option<&str>, out: &mut Output) -> Result<Exit, PawError> {
             Ok(Exit::Done)
         }
         Some(name) => {
+            // Built first, so the usage line says `git paw land`, not `land`.
             let mut cmd = Cli::command();
+            cmd.build();
             match cmd.find_subcommand_mut(name) {
                 Some(sub) => {
-                    let _ = sub.print_long_help();
+                    out.line(sub.render_long_help().to_string().trim_end());
                     Ok(Exit::Done)
                 }
                 None => Err(PawError::refused(format!(
@@ -302,7 +215,7 @@ fn help(topic: Option<&str>, out: &mut Output) -> Result<Exit, PawError> {
             }
         }
         None => {
-            let _ = Cli::command().print_long_help();
+            out.line(Cli::command().render_long_help().to_string().trim_end());
             Ok(Exit::Done)
         }
     }

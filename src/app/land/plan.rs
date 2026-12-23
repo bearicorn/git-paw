@@ -1,0 +1,707 @@
+//! Which branches `land` takes, where each lands, and the plan: stacks,
+//! collisions and the order.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+
+use super::host::{HostStep, plan_step};
+use crate::app::Env;
+use crate::app::records::{BranchRec, HoldKind, WorktreeRec, Worktrees, logins};
+use crate::args::LandArgs;
+use crate::config::{HostChecks, Mode, REPO_FILE};
+use crate::core::forecast::{Pair, Standing, may_collide, overlap, standings};
+use crate::core::land::{
+    Cand, OwnFacts, Theirs, into_moves, not_ours, order, parents, restack_marks, target,
+};
+use crate::core::ticks;
+use crate::error::{PawError, Result};
+use crate::output::Output;
+use crate::ports::{BranchInfo, Sha};
+use crate::util::{arg, names as listed};
+
+/// One branch in the plan.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Item {
+    /// The branch.
+    pub branch: String,
+    /// Its tip when planned.
+    pub tip: Sha,
+    /// Its type.
+    pub branch_type: Option<String>,
+    /// Where it lands: its target, or in host mode its parent.
+    pub target: String,
+    /// Why there.
+    pub why: String,
+    /// The branch it is stacked on.
+    pub parent: Option<String>,
+    /// Named on the command line.
+    pub named: bool,
+    /// Commits it has that its target lacks.
+    pub ahead: usize,
+    /// Commits its target has that it lacks.
+    pub behind: usize,
+    /// The forecast for it.
+    pub forecast: Standing,
+    /// The earlier branch it collides with: it needs a restack once that merges.
+    pub restack_after: Option<String>,
+    /// Unlanded branches it is built on that this landing doesn't take: their
+    /// commits go along with it.
+    pub carries: Vec<String>,
+    /// It changes git-paw's own config, which counts only once it has landed.
+    pub changes_config: bool,
+    /// What host mode will do with it, as its request and remote copy stand.
+    pub host: Option<HostStep>,
+}
+
+/// A branch left out, and why.
+#[derive(Debug, Clone, Serialize)]
+pub struct Left {
+    /// The branch.
+    pub branch: String,
+    /// Why.
+    pub reason: String,
+    /// It has work to land that this landing can't take: for a named branch
+    /// that is stopping short.
+    #[serde(skip)]
+    pub stuck: bool,
+}
+
+impl Left {
+    fn new(branch: &str, reason: String) -> Self {
+        Left {
+            branch: branch.to_string(),
+            reason,
+            stuck: false,
+        }
+    }
+
+    fn stuck(branch: &str, reason: String) -> Self {
+        Left {
+            stuck: true,
+            ..Left::new(branch, reason)
+        }
+    }
+}
+
+/// The plan.
+#[derive(Debug, Clone, Serialize)]
+pub struct Plan {
+    /// `local` or `host`.
+    pub mode: &'static str,
+    /// The default branch.
+    pub base: String,
+    /// The branches, in landing order.
+    pub items: Vec<Item>,
+    /// Branches left out of the set, with why.
+    pub left_out: Vec<Left>,
+    /// Other branches ahead of the base, with the command naming them.
+    pub others: Vec<String>,
+    /// The command that lands exactly this set.
+    pub command: String,
+    /// No branch was named.
+    pub bare: bool,
+}
+
+/// The ref a branch's target is read from: the remote's copy in host mode.
+pub fn target_ref(env: &Env, target: &str) -> String {
+    match env.loaded.config.land.mode {
+        Mode::Host => format!("refs/remotes/{}/{target}", env.loaded.config.land.remote),
+        Mode::Local => format!("refs/heads/{target}"),
+    }
+}
+
+/// Every local branch with commits the base lacks.
+fn ahead_of_base(env: &Env, base_ref: &str, base: &str) -> Result<Vec<String>> {
+    let within = env.git.branches_within(base_ref)?;
+    Ok(env
+        .git
+        .branches()?
+        .into_iter()
+        .map(|b| b.name)
+        .filter(|b| b != base && !b.starts_with("paw/") && !within.contains(b))
+        .collect())
+}
+
+/// Why a bare landing leaves a branch to someone else.
+fn others(
+    env: &Env,
+    info: &BranchInfo,
+    rec: Option<&BranchRec>,
+    me: &[String],
+    made: &[WorktreeRec],
+) -> Option<String> {
+    let copy = format!("{}/{}", env.loaded.config.land.remote, info.name);
+    let request = rec.and_then(|r| r.request.as_ref());
+    let opened = request.is_some_and(|q| q.opened);
+    let facts = OwnFacts {
+        opener: request
+            .filter(|q| !q.opened)
+            .and_then(|q| q.author.as_deref()),
+        me,
+        ours: opened
+            || rec.is_some_and(|r| r.set_upstream)
+            || made.iter().any(|w| w.made_branch && w.branch == info.name),
+        follows_copy: info.upstream.as_ref() == Some(&copy),
+    };
+    Some(match not_ours(&facts)? {
+        Theirs::Opened(who) => format!("{who} opened its request; name it to land it"),
+        Theirs::Pushed => {
+            format!("git-paw didn't make it or push {copy} first; name it to land it")
+        }
+    })
+}
+
+/// The set a bare `land` takes, with what it leaves out.
+fn bare_set(
+    env: &Env,
+    no_config: bool,
+    base: &str,
+    base_ref: &str,
+) -> Result<(Vec<String>, Vec<Left>)> {
+    let cfg = &env.loaded.config;
+    let all = env.git.branches()?;
+    let mut set: BTreeSet<String> = BTreeSet::new();
+    let mut left = Vec::new();
+    if no_config {
+        set.extend(ahead_of_base(env, base_ref, base)?);
+        return Ok((set.into_iter().collect(), left));
+    }
+    let recs = BranchRec::all(&*env.store)?;
+    let made = Worktrees::load(&*env.store)?.list;
+    let me = logins(env)?;
+    match cfg.land.mode {
+        // Pushing shows a branch to others, and nothing here says one is
+        // finished: host mode takes only branches it already pushed or
+        // follows a request for. The first time, name them.
+        Mode::Host => set.extend(
+            recs.iter()
+                .filter(|r| !r.pushed.is_empty() || r.request.is_some())
+                .map(|r| r.branch.clone()),
+        ),
+        Mode::Local => {
+            set.extend(
+                made.iter()
+                    .filter(|w| w.purpose != "scratch")
+                    .map(|w| w.branch.clone()),
+            );
+            set.extend(
+                all.iter()
+                    .filter(|b| !matches!(cfg.type_of(&b.name), crate::config::TypeMatch::None))
+                    .map(|b| b.name.clone()),
+            );
+        }
+    }
+    let targets: BTreeSet<String> = cfg
+        .branches
+        .values()
+        .filter_map(|t| t.land.clone().or_else(|| t.base.clone()))
+        .collect();
+    let mut keep = Vec::new();
+    for name in set {
+        let Some(info) = all.iter().find(|b| b.name == name) else {
+            continue;
+        };
+        if name == base || targets.contains(&name) {
+            continue;
+        }
+        let rec = recs.iter().find(|r| r.branch == name);
+        // What failed on this very commit fails again; anything else that
+        // held it may have passed.
+        if let Some(h) = rec
+            .and_then(|r| r.hold.as_ref())
+            .filter(|h| h.tip == info.tip && h.kind != HoldKind::Other)
+        {
+            left.push(Left::new(
+                &name,
+                format!("held, unchanged since: {}; name it to try again", h.reason),
+            ));
+            continue;
+        }
+        if let Some(reason) = others(env, info, rec, &me, &made) {
+            left.push(Left::new(&name, reason));
+            continue;
+        }
+        keep.push(name);
+    }
+    Ok((keep, left))
+}
+
+/// Where a branch lands without `--into`: where git-paw's request for it
+/// already goes while that branch exists, which an earlier `--into` may have
+/// chosen, else its type's target. A stacked branch's request goes to its
+/// parent, which is no answer.
+fn own_target(env: &Env, rec: &BranchRec, kind: Option<&str>, base: &str) -> String {
+    let open = env.loaded.config.land.mode == Mode::Host && rec.request.is_some();
+    let there = |t: &str| matches!(env.git.tip(&target_ref(env, t)), Ok(Some(_)));
+    let sent = rec.target.clone();
+    let sent = sent.filter(|t| open && rec.parent.is_none() && there(t));
+    sent.unwrap_or_else(|| env.loaded.config.land_target(kind, base))
+}
+
+/// How to get a target that isn't where a landing needs it.
+pub fn no_target(env: &Env, t: &str, base: &str) -> Result<String> {
+    let land = &env.loaded.config.land;
+    let copy = format!("{}/{t}", land.remote);
+    Ok(if land.mode == Mode::Host {
+        format!(
+            "{} has no {t}: push it first, or land with `--into`",
+            land.remote
+        )
+    } else if env.git.tip(&format!("refs/remotes/{copy}"))?.is_some() {
+        format!(
+            "{t} is only on {}: make it here with `git branch {} {}`",
+            land.remote,
+            arg(t),
+            arg(&copy)
+        )
+    } else {
+        format!(
+            "there is no branch {t}: make it with `git branch {} {}`",
+            arg(t),
+            arg(base)
+        )
+    })
+}
+
+/// Builds the plan for `args`.
+#[allow(clippy::too_many_lines, reason = "the plan, step by step")]
+pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
+    let cfg = &env.loaded.config;
+    let host = cfg.land.mode == Mode::Host;
+    let base = env.loaded.base_name()?;
+    let base_ref = target_ref(env, &base);
+    let no_config = env.loaded.sources.iter().all(|s| !s.exists);
+    let is_bare = args.branches.is_empty();
+    if env.git.tip(&base_ref)?.is_none() {
+        return Err(PawError::refused(no_target(env, &base, &base)?));
+    }
+    if let Some(into) = &args.into
+        && env.git.tip(&target_ref(env, into))?.is_none()
+    {
+        let (make, push) = (arg(into), if host { " and push it" } else { "" });
+        return Err(PawError::refused(format!(
+            "no branch `{into}` to land on; make it with `git branch {make} {}`{push}",
+            arg(&base)
+        )));
+    }
+    let (names, mut left_out) = if is_bare {
+        bare_set(env, no_config, &base, &base_ref)?
+    } else {
+        for b in &args.branches {
+            if env.tip_of(b)?.is_none() {
+                return Err(PawError::refused(format!("no branch `{b}`")));
+            }
+        }
+        let mut names = args.branches.clone();
+        let mut seen = BTreeSet::new();
+        names.retain(|b| seen.insert(b.clone()));
+        (names, Vec::new())
+    };
+    // Types and targets.
+    let (mut kinds, mut tips, mut own) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let (mut cands, mut in_target) = (Vec::new(), BTreeSet::new());
+    let into_for = |kind_target: &str| {
+        args.into
+            .as_deref()
+            .filter(|_| into_moves(kind_target, &base, names.len() == 1))
+    };
+    for (i, b) in names.iter().enumerate() {
+        let kind = match env.kind_of(b)? {
+            Ok(k) => k,
+            Err(types) if args.into.is_none() => {
+                left_out.push(Left::stuck(
+                    b,
+                    format!(
+                        "its name matches branch types {}: land it with `--into <branch>`",
+                        types.join(" and ")
+                    ),
+                ));
+                continue;
+            }
+            Err(_) => None,
+        };
+        let tip = env.tip_of(b)?.unwrap_or_default();
+        let rec = BranchRec::load(&*env.store, b)?;
+        let kt = own_target(env, &rec, kind.as_deref(), &base);
+        let t = into_for(&kt).map_or_else(|| kt.clone(), str::to_string);
+        if env.git.tip(&target_ref(env, &t))?.is_none() {
+            left_out.push(Left::stuck(b, no_target(env, &t, &base)?));
+            continue;
+        }
+        if host && rec.landed_at(&tip) {
+            left_out.push(Left::new(
+                b,
+                format!(
+                    "already landed on {}; `git paw clean {}` removes what it left",
+                    rec.target.as_deref().unwrap_or(&t),
+                    arg(b)
+                ),
+            ));
+            in_target.insert(b.clone());
+            continue;
+        }
+        let (ahead, _) = env.git.ahead_behind(&tip, &target_ref(env, &t))?;
+        // A branch git-paw follows still has its merge to record.
+        if ahead == 0 && !(host && rec.request.is_some()) {
+            left_out.push(Left::new(
+                b,
+                format!("nothing to land: {t} already has its commits"),
+            ));
+            in_target.insert(b.clone());
+            continue;
+        }
+        kinds.insert(b.clone(), kind);
+        own.insert(b.clone(), kt);
+        tips.insert(b.clone(), tip);
+        cands.push(Cand {
+            name: b.clone(),
+            ahead,
+            named: (!is_bare).then_some(i),
+        });
+    }
+    let into = target_ref(env, args.into.as_deref().unwrap_or(&base));
+    let mut within = BTreeMap::new();
+    for (b, tip) in &tips {
+        within.insert(b.clone(), env.git.branches_within(tip)?);
+    }
+    let on = built_on(env, &cands, &tips, &into, &in_target, &within)?;
+    if is_bare {
+        leave_out_stacked(&mut cands, &on, &mut left_out);
+    }
+    let contains = |x: &str, y: &str| within[y].iter().any(|b| b == x);
+    let mut stack = parents(&cands, &contains);
+    // Host mode remembers a parent across days, while it hasn't landed.
+    if host {
+        for c in &cands {
+            let rec = BranchRec::load(&*env.store, &c.name)?;
+            if let Some(p) = rec
+                .parent
+                .filter(|p| !BranchRec::load(&*env.store, p).map_or(true, |r| r.landed))
+            {
+                stack.entry(c.name.clone()).or_insert(p);
+            }
+        }
+    }
+    let targets: BTreeMap<String, crate::core::land::Target> = cands
+        .iter()
+        .map(|c| {
+            let kind = kinds[&c.name].as_deref();
+            let kt = &own[&c.name];
+            (
+                c.name.clone(),
+                target(
+                    kind,
+                    kt,
+                    stack.get(&c.name).map(String::as_str),
+                    into_for(kt),
+                    host,
+                ),
+            )
+        })
+        .collect();
+    let looks: Vec<Look> = cands
+        .iter()
+        .map(|c| Look {
+            branch: c.name.clone(),
+            tip: tips[&c.name].clone(),
+            target: targets[&c.name].branch.clone(),
+            parent: stack.get(&c.name).cloned(),
+        })
+        .collect();
+    let (standing, changed) = forecast(env, &looks, &within)?;
+    let ordered = order(&cands, &stack, &standing);
+    let marks = restack_marks(&ordered, &standing);
+    let mut items = Vec::new();
+    for b in &ordered {
+        let t = &targets[b];
+        let (ahead, behind) = env
+            .git
+            .ahead_behind(&tips[b], &target_ref(env, &t.branch))
+            .unwrap_or((0, 0));
+        items.push(Item {
+            branch: b.clone(),
+            tip: tips[b].clone(),
+            branch_type: kinds[b].clone(),
+            target: t.branch.clone(),
+            why: t.why.clone(),
+            parent: stack.get(b).cloned(),
+            named: !is_bare,
+            ahead,
+            behind,
+            forecast: standing.get(b).cloned().unwrap_or_default(),
+            restack_after: marks.get(b).cloned(),
+            carries: match stack.get(b) {
+                // Its request is into its parent, so only its own commits go.
+                Some(_) if host => Vec::new(),
+                _ => on[b]
+                    .iter()
+                    .filter(|x| !tips.contains_key(*x))
+                    .cloned()
+                    .collect(),
+            },
+            changes_config: changed
+                .get(b)
+                .is_some_and(|c| c.iter().any(|p| p == REPO_FILE)),
+            host: None,
+        });
+    }
+    if host && cfg.land.state.is_some() {
+        let mut known = BTreeMap::new();
+        for i in &mut items {
+            i.host = Some(plan_step(env, args, i, &mut known)?);
+        }
+    }
+    let mut others = Vec::new();
+    if is_bare && !no_config {
+        others = ahead_of_base(env, &base_ref, &base)?;
+        others.retain(|b| !names.contains(b) && !left_out.iter().any(|l| &l.branch == b));
+    }
+    let mut command = vec!["git paw land".to_string()];
+    command.extend(items.iter().map(|i| arg(&i.branch)));
+    if let Some(into) = &args.into {
+        command.extend(["--into".to_string(), arg(into)]);
+    }
+    Ok(Plan {
+        mode: if host { "host" } else { "local" },
+        base,
+        items,
+        left_out,
+        others,
+        command: command.join(" "),
+        bare: is_bare,
+    })
+}
+
+/// For each candidate, the other unlanded branches it is built on: their
+/// commits are in it, and landing it would land them too.
+fn built_on(
+    env: &Env,
+    cands: &[Cand],
+    tips: &BTreeMap<String, Sha>,
+    into: &str,
+    in_target: &BTreeSet<String>,
+    within: &BTreeMap<String, Vec<String>>,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let all = env.git.branches()?;
+    let landed = env.git.branches_within(into)?;
+    let mut on = BTreeMap::new();
+    for c in cands {
+        let tip = &tips[&c.name];
+        let mut under = within[&c.name].clone();
+        under.retain(|b| !landed.contains(b));
+        let rec = BranchRec::load(&*env.store, &c.name)?;
+        under.extend(rec.parent.filter(|p| !under.contains(p)));
+        under.retain(|b| {
+            !in_target.contains(b)
+                && !b.starts_with("paw/")
+                && all.iter().any(|x| x.name == *b && x.tip != *tip)
+        });
+        on.insert(c.name.clone(), under);
+    }
+    Ok(on)
+}
+
+/// A bare landing leaves out a branch built on one it left out itself, such
+/// as a held one: landing it would land that one's commits.
+fn leave_out_stacked(
+    cands: &mut Vec<Cand>,
+    on: &BTreeMap<String, Vec<String>>,
+    left_out: &mut Vec<Left>,
+) {
+    let out: BTreeSet<String> = left_out.iter().map(|l| l.branch.clone()).collect();
+    cands.retain(|c| {
+        let Some(p) = on[&c.name].iter().find(|b| out.contains(*b)) else {
+            return true;
+        };
+        left_out.push(Left::new(
+            &c.name,
+            format!("waits on {p}, which it is built on and which is left out too"),
+        ));
+        false
+    });
+}
+
+/// One branch for the forecast.
+pub struct Look {
+    /// Its name.
+    pub branch: String,
+    /// Its tip.
+    pub tip: Sha,
+    /// Where it lands.
+    pub target: String,
+    /// The branch it is stacked on.
+    pub parent: Option<String>,
+}
+
+/// What each branch collides with, and the paths each changes.
+pub type Forecast = (BTreeMap<String, Standing>, BTreeMap<String, Vec<String>>);
+
+/// Conflicts with each branch's target and between branches, tick-only
+/// overlaps in `[land] ticks` files left out. `within` gives the branches in
+/// each one's history.
+pub fn forecast(
+    env: &Env,
+    looks: &[Look],
+    within: &BTreeMap<String, Vec<String>>,
+) -> Result<Forecast> {
+    let globs = env.loaded.config.land.tick_globs();
+    let real = |a: &str, b: &str, paths: Vec<String>| -> Result<Vec<String>> {
+        if paths.is_empty() {
+            return Ok(paths);
+        }
+        let Some(mb) = env.git.merge_base(a, b)? else {
+            return Ok(paths);
+        };
+        let mut keep = Vec::new();
+        for p in paths {
+            let v = [
+                env.git.show_file(&mb, &p)?,
+                env.git.show_file(a, &p)?,
+                env.git.show_file(b, &p)?,
+            ];
+            if ticks::resolve(&p, &globs, &v).is_none() {
+                keep.push(p);
+            }
+        }
+        Ok(keep)
+    };
+    let mut target_conflicts = BTreeMap::new();
+    let mut changed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut deleted = changed.clone();
+    for l in looks {
+        let Some(t_tip) = env.git.tip(&target_ref(env, &l.target))? else {
+            continue;
+        };
+        let mt = env.git.merge_tree(&t_tip, &l.tip)?;
+        target_conflicts.insert(l.branch.clone(), real(&t_tip, &l.tip, mt.conflicts)?);
+        if let Some(mb) = env.git.merge_base(&t_tip, &l.tip)? {
+            changed.insert(l.branch.clone(), env.git.changed_paths(&mb, &l.tip)?);
+            deleted.insert(l.branch.clone(), env.git.deleted_paths(&mb, &l.tip)?);
+        }
+    }
+    let on = |a: &Look, b: &Look| {
+        a.parent.as_ref() == Some(&b.branch) || within[&a.branch].contains(&b.branch)
+    };
+    let mut pairs = Vec::new();
+    for (i, a) in looks.iter().enumerate() {
+        for b in &looks[i + 1..] {
+            // Most pairs have no file in common: asking git about each one
+            // takes minutes with tens of branches.
+            let paths = |l: &Look| changed.get(&l.branch).map_or(&[][..], Vec::as_slice);
+            let gone = |l: &Look| deleted.get(&l.branch).map_or(&[][..], Vec::as_slice);
+            let apart = !may_collide((paths(a), gone(a)), (paths(b), gone(b)));
+            if apart || on(a, b) || on(b, a) {
+                continue;
+            }
+            let mt = env.git.merge_tree(&a.tip, &b.tip)?;
+            pairs.push(Pair {
+                a: a.branch.clone(),
+                b: b.branch.clone(),
+                conflicts: real(&a.tip, &b.tip, mt.conflicts)?,
+                overlap: overlap(paths(a), paths(b)),
+            });
+        }
+    }
+    let names: Vec<String> = looks.iter().map(|l| l.branch.clone()).collect();
+    Ok((standings(&names, &target_conflicts, &pairs), changed))
+}
+
+/// The checks that run on a branch before it lands or is pushed, in words.
+pub(super) fn checks_text(env: &Env, item: &Item) -> String {
+    let cfg = &env.loaded.config;
+    let host = cfg.land.mode == Mode::Host;
+    let named = |what: &str, list: &[String]| {
+        if list.is_empty() {
+            format!("{what}: none")
+        } else {
+            format!("{what}: {}", list.join(", "))
+        }
+    };
+    match (host, cfg.land.checks) {
+        (true, HostChecks::Quick) => named("quick checks", &cfg.verify.quick),
+        (true, HostChecks::None) => "no checks (the request's CI is the gate)".into(),
+        _ => cfg
+            .gate_for(item.branch_type.as_deref())
+            .map_or_else(|| "no gate configured".into(), |g| named("gate", &g)),
+    }
+}
+
+/// The plan as text.
+pub fn print(env: &Env, plan: &Plan, out: &mut Output) {
+    let cfg = &env.loaded.config;
+    let host = plan.mode == "host";
+    let mut head = format!("land plan, {} mode", plan.mode);
+    if host {
+        let remote = &cfg.land.remote;
+        head = format!("{head} (from {remote}; the local base is never moved)");
+    }
+    if let Some(s) = super::last_gate_secs(env) {
+        let took = crate::util::format_duration(std::time::Duration::from_secs(s));
+        head = format!("{head}; the slowest recorded gate took {took}");
+    }
+    out.line(&format!("{head}:"));
+    if plan.items.is_empty() {
+        out.line("  nothing to land");
+    }
+    for (n, i) in plan.items.iter().enumerate() {
+        let what = if let Some(h) = &i.host {
+            h.text.clone()
+        } else {
+            let step = match &i.parent {
+                Some(p) if *p != i.target => format!("rebase onto {} once {p} lands, ", i.target),
+                _ if i.behind > 0 => format!("rebase onto {} ({} behind), ", i.target, i.behind),
+                _ => String::new(),
+            };
+            let last = if host { "push" } else { "fast-forward" };
+            format!("{step}{}, {last}", checks_text(env, i))
+        };
+        out.line(&format!(
+            "  {}. {} at {} -> {} ({}): {what}",
+            n + 1,
+            i.branch,
+            super::short(&i.tip),
+            i.target,
+            i.why
+        ));
+        let f = &i.forecast;
+        let mut note = |list: &[String], what: &dyn Fn(&str) -> String| {
+            if !list.is_empty() {
+                out.line(&format!("     {}", what(&listed(list))));
+            }
+        };
+        note(&i.carries, &|l| {
+            format!("takes along the commits of {l}, which it is built on and which haven't landed")
+        });
+        note(&f.target_conflicts, &|l| {
+            format!("conflicts with {} in {l}", i.target)
+        });
+        note(&f.collides_with, &|l| format!("collides with {l}"));
+        note(&f.overlaps_with, &|l| {
+            format!("changes files {l} also changes; they merge cleanly")
+        });
+        if i.changes_config {
+            out.line(&format!(
+                "     changes {REPO_FILE}, which counts only once it has landed"
+            ));
+        }
+        if let Some(e) = &i.restack_after {
+            out.line(&format!("     needs a restack once {e} merges"));
+        }
+    }
+    for l in &plan.left_out {
+        out.line(&format!("  left out: {} — {}", l.branch, l.reason));
+    }
+    if !plan.others.is_empty() {
+        let quoted: Vec<String> = plan.others.iter().map(|b| arg(b)).collect();
+        out.line(&format!(
+            "other branches ahead of {}: {} — to take them, name them: git paw land {}",
+            plan.base,
+            plan.others.join(", "),
+            quoted.join(" ")
+        ));
+    }
+    if !plan.items.is_empty() {
+        out.line(&format!("to land exactly this set: {}", plan.command));
+    }
+}

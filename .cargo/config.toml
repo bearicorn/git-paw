@@ -1,4 +1,0 @@
-# Every test and bench harness binary runs isolated from the caller's tmux
-# server; see scripts/test-runner.sh.
-[target.'cfg(unix)']
-runner = "scripts/test-runner.sh"

@@ -5,7 +5,7 @@ use std::ffi::OsString;
 
 use crate::error::PawError;
 
-const HARNESS: &str = "start agents with your harness's own worktree or background command (its docs page in the git-paw docs names it), and point the session at `git paw help agents`";
+const HARNESS: &str = "start agents with your harness's own worktree or background command (see https://bearicorn.github.io/git-paw/user-guide/harness-hooks.html), and point the session at `git paw help agents`";
 
 /// The replacement for a command this release doesn't have.
 pub fn replacement(name: &str) -> Option<String> {
@@ -36,7 +36,7 @@ pub fn replacement(name: &str) -> Option<String> {
         "selftest" => "`git paw selftest` is gone: `git paw doctor` checks git, the config and its commands".into(),
         "dashboard" | "broker" | "broker-url" | "authority" | "record" | "replay" | "prompt-profile"
         | "send" | "capture-fixture" | "pane" | "sweep" => format!(
-            "`git paw {name}` is gone with tmux and the broker; the README's \"Why git-paw changed\" says what replaces each part"
+            "`git paw {name}` is gone with tmux and the broker; https://bearicorn.github.io/git-paw/user-guide/migration.html says what replaces each part"
         ),
         _ => return None,
     };

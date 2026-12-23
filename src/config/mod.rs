@@ -2,11 +2,13 @@
 //! of it (which branch type a branch is, where it lands, which checks run).
 //!
 //! [`load`] reads the three layers; [`check`] reports what is wrong with a
-//! file; [`template`] expands argument lists.
+//! file; [`template`] expands argument lists; [`v2`] says where each old key
+//! went.
 
 pub mod check;
 pub mod load;
 pub mod template;
+pub mod v2;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

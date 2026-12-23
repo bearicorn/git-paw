@@ -1,27 +1,31 @@
 //! Use cases: each reads facts through the ports, asks `core/` what to do,
 //! carries it out and saves state.
+//!
+//! A use case gets an [`Env`] and an [`Output`] from its caller and builds
+//! neither: `cli/` wires the system adapters, and a test hands it fakes.
 
+pub mod checks;
 pub mod clean;
 pub mod config_check;
 pub mod doctor;
+pub mod guards;
 pub mod help;
 pub mod init;
 pub mod land;
+pub mod leftovers;
 pub mod provision;
 pub mod records;
 pub mod status;
 pub mod verify;
+pub mod worktree;
 
-use std::path::{Path, PathBuf};
+use std::cell::Cell;
+use std::path::PathBuf;
 
-use crate::adapters::clock_sys::SystemClock;
-use crate::adapters::git_cli::SystemGit;
-use crate::adapters::procs_unix::UnixProcs;
-use crate::adapters::store_fs::FsStore;
-use crate::cli::output::Output;
-use crate::config::load::{LoadFrom, Loaded, load, state_dir};
+use crate::config::load::{LoadFrom, Loaded, Places, load};
 use crate::error::{PawError, Result};
-use crate::ports::{Clock, Git, Procs, Store};
+use crate::output::Output;
+use crate::ports::{Ask, Clock, Files, Git, Procs, Store};
 
 /// The oldest git git-paw runs with, for `git merge-tree --write-tree`.
 pub const MIN_GIT: (u32, u32, u32) = (2, 38, 0);
@@ -30,18 +34,43 @@ pub const MIN_GIT: (u32, u32, u32) = (2, 38, 0);
 pub struct Env {
     /// Git, run in the main checkout.
     pub git: Box<dyn Git>,
+    /// Files in worktrees and git-paw's folders.
+    pub files: Box<dyn Files>,
     /// Processes.
     pub procs: Box<dyn Procs>,
     /// The repository's state folder.
     pub store: Box<dyn Store>,
     /// The clock.
     pub clock: Box<dyn Clock>,
+    /// The person at the terminal.
+    pub ask: Box<dyn Ask>,
+    /// The user's config and state folders.
+    pub places: Places,
     /// The main checkout.
     pub main: PathBuf,
     /// Where the command was run.
     pub cwd: PathBuf,
     /// The config.
     pub loaded: Loaded,
+    /// A host command ran out of time: the rest of this run doesn't wait for
+    /// the host again. Nothing clears it: a command that goes on running needs
+    /// a new `Env`, or has to clear it, for each round.
+    pub host_silent: Cell<bool>,
+}
+
+/// The ports an [`Env`] is built from; the store is made once the main
+/// checkout is known.
+pub struct Ports {
+    /// Git, run in the main checkout.
+    pub git: Box<dyn Git>,
+    /// Files.
+    pub files: Box<dyn Files>,
+    /// Processes.
+    pub procs: Box<dyn Procs>,
+    /// The clock.
+    pub clock: Box<dyn Clock>,
+    /// The person at the terminal.
+    pub ask: Box<dyn Ask>,
 }
 
 /// Refuses a git older than [`MIN_GIT`], naming the version found.
@@ -55,28 +84,31 @@ pub fn check_git_version(v: (u32, u32, u32)) -> Result<()> {
     Ok(())
 }
 
-/// Opens the repository the command runs in, with the real adapters.
-pub fn open(catch_signals: bool) -> Result<Env> {
-    let cwd = std::env::current_dir()?;
-    let probe = SystemGit::new(&cwd);
-    check_git_version(probe.version()?)?;
-    let main = probe.main_checkout(&cwd)?;
-    let git = SystemGit::new(&main);
-    let loaded = load(&git, &LoadFrom::standard(&main))?;
-    let procs = if catch_signals {
-        UnixProcs::catching_signals()?
-    } else {
-        UnixProcs::new()
-    };
-    Ok(Env {
-        git: Box::new(git),
-        procs: Box::new(procs),
-        store: Box::new(FsStore::new(state_dir(&main))),
-        clock: Box::new(SystemClock),
-        main,
-        cwd,
-        loaded,
-    })
+impl Env {
+    /// An environment for the repository whose main checkout is `main`:
+    /// reads its config through `ports.git` and opens `store`.
+    pub fn new(
+        ports: Ports,
+        store: Box<dyn Store>,
+        places: Places,
+        main: PathBuf,
+        cwd: PathBuf,
+    ) -> Result<Env> {
+        let loaded = load(&*ports.git, &LoadFrom::standard(&main, &places))?;
+        Ok(Env {
+            git: ports.git,
+            files: ports.files,
+            procs: ports.procs,
+            store,
+            clock: ports.clock,
+            ask: ports.ask,
+            places,
+            main,
+            cwd,
+            loaded,
+            host_silent: Cell::new(false),
+        })
+    }
 }
 
 impl Env {
@@ -91,15 +123,86 @@ impl Env {
         }
     }
 
-    /// The worktree folder git-paw makes worktrees in, relative paths taken
-    /// from the main checkout.
+    /// The real path of a worktree git-paw makes, relative ones taken from the
+    /// main checkout: without `..` or a symlink, as git lists it, so a record
+    /// and git's own list always name the same folder.
     pub fn abs(&self, p: &str) -> PathBuf {
-        let path = Path::new(p);
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.main.join(path)
+        let path = self.main.join(p);
+        let real = path
+            .ancestors()
+            .find_map(|a| Some((a, a.canonicalize().ok()?)));
+        match real {
+            Some((there, real)) => match path.strip_prefix(there) {
+                Ok(rest) if rest.as_os_str().is_empty() => real,
+                Ok(rest) => real.join(rest),
+                Err(_) => path,
+            },
+            None => path,
         }
+    }
+}
+
+impl Env {
+    /// A local branch's tip.
+    pub fn tip_of(&self, branch: &str) -> Result<Option<crate::ports::Sha>> {
+        self.git.tip(&format!("refs/heads/{branch}"))
+    }
+
+    /// The branch checked out where the command runs.
+    pub fn current_branch(&self) -> Result<String> {
+        let here = self.cwd.canonicalize().unwrap_or_else(|_| self.cwd.clone());
+        let wt = self
+            .git
+            .worktrees()?
+            .into_iter()
+            .filter(|w| here.starts_with(w.path.canonicalize().unwrap_or_else(|_| w.path.clone())))
+            .max_by_key(|w| w.path.as_os_str().len());
+        wt.and_then(|w| w.branch)
+            .ok_or_else(|| PawError::refused("no branch is checked out here; name the branches"))
+    }
+
+    /// A branch's type: the one `provision` recorded, else the one its name
+    /// matches. `Err` lists the types when several match.
+    pub fn kind_of(
+        &self,
+        branch: &str,
+    ) -> Result<std::result::Result<Option<String>, Vec<String>>> {
+        let recorded = records::Worktrees::load(&*self.store)?
+            .for_branch(branch)
+            .and_then(|w| w.kind.clone());
+        if recorded.is_some() {
+            return Ok(Ok(recorded));
+        }
+        Ok(match self.loaded.config.type_of(branch) {
+            crate::config::TypeMatch::One(t, _) => Ok(Some(t)),
+            crate::config::TypeMatch::None => Ok(None),
+            crate::config::TypeMatch::Several(list) => Err(list),
+        })
+    }
+
+    /// `{target}`, `{base}` and `{name}` for a branch's checks.
+    pub fn check_vars(
+        &self,
+        branch: &str,
+        kind: Option<&str>,
+        target: &str,
+    ) -> crate::config::template::Vars {
+        let mut vars = crate::config::template::Vars::new();
+        let name = kind
+            .and_then(|k| self.loaded.config.branches.get(k))
+            .and_then(|b| b.name.as_deref())
+            .and_then(|t| crate::config::template_name(t, branch))
+            .unwrap_or_else(|| branch.to_string());
+        vars.insert("target", target.to_string());
+        vars.insert(
+            "base",
+            self.loaded
+                .base
+                .as_ref()
+                .map_or_else(String::new, |b| b.name.clone()),
+        );
+        vars.insert("name", name);
+        vars
     }
 }
 
@@ -108,7 +211,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refuses_git_older_than_2_38() {
+    fn the_oldest_git_that_will_do_is_2_38() {
         assert!(check_git_version((2, 34, 1)).is_err());
         assert!(check_git_version((2, 38, 0)).is_ok());
         assert!(check_git_version((3, 0, 0)).is_ok());

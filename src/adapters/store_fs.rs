@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::error::{PawError, Result};
-use crate::ports::{LockGuard, Store};
+use crate::ports::{LockGuard, SHORT_TURN, Store};
 
 /// State files under one folder.
 pub struct FsStore {
@@ -78,7 +78,7 @@ impl FsStore {
     }
 
     fn with_state_lock<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        let _guard = self.lock("state", Duration::from_secs(10))?;
+        let _guard = self.lock("state", SHORT_TURN)?;
         f()
     }
 }
@@ -201,7 +201,7 @@ impl Store for FsStore {
                     "{who} holds the {name} lock; try again when it is done"
                 )));
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(20));
         }
     }
 }

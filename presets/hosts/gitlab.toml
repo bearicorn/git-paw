@@ -1,8 +1,8 @@
 # Host preset for GitLab, through the `glab` CLI. `state` prints the branch's
-# merge requests in git-paw's documented form (see the Landing guide), using
+# merge requests in git-paw's documented form (see the Host Presets page), using
 # glab's own --jq filter, so git-paw has no code for GitLab. GitLab's list
 # output has no review decision, so approved requests aren't marked.
 request  = ["glab", "mr", "create", "--fill", "--yes", "--source-branch", "{branch}", "--target-branch", "{target}"]
-state    = ["glab", "mr", "list", "--source-branch", "{branch}", "--all", "--output", "json", "--jq", '[.[] | {state: (if .state == "opened" or .state == "locked" then "open" elif .state == "merged" then "merged" else "closed" end), id: (.iid | tostring), url: .web_url, head: .sha, target: .target_branch, author: .author.username, conflicting: .has_conflicts, checks: (if .head_pipeline == null then null elif .head_pipeline.status == "success" then "passing" elif (.head_pipeline.status == "failed" or .head_pipeline.status == "canceled") then "failing" else "pending" end)}]']
+state    = ["glab", "mr", "list", "--source-branch", "{branch}", "--all", "--output", "json", "--jq", '[.[] | {state: (if .state == "opened" or .state == "locked" then "open" elif .state == "merged" then "merged" else "closed" end), id: (.iid | tostring), url: .web_url, head: .sha, target: .target_branch, author: .author.username, fork: (.source_project_id != .target_project_id), conflicting: .has_conflicts, checks: (if .head_pipeline == null then null elif .head_pipeline.status == "success" then "passing" elif (.head_pipeline.status == "failed" or .head_pipeline.status == "canceled") then "failing" else "pending" end)}]']
 retarget = ["glab", "mr", "update", "{branch}", "--target-branch", "{target}"]
 login    = ["glab", "auth", "status"]

@@ -1,0 +1,70 @@
+# What became of each key of a config from git-paw v0.23.0 or earlier. `init`,
+# `config check` and a test of docs/src/user-guide/migration.md read it. A
+# section stands for all its keys that aren't listed on their own; version 1's
+# spellings stand beside version 2's.
+
+# It has a place in this release.
+[now]
+"branch_prefix" = "`[branches.<type>] name`, such as \"feat/{name}\""
+"worktree_placement" = "`[worktree] location`: \"child\" is the default; for \"sibling\", \"../{repo}-{id}\""
+"worktree.env" = "the same"
+"worktree.ports" = "the same"
+"worktree.hooks" = "the same, as argument lists; `{worktree_id}` is now `{id}`"
+"worktree.shared_deps" = "`[worktree] shared`"
+"orchestrator.gates" = "`[verify.checks]`: each check a name and an argument list, with the name in `[verify] gate`"
+"supervisor.test_command" = "`[verify.checks]`, with its name in `[verify] gate`"
+"supervisor.lint_command" = "`[verify.checks]`, with its name in `[verify] gate`"
+"supervisor.build_command" = "`[verify.checks]`, with its name in `[verify] gate`"
+"supervisor.doc_build_command" = "`[verify.checks]`, with its name in `[verify] gate`"
+"supervisor.doc_tool_command" = "`[verify.checks]`, with its name in `[verify] gate`"
+"supervisor.spec_validate_command" = "`[verify.checks]`, with its name in `[verify] gate`"
+"supervisor.fmt_check_command" = "`[verify.checks]`, with its name in `[verify] gate`"
+"supervisor.security_audit_command" = "`[verify.checks]`, with its name in `[verify] gate`"
+"workers.strict_branch_guard" = "`[guards] provisioned = true`"
+"supervisor.strict_branch_guard" = "`[guards] provisioned = true`"
+
+# A later release brings one.
+[later]
+"finish" = "\"ff-only\" is how `git paw land` always lands; \"merge-commit\" waits for v0.25.x: `[land] strategy`"
+"clis" = "v0.25.0: `[agents]`"
+"default_cli" = "v0.25.0: `[roles]`"
+"default_spec_cli" = "v0.25.0: `[roles]`"
+"orchestrator" = "v0.25.0: `[roles]`"
+"workers" = "v0.25.0: `[roles]`"
+"supervisor" = "v0.25.0: `[roles]`"
+"drive" = "v0.25.0: `[limits]`"
+"specs" = "v0.25.0: a `[tasks.<name>]` source"
+"governance" = "v0.25.0: `[review] rules`"
+"mcp" = "v0.25.x: `[mcp]`"
+
+# It is gone, and why.
+[gone]
+"presets" = "removed: from v0.25.0 a task list names the branches of a run"
+"profiles" = "removed: v0.25.0's `git paw add --prompt` gives one task to any agent"
+"default_profile" = "removed with `[profiles]`"
+"opsx" = "removed: v0.25.0's runs check for this on their own"
+"workers.tell" = "removed: v0.25.0's `git paw instruct` sends a worker a message"
+"supervisor.tell" = "removed: v0.25.0's `git paw instruct` sends a worker a message"
+"workers.resume_message" = "removed: v0.25.0's `git paw instruct` sends a worker a message"
+"drive.budget_max_tokens" = "removed: two vendors' usage doesn't add up; set a spend limit with each vendor"
+"drive.budget_max_cost" = "removed: two vendors' usage doesn't add up; set a spend limit with each vendor"
+"drive.budget_on_exhausted" = "removed: two vendors' usage doesn't add up; set a spend limit with each vendor"
+"supervisor.budget_max_tokens" = "removed: two vendors' usage doesn't add up; set a spend limit with each vendor"
+"supervisor.budget_max_cost" = "removed: two vendors' usage doesn't add up; set a spend limit with each vendor"
+"supervisor.budget_on_exhausted" = "removed: two vendors' usage doesn't add up; set a spend limit with each vendor"
+"drive.learnings" = "removed with learnings mode"
+"supervisor.learnings" = "removed with learnings mode"
+"supervisor.learnings_config" = "removed with learnings mode"
+"drive.manual_approvals_log" = "removed: v0.25.0's `git paw logs --summary` counts denied actions"
+"supervisor.manual_approvals_log" = "removed: v0.25.0's `git paw logs --summary` counts denied actions"
+"drive.branch_refresh" = "removed: `git paw land` rebases each branch before it lands"
+"supervisor.branch_refresh" = "removed: `git paw land` rebases each branch before it lands"
+"drive.context_bloat_threshold_k" = "removed with tmux"
+"supervisor.context_bloat_threshold_k" = "removed with tmux"
+"default_mode" = "removed: this release starts no agents"
+"mouse" = "removed with tmux"
+"layout" = "removed with tmux"
+"logging" = "removed with tmux"
+"dashboard" = "removed with the broker"
+"broker" = "removed with the broker"
+"docs_base_url" = "removed: agents read `git paw help agents`"

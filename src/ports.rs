@@ -1,7 +1,9 @@
-//! The four ports: everything outside git-paw goes through one of these.
+//! The ports: everything outside git-paw goes through one of these.
 //!
-//! `core/` never uses them; `app/` reaches git, processes, state files and the
-//! clock only through them; `adapters/` implements them.
+//! `core/` never uses them; `app/` reaches git, worktree files, processes,
+//! state, the clock and the person at the terminal only through them;
+//! `adapters/` implements them, and `cli/` wires the adapters together, so a
+//! test can hand a use case fakes instead.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,9 @@ pub struct WorktreeEntry {
     pub main: bool,
     /// Whether git can prune it (its folder is gone).
     pub prunable: bool,
+    /// The branch a rebase or bisect stopped in it belongs to: nothing is
+    /// checked out there meanwhile, and git keeps the branch for it.
+    pub stopped: Option<String>,
 }
 
 /// A local branch.
@@ -52,6 +57,9 @@ pub enum RebaseOutcome {
     Done(Sha),
     /// Stopped on a conflict in these paths, with the rebase still in progress.
     Conflict(Vec<String>),
+    /// Stopped by anything else, such as a hook or a commit signer that
+    /// failed; git's own words.
+    Failed(String),
 }
 
 /// How to push.
@@ -88,13 +96,16 @@ pub trait Git {
     fn show_file(&self, rev: &str, path: &str) -> Result<Option<String>>;
     /// Paths that differ between two revisions.
     fn changed_paths(&self, a: &str, b: &str) -> Result<Vec<String>>;
+    /// Paths in one commit that another lacks, renamed ones included.
+    fn deleted_paths(&self, a: &str, b: &str) -> Result<Vec<String>>;
     /// Local branches.
     fn branches(&self) -> Result<Vec<BranchInfo>>;
     /// The remotes.
     fn remotes(&self) -> Result<Vec<String>>;
     /// The branch `refs/remotes/<remote>/HEAD` points at, without the remote.
     fn remote_default(&self, remote: &str) -> Result<Option<String>>;
-    /// Fetches branches from a remote; missing remote branches are not an error.
+    /// Fetches branches from a remote. One the remote no longer has is not an
+    /// error: its tracking ref goes, so nothing reads a stale copy.
     fn fetch(&self, remote: &str, branches: &[String]) -> Result<()>;
     /// The worktrees git knows.
     fn worktrees(&self) -> Result<Vec<WorktreeEntry>>;
@@ -105,8 +116,9 @@ pub trait Git {
     fn worktree_remove(&self, path: &Path, force: bool) -> Result<()>;
     /// Prunes entries whose folders are gone.
     fn worktree_prune(&self) -> Result<()>;
-    /// `git status --porcelain` paths in a worktree, ignored files left out.
-    fn dirty_paths(&self, wt: &Path) -> Result<Vec<String>>;
+    /// `git status --porcelain` paths in a worktree, ignored files left out,
+    /// untracked ones only when asked.
+    fn dirty_paths(&self, wt: &Path, untracked: bool) -> Result<Vec<String>>;
     /// Rebases the branch checked out in `wt` onto `onto`; with `upstream`,
     /// only the commits after it (`git rebase --onto`).
     fn rebase(&self, wt: &Path, onto: &str, upstream: Option<&str>) -> Result<RebaseOutcome>;
@@ -114,13 +126,15 @@ pub trait Git {
     fn rebase_continue(&self, wt: &Path, paths: &[String]) -> Result<RebaseOutcome>;
     /// Aborts a rebase in progress.
     fn rebase_abort(&self, wt: &Path) -> Result<()>;
-    /// Whether a rebase is in progress in `wt`.
-    fn rebase_in_progress(&self, wt: &Path) -> Result<bool>;
-    /// Moves the checked-out branch (or detached head) and the files in `wt`
-    /// to `rev`.
-    fn reset_hard(&self, wt: &Path, rev: &str) -> Result<()>;
-    /// Detaches `wt` at `rev`.
-    fn checkout_detached(&self, wt: &Path, rev: &str) -> Result<()>;
+    /// The commit a rebase in progress in `wt` goes onto, if one is.
+    fn rebase_in_progress(&self, wt: &Path) -> Result<Option<Sha>>;
+    /// The tip a branch had before the last thing that moved it, when that
+    /// was a finished rebase.
+    fn rebased_from(&self, branch: &str) -> Result<Option<Sha>>;
+    /// Moves the checked-out branch and the files in `wt` to `rev`, keeping
+    /// uncommitted changes; an error, with nothing moved, when one is in a
+    /// file the move would change.
+    fn reset_keep(&self, wt: &Path, rev: &str) -> Result<()>;
     /// Fast-forwards the branch checked out in `wt` to `rev`.
     fn merge_ff(&self, wt: &Path, rev: &str) -> Result<()>;
     /// Sets a ref, only if it is still at `expect` when given.
@@ -131,21 +145,85 @@ pub trait Git {
     fn create_branch(&self, name: &str, start: &str) -> Result<()>;
     /// Deletes a local branch.
     fn delete_branch(&self, name: &str) -> Result<()>;
-    /// Pushes `branch` to `remote`, setting its upstream when asked.
-    fn push(
-        &self,
-        remote: &str,
-        branch: &str,
-        sha: &str,
-        lease: &Lease,
-        upstream: bool,
-    ) -> Result<()>;
+    /// How many commits `other` has that `have` lacks, as such or as the same
+    /// change under another id, leaving out those in `not`.
+    fn lacking(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
+    /// The commit under the merges of `target` on top of `rev`, such as those
+    /// a host's "update branch" button makes; a merge that holds anything
+    /// else, like a conflict someone resolved, stays.
+    fn under_merges_of(&self, rev: &str, target: &str) -> Result<Sha>;
+    /// Merges in `rev`'s history and not in `target`'s that hold something a
+    /// clean merge of their parents wouldn't, such as a conflict someone
+    /// resolved: a rebase drops it. Each with the paths; none when git can't
+    /// redo the merge.
+    fn own_merges(&self, rev: &str, target: &str) -> Result<Vec<(Sha, Vec<String>)>>;
+    /// Local branches whose tip is in `rev`'s history.
+    fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
+    /// Whether a branch's log shows a commit made on it, not only moves to
+    /// commits that were there already.
+    fn worked_on(&self, branch: &str) -> Result<bool>;
+    /// Pushes `sha` to `branch` on `remote`, and sets the branch's upstream.
+    fn push(&self, remote: &str, branch: &str, sha: &str, lease: &Lease) -> Result<()>;
     /// Deletes a branch on a remote, only while it is at `expect`.
     fn delete_remote_branch(&self, remote: &str, branch: &str, expect: &str) -> Result<()>;
     /// A git config value.
     fn config_get(&self, key: &str) -> Result<Option<String>>;
     /// Sets a config value, in the repository or (`worktree`) for one worktree.
     fn config_set(&self, key: &str, value: &str, worktree: Option<&Path>) -> Result<()>;
+    /// The three versions of a path a rebase stopped on: the common one, the
+    /// one being rebased onto, and the branch's own.
+    fn conflict_versions(&self, wt: &Path, path: &str) -> Result<[Option<String>; 3]>;
+
+    /// Whether git ignores this path, relative to the main checkout.
+    fn is_ignored(&self, rel: &str) -> Result<bool>;
+    /// Whether git tracks this file, or anything in this folder, in `wt`.
+    fn tracks(&self, wt: &Path, rel: &str) -> Result<bool>;
+    /// The newest change in a worktree, in seconds since the epoch: its
+    /// index, its `HEAD` log, and every file `git status` lists.
+    fn newest_change(&self, wt: &Path) -> Result<Option<u64>>;
+    /// Whether git's index lock is in the worktree's git folder.
+    fn index_locked(&self, wt: &Path) -> Result<bool>;
+}
+
+/// Files in worktrees and git-paw's own folders: env copies, shared links,
+/// the managed `.env.local` block, resolved conflicts, `init`'s files and
+/// what v0.23.0 left behind.
+pub trait Files {
+    /// A file's text, relative to a folder; none when it doesn't exist.
+    fn read_file(&self, dir: &Path, rel: &str) -> Result<Option<String>>;
+    /// Writes a file relative to a folder, making its folders, never
+    /// through a symlink.
+    fn write_file(&self, dir: &Path, rel: &str, text: &str) -> Result<()>;
+    /// Copies a file into a worktree, in place of a link there and never
+    /// through a folder that leads out of it; false when there is none, or
+    /// the worktree has a real file there already.
+    fn copy_file(&self, from: &Path, to: &Path, rel: &str) -> Result<bool>;
+    /// Links `rel` in a worktree to the main checkout's copy; false when the
+    /// main checkout has none or the worktree already has a real file there.
+    fn link_shared(&self, main: &Path, wt: &Path, rel: &str) -> Result<bool>;
+    /// Removes the links `link_shared` made.
+    fn unlink_shared(&self, wt: &Path, rel: &str) -> Result<()>;
+    /// Whether the folder `rel` is in is really under `dir`, with no symlink
+    /// leading out of it on the way.
+    fn within(&self, dir: &Path, rel: &str) -> bool;
+    /// Whether a path exists.
+    fn exists(&self, path: &Path) -> bool;
+    /// The entries of a folder, sorted; none when it doesn't exist.
+    fn list_dir(&self, dir: &Path) -> Vec<PathBuf>;
+    /// Removes a file or a folder with what is in it; nothing when it's gone.
+    fn remove_path(&self, path: &Path) -> Result<()>;
+    /// Makes a file git-paw wrote executable by its owner only.
+    fn make_executable(&self, path: &Path) -> Result<()>;
+}
+
+/// The person at the terminal, for the few questions git-paw asks.
+pub trait Ask {
+    /// Whether there is a person to ask: stdin and stderr are terminals.
+    fn can_ask(&self) -> bool;
+    /// A yes or no question; anything but yes is no.
+    fn yes_no(&self, question: &str) -> bool;
+    /// A numbered choice; `None` when the answer picks none.
+    fn choice(&self, question: &str, options: &[&str]) -> Option<usize>;
 }
 
 /// Options for running one program.
@@ -163,6 +241,9 @@ pub struct RunOpts {
     pub log: Option<PathBuf>,
     /// Pass stdin, stdout and stderr through to the terminal instead.
     pub inherit: bool,
+    /// It undoes something: a signal doesn't keep it from running, and gives
+    /// it a minute to end. Anything else stops at once, or never starts.
+    pub cleanup: bool,
 }
 
 /// What a program did.
@@ -219,10 +300,19 @@ pub trait Procs {
     fn working_under(&self, dir: &Path) -> Activity;
     /// The signal that asked git-paw to stop, if one arrived.
     fn interrupted(&self) -> Option<i32>;
+    /// This process's id, recorded in journals.
+    fn own_pid(&self) -> u32;
+    /// Whether a process with this id is running.
+    fn pid_alive(&self, pid: u32) -> bool;
 }
 
 /// A held lock; dropping it releases it.
 pub trait LockGuard {}
+
+/// How long to wait for a lock that is held only while one small file is
+/// written. A crashed holder releases its lock at once, so the wait is long
+/// only on a machine so busy that other commands keep getting the lock first.
+pub const SHORT_TURN: Duration = Duration::from_mins(1);
 
 /// The state port: files under the repository's state folder, by relative
 /// path.
