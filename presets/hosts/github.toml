@@ -1,0 +1,7 @@
+# Host preset for GitHub, through the `gh` CLI. `state` prints the branch's
+# pull requests in git-paw's documented form (see the Landing guide), using
+# gh's own --jq filter, so git-paw has no code for GitHub.
+request  = ["gh", "pr", "create", "--fill", "--head", "{branch}", "--base", "{target}"]
+state    = ["gh", "pr", "list", "--head", "{branch}", "--state", "all", "--json", "state,number,url,headRefOid,baseRefName,author,reviewDecision,mergeable,statusCheckRollup", "--jq", '[.[] | {state: (.state | ascii_downcase | if . == "open" then "open" elif . == "merged" then "merged" else "closed" end), id: (.number | tostring), url: .url, head: .headRefOid, target: .baseRefName, author: .author.login, review: (if .reviewDecision == "APPROVED" then "approved" elif .reviewDecision == "CHANGES_REQUESTED" then "changes" else null end), conflicting: (.mergeable == "CONFLICTING"), checks: ([.statusCheckRollup[]? | (.conclusion // .state // "")] as $c | if ($c | length) == 0 then null elif ($c | any(. == "FAILURE" or . == "ERROR" or . == "CANCELLED" or . == "TIMED_OUT" or . == "ACTION_REQUIRED")) then "failing" elif ($c | any(. == "" or . == "PENDING" or . == "IN_PROGRESS" or . == "QUEUED" or . == "EXPECTED")) then "pending" else "passing" end), failing: [.statusCheckRollup[]? | select((.conclusion // .state // "") as $s | $s == "FAILURE" or $s == "ERROR" or $s == "CANCELLED" or $s == "TIMED_OUT") | (.name // .context)]}]']
+retarget = ["gh", "pr", "edit", "{branch}", "--base", "{target}"]
+login    = ["gh", "auth", "status"]

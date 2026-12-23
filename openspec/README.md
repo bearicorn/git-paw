@@ -6,49 +6,47 @@ Formal capability specifications for git-paw using [OpenSpec](https://github.com
 
 ```
 openspec/
-├── README.md              # This file
-├── changes/               # Active change proposals (empty when stable)
-│   └── archive/           # Archived completed changes
-└── specs/                 # Main specifications (source of truth)
-    ├── cli-detection/     # AI CLI binary detection and PATH scanning
-    ├── cli-parsing/       # Command-line argument parsing and subcommands
-    ├── configuration/     # TOML config parsing, merging, and CLI management
-    ├── error-handling/    # Central error type with actionable messages
-    ├── git-operations/    # Repository validation, branches, and worktrees
-    ├── interactive-selection/ # Branch and CLI picker prompts
-    ├── session-state/     # Session persistence and recovery
-    └── tmux-orchestration/# Tmux session and pane management
+├── README.md                # This file
+├── changes/                 # Active change proposals
+│   ├── landing-first-core/  # v0.24.0: proposal, design, tasks and its specs
+│   └── archive/             # Archived changes (git-ignored)
+└── specs/                   # The main specs; made when v0.24.0's change is archived
 ```
+
+v0.24.0 rebuilt git-paw, so v0.23.0's specs are gone. Its own are in
+[`changes/landing-first-core/specs/`](changes/landing-first-core/specs/) and move to `specs/` when the
+change is archived. The docs site shows them on its Specifications page.
 
 ## Conventions
 
 - **RFC 2119 keywords**: `SHALL`, `MUST`, `SHOULD`, `MAY` indicate requirement levels
-- **GIVEN/WHEN/THEN**: Each scenario follows this format for clarity
-- **Test traceability**: Every scenario includes a `Test:` annotation linking to the Rust test function (e.g., `Test: detect::tests::all_known_clis_detected_when_present`)
-- **One spec per capability**: Each `spec.md` covers a single module in `src/`
+- **GIVEN/WHEN/THEN**: each scenario follows this format
+- **Tests**: every scenario has at least one test that fails when the behaviour breaks
+- **One spec per capability**: a capability is something git-paw does, not a module
 
-## Spec ↔ Source Mapping
+## Capabilities and where they live
 
-| Spec | Source Module |
-|------|---------------|
-| `cli-detection` | `src/detect.rs` |
-| `cli-parsing` | `src/cli.rs` |
-| `git-operations` | `src/git.rs` |
-| `tmux-orchestration` | `src/tmux.rs` |
-| `session-state` | `src/session.rs` |
-| `configuration` | `src/config.rs` |
-| `interactive-selection` | `src/interactive/` |
-| `error-handling` | `src/error.rs` |
+| Capability | Mostly in |
+|------------|-----------|
+| `landing` | `src/core/land.rs`, `src/core/forecast.rs`, `src/core/ticks.rs`, `src/core/requests.rs`, `src/app/land/` |
+| `verification` | `src/core/verify.rs`, `src/app/checks.rs`, `src/app/verify.rs` |
+| `worktree-provisioning` | `src/core/provision.rs`, `src/app/provision.rs`, `src/app/worktree.rs`, `src/app/guards.rs` |
+| `config-v3` | `src/config/`, `src/app/config_check.rs`, `src/app/init.rs`, `presets/` |
+| `state-store` | `src/adapters/store_fs.rs`, `src/app/records.rs` |
+| `branch-status` | `src/app/status.rs` |
+| `cleanup` | `src/app/clean.rs` |
+| `diagnostics` | `src/app/doctor.rs`, `src/app/leftovers.rs` |
+| `agent-help` | `src/app/help_agents.md`, `src/cli/`, `src/output.rs` |
 
 ## Usage
 
 ```bash
-# List all specs
-openspec list --specs
+# List active changes
+openspec list
 
-# Validate a spec
-openspec validate --specs cli-detection
+# Validate a change and its specs
+openspec validate landing-first-core --strict
 
-# View all specs interactively
+# Browse everything interactively
 openspec view
 ```

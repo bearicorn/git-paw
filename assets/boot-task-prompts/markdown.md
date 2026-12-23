@@ -1,1 +1,0 @@
-Begin your assigned task. Read {{SIDECAR_REL_PATH}} first — it carries the project rules and your full spec, embedded inline. The spec file is the whole contract; there is no other artifact directory to read.

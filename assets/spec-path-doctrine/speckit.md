@@ -1,1 +1,0 @@
-Spec Kit specs live under `specs/<feature>/{spec,plan,tasks}.md` (or the configured `[specs] dir`) and use the Spec Kit checklist convention; mark `- [ ]` tasks complete as each one lands.

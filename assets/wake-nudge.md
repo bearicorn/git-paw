@@ -1,1 +1,0 @@
-The host was asleep and has just woken. A turn or a command that was running when it went to sleep may have been interrupted or left hanging. Check where you stopped, re-run anything that did not finish, then continue your work.
