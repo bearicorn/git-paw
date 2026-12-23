@@ -61,7 +61,6 @@ jobs:
   # Builds every target on the declared MSRV (`rust-version` in Cargo.toml).
   # The `+1.96` override wins over rust-toolchain.toml's `stable`; `--locked`
   # catches a dependency resolved to a release that needs a newer rustc.
-  # tests/ci_workflow_conventions.rs fails when this and rust-version differ.
   msrv:
     name: MSRV
     runs-on: ubuntu-latest
@@ -90,8 +89,6 @@ jobs:
         with:
           shared-key: std
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install tmux
-        run: brew install tmux
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
       # nextest skips doctests, so they run in a separate step below.
@@ -101,8 +98,7 @@ jobs:
           cargo test --workspace --doc
 
   # The only Linux test run: coverage, with the instrumented build profile.
-  # It runs headless (TERM=dumb, TMUX unset) so a `tmux new-session` call site
-  # that needs a TTY fails here before shipping. Kept in its own `cov` cache so
+  # It runs headless (TERM=dumb), as git-paw runs under a harness. Kept in its own `cov` cache so
   # the instrumented artifacts never churn the standard-profile `std` cache
   # used by lint/test.
   coverage:
@@ -119,15 +115,12 @@ jobs:
         with:
           shared-key: cov
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install tmux
-        run: sudo apt-get update && sudo apt-get install -y tmux
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
       - name: Run tests with coverage
         run: |
-          unset TMUX
           cargo llvm-cov nextest --no-report --workspace --all-targets --no-fail-fast
           # A process killed while writing its profile at exit (a test tearing
           # down a session or a timed-out child) leaves a truncated .profraw,
@@ -191,8 +184,6 @@ jobs:
           # restores that warm cache instead of a cold compile.
           shared-key: cov
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install tmux
-        run: sudo apt-get update && sudo apt-get install -y tmux
       - uses: taiki-e/install-action@mdbook
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: taiki-e/install-action@nextest
@@ -205,7 +196,6 @@ jobs:
         run: mdbook build docs/
       - name: Generate coverage report
         run: |
-          unset TMUX
           # nextest, as in the test and coverage jobs: the suite is written for
           # one process per test, and a test failed here under plain cargo test.
           cargo llvm-cov nextest --no-report --workspace --all-targets --no-fail-fast
