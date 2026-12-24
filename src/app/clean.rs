@@ -201,7 +201,12 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
             return Ok(Step::Nothing);
         }
         let mut d = Done::new(b, None);
-        d.forgotten = drop_record(env, rec, false, None, false)?;
+        // Named, it is given up, also when others are stacked on it.
+        d.forgotten = if named {
+            forget(env, b)?
+        } else {
+            drop_record(env, rec, false, None, false)?
+        };
         if !d.forgotten {
             d.keep(NEEDED);
         }
@@ -230,7 +235,11 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
             Some(w) => {
                 tear_down(env, &w, false, false)?;
                 let mut d = Done::new(b, Some(&w));
-                d.keep("the branch; its worktree was already gone, so only what was left of its setup went");
+                let left = "its worktree was already gone, so only what was left of its setup went";
+                d.keep(&match env.tip_of(b)? {
+                    Some(_) => format!("the branch; {left}"),
+                    None => format!("git-paw's record of it; {left}"),
+                });
                 Ok(Step::Done(d))
             }
         };
@@ -378,7 +387,7 @@ fn clean_one(
             ));
         }
     }
-    let had_landed = rec.landed;
+    let (had_landed, there) = (rec.landed, tip.is_some());
     // Without the record, its own copy on the remote looks like anyone's.
     let over = [" --rewrite-remote", ""][usize::from(rec.pushed.is_empty())];
     // Named without having landed, it is given up, also when others are stacked
@@ -394,7 +403,9 @@ fn clean_one(
             d.keep(NEEDED);
         }
     }
-    if !landed {
+    if !(landed || there) {
+        d.forgotten = dropped;
+    } else if !landed {
         d.keep(if had_landed {
             "the branch, which has commits that never landed"
         } else {
@@ -440,6 +451,7 @@ pub(super) fn drop_record(
         }
         rec.pushed.clear();
         (rec.parent, rec.parent_tip) = (None, None);
+        rec.was_on.clear();
     }
     let _ = env.git.delete_ref(&format!("refs/paw/held/{}", rec.branch));
     if landed {
@@ -466,6 +478,11 @@ fn drop_remote(env: &Env, rec: &BranchRec, d: &mut Done) -> Result<bool> {
         return Ok(true);
     }
     if has_children(env, b)? {
+        // Hosts delete a merged branch themselves, too.
+        let _ = env.git.fetch(&land.remote, &[b.to_string()]);
+        if copy()?.is_none() {
+            return Ok(true);
+        }
         // A host closes a request when the branch it targets is deleted.
         d.keep("its remote copy, until `git paw land` has moved the requests stacked on it");
         return Ok(true);

@@ -359,13 +359,15 @@ pub fn host_action(f: &HostFacts) -> HostAction {
         }
     }
     let conflicting = request.is_some_and(|r| r.conflicting == Some(true));
-    let in_sync = under == Some(&f.local);
+    let same = f.remote.as_ref() == Some(&f.local);
+    let in_sync = same || under == Some(&f.local);
     let rebase = f.parent_merged
         || f.parent_moved
         || conflicting
         || ((f.fresh || f.named) && !f.has_target)
-        // New commits can't be pushed over the host's merge, only without it.
-        || (host_merged && !in_sync);
+        // New commits can't be pushed over a host's merge the branch lacks,
+        // only without it.
+        || (host_merged && !in_sync && !f.remote_behind_local);
     if let Some(r) = request.filter(|_| !rebase && in_sync) {
         return HostAction::Nothing {
             reason: waits_on(r),
@@ -373,7 +375,6 @@ pub fn host_action(f: &HostFacts) -> HostAction {
     }
     // A rebase replaces the remote copy's commits; so does a push of a tip
     // that doesn't contain it.
-    let same = f.remote.as_ref() == Some(&f.local);
     let rewrites = f.remote.is_some() && (rebase || !(f.remote_behind_local || same));
     HostAction::Push {
         rebase,

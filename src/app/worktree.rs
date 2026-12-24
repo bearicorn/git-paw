@@ -247,7 +247,7 @@ pub fn place_for(env: &Env, rel: &str) -> PathBuf {
     if set {
         env.abs(rel)
     } else {
-        env.home.join(rel)
+        Env::real(&env.home.join(rel))
     }
 }
 

@@ -228,9 +228,10 @@ branch's worktree, such as a `.env`: the rebase would write over it. Move the fi
 rebase moves a submodule to another commit, the hold names it: run `git submodule update` in the
 worktree, then land again.
 
-**Commits the target has already.** A commit whose change is on the target under another id drops out
-of the rebase. One the target took and reverted since is applied again, and one that differs, even only
-in its spacing, stops at a conflict rather than being taken for the same.
+**Commits the target has already.** A commit whose change is on the target under another id drops
+out of the rebase, and so do the commits of a branch git-paw landed that this one was built on. One
+the target took and reverted since is applied again, and one that differs, even only in its spacing,
+stops at a conflict rather than being taken for the same.
 
 **Branches others land on.** The default branch and the ones your types name as `land` or `base` are
 never rebased. `git paw land main --into release` lands when `release` only has to move forward, and
@@ -447,7 +448,9 @@ What changes from local mode:
 - git-paw fetches first, and rebases onto the remote's copy of the target (`origin/main`). Your
   local `main` is never moved: the plan says `the local base is never moved`.
 - Each gated branch is pushed with its upstream set.
-- Each branch gets one request. A stacked child's request targets its parent.
+- Each branch gets one request. A stacked child's request targets its parent. A clone that never
+  landed the stack goes by that target: it keeps the request there and follows the parent, also when
+  it has no local branch of it.
 - When the remote's target already has all of a branch's changes, git-paw holds the branch instead of
   pushing an empty one.
 - `[land] checks` picks what runs before a push: `"gate"` (the default), `"quick"` (the
@@ -462,9 +465,9 @@ Each later `land` runs `state` for every branch it follows and acts on what it f
 | Open, nothing new | `up_to_date`, or `waiting` when the branch waits for its parent's request to merge. |
 | Open, with new local commits | Runs the checks and pushes them: `pushed`. |
 | Merged, by any merge method | Records the branch as landed: `landed`. When it has commits since, it says so: land it again and they get a request of their own. When nothing here tells which commits the merge took in, it holds the branch and says what to do. |
-| Closed without merging | Follows the one you opened instead from the same commits, if there is one. Else holds it: `reopen it on the host, or give it up with git paw clean <branch>`. Some hosts close a request when the branch it targets is deleted: once that parent merged, naming the branch opens a new one into the parent's target. A branch stacked on one whose request was closed waits, until you reopen that one or give it up with `git paw clean <parent>`; then its request goes into the target, with the given-up commits it is built on, and the plan names them. |
+| Closed without merging | Follows the one you opened instead, from the same commits into the same branch, if there is one. Else holds it: `reopen it on the host, or give it up with git paw clean <branch>`. Some hosts close a request when the branch it targets is deleted: once that parent merged, naming the branch opens a new one into the parent's target. A branch stacked on one whose request was closed waits, unless its own request merged into its target, until you reopen that one or give it up with `git paw clean <parent>`; then its request goes into the target, with the given-up commits it is built on, and the plan names them. |
 | The one git-paw recorded is gone | Holds it, naming the request. |
-| Several open, none git-paw's | Holds it and lists them: close the extra ones, then land again. |
+| Several open, none git-paw's | Holds it and lists them: close the extra ones, or take in the remote copy's commits first if one is this branch's, then land again. |
 | From a fork, with the same branch name | Ignores it: it is somebody else's branch, unless your own login opened it from a commit git-paw pushed. |
 
 How git-paw tells which request is the branch's, including one you opened by hand, is in
@@ -501,7 +504,12 @@ Merging a child's request into its parent after the parent itself merged takes t
 nowhere: only the parent's old branch gets them. git-paw sees that, and the next `land` opens a new
 request for the child into the parent's target, saying why. When that merge also took in commits you
 don't have, such as a reviewer's, and the child's remote copy is gone, it holds the child until you
-bring them in. The same goes for a merge into a branch whose request was closed.
+bring them in. After a merge into a branch whose request was closed, the child waits until you
+reopen that request or give the branch up with `git paw clean <parent>`.
+
+A merge counts as landed only where the work was meant to go: on the default branch, on one your
+config names, on the one you chose with `--into`, or on one that has no request of its own. In any
+other branch, git-paw looks whether the work went on from there, and keeps the child when it can't tell.
 
 After any force-push it prints the tip it replaced and the command that puts it back.
 
@@ -524,7 +532,7 @@ reviewer committed a suggestion, or the host merged the target in.
   that`. `--rewrite-remote` says yes in advance; the push still goes with a lease.
 - **A merge of the target the host added** (its "update branch" button) counts as nothing new.
   git-paw leaves it there, and drops it the next time it pushes your commits, saying `without the
-  merge the host added`.
+  merge the host added`. Once you pulled it, your commits go on top of it.
 
 ### When the host doesn't answer
 
@@ -588,7 +596,7 @@ feat/login: -> main; 1 ahead, 1 behind; gate passed; request merged, https://hos
 feat/profile: -> feat/login; 1 ahead, 0 behind; gate passed; request open, https://host.example/r/2
   worktree: /home/you/src/app/.git-paw/worktrees/feat-profile (git-paw)
   next: git paw land feat/profile (rebases it and pushes)
-merged since the last land: feat/login — `git paw land` records them
+merged since the last land: feat/login — their next step records that
 next: `git paw land --dry-run`, then `git paw land`
 Agent sessions: point them at `git paw help agents`.
 ```

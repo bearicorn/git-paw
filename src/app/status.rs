@@ -374,6 +374,10 @@ fn note_others(env: &Env, rows: &mut [Row], mut looks: Vec<Look>) -> Result<()> 
 /// would do with it.
 fn next_step(r: &Row, action: Option<&HostAction>) -> String {
     let b = arg(&r.branch);
+    let settled = r.landed && !r.lasts;
+    if r.hold.is_none() && !settled && matches!(action, Some(HostAction::FastForward { .. })) {
+        return format!("git paw land {b} (takes the commits on its remote copy first)");
+    }
     if r.landed && r.cleaned && r.worktree.is_none() {
         return if r.lasts {
             "nothing".into()
@@ -384,8 +388,13 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
     if r.landed {
         return format!("git paw clean {b}");
     }
-    if r.hold.is_some() {
-        return format!("fix what the hold names, commit, then: git paw land {b}");
+    if let Some(h) = &r.hold {
+        // Only a failed gate or a conflict always needs a commit.
+        let how = match h.kind {
+            HoldKind::Other => "settle what the hold names",
+            _ => "fix what the hold names, commit",
+        };
+        return format!("{how}, then: git paw land {b}");
     }
     if r.request_error.is_some() {
         return format!("once that is settled: git paw land {b}");
@@ -410,16 +419,19 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
     }
     match action {
         _ if r.ahead == 0 && r.request.is_none() => return "nothing to land yet".into(),
-        Some(HostAction::Push { rebase, open, .. }) => {
+        Some(HostAction::Push {
+            rebase,
+            open,
+            rewrites_theirs,
+            ..
+        }) => {
             let does = match (rebase, open) {
                 (_, true) => "pushes and opens its request",
                 (true, _) => "rebases it and pushes",
                 _ => "pushes its new commits",
             };
-            return format!("git paw land {b} ({does})");
-        }
-        Some(HostAction::FastForward { .. }) => {
-            return format!("git paw land {b} (takes the commits on its remote copy first)");
+            let over = ["", " --rewrite-remote"][usize::from(*rewrites_theirs)];
+            return format!("git paw land {b}{over} ({does})");
         }
         Some(HostAction::Hold { reason }) => return reason.replace("<branch>", &b),
         Some(HostAction::Diverged { commits }) => {

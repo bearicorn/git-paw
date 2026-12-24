@@ -240,6 +240,9 @@ pub struct BranchRec {
     pub parent: Option<String>,
     /// The parent's tip when it was stacked.
     pub parent_tip: Option<Sha>,
+    /// Every branch it was stacked on. A request merged into one of them goes
+    /// on only when that branch does.
+    pub was_on: Vec<String>,
     /// Tips git-paw pushed, oldest first, the last 20.
     pub pushed: Vec<Sha>,
     /// The one of `pushed` whose push nobody saw arrive: git-paw was stopped,
@@ -311,6 +314,18 @@ impl BranchRec {
             Some(p) if BranchRec::exists(store, p)? => Some(p.clone()),
             _ => None,
         })
+    }
+
+    /// Whether it is or was stacked on `b`.
+    pub fn was_on(&self, b: &str) -> bool {
+        self.parent.as_deref() == Some(b) || self.was_on.iter().any(|x| x == b)
+    }
+
+    /// Notes a branch it is stacked on.
+    pub fn on(&mut self, b: &str) {
+        if !self.was_on.iter().any(|x| x == b) {
+            self.was_on.push(b.to_string());
+        }
     }
 
     /// Whether the branch, now at `tip`, is what landed.

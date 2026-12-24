@@ -122,6 +122,8 @@ pub struct Known<'a> {
     /// Its link: all there is when the host didn't list it yet right after it
     /// was opened.
     pub url: Option<&'a str>,
+    /// Where the branch lands now.
+    pub target: Option<&'a str>,
     /// The tips git-paw pushed, oldest first.
     pub pushed: &'a [Sha],
     /// The logins git-paw opened requests as.
@@ -165,6 +167,8 @@ pub fn pick(reqs: &[Request], known: &Known<'_>, in_history: &dyn Fn(&str) -> bo
             let sent = |h: &Sha| pushed.contains(h) || old.head.as_ref() == Some(h);
             let mut new: Vec<&Request> = reqs.iter().collect();
             new.retain(|r| r.state != State::Closed && r.head.as_ref().is_some_and(sent));
+            // One into another branch doesn't stand in for it.
+            new.retain(|r| r.target == old.target || r.target.as_deref() == known.target);
             new.sort_by_key(|r| r.state != State::Open);
             if let Some(r) = new.first() {
                 return Pick::One((*r).clone(), "opened instead of the recorded one");
@@ -274,6 +278,18 @@ mod tests {
             Pick::One(merged_old.clone(), "recorded")
         );
         assert_eq!(pick(&reqs, Some("9"), &[], &no), Pick::Gone("9".into()));
+        // Closed, it gives way to one opened from a pushed commit.
+        let shut = r(State::Closed, Some("1"), Some("old"));
+        let next = r(State::Merged, Some("3"), Some("new"));
+        let sent = ["new".to_string()];
+        let of = |reqs: &[Request], sent: &[Sha]| match pick(reqs, Some("1"), sent, &no) {
+            Pick::One(x, _) => x.id.unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let three = [shut.clone(), next, open_new.clone()];
+        assert_eq!(of(&three, &sent), "2");
+        assert_eq!(of(&three[..2], &sent), "3");
+        assert_eq!(of(&three, &[]), "1");
         // 2. A head git-paw pushed: open first, then the newest.
         let pushed = vec!["old".to_string(), "new".to_string()];
         assert_eq!(

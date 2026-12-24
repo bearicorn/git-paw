@@ -458,7 +458,7 @@ recorded parent tip, so a squash merge leaves no parent commits in it, force-pus
 on the tip git-paw pushed, and its request retargeted. That SHALL also hold for a parent that was
 cleaned away, removed with `provision --remove --delete`, or deleted by hand before git-paw saw its
 merge, and at each level of a deeper stack. A child whose request merged into its parent's branch after
-the parent had merged, or was given up, SHALL get a new request, with the reason, also when `land` names
+a branch it was stacked on had merged, or was given up, SHALL get a new request, with the reason, also when `land` names
 only the child; one that went along with its parent SHALL count as landed, whatever changed on the same
 lines since. When that merge held commits this clone lacks and the child's remote copy is gone, or when
 the parent's own request can't be read or was closed, the child SHALL be held. A child's request that was closed, with
@@ -475,6 +475,30 @@ its parent merged, SHALL get a new one when the child is named, and be held othe
 - **GIVEN** a commit a reviewer added to `feat/b` on the host, merged late, and `feat/b` deleted there
 - **WHEN** `git paw land feat/b` runs
 - **THEN** it exits 3, saying that the merge has commits this clone lacks and how to go on
+
+#### Scenario: Moved down a stack of three
+
+- **GIVEN** `feat/c` on `feat/b` on `feat/a`, `feat/b` merged into `feat/a`, and `git paw land --all` run
+- **WHEN** `feat/a` merges, then `feat/c` into `feat/a`'s old branch, and `git paw clean` runs
+- **THEN** `feat/c` stays, and the next `land` opens a request into `main`
+
+#### Scenario: A stack in a second clone
+
+- **GIVEN** a stack another clone pushed, and a clone with only the child, which has a new commit
+- **WHEN** `git paw land <child>` runs there
+- **THEN** it pushes the child and leaves the request on its parent
+
+#### Scenario: A late merge seen from a second clone
+
+- **GIVEN** a clone that has both branches and pushed neither, whose child merged late into its landed parent
+- **WHEN** `git paw clean` runs there
+- **THEN** the child stays
+
+#### Scenario: The host can't be asked
+
+- **GIVEN** a child merged late into its landed parent, and a `[land] state` that fails
+- **WHEN** `git paw clean` runs
+- **THEN** the child stays, though its commits are in its parent's branch
 
 #### Scenario: A closed parent
 
@@ -531,7 +555,7 @@ none of its own SHALL be fast-forwarded to them first, and any other held, namin
 `git pull --rebase` command. A push that rewrites other commits git-paw didn't push SHALL be
 skipped, unless the person says yes at a terminal or passes `--rewrite-remote`. A merge of the
 target the host added to the remote copy SHALL count as nothing new, and SHALL be dropped, saying
-so, by the next push.
+so, by the next push, unless the local branch has it too.
 
 #### Scenario: A copy the person pushed
 

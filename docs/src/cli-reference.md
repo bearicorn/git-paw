@@ -215,7 +215,7 @@ path is the last line it prints, so `cd "$(git paw provision feat/login | tail -
 | `--name <slug>` | Builds the branch name from a type's `name` template; the name is made lower-case and slugged, so `"Login Page"` gives `feat/login-page`. Refuses a name the remote has a branch of, as of the last fetch. Needs `--type`. |
 | `--type <type>` | The branch type for `--name`. Needs `--name`. |
 | `--remove <path>` | Undoes the setup of the worktree at this path: runs `on_remove`, unlinks shared folders, frees the port slot and drops git-paw's record. |
-| `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes or something `clean` would keep it for, and deletes the branch when git-paw created it and it has landed. |
+| `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes or something `clean` would keep it for, and deletes the branch when git-paw created it, it has landed and no others land on it. |
 | `--json` | Prints one JSON document on stdout. |
 
 New worktrees go under `[worktree] location`, by default `.git-paw/worktrees/<id>`, where the id is
@@ -276,7 +276,7 @@ with its checks and review, or why it can't tell which is the branch's own, and 
 | `--json` | Prints one JSON document on stdout. |
 
 It shows branches with a worktree git-paw set up, branches it has a record of, and branches whose
-name matches a type. A hold shows until the branch's tip moves or it lands, with the branches built
+name matches a type. A hold shows until the branch's tip moves, or a later `land` lands it or finds the hold settled, with the branches built
 on it, which wait for it. A branch that has commits since it landed no longer shows as landed.
 
 **JSON.** Top-level keys:

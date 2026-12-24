@@ -184,8 +184,9 @@ fn one<'e>(
     Ok(o)
 }
 
-/// The newest commit under a branch that an earlier `land` rebased and landed:
-/// up to there its history is that branch's, which the target has already.
+/// Where a branch leaves the history of one that `land` rebased and landed: up
+/// to there its commits are that branch's, which the target has already, also
+/// when that branch had more commits after this one was built on it.
 fn landed_under(env: &Env, item: &Item, old: &str, target: &str) -> Result<Option<Sha>> {
     let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
     let all = Landed::load(&*env.store)?.list;
@@ -195,11 +196,11 @@ fn landed_under(env: &Env, item: &Item, old: &str, target: &str) -> Result<Optio
         .filter(|l| l.target == item.target)
         .filter_map(|l| Some((l.from?, l.tip)))
         .take(50);
-    Ok(before
-        .find(|(from, tip)| {
-            from != old && within(from, old) && !within(tip, old) && within(tip, target)
-        })
-        .map(|(from, _)| from))
+    Ok(before.find_map(|(from, tip)| {
+        let at = env.git.merge_base(&from, old).ok()??;
+        let known = at == old || within(&at, target) || within(&tip, old);
+        (!known && within(&tip, target)).then_some(at)
+    }))
 }
 
 fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str) -> Result<()> {

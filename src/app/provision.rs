@@ -281,7 +281,7 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
         out.line(if deleted_branch {
             "deleted the worktree and its branch, which had landed"
         } else {
-            "deleted the worktree; kept the branch (not landed, or git-paw didn't create it)"
+            "deleted the worktree; kept the branch (not landed, not made by git-paw, or others land on it)"
         });
     }
     report(&rec, &SetUp::default(), true, out);

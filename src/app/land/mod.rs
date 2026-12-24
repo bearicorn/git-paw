@@ -313,11 +313,18 @@ fn fetch(env: &Env, args: &LandArgs) -> Result<()> {
 
 /// The branch a branch lands on: the recorded one, or its type's.
 pub fn target_of(env: &Env, rec: &BranchRec) -> Result<String> {
-    let given_up = rec.parent.is_some() && rec.stacked_on(&*env.store)?.is_none();
-    if let Some(t) = rec.target.as_ref().filter(|_| !given_up) {
+    let gone = |p: &String| Ok::<_, PawError>(!BranchRec::exists(&*env.store, p)?);
+    if let Some(t) = &rec.target
+        && !(rec.was_on(t) && gone(t)?)
+    {
         return Ok(t.clone());
     }
-    let kind = env.kind_of(&rec.branch)?.unwrap_or(None);
+    type_target(env, &rec.branch)
+}
+
+/// The branch a branch's type lands on.
+fn type_target(env: &Env, b: &str) -> Result<String> {
+    let kind = env.kind_of(b)?.unwrap_or(None);
     let base = env.loaded.base_name().unwrap_or_default();
     Ok(env.loaded.config.land_target(kind.as_deref(), &base))
 }
@@ -348,7 +355,13 @@ pub fn has_landed(
         ),
         None => None,
     };
-    let in_target = match &into {
+    let mut on = into.clone();
+    if rec.was_on(target) && !plan::targets(env).contains(target) {
+        // Being in its parent's branch says nothing of where that goes.
+        let base = env.loaded.base_name()?;
+        on = env.git.tip(&plan::target_ref(env, &base))?;
+    }
+    let in_target = match &on {
         Some(t) => env.git.is_ancestor(tip, t)?,
         None => false,
     };

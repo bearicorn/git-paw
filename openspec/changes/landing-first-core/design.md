@@ -34,8 +34,8 @@ beyond that page.
   names stands in, for the config, the commands' folder and the target. State is named after the bare
   repository itself, since that worktree may move, or after the folder around it when it is called `.bare`
   or `.git`. New worktrees go in that same folder: git deletes those inside another one along with it.
-- **Did a child's work go on?** When a request merged into a branch nobody chose as its target, git-paw
-  asks what became of that branch, and looks for a commit that already holds all of the child: on the
+- **Did a child's work go on?** When a request merged into a branch nobody chose as its target,
+  such as any it was ever stacked on, which its record keeps, git-paw asks what became of that branch, and looks for a commit that already holds all of the child: on the
   head that merged, on where that went, or on the branch itself while its request is open. Without one
   the child gets a new request, which a person can close; the other guess would delete its work. `land`,
   `status`, `clean` and `provision --remove` all go by this one answer (`went_on`).

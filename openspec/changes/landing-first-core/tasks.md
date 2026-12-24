@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 12,809, over by the fixes under 10.2 ah to
-      be, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 13,101, over by the fixes under 10.2 ah to
+      bl, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -240,6 +240,17 @@
   - [x] bc. A request someone replaced is followed; a branch landed on staging still lands on `main`.
   - [x] bd. `land develop` brings what was merged on the host since; `status` never says to delete it.
   - [x] be. Bare repositories side by side share neither records nor worktree folders.
+
+      From the seventh round, each with a test:
+  - [x] bf. A merge counts as landed only on a branch's own target; every branch it was ever stacked on
+        is remembered, and has to have taken the work on. Random weeks on a stack of three found no loss.
+  - [x] bg. One branch with very many files, or a merge at a commit never fetched, stops no command.
+  - [x] bh. A worktree behind a link is recorded where git has it, so `clean` sees what it holds.
+  - [x] bi. A hold goes once the host is put right; two branches merged into each other are named.
+  - [x] bj. A clone that didn't push a stack leaves the child's request on its parent, and follows it.
+  - [x] bk. A host's merge of the target that was pulled is neither dropped nor in the way of a release.
+  - [x] bl. A child of an older commit of its parent lands without that commit; `land` no longer offers
+        branches that landed, and `status` says when `--rewrite-remote` is needed.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

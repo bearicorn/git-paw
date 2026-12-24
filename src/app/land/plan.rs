@@ -261,7 +261,7 @@ fn own_target(env: &Env, rec: &BranchRec, kind: Option<&str>, base: &str) -> Str
     let open = env.loaded.config.land.mode == Mode::Host && rec.request.is_some();
     let there = |t: &str| matches!(target_tip(env, t), Ok(Some(_)));
     let sent = rec.target.clone();
-    let sent = sent.filter(|t| open && rec.parent.is_none() && there(t));
+    let sent = sent.filter(|t| open && rec.parent.is_none() && !rec.was_on(t) && there(t));
     sent.unwrap_or_else(|| env.loaded.config.land_target(kind, base))
 }
 
@@ -398,19 +398,24 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
     if is_bare {
         leave_out_stacked(&mut cands, &on, &mut left_out);
     }
-    let contains = |x: &str, y: &str| within[y].iter().any(|b| b == x);
-    let mut stack = parents(&cands, &contains);
     // Host mode remembers a parent across days, while it hasn't landed.
-    if host {
-        for c in &cands {
-            let rec = BranchRec::load(&*env.store, &c.name)?;
-            if let Some(p) = rec
-                .stacked_on(&*env.store)?
-                .filter(|p| !BranchRec::load(&*env.store, p).map_or(true, |r| r.landed))
-            {
-                stack.entry(c.name.clone()).or_insert(p);
-            }
+    let mut recorded = BTreeMap::new();
+    for c in cands.iter().filter(|_| host) {
+        let rec = BranchRec::load(&*env.store, &c.name)?;
+        if let Some(p) = rec
+            .stacked_on(&*env.store)?
+            .filter(|p| !BranchRec::load(&*env.store, p).map_or(true, |r| r.landed))
+        {
+            recorded.insert(c.name.clone(), p);
         }
+    }
+    // A parent a child was merged into holds that child, and stays its parent.
+    let contains = |x: &str, y: &str| {
+        within[y].iter().any(|b| b == x) && recorded.get(x).is_none_or(|p| p != y)
+    };
+    let mut stack = parents(&cands, &contains);
+    for (b, p) in recorded {
+        stack.entry(b).or_insert(p);
     }
     let targets: BTreeMap<String, crate::core::land::Target> = cands
         .iter()
@@ -487,7 +492,10 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
     let mut others = Vec::new();
     if is_bare && !no_config {
         others = ahead_of_base(env, &base_ref, &base)?;
-        others.retain(|b| !names.contains(b) && !left_out.iter().any(|l| &l.branch == b));
+        others.retain(|b| {
+            let seen = names.contains(b) || left_out.iter().any(|l| &l.branch == b);
+            !seen && !arrived(env, b, &base)
+        });
     }
     let mut command = vec!["git paw land".to_string()];
     command.extend(items.iter().map(|i| arg(&i.branch)));

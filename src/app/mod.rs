@@ -20,7 +20,7 @@ pub mod verify;
 pub mod worktree;
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::config::load::{LoadFrom, Loaded, Places, load};
 use crate::error::{PawError, Result};
@@ -132,7 +132,11 @@ impl Env {
     /// main checkout: without `..` or a symlink, as git lists it, so a record
     /// and git's own list always name the same folder.
     pub fn abs(&self, p: &str) -> PathBuf {
-        let path = self.main.join(p);
+        Self::real(&self.main.join(p))
+    }
+
+    /// A path without `..` or a symlink, whether all of it exists or not.
+    pub fn real(path: &Path) -> PathBuf {
         let real = path
             .ancestors()
             .find_map(|a| Some((a, a.canonicalize().ok()?)));
@@ -140,9 +144,9 @@ impl Env {
             Some((there, real)) => match path.strip_prefix(there) {
                 Ok(rest) if rest.as_os_str().is_empty() => real,
                 Ok(rest) => real.join(rest),
-                Err(_) => path,
+                Err(_) => path.to_path_buf(),
             },
-            None => path,
+            None => path.to_path_buf(),
         }
     }
 }

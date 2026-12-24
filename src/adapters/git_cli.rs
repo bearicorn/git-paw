@@ -716,8 +716,12 @@ impl Git for SystemGit {
         if base.code != 0 {
             return Ok(false);
         }
-        // Only a commit that touches one of its files can be the one.
-        let files = self.changed_paths(base.stdout.trim(), rev)?;
+        // Only a commit that touches one of its files can be the one. Very
+        // many don't fit in one command.
+        let mut files = self.changed_paths(base.stdout.trim(), rev)?;
+        if files.iter().map(String::len).sum::<usize>() > 50_000 {
+            files.clear();
+        }
         let mut walk = vec!["--literal-pathspecs", "log", "--first-parent", "-200"];
         walk.extend(["--format=%H %T", by, "--not", rev, "--"]);
         walk.extend(files.iter().map(String::as_str));
