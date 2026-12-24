@@ -130,7 +130,7 @@ fn read_request(
     let unsent = below && pushed.is_empty();
     if unsent {
         // A name can be used again: what is here has to hold that commit,
-        // unless it was never fetched.
+        // unless the remote copy, which would have brought it, is gone.
         if let Err(why) = env
             .git
             .fetch(&env.loaded.config.land.remote, &[b.to_string()])
@@ -138,13 +138,15 @@ fn read_request(
             stop_on_signal(env)?;
             return Ok(Err(format!("{b} couldn't be fetched: {why}")));
         }
-        let mut here = vec![copy_of(env, b)?];
+        let copy = copy_of(env, b)?;
+        let gone = copy.is_none();
+        let mut here = vec![copy];
         here.push(Some(tip.to_string()).filter(|t| !t.is_empty()));
         here.retain(Option::is_some);
         let held = |h: &Sha| {
             let mut at = here.iter().flatten();
             here.is_empty()
-                || !env.git.tip(h).is_ok_and(|t| t.is_some())
+                || (gone && !env.git.tip(h).is_ok_and(|t| t.is_some()))
                 || at.any(|t| env.git.is_ancestor(h, t).unwrap_or(false))
         };
         // The newest comes first in a host's list, and last in this one.
@@ -593,6 +595,10 @@ fn below(
         on.target = p;
         break;
     }
+    // One it was never on record for may have landed there before it.
+    let before = Landed::load(&*env.store)?.list.into_iter().rev();
+    let before = before.filter(|l| l.target == on.target);
+    bases.extend(before.take(50).map(|l| Some(l.tip)));
     let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
     for sha in bases.into_iter().flatten().filter(|s| s != local) {
         if within(&sha, local) && on.upstream.as_ref().is_none_or(|up| within(up, &sha)) {
@@ -1313,9 +1319,10 @@ fn push_one<'e>(
     // lost, its copy still counts as git-paw's.
     let before = BranchRec::load(&*env.store, b)?;
     let mut rec = before.clone();
-    if rec.pushed.is_empty() {
-        rec.set_upstream = seen.remote_tip.is_none();
-    }
+    // The push makes its copy the upstream. One set before that is a sign of
+    // somebody else's branch.
+    let copy = Some(format!("{remote}/{b}"));
+    rec.set_upstream |= (env.git.branches()?.iter()).any(|x| x.name == *b && x.upstream != copy);
     rec.pushed_tip(&tip);
     rec.unsure = Some(tip.clone());
     rec.save(&*env.store)?;

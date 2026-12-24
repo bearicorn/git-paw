@@ -80,6 +80,10 @@ pub struct Row {
     /// An earlier request of it merged, and it still has to land.
     #[serde(skip)]
     pub sent: bool,
+    /// A bare `land` leaves it out: others land on it, or it may be someone
+    /// else's.
+    #[serde(skip)]
+    pub by_name: bool,
     /// The next command.
     pub next: String,
 }
@@ -250,6 +254,15 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
         });
     }
     note_others(env, &mut rows, looks)?;
+    let held = |b: &str| rows.iter().find(|r| r.waiting.iter().any(|w| w == b));
+    let next: Vec<Option<String>> = rows
+        .iter()
+        .map(|r| held(&r.branch).filter(|_| r.hold.is_none()))
+        .map(|p| p.map(|p| format!("waits for {}, which is held", p.branch)))
+        .collect();
+    for (r, waits) in rows.iter_mut().zip(next) {
+        r.next = waits.unwrap_or(std::mem::take(&mut r.next));
+    }
     rows.sort_by(|a, b| {
         let key = |r: &Row| (r.hold.is_none(), r.landed);
         key(a).cmp(&key(b)).then_with(|| a.branch.cmp(&b.branch))
@@ -301,6 +314,9 @@ fn row(
     // Merged on the host, but for `land` to record and act on.
     let to_record =
         !rec.landed_at(tip) && request.as_ref().is_some_and(|q| q.state == State::Merged);
+    let opened = rec.request.as_ref().is_some_and(|q| q.opened);
+    let ours = opened || rec.set_upstream || made.is_some_and(|m| m.made_branch);
+    let by_name = lasting(env, &b)? || !ours;
     let hold = rec.hold.filter(|h| h.tip == tip);
     let gated = hold.as_ref().is_some_and(|h| h.kind == HoldKind::Gate);
     let gate = rec.gate;
@@ -346,6 +362,7 @@ fn row(
         request_error: None,
         no_target: None,
         sent: false,
+        by_name,
         to_record,
         next: String::new(),
     })
@@ -417,8 +434,7 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
     }
     match &r.request {
         Some(q) if q.state == State::Merged && r.to_record => {
-            // A bare landing leaves out a branch others land on.
-            let which = if r.lasts {
+            let which = if r.by_name {
                 format!(" {b}")
             } else {
                 String::new()
@@ -457,6 +473,9 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
         _ => {}
     }
     match &r.request {
+        Some(q) if q.target.as_ref().is_some_and(|t| *t != r.target) => {
+            format!("git paw land {b} (moves its request to {})", r.target)
+        }
         Some(q) if q.checks.as_deref() == Some("failing") => format!(
             "fix the failing checks ({}), commit, then: git paw land {b}",
             q.failing.join(", ")

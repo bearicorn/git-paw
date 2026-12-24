@@ -57,7 +57,7 @@ the branches built on them. The [landing guide](user-guide/landing.md) walks thr
 | `<branch>...` | The branches to land, in this order. A child still lands after its parent. A name that is not a local branch refuses with exit 2. |
 | `--all` | Takes every branch a bare `land` would take, without asking. |
 | `--dry-run` | Prints the plan and changes nothing. |
-| `--into <branch>` | Lands on this branch. With one branch it always applies; with several it moves only those that would land on the default branch, so a fix whose type lands on `release` still goes there. In host mode a stacked branch still targets its parent. In host mode the branch's request then stays there in later runs, until another `--into` moves it. Refuses with exit 2 when the branch doesn't exist (on the remote, in host mode). |
+| `--into <branch>` | Lands on this branch. With one branch it always applies; with several it moves only those that would land on the default branch, so a fix whose type lands on `release` still goes there. In host mode a stacked branch still targets its parent, unless you name only the child and it has no recorded parent yet. The branch's request then stays there in later runs, until another `--into` moves it. Refuses with exit 2 when the branch doesn't exist (on the remote, in host mode). |
 | `--force` | Lands a named branch although its worktree has untracked files, or its checks leave some, leaving them out. It never overrides another hold or a refusal. |
 | `--rewrite-remote` | Allows a force-push, with a lease, that rewrites commits on the remote copy git-paw didn't push. Without it, git-paw asks at a terminal and skips the branch off one. Commits the local branch lacks are never overwritten. |
 | `--json` | Prints one JSON document on stdout. |

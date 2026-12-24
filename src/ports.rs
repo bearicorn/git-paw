@@ -72,6 +72,17 @@ pub enum Lease {
     Expect(Option<Sha>),
 }
 
+/// What moved a branch to a tip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// A commit made on it.
+    Made,
+    /// A rebase of its commits.
+    Rebased,
+    /// Anything else, to a commit that was there already.
+    Other,
+}
+
 /// The git port.
 pub trait Git {
     /// The installed git's version.
@@ -170,9 +181,11 @@ pub trait Git {
     /// Local branches whose tip is in `rev`'s history.
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
     /// A branch's log, newest first: each tip it had, and what moved it there.
-    fn moves(&self, branch: &str) -> Result<Vec<(Sha, String)>>;
-    /// The commits of `rev` that `target` lacks.
-    fn commits(&self, rev: &str, target: &str) -> Result<Vec<Sha>>;
+    fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>>;
+    /// The commits of `rev` that none of `not` has.
+    fn commits(&self, rev: &str, not: &[String]) -> Result<Vec<Sha>>;
+    /// Local branches that hold any commit of `rev` that none of `not` has.
+    fn sharing(&self, rev: &str, not: &[String]) -> Result<Vec<String>>;
     /// Pushes `sha` to `branch` on `remote`, and sets the branch's upstream.
     fn push(&self, remote: &str, branch: &str, sha: &str, lease: &Lease) -> Result<()>;
     /// Deletes a branch on a remote, only while it is at `expect`.

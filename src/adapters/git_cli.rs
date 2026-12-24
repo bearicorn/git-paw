@@ -1,5 +1,6 @@
 //! The [`Git`] port over the system's `git` command.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -9,7 +10,7 @@ use crate::adapters::REPO_VARS;
 use crate::adapters::clock_sys::awake_now;
 use crate::adapters::procs_unix::{Pump, Signals, drain};
 use crate::error::{PawError, Result};
-use crate::ports::{BranchInfo, Git, Lease, MergeTree, RebaseOutcome, Sha, WorktreeEntry};
+use crate::ports::{BranchInfo, Git, Lease, MergeTree, Move, RebaseOutcome, Sha, WorktreeEntry};
 
 /// Runs `git` in one repository.
 pub struct SystemGit {
@@ -332,6 +333,19 @@ fn parse_worktrees(text: &str) -> Vec<WorktreeEntry> {
         list.push(wt);
     }
     list
+}
+
+/// What a line of a branch's log says moved it. A `git pull --rebase` ends in
+/// `(finish)` too, after its own words.
+fn moved(why: &str) -> Move {
+    let made = ["commit", "cherry-pick", "revert", "am:"];
+    if made.iter().any(|p| why.starts_with(p)) || why.contains(": Merge made by") {
+        Move::Made
+    } else if why.contains(" (finish): ") {
+        Move::Rebased
+    } else {
+        Move::Other
+    }
 }
 
 impl Git for SystemGit {
@@ -779,16 +793,40 @@ impl Git for SystemGit {
         Ok(out.lines().map(str::to_string).collect())
     }
 
-    fn moves(&self, branch: &str) -> Result<Vec<(Sha, String)>> {
+    fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>> {
         let name = format!("refs/heads/{branch}");
         let out = self.raw(&self.dir, &["log", "-g", "--format=%H %gs", &name, "--"])?;
-        let split = |l: &str| l.split_once(' ').map(|(h, why)| (h.into(), why.into()));
+        let split = |l: &str| l.split_once(' ').map(|(sha, why)| (sha.into(), moved(why)));
         Ok(out.stdout.lines().filter_map(split).collect())
     }
 
-    fn commits(&self, rev: &str, target: &str) -> Result<Vec<Sha>> {
-        let out = self.run(&["rev-list", rev, &format!("^{target}"), "--"])?;
-        Ok(out.lines().map(Into::into).collect())
+    fn commits(&self, rev: &str, not: &[String]) -> Result<Vec<Sha>> {
+        let mut args = vec!["rev-list", rev, "--not"];
+        args.extend(not.iter().map(String::as_str));
+        args.push("--");
+        Ok(self.run(&args)?.lines().map(Into::into).collect())
+    }
+
+    fn sharing(&self, rev: &str, not: &[String]) -> Result<Vec<String>> {
+        let mut args = vec!["rev-list", "--parents", rev, "--not"];
+        args.extend(not.iter().map(String::as_str));
+        args.push("--");
+        let out = self.run(&args)?;
+        let lines: Vec<Vec<&str>> = out.lines().map(|l| l.split(' ').collect()).collect();
+        let all: BTreeSet<&str> = lines.iter().map(|l| l[0]).collect();
+        // A branch with any of them has one of the first ones.
+        let first = lines
+            .iter()
+            .filter(|l| !l[1..].iter().any(|p| all.contains(p)));
+        let mut args = vec!["for-each-ref", "--format=%(refname:lstrip=2)"];
+        for l in first {
+            args.extend(["--contains", l[0]]);
+        }
+        if args.len() == 2 {
+            return Ok(Vec::new());
+        }
+        args.push("refs/heads");
+        Ok(self.run(&args)?.lines().map(str::to_string).collect())
     }
 
     fn merge_ff(&self, wt: &Path, rev: &str) -> Result<()> {
@@ -958,6 +996,35 @@ impl Git for SystemGit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_branchs_log_tells_commits_and_rebases_from_mere_moves() {
+        let r = crate::testing::Repo::new();
+        let step = |args: &[&str]| {
+            r.git(args);
+            SystemGit::new(&r.dir).moves("feat/a").unwrap()[0].1
+        };
+        r.branch("feat/up", "up.txt", "up\n");
+        r.branch("feat/pick", "pick.txt", "pick\n");
+        assert_eq!(step(&["switch", "-qc", "feat/a"]), Move::Other);
+        r.write("a.txt", "a\n");
+        r.git(&["add", "a.txt"]);
+        assert_eq!(step(&["commit", "-qm", "a"]), Move::Made);
+        assert_eq!(step(&["commit", "-q", "--amend", "-m", "b"]), Move::Made);
+        assert_eq!(step(&["rebase", "-q", "feat/up"]), Move::Rebased);
+        assert_eq!(step(&["cherry-pick", "feat/pick"]), Move::Made);
+        assert_eq!(step(&["revert", "--no-edit", "HEAD"]), Move::Made);
+        assert_eq!(step(&["reset", "-q", "--hard", "HEAD~2"]), Move::Other);
+        r.git(&["switch", "-q", "feat/pick"]);
+        r.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+        r.git(&["switch", "-q", "feat/a"]);
+        let pull = ["pull", "-q", "--rebase", ".", "feat/pick"];
+        assert_eq!(step(&pull), Move::Rebased);
+        let merge = ["merge", "-q", "--no-edit", "feat/up"];
+        r.git(&["reset", "-q", "--hard", "feat/pick"]);
+        r.git(&["commit", "-q", "--allow-empty", "-m", "own"]);
+        assert_eq!(step(&merge), Move::Made);
+    }
 
     #[test]
     fn a_signal_ends_a_git_that_waits_on_its_remote() {

@@ -20,7 +20,7 @@ use crate::core::land::{self as core, Ending, LandedFacts, exit_for};
 use crate::core::requests::{Request, State};
 use crate::error::{Exit, PawError, Result};
 use crate::output::Output;
-use crate::ports::Sha;
+use crate::ports::{Move, Sha};
 use crate::util::names;
 use attempt::{Journaled, stop_on_signal};
 pub use attempt::{dead_scratch, restore_killed};
@@ -381,7 +381,7 @@ pub fn has_landed(
                 .git
                 .moves(&rec.branch)?
                 .iter()
-                .any(|(_, why)| core::made(why)),
+                .any(|(_, how)| *how == Move::Made),
     }))
 }
 

@@ -382,8 +382,17 @@ fn clean_one(
                 d.deleted_branch = true;
             }
         } else if tip.is_some() {
+            let all = env.git.worktrees()?;
+            let at = all.iter().find(|w| w.branch.as_ref() == Some(&b));
+            let first = match at {
+                Some(w) if !w.main => format!(
+                    ", after `git worktree remove {}`",
+                    arg(&w.path.display().to_string())
+                ),
+                _ => String::new(),
+            };
             d.keep(&format!(
-                "the branch, which git-paw didn't create; delete it with `git branch -D {q}`"
+                "the branch, which git-paw didn't create; delete it with `git branch -D {q}`{first}"
             ));
         }
     }

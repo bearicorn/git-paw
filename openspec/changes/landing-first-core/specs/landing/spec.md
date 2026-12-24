@@ -8,14 +8,15 @@ their requests until they merge (host mode), with every failure put back where i
 
 ### Requirement: Which branches
 
-`git paw land <branch>...` SHALL land the named branches in that order; `--all` SHALL take, in
-local mode, every branch with a worktree git-paw set up or adopted or of a configured type, and in
-host mode every branch git-paw pushed or follows a request for (another branch is taken by naming
-it); a bare `land` SHALL take the same set, show the plan and ask at a terminal, and off one SHALL
-refuse, exiting 2, naming branch names or `--all`. A named branch built on an unlanded branch that
-isn't taken SHALL say in the plan whose commits go along. In a repository with no git-paw config, a
-real `land` that names no branch SHALL refuse, exiting 2 and naming the branches ahead of the base,
-since nothing says which are the person's; a `--dry-run` SHALL show them all.
+`git paw land <branch>...` SHALL land the named branches in that order; `--all` SHALL take, in local
+mode, every branch with a worktree git-paw set up or adopted or of a configured type, and in host
+mode every branch git-paw pushed or follows a request for (another branch is taken by naming it); a
+bare `land` SHALL take the same set, show the plan and ask at a terminal, and off one SHALL refuse,
+exiting 2, naming branch names or `--all`. A named branch built on an unlanded branch that isn't
+taken SHALL say in the plan whose commits go along, unless its request goes into that branch. In a
+repository with no git-paw config, a real `land` that names no branch SHALL refuse, exiting 2 and
+naming the branches ahead of the base, since nothing says which are the person's; a `--dry-run`
+SHALL show them all.
 
 #### Scenario: Bare land off a terminal
 
@@ -99,6 +100,18 @@ The default branch, and each branch a type lands on or starts from, SHALL never 
 SHALL land it only when its target can move forward to it, and hold it otherwise. Branch names SHALL
 match exactly, also on a disk that ignores case.
 
+#### Scenario: A fix cut from the wrong branch
+
+- **GIVEN** a fix whose type lands on `release`, made from `main`, which has commits `release` lacks
+- **WHEN** the plan is shown
+- **THEN** it says that the fix takes along the commits of `main`
+
+#### Scenario: A child sent past its parent
+
+- **GIVEN** a child landed with `--into main` while its parent's request is open
+- **WHEN** it gets another commit and is landed by name
+- **THEN** its request stays on `main`
+
 #### Scenario: Landing into another branch
 
 - **GIVEN** `feat/a`, which lands on `main`, and `fix/b`, whose type lands on `release`
@@ -155,7 +168,7 @@ Branches SHALL land in the order named, or else ordered so that branches without
 first; a branch built on another branch in the set (its parent) SHALL land after it and SHALL NOT
 replay the parent's commits. A branch built on several SHALL land after all of them, and wait when one
 of them doesn't land. A child landed in a later run than its parent SHALL NOT replay the parent's
-commits either.
+commits either, unless the parent got more commits after the child was made.
 
 #### Scenario: A child some days later
 
@@ -249,10 +262,12 @@ undone, whether the person did it while the gate ran or after a kill.
 A merge commit on the branch that holds changes neither side made SHALL hold the branch naming the
 files, since a rebase would drop them; any other merge commit SHALL be dropped by the rebase. When
 git refuses a rebase without a conflict, the hold SHALL say what git said. Only a commit whose exact
-change the target still holds SHALL drop out: one that differs in spacing, or that the target reverted,
-SHALL be applied, and of two alike commits only as many as the target holds. A rebase or fast-forward SHALL NOT write over a file git ignores: the branch SHALL be
-held naming it. One branch that can't be rebased or compared, such as one with no history in common or
-with a `git am` stopped in its worktree, SHALL be held and the others SHALL still land.
+change the target still holds SHALL drop out: one that differs in spacing, or that the target
+reverted, SHALL be applied, unless that very commit is in the target's history, and of two alike
+commits only as many as the target holds. A rebase or fast-forward SHALL NOT write over a file git
+ignores: the branch SHALL be held naming it. One branch that can't be rebased or compared, such as
+one with no history in common or with a `git am` stopped in its worktree, SHALL be held and the
+others SHALL still land.
 
 #### Scenario: A fix to the spacing only
 
@@ -393,21 +408,21 @@ a landing that still runs.
 
 ### Requirement: Host mode pushes and follows requests
 
-A branch whose changes its target already has SHALL be held, not pushed. In host mode git-paw SHALL fetch, push each gated branch with its upstream set, open one request per
-branch with `[land] request` (a child's targeting its parent), and on later runs read each request
-with `[land] state`: a merged request marks the branch landed, a closed one holds it. A request from
-a fork, whose branch only shares the name, SHALL NOT count as the branch's unless git-paw followed
-it, or the person's own login opened it from a commit git-paw pushed. Commits made since a request
-merged SHALL get a request of their own; when nothing tells which commits a merge took in, the branch
-SHALL be held and nothing deleted. With
-`[land] checks = "none"` no check SHALL run, the request's CI being the gate. A host command that
-fails or gives no answer in two minutes, and a refused push, SHALL hold the branch with the reason:
-what the command said on stderr, or else on stdout, or that it said nothing; after one host command
-gave no answer, the rest of the run SHALL NOT wait for another. A push git reports as failed SHALL
-count as pushed when the remote has the commit; while that can't be seen, its commits SHALL NOT be
-taken for merged. A git command that waits on a remote or on a program of the project's SHALL stop on
-a signal, except the fast-forward of the target's own checkout, and after 10 minutes for a fetch or
-60 for the rest.
+A branch whose changes its target already has SHALL be held, not pushed. In host mode git-paw SHALL
+fetch, push each gated branch with its upstream set, open one request per branch with `[land]
+request` (a child's targeting its parent), and on later runs read each request with `[land] state`:
+a merged request marks the branch landed, a closed one holds it. A request from a fork, whose branch
+only shares the name, SHALL NOT count as the branch's unless git-paw followed it, or the person's
+own login opened it from a commit git-paw pushed. Commits made since a request merged SHALL get a
+request of their own; when nothing tells which commits a merge took in, the branch SHALL be held and
+nothing deleted. With `[land] checks = "none"` no check SHALL run, the request's CI being the gate.
+A host command that fails or gives no answer in two minutes, and a refused push, SHALL hold the
+branch with the reason: what the command said on stderr, or else on stdout, or that it said nothing;
+after one host command gave no answer, the rest of the run SHALL NOT wait for another. A push git
+reports as failed SHALL count as pushed when the remote has the commit; while that can't be seen,
+its commits SHALL NOT be taken for merged. A git command that waits on a remote or on a program of
+the project's SHALL stop on a signal, except the fast-forward of the target's own checkout, and
+after 10 minutes for a fetch or 60 for the rest.
 
 #### Scenario: Running again changes nothing
 
@@ -471,16 +486,17 @@ a signal, except the fast-forward of the target's own checkout, and after 10 min
 
 ### Requirement: Restacking after a parent merges
 
-When a parent's request merges, a child SHALL be rebased with `--onto` the target from its
-recorded parent tip, so a squash merge leaves no parent commits in it, force-pushed with a lease
-on the tip git-paw pushed, and its request retargeted. That SHALL also hold for a parent that was
-cleaned away, removed with `provision --remove --delete`, or deleted by hand before git-paw saw its
-merge, and at each level of a deeper stack. A child whose request merged into its parent's branch after
-a branch it was stacked on had merged, or was given up, SHALL get a new request, with the reason, also when `land` names
-only the child; one that went along with its parent SHALL count as landed, whatever changed on the same
-lines since. When that merge held commits this clone lacks and the child's remote copy is gone, or when
-the parent's own request can't be read or was closed, the child SHALL be held. A child's request that was closed, with
-its parent merged, SHALL get a new one when the child is named, and be held otherwise.
+When a parent's request merges, a child SHALL be rebased with `--onto` the target from its recorded
+parent tip, so a squash merge leaves no parent commits in it, force-pushed with a lease on the tip
+git-paw pushed, and its request retargeted. That SHALL also hold for a parent that was cleaned away,
+removed with `provision --remove --delete`, or deleted by hand before git-paw saw its merge, and at
+each level of a deeper stack. A child whose request merged into its parent's branch after a branch
+it was stacked on had merged, or was given up, SHALL get a new request, with the reason, also when
+`land` names only the child; one that went along with its parent SHALL count as landed, whatever
+changed on the same lines since. When that merge held commits this clone lacks and the child's
+remote copy is gone, or when the parent's own request can't be read or was closed, the child SHALL
+be held. A child's request that was closed, with its parent merged, SHALL get a new one when the
+child is named, and be held otherwise.
 
 #### Scenario: A child merged into a landed parent
 

@@ -112,8 +112,10 @@ Here `feat/login` and `feat/search` each tick a different box in `tasks.md`; git
 so they `merge cleanly`. `feat/search` and `fix/typo` both rewrite the first line of `README.md`,
 so the later of the two, `fix/typo`, will need its conflict resolved.
 
-When you name a branch built on another that hasn't landed, and leave that one out, the plan says
-so: `takes along the commits of feat/search, which it is built on and which haven't landed`.
+When you name a branch built on another that hasn't landed, and leave that one out, the plan says so
+(in host mode only when that one has no request yet, since the child's request then goes into it):
+`takes along the commits of feat/search, which it is built on and which haven't landed`. It says the
+same of a branch others land on, such as for a fix that lands on `release` but was made from `main`.
 
 A branch that changes git-paw's own config is marked `changes .git-paw/config.toml, which counts only
 once it has landed`: this landing still goes by the copy on the base branch, so a branch can't loosen
@@ -156,9 +158,10 @@ matches no type lands on the default branch; the plan says `matches no branch ty
 branch`.
 
 `--into <branch>` lands on that branch instead. With one branch it always applies. With several it
-moves only those that would land on the default branch: a fix whose type lands on `release` still goes
-there. In host mode a stacked branch's request still targets its parent. git-paw refuses when the
-`--into` branch doesn't exist, and names the `git branch` command to make it.
+moves only those that would land on the default branch: a fix whose type lands on `release` still
+goes there. In host mode a stacked branch's request still targets its parent, except that `--into`
+with only the child named goes past a parent git-paw hasn't recorded for it yet. git-paw refuses
+when the `--into` branch doesn't exist, and names the `git branch` command to make it.
 
 ## Order and stacking
 
@@ -167,7 +170,9 @@ the base lacks. A parent that got more commits since still counts, while the chi
 that were made on it and that the base lacks. Its **parent** is the nearest such branch, or the one
 git-paw recorded, unless you put a branch in between. A child always lands after its parent, and the
 child's rebase skips the parent's commits, so they land once. A branch built on several others, by
-merging them in, lands after all of them, and is held when one of them is.
+merging them in, lands after all of them, and is held when one of them is. git-paw reads where a
+commit was made from the branch's own log in this clone, which git keeps unless
+`core.logAllRefUpdates` is off.
 
 The order:
 
@@ -234,8 +239,11 @@ worktree, then land again.
 
 **Commits the target has already.** A commit whose change is on the target under another id drops
 out of the rebase, and so do the commits of a branch git-paw landed that this one was built on. One
-of its own that the target took and reverted since is applied again, and one that differs, even only
-in its spacing, stops at a conflict rather than being taken for the same.
+of its own, or of a parent that had moved on by the time it landed, that the target took and
+reverted since is applied again, and one that differs, even only in its spacing, stops at a conflict
+rather than being taken for the same. One the target took as it is, under the same id, as a
+fast-forward or a merge commit does, stays out once reverted, as in any git rebase: revert the
+revert to bring it back.
 
 **Branches others land on.** The default branch and the ones your types name as `land` or `base` are
 never rebased. `git paw land main --into release` lands when `release` only has to move forward, and
@@ -360,10 +368,13 @@ fix before you land again.
 
 In local mode (`[land] mode = "local"`, the default) a gated branch lands by fast-forwarding its
 target. git-paw never makes a merge commit. A branch stacked on one that landed in an earlier run is
-rebased without that parent's commits, also when others changed the same lines since. When you rewrite
-a parent before it lands, such as to drop a commit, rebase its children yourself, each in its own
-worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, and the
-old commits would land with the child.
+rebased without that parent's commits, also when others changed the same lines since. When the
+parent got more commits after the child was made, that holds only when both land together. Later, a
+parent's commit the child has drops out while the target still has the same change; it conflicts
+when those lines changed since, and is applied again when it was reverted. When you rewrite a parent
+before it lands, such as to drop a commit, rebase its children yourself, each in its own worktree:
+`git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, and the old
+commits would land with the child.
 
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.
@@ -531,7 +542,8 @@ reviewer committed a suggestion, or the host merged the target in.
 - **Commits the local branch lacks are never overwritten**, whatever flags you pass. When the local
   branch has none of its own, git-paw fast-forwards it to the remote copy first and says so. When
   both have commits the other lacks, it holds the branch and names the
-  `git -C <path> pull --rebase origin <branch>` command that brings them in.
+  `git -C <path> pull --rebase origin <branch>` command that brings them in, after a `git switch
+  <branch>` when it is checked out nowhere.
 - **Rewriting them needs your yes.** When the local branch has them all but landing would rebase
   them, git-paw asks at a terminal. Off one it skips the branch (exit 3): `landing would rewrite
   origin/feat/login, which has commits git-paw didn't push; land it with --rewrite-remote to allow
