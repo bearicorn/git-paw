@@ -214,11 +214,14 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
 /// Notes where `--into` sent the branches that didn't get there: tried again
 /// without it, as a hold says to, they go there too.
 fn remember_into(env: &Env, plan: &Plan, outcomes: &[Outcome]) -> Result<()> {
-    for o in outcomes.iter().filter(|o| o.ending != Some(Ending::Done)) {
-        let item = plan.items.iter().find(|i| i.branch == o.branch);
-        if let Some(into) = item.and_then(|i| i.into.clone()) {
-            let mut rec = BranchRec::load(&*env.store, &o.branch)?;
-            rec.into = Some(into);
+    let there = |b: &str| {
+        let mut done = outcomes.iter().filter(|o| o.ending == Some(Ending::Done));
+        done.any(|o| o.branch == b)
+    };
+    for i in plan.items.iter().filter(|i| !there(&i.branch)) {
+        if i.into.is_some() {
+            let mut rec = BranchRec::load(&*env.store, &i.branch)?;
+            rec.into.clone_from(&i.into);
             rec.save(&*env.store)?;
         }
     }
@@ -307,6 +310,7 @@ fn fetch(env: &Env, args: &LandArgs) -> Result<()> {
     let mut refs: Vec<String> = vec![env.loaded.base_name()?];
     refs.extend(args.branches.iter().cloned());
     for rec in BranchRec::all(&*env.store)? {
+        refs.extend(rec.into.clone());
         let tip = env.tip_of(&rec.branch)?;
         if tip.is_some_and(|t| !rec.landed_at(&t)) {
             refs.push(rec.branch);
@@ -326,14 +330,20 @@ fn fetch(env: &Env, args: &LandArgs) -> Result<()> {
     env.git.fetch(&cfg.land.remote, &refs)
 }
 
+/// Whether a branch that was at `old` still has all of that now, amended or not.
+fn kept(env: &Env, now: &str, old: &str) -> Result<bool> {
+    Ok(env.git.lacking(now, old, None)? == 0 || env.git.dropped(now, old, None)? == 0)
+}
+
 /// The newest tip `p` had before its last rebase that is in the history of
 /// `tip` and whose work `p` still has: where a branch made on it then starts.
 fn tip_before(env: &Env, p: &str, tip: &str) -> Result<Option<Sha>> {
     let Some(now) = env.tip_of(p)? else {
         return Ok(None);
     };
+    let has = env.git.commits(tip, std::slice::from_ref(&now))?;
     for old in env.git.rebased()?.remove(p).unwrap_or_default() {
-        if env.git.is_ancestor(&old, tip)? && env.git.lacking(&now, &old, None)? == 0 {
+        if has.contains(&old) && kept(env, &now, &old)? {
             return Ok(Some(old));
         }
     }
@@ -349,6 +359,14 @@ pub fn target_of(env: &Env, rec: &BranchRec) -> Result<String> {
         return Ok(t.clone());
     }
     type_target(env, &rec.branch)
+}
+
+/// Whether a branch, now at `tip`, is still on its way to where `--into` sent it.
+pub fn bound(env: &Env, rec: &BranchRec, tip: &str) -> bool {
+    rec.into.as_ref().is_some_and(|t| {
+        let on = plan::target_ref(env, t);
+        matches!(env.git.tip(&on), Ok(Some(at)) if !env.git.is_ancestor(tip, &at).unwrap_or(false))
+    })
 }
 
 /// The branch a branch's type lands on.

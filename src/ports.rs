@@ -168,6 +168,9 @@ pub trait Git {
     /// How many commits `other` has that `have` lacks, as such or as the very
     /// same change under another id, one for one, leaving out those in `not`.
     fn lacking(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
+    /// As [`Git::lacking`], but going by who made each commit, when and with
+    /// what subject: an amended or rebased one keeps those.
+    fn dropped(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
     /// The commit under the merges of commits in the history of a `known` one
     /// on top of `rev`, such as those a host's "update branch" button makes; a
     /// merge that holds anything else, like a conflict someone resolved, stays.
@@ -187,6 +190,8 @@ pub trait Git {
     /// Per branch, the tips its own commits gave it before its last rebase, as
     /// its log has them. One it was put back on counts from there.
     fn rebased(&self) -> Result<BTreeMap<String, Vec<Sha>>>;
+    /// The newest tip the ref `of` had, as far as its log goes, in `rev`'s history.
+    fn fork_point(&self, of: &str, rev: &str) -> Result<Option<Sha>>;
     /// The commits of `rev` that none of `not` has.
     fn commits(&self, rev: &str, not: &[String]) -> Result<Vec<Sha>>;
     /// Local branches that hold any commit of `rev` that none of `not` has.

@@ -9,8 +9,11 @@ use serde::Serialize;
 use crate::app::Env;
 use crate::app::checks::{kept, word};
 use crate::app::land::host::{next_action, request_of};
-use crate::app::land::plan::{Item, Look, forecast, lasting, no_target, others, target_ref, under};
-use crate::app::land::{files_line, has_landed, target_of};
+use crate::app::land::plan::{
+    Item, Look, forecast, lasting, moved_off, no_target, on_record, others, own_target, target_ref,
+    under,
+};
+use crate::app::land::{bound, files_line, has_landed, target_of};
 use crate::app::leftovers::{self, Kind};
 use crate::app::records::{BranchRec, HoldKind, Worktrees, depth, logins};
 use crate::app::worktree::in_use;
@@ -207,9 +210,16 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
         let tip = env.tip_of(&b)?.unwrap_or_default();
         let target = match &rec.into {
             Some(t) if env.git.tip(&target_ref(env, t))?.is_some() => t.clone(),
+            // What it got since goes where `land` takes it, not where it landed.
+            _ if rec.landed && !rec.landed_at(&tip) && rec.parent.is_none()
+                || moved_off(env, &rec)? =>
+            {
+                let kind = env.kind_of(&b)?.unwrap_or(None);
+                own_target(env, &rec, kind.as_deref(), &env.loaded.base_name()?)
+            }
             _ => target_of(env, &rec)?,
         };
-        let parent = rec.stacked_on(&*env.store)?;
+        let parent = on_record(env, &rec)?;
         let picked = match &offline {
             _ if !host => Ok(Pick::None),
             Some(why) => Err(why.clone()),
@@ -311,7 +321,8 @@ fn row(
         None => None,
     };
     let start = made.and_then(|r| r.start.as_deref());
-    let landed = has_landed(env, &rec, tip, start, &target, request.as_ref())?;
+    let landed =
+        !bound(env, &rec, tip) && has_landed(env, &rec, tip, start, &target, request.as_ref())?;
     // Merged on the host, but for `land` to record and act on.
     let to_record =
         !rec.landed_at(tip) && request.as_ref().is_some_and(|q| q.state == State::Merged);

@@ -497,6 +497,36 @@ after 10 minutes for a fetch or 60 for the rest.
 - **WHEN** `git paw land main --into develop` runs
 - **THEN** `main` is held, and `origin/main` hasn't moved
 
+#### Scenario: New commits on a branch that took another
+
+- **GIVEN** `feat/a` with an open request, which took `feat/b` through `--into feat/a`, and a commit on it since
+- **WHEN** `git paw land feat/a` runs
+- **THEN** it is gated and pushed to its own request
+
+#### Scenario: A second target for a branch that landed
+
+- **GIVEN** host mode, `feat/a` squash-merged into `main`, a commit on it since, and a `release` that has none of it
+- **WHEN** `git paw land feat/a --into release` runs
+- **THEN** its request into `release` holds all of its commits
+
+#### Scenario: An amended branch after a revert
+
+- **GIVEN** host mode and a branch of two commits that was squash-merged and reverted, and whose last commit was amended
+- **WHEN** `git paw land <branch>` runs
+- **THEN** both changes are pushed
+
+#### Scenario: A child in a clone that never landed it, its parent rewritten
+
+- **GIVEN** a request from `feat/b` into `feat/a`, and a clone that never landed either, where `feat/a` was amended on the host since
+- **WHEN** `git paw land feat/b --rewrite-remote` runs
+- **THEN** the request still goes into `feat/a`, and `feat/b` sits on the amended commit
+
+#### Scenario: A child rebased off its parent
+
+- **GIVEN** `feat/b` stacked on `feat/a`, both with requests, and `git rebase --onto main feat/a feat/b` run by hand
+- **WHEN** `git paw land feat/b` runs
+- **THEN** its request goes into `main`
+
 #### Scenario: A clone behind the request's branch
 
 - **GIVEN** a clone that never landed `feat/a` and has it one commit behind the remote copy its request is from

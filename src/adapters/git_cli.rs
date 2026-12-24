@@ -729,6 +729,21 @@ impl Git for SystemGit {
         Ok(theirs.len())
     }
 
+    fn dropped(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize> {
+        let made = |from: &str, to: &str| {
+            let mut args = vec!["log", "--format=%an <%ae> %at %s", to, "--not", from];
+            args.extend(not);
+            self.run(&[&args[..], &["--"]].concat())
+        };
+        let (ours, theirs) = (made(other, have)?, made(have, other)?);
+        let mut ours: Vec<&str> = ours.lines().collect();
+        let gone = theirs.lines().filter(|t| {
+            let same = ours.iter().position(|o| o == t);
+            same.map(|i| ours.swap_remove(i)).is_none()
+        });
+        Ok(gone.count())
+    }
+
     fn under_merges_of(&self, rev: &str, known: &[Sha]) -> Result<Sha> {
         let has = |sha: &str| {
             let within = |k: &Sha| self.is_ancestor(sha, k).unwrap_or(false);
@@ -842,6 +857,11 @@ impl Git for SystemGit {
             }
         }
         Ok(logs.into_iter().map(|(b, l)| (b, before(&l))).collect())
+    }
+
+    fn fork_point(&self, of: &str, rev: &str) -> Result<Option<Sha>> {
+        let out = self.raw(&self.dir, &["merge-base", "--fork-point", of, rev])?;
+        Ok(Some(out.stdout.trim().to_string()).filter(|sha| !sha.is_empty()))
     }
 
     fn commits(&self, rev: &str, not: &[String]) -> Result<Vec<Sha>> {
@@ -1060,6 +1080,25 @@ mod tests {
             assert_eq!(log(back), ["3", "2", "0"], "{back}");
         }
         assert_eq!(log("commit: reset: moving"), all);
+    }
+
+    #[test]
+    fn two_commits_alike_stand_for_two_that_were_dropped() {
+        let r = crate::testing::Repo::new();
+        let twin = |branch: &str, files: &[&str]| {
+            r.git(&["checkout", "-q", "-B", branch, "main"]);
+            for f in files {
+                r.write(f, branch);
+                r.git(&["add", f]);
+                let at = "--date=2026-01-01T00:00:00Z";
+                r.git(&["commit", "-q", "-m", "wip", at]);
+            }
+        };
+        twin("one", &["a.txt"]);
+        twin("two", &["a.txt", "b.txt"]);
+        let git = SystemGit::new(&r.dir);
+        assert_eq!(git.dropped("one", "two", None).unwrap(), 1);
+        assert_eq!(git.dropped("two", "one", None).unwrap(), 0);
     }
 
     #[test]

@@ -173,12 +173,13 @@ on the way goes there too when you land it again without the flag; another `--in
 A branch is **stacked** on another when the other's tip is in its history and the other has commits
 the base lacks. A parent that got more commits since still counts, while the child holds commits
 that were made on it and that neither the base nor the branch either of them lands on has, also
-after `land` or you rebased the parent, but not for commits you moved out of it. Its
-**parent** is the nearest such branch, or the one git-paw recorded, unless you put a branch in
-between or moved it onto another. A child always lands after its parent, and the child's rebase
-skips the parent's commits, so they land once. A branch built on several others, by merging them in,
-lands after all of them, and is held when one of them is. git-paw reads where a commit was made from
-the branch's own log in this clone, which git keeps unless `core.logAllRefUpdates` is off.
+after `land` or you rebased the parent, but not for commits you moved out of it. A child you rebased
+off its parent, onto the branch it lands on, isn't stacked any more. Its **parent** is the nearest such
+branch, or the one git-paw recorded, unless you put a branch in between or moved it onto another. A
+child always lands after its parent, and the child's rebase skips the parent's commits, so they land
+once. A branch built on several others, by merging them in, lands after all of them, and is held
+when one of them is. git-paw reads where a commit was made from the branch's own log in this clone,
+which git keeps unless `core.logAllRefUpdates` is off.
 
 The order:
 
@@ -256,9 +257,9 @@ one it was made from.
 
 **Branches others land on.** The default branch and the ones your types name as `land` or `base` are
 never rebased. `git paw land main --into release` lands when `release` only has to move forward, and
-holds `main` otherwise. In host mode such a branch, or one `--into` was used on, is held too while it
-has commits here that its remote copy lacks, since pushing them would put them there without a request:
-land those from a branch of their own, or push them yourself.
+holds `main` otherwise. In host mode such a branch is held too while it has commits here that its
+remote copy lacks, since pushing them would put them there unreviewed: land those from a branch of
+their own, or push them yourself. So is one that `--into` was used on, unless its own request is open.
 
 **Merge commits.** A rebase leaves merge commits out. When one holds changes of its own, such as a
 conflict someone resolved in it, git-paw holds the branch rather than lose them: `its merge commit
@@ -384,8 +385,9 @@ parent got more commits after the child was made, that holds only when both land
 parent's commit the child has drops out while the target still has the same change; it conflicts
 when those lines changed since, and is applied again when it was reverted. When you rewrite a parent
 before it lands, such as to drop a commit, rebase its children yourself, each in its own worktree:
-`git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, and the old
-commits would land with the child.
+`git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, nor does host
+mode for a child this clone never landed, and the old commits would land with the child. An amended
+commit that keeps its subject is recognised once the parent was rebased too.
 
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.

@@ -12,7 +12,7 @@ use crate::app::records::{BranchRec, Landed, LandedRec};
 use crate::app::worktree::{gone, stopped};
 use crate::args::LandArgs;
 use crate::core::land::Ending;
-use crate::error::Result;
+use crate::error::{PawError, Result};
 use crate::output::Output;
 use crate::ports::Sha;
 
@@ -99,7 +99,14 @@ fn one<'e>(
             format!("its target {} doesn't exist", item.target),
         ));
     };
-    if env.git.is_ancestor(&old, &target_tip)? {
+    // The target may have every commit of it under other ids, such as through
+    // a child that landed first.
+    let there = || {
+        let same = env.git.lacking(&target_tip, &old, None)? == 0;
+        let with = |x: &str| env.git.merge_tree(&target_tip, x).map(|m| m.tree);
+        Ok::<_, PawError>(same && with(&old)? == with(&target_tip)?)
+    };
+    if env.git.is_ancestor(&old, &target_tip)? || there()? {
         record_landed(env, item, &old, None, "already in target")?;
         return Ok(Outcome::new(
             b,

@@ -207,7 +207,8 @@ It then picks the one it follows in this order:
    following the branch with `git paw clean <branch>`.
 2. **A request whose `head` is a commit git-paw pushed for this branch.** Open ones come first,
    and among them the one whose head git-paw pushed last.
-3. **An open request whose `head` is in the local branch's history.** This is one you opened after
+3. **An open request whose `head` is in the local branch's history,
+   or is its remote copy's tip when the local branch is only behind it.** This is one you opened after
    pushing the branch yourself. git-paw adopts it and records its id. If several match, the
    branch is held and they are listed.
 4. **For a host that prints no `id` and no `head`:** the only open request, or else the only

@@ -15,7 +15,8 @@ had already merged, whether or not `land` recorded either. When the branch it la
 type lands on and the default branch SHALL decide, in host mode after asking the remote; what landed before
 under the gone branch's name SHALL count only for the work it held then. A branch whose work neither has SHALL
 stay with the reason, exiting 3, unless it is named, which gives it up and keeps the branch. A branch that stays SHALL keep
-the note that it landed, so it is never landed again as it is. A worktree whose folder is already gone SHALL still have `on_remove` run, from
+the note that it landed, so it is never landed again as it is. A branch held on its way to where `--into`
+sent it SHALL stay until it gets there, wherever it landed before. A worktree whose folder is already gone SHALL still have `on_remove` run, from
 the main checkout, and its port slot freed, and its branch SHALL stay unless it landed. A branch
 whose target a running `land` holds SHALL be kept, exiting 3 when it would have been cleaned. The
 record of a landed branch SHALL stay while a branch stacked on it hasn't landed, since moving that

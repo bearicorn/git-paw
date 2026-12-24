@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::app::Env;
 use crate::app::land::host::{request_of, went_on};
 use crate::app::land::plan::lasting;
-use crate::app::land::{has_landed, still_there, target_of, type_target};
+use crate::app::land::{bound, has_landed, still_there, target_of, type_target};
 use crate::app::records::{BranchRec, Journal, WorktreeRec, Worktrees, branch_key, depth, read};
 use crate::app::worktree::{Place, at_risk, place, stopped, tear_down};
 use crate::args::CleanArgs;
@@ -218,7 +218,7 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
         match is_landed(env, b, wt.as_ref())? {
             Ok(l) => l,
             // Named, it can still be given up; its branch stays.
-            Err(_) if (named || args.all) && gone_for_good(env, &rec)? => false,
+            Err(why) if (named || args.all) && gone_for_good(env, &rec, &why)? => false,
             Err(why) => {
                 let mut d = Done::new(b, wt.as_ref());
                 d.keep(&format!(
@@ -322,10 +322,12 @@ fn on_host(env: &Env, b: &str, target: &str, tip: &str) -> Result<std::result::R
     still_there(env, b, target, tip)
 }
 
-/// Whether the branch it merged into is gone and its work is nowhere else.
-fn gone_for_good(env: &Env, rec: &BranchRec) -> Result<bool> {
+/// Whether `why` it isn't known to have landed is that the branch it merged into
+/// is gone and its work is nowhere else, not that the host couldn't be asked.
+fn gone_for_good(env: &Env, rec: &BranchRec, why: &str) -> Result<bool> {
     let tip = env.tip_of(&rec.branch)?.unwrap_or_default();
-    Ok(still_there(env, &rec.branch, &target_of(env, rec)?, &tip)?.is_err())
+    let there = still_there(env, &rec.branch, &target_of(env, rec)?, &tip)?;
+    Ok(there.is_err_and(|gone| gone == why))
 }
 
 /// Whether all of `b` has landed, asking the host in host mode; the inner
@@ -340,6 +342,9 @@ pub fn is_landed(
         return Ok(Ok(rec.landed));
     };
     let target = target_of(env, &rec)?;
+    if bound(env, &rec, &tip) {
+        return Ok(Ok(false));
+    }
     if rec.landed_at(&tip) && env.loaded.config.land.mode == Mode::Host {
         return Ok(on_host(env, b, &target, &tip)?.map(|()| true));
     }

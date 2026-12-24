@@ -271,7 +271,7 @@ fn bare_set(
 /// git-paw's request for it already goes, while that branch exists, else its
 /// type's target. A stacked branch's request goes to its
 /// parent, which is no answer.
-fn own_target(env: &Env, rec: &BranchRec, kind: Option<&str>, base: &str) -> String {
+pub fn own_target(env: &Env, rec: &BranchRec, kind: Option<&str>, base: &str) -> String {
     let open = env.loaded.config.land.mode == Mode::Host && rec.request.is_some();
     let there = |t: &str| matches!(target_tip(env, t), Ok(Some(_)));
     let sent = rec.target.clone();
@@ -373,7 +373,8 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         }
         let at = released(env, b, &tip, &t)?;
         // Landed on one branch, it can still be taken to another.
-        let elsewhere = args.into.is_some() && rec.target.as_ref() != Some(&t);
+        let elsewhere =
+            (args.into.is_some() || rec.into.is_some()) && rec.target.as_ref() != Some(&t);
         if host && rec.landed_at(&at) && !elsewhere {
             left_out.push(Left::new(
                 b,
@@ -419,8 +420,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
     let mut recorded = BTreeMap::new();
     for c in cands.iter().filter(|_| host) {
         let rec = BranchRec::load(&*env.store, &c.name)?;
-        if let Some(p) = rec
-            .stacked_on(&*env.store)?
+        if let Some(p) = on_record(env, &rec)?
             .filter(|p| !BranchRec::load(&*env.store, p).map_or(true, |r| r.landed))
         {
             recorded.insert(c.name.clone(), p);
@@ -461,16 +461,15 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         .map(|c| {
             let kind = kinds[&c.name].as_deref();
             let kt = &own[&c.name];
-            (
-                c.name.clone(),
-                target(
-                    kind,
-                    kt,
-                    stack.get(&c.name).map(String::as_str),
-                    into_for(kt),
-                    host,
-                ),
-            )
+            let parent = stack.get(&c.name).map(String::as_str);
+            let mut t = target(kind, kt, parent, into_for(kt), host);
+            if parent.is_none()
+                && into_for(kt).is_none()
+                && *kt != env.loaded.config.land_target(kind, &base)
+            {
+                t.why = "an earlier --into".into();
+            }
+            (c.name.clone(), t)
         })
         .collect();
     let looks: Vec<Look> = cands
@@ -814,19 +813,23 @@ fn leans_on(
 
 /// Whether the work up to `old`, a tip of the branch now at `now`, was taken out
 /// of it since, such as into a branch of its own: none of its commits is there
-/// under another id, and merging it brings something, without a conflict.
+/// under another id, amended or not, and merging it brings something, without a
+/// conflict.
 fn taken_out(env: &Env, now: &str, old: &str, into: &str) -> Result<bool> {
     let all = env.git.commits(old, &[into.to_string()])?.len();
     let with = env.git.merge_tree(now, old)?.tree;
     Ok(env.git.lacking(now, old, Some(into))? == all
+        && env.git.dropped(now, old, Some(into))? == all
         && with.is_some()
         && with != env.git.merge_tree(now, now)?.tree)
 }
 
-/// A branch's log since it landed; empty when that isn't in it.
+/// A branch's log since it landed; empty when that isn't in it. A host may have
+/// put commits of its own on top of what landed.
 fn since_landed(env: &Env, rec: &BranchRec) -> Result<Vec<(Sha, Move)>> {
     let mut log = env.git.moves(&rec.branch)?;
-    let at = |(sha, _): &(Sha, Move)| Some(sha) == rec.landed_tip.as_ref();
+    let landed = rec.landed_tip.as_deref().unwrap_or_default();
+    let at = |(sha, _): &(Sha, Move)| env.git.is_ancestor(sha, landed).unwrap_or(false);
     log.truncate(log.iter().position(at).unwrap_or(0));
     Ok(log)
 }
@@ -844,7 +847,7 @@ pub fn under(env: &Env, tips: &BTreeMap<String, Sha>, within: &Names) -> Result<
             continue;
         }
         under.extend(within[b].iter().cloned());
-        under.extend(BranchRec::load(&*env.store, b)?.stacked_on(&*env.store)?);
+        under.extend(on_record(env, &BranchRec::load(&*env.store, b)?)?);
         let there = env
             .git
             .branches_within(&target_ref(env, &type_target(env, b)?));
@@ -854,6 +857,35 @@ pub fn under(env: &Env, tips: &BTreeMap<String, Sha>, within: &Names) -> Result<
         under.retain(|p| p != b && !done(p) && !same(p));
     }
     Ok(on)
+}
+
+/// The branch one is still stacked on, by its record.
+pub fn on_record(env: &Env, rec: &BranchRec) -> Result<Option<String>> {
+    let on = rec.stacked_on(&*env.store)?;
+    Ok(if on.is_some() && moved_off(env, rec)? {
+        None
+    } else {
+        on
+    })
+}
+
+/// Whether the person rebased a branch off the parent on record, onto its target.
+pub fn moved_off(env: &Env, rec: &BranchRec) -> Result<bool> {
+    let (Some(was), Some(tip)) = (&rec.parent_tip, env.tip_of(&rec.branch)?) else {
+        return Ok(false);
+    };
+    if env.git.is_ancestor(was, &tip)? {
+        return Ok(false);
+    }
+    let moves = env.git.moves(&rec.branch)?;
+    let last = moves.into_iter().find(|(_, how)| *how != Move::Made);
+    let to = target_ref(env, &type_target(env, &rec.branch)?);
+    Ok(match last {
+        Some((_, Move::Rebased(onto))) if env.git.tip(&to)?.is_some() => {
+            env.git.is_ancestor(&onto, &to)?
+        }
+        _ => false,
+    })
 }
 
 /// For each candidate, the other unlanded branches it is built on: their
@@ -875,7 +907,9 @@ fn built_on(
         under.extend(leans[&c.name].iter().cloned());
         under.retain(|b| !landed.contains(b));
         let rec = BranchRec::load(&*env.store, &c.name)?;
-        under.extend(rec.parent.filter(|p| !under.contains(p)));
+        if !moved_off(env, &rec)? {
+            under.extend(rec.parent.filter(|p| !under.contains(p)));
+        }
         under.retain(|b| {
             !in_target.contains(b)
                 && !b.starts_with("paw/")

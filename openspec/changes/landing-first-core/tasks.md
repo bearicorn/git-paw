@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 13,858, over by the fixes under 10.2 ah to
-      ct, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,028, over by the fixes under 10.2 ah to
+      df, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -306,6 +306,24 @@
   - [x] cs. A parent that went on and was rebased gives its children no false conflict.
   - [x] ct. A clone that never landed the parent restacks over its merge, and one behind the remote copy
         catches up with its request.
+
+      From the twelfth round, each with a test:
+  - [x] cu. A branch that `--into` was used on still pushes to its own open request.
+  - [x] cv. A second target gets all of a branch's commits, whatever landed elsewhere before.
+  - [x] cw. A branch amended after its landing was reverted lands whole again.
+  - [x] cx. A rebased parent stays one when its commit is amended, also to drop a file; so does one its
+        host updated before it merged.
+  - [x] cy. The target `--into` chose is fetched, named in the plan as the reason, kept for branches a
+        stopped run never reached, and let go by another `--into`; `clean` waits for it.
+  - [x] cz. A clone that never landed two merged parents restacks over both, and a child waits while the
+        host can't tell of its parent.
+  - [x] da. `clean` gives nothing up because the host couldn't be asked.
+  - [x] db. `status` names the target `land` takes for a landed branch that went on.
+  - [x] dc. A child new to a clone keeps its parent's request when the parent was rewritten meanwhile,
+        and leaves out the commits as they were before it.
+  - [x] dd. A new branch under a landed parent's name takes none of that one's children.
+  - [x] de. A child the person rebased off its parent goes to its own target.
+  - [x] df. A parent whose commits all landed with its child has landed.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

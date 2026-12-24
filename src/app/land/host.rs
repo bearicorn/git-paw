@@ -7,9 +7,9 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::attempt::{Journaled, Want, prepare, stop_on_signal};
-use super::plan::{Item, Plan, lasting, target_ref, targets, undone};
+use super::plan::{Item, Plan, lasting, on_record, target_ref, targets, undone};
 use super::type_target;
-use super::{Outcome, Went, each, hold, hold_as_is, short, tip_before};
+use super::{Outcome, Went, each, hold, hold_as_is, kept, short, tip_before};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec, ReqRec, know_login, logins};
 use crate::app::worktree::{Place, gone, in_use, place, stopped, touched};
@@ -495,7 +495,7 @@ fn ask_about(
     let r = match read_request(env, &p, &base, prec, &at, true)? {
         Ok(Pick::One(r, _)) => r,
         Ok(_) => return Ok(Ok(None)),
-        Err(why) => return Ok(Err(format!("whether {p} merged isn't known: {why}"))),
+        Err(why) => return Ok(Err(format!("{}: {why}", not_known(&p)))),
     };
     if r.state == State::Closed {
         let q = arg(&p);
@@ -555,6 +555,57 @@ fn all_merged(env: &Env, parent: &BranchRec, local: &str) -> Result<bool> {
     Ok(parent.landed && shared.is_some_and(|s| env.git.is_ancestor(&s, merged).unwrap_or(false)))
 }
 
+/// The nearest branch a branch at `local` is built on that merged where it goes,
+/// though this clone never landed it; else why that isn't known.
+fn merged_under(env: &Env, item: &Item, local: &str) -> Result<(Option<String>, Option<String>)> {
+    let mut near: Option<(String, Sha)> = None;
+    let mut wait = None;
+    for p in item.past.iter().chain(&item.carries) {
+        if targets(env).contains(p) {
+            continue;
+        }
+        let mut prec = BranchRec::load(&*env.store, p)?;
+        match ask_about(env, &mut prec)? {
+            Ok(_) => {}
+            Err(why) => {
+                // One that was closed is no parent here.
+                wait = wait.or(Some(why).filter(|w| w.starts_with(&not_known(p))));
+                continue;
+            }
+        }
+        if prec.target.as_ref() != Some(&item.target) || !all_merged(env, &prec, local)? {
+            continue;
+        }
+        let tip = env.tip_of(p)?.unwrap_or_default();
+        if let Some(at) = env.git.merge_base(&tip, local)?
+            && match &near {
+                Some((_, was)) => env.git.is_ancestor(was, &at)?,
+                None => true,
+            }
+        {
+            near = Some((p.clone(), at));
+        }
+    }
+    Ok((near.map(|(p, _)| p), wait))
+}
+
+/// Notes that the branches stacked on one that landed aren't stacked on what it
+/// is now: more work, or another branch under its name.
+fn leave_landed(env: &Env, prec: &BranchRec) -> Result<()> {
+    for mut rec in BranchRec::all(&*env.store)? {
+        if prec.landed && rec.parent.as_ref() == Some(&prec.branch) && !rec.landed {
+            rec.on(&prec.branch);
+            rec.parent = None;
+            rec.save(&*env.store)?;
+        }
+    }
+    Ok(())
+}
+
+fn not_known(p: &str) -> String {
+    format!("whether {p} merged isn't known")
+}
+
 fn below(
     env: &Env,
     item: &Item,
@@ -567,7 +618,7 @@ fn below(
     let new = rec.parent.clone().filter(|p| !rec.was_on.contains(p));
     let on_record = match new {
         Some(p) => Some(p),
-        None => rec.stacked_on(&*env.store)?.filter(|_| !rec.landed),
+        None => on_record(env, rec)?.filter(|_| !rec.landed),
     };
     let mut on = Below {
         target: item.target.clone(),
@@ -581,19 +632,9 @@ fn below(
     // Built on one this clone never landed: it may have merged all the same,
     // where this one goes.
     if on.parent.is_none() {
-        for p in item.past.iter().chain(&item.carries) {
-            let mut prec = BranchRec::load(&*env.store, p)?;
-            if !targets(env).contains(p)
-                && ask_about(env, &mut prec)?.is_ok()
-                && prec.target.as_ref() == Some(&item.target)
-                && all_merged(env, &prec, local)?
-            {
-                on.parent = Some(p.clone());
-                break;
-            }
-        }
+        (on.parent, on.wait) = merged_under(env, item, local)?;
     }
-    let mut bases: Vec<Option<Sha>> = vec![rec.landed_tip.clone(), rec.parent_tip.clone()];
+    let mut bases: Vec<Option<Sha>> = vec![rec.parent_tip.clone()];
     // A parent that merged into a branch under it leaves this one on that.
     while let Some(p) = on.parent.clone().filter(|p| !on.under.contains(p)) {
         on.under.push(p.clone());
@@ -633,6 +674,15 @@ fn below(
         on.parent_moved = known.get(&p) == Some(&Parent::Moves)
             || (rec.parent_tip.is_some() && at != rec.parent_tip && under != rec.parent_tip);
         bases.extend([from.get(&p).cloned(), env.tip_of(&p)?]);
+        if let Some(now) = &at {
+            // Another clone may have rewritten it since this one fetched it.
+            let copy = format!("refs/remotes/{}/{p}", env.loaded.config.land.remote);
+            let old = env.git.fork_point(&copy, local)?;
+            bases.push(match old {
+                Some(old) if kept(env, now, &old)? => Some(old),
+                _ => None,
+            });
+        }
         on.target = p;
         break;
     }
@@ -645,6 +695,7 @@ fn below(
         let before = before.filter(|l| l.target == on.target && own.contains(&l.tip));
         bases.extend(before.take(50).map(|l| Some(l.tip)));
     }
+    bases.push(landed_there(env, rec, &on.target, local)?);
     for sha in bases.into_iter().flatten() {
         // A parent that went on since is in it only up to where they part.
         let Some(sha) = env.git.merge_base(&sha, local).unwrap_or(None) else {
@@ -655,6 +706,26 @@ fn below(
         }
     }
     Ok(on)
+}
+
+/// Where the branch at `local` landed before, while it still has that and
+/// `target` has its work: another one may never have got it.
+fn landed_there(env: &Env, rec: &BranchRec, target: &str, local: &str) -> Result<Option<Sha>> {
+    let Some(tip) = rec.landed_tip.clone() else {
+        return Ok(None);
+    };
+    if !env.git.is_ancestor(&tip, local).unwrap_or(false) {
+        return Ok(None);
+    }
+    if rec.target.as_deref() == Some(target) {
+        return Ok(Some(tip));
+    }
+    let on = target_ref(env, target);
+    let has = match env.git.tip(&on)? {
+        Some(at) => env.git.merge_tree(&at, &tip)?.tree == env.git.merge_tree(&at, &at)?.tree,
+        None => false,
+    };
+    Ok(has.then_some(tip))
 }
 
 /// The branch an open request goes into when that is neither the target nor a
@@ -699,7 +770,9 @@ fn found_parent(
         },
         None => false,
     };
-    Ok(Ok(shared.then_some(into)))
+    // Rewritten since, a parent shares nothing with a branch new to this clone.
+    let new = rec.target.is_none() && !rec.was_on(&into);
+    Ok(Ok((shared || new).then_some(into)))
 }
 
 /// The commit under the merges a host put on a branch's remote copy, now at
@@ -858,7 +931,9 @@ fn look(
         named: item.named,
         rewrite_remote: args.rewrite_remote,
     });
-    let action = unless_shared(env, b, &target, (&local, remote_tip.as_deref()), action)?;
+    let open = request.as_ref().is_some_and(|r| r.state == State::Open);
+    let at = (local.as_str(), remote_tip.as_deref(), open);
+    let action = unless_shared(env, b, &target, at, action)?;
     Ok(Ok(Look {
         rec,
         local,
@@ -877,30 +952,34 @@ fn look(
 
 /// The step for a branch, now at `local` and on the remote at `copy`, unless it
 /// rebases one that others land on, or pushes commits there that nobody
-/// reviewed.
+/// reviewed: an open request of its own (`open`) shows them, though not to
+/// those who start from a branch the config names.
 fn unless_shared(
     env: &Env,
     b: &str,
     target: &str,
-    (local, copy): (&str, Option<&str>),
+    (local, copy, open): (&str, Option<&str>, bool),
     action: HostAction,
 ) -> Result<HostAction> {
     let HostAction::Push { rebase, .. } = action else {
         return Ok(action);
     };
     let remote = &env.loaded.config.land.remote;
-    if rebase && targets(env).contains(b) {
+    let named = targets(env).contains(b);
+    if rebase && named {
         let reason = format!(
-            "other branches land on it, so it isn't rebased onto {remote}/{target}: merge {remote}/{target} into it first"
+            "other branches land on it, so it isn't rebased onto {remote}/{target}: merge {remote}/{target} into it first, and push it"
         );
         return Ok(HostAction::Hold { reason });
     }
-    if let Some(copy) = copy.filter(|_| lasting(env, b).unwrap_or(true)) {
+    if let Some(copy) = copy
+        && (named || !open && lasting(env, b)?)
+    {
         let more = env.git.commits(local, &[copy.to_string()])?.len();
         if more > 0 {
             let q = arg(b);
             let reason = format!(
-                "other branches land on it, and {remote}/{b} lacks {more} commit(s) it has here, which no request would show: land those from a branch of their own, or push them yourself with `git push {remote} {q}`"
+                "other branches land on it, and {remote}/{b} lacks {more} commit(s) it has here, which would get there unreviewed: land those from a branch of their own, or push them yourself with `git push {remote} {q}`"
             );
             return Ok(HostAction::Hold { reason });
         }
@@ -1258,7 +1337,7 @@ fn nothing_to_push(env: &Env, args: &LandArgs, b: &str, l: &Look, reason: &str) 
         rec.parent_tip = Some(at.clone());
     }
     if args.into.is_some() {
-        rec.target = Some(l.target.clone());
+        (rec.target, rec.into) = (Some(l.target.clone()), None);
     }
     rec.save(&*env.store)?;
     o.request = l.request.as_ref().and_then(|r| r.url.clone());
@@ -1418,6 +1497,7 @@ fn push_one<'e>(
             return a.give_up(Outcome::held(b, why), out);
         }
     }
+    leave_landed(env, &rec)?;
     rec.arrived(&tip);
     rec.replaced.extend(how.lease.clone());
     (rec.target, rec.into) = (Some(seen.target.clone()), None);
