@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 13,672, over by the fixes under 10.2 ah to
-      ci, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 13,858, over by the fixes under 10.2 ah to
+      ct, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -289,6 +289,23 @@
         built on, and drops a hold once the target has the work.
   - [x] ch. A request found on the host stays where `--into` left it.
   - [x] ci. The number of landings on record no longer slows a landing down.
+
+      From the eleventh round, each with a test:
+  - [x] cj. The word "reset" in a commit's subject or a branch's name hides no parent.
+  - [x] ck. A branch that landed and got commits since is a parent again.
+  - [x] cl. A commit moved to a branch of its own makes no stack; squashing a fix in place still tells
+        what it brings.
+  - [x] cm. `clean` keeps work whose gone target landed only before it, takes work that reached the
+        type's own target, and gives up a named branch whose target is gone.
+  - [x] cn. The plan says commits stay out only when they do.
+  - [x] co. `status` keeps a hold when the target is gone, and calls neither a backup nor a landed
+        feature something a branch is built on.
+  - [x] cp. A branch held on its way with `--into` goes there when landed again without it.
+  - [x] cq. The parent is never a branch under another candidate, however far that one went on.
+  - [x] cr. Host mode pushes no unreviewed commits to a branch others land on.
+  - [x] cs. A parent that went on and was rebased gives its children no false conflict.
+  - [x] ct. A clone that never landed the parent restacks over its merge, and one behind the remote copy
+        catches up with its request.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

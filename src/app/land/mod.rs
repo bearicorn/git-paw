@@ -194,6 +194,7 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     for o in &went.outcomes {
         print_outcome(o, out);
     }
+    remember_into(env, &plan, &went.outcomes)?;
     log_use(env, &plan, &went.outcomes)?;
     let stopped_by = went.stopped_by.as_ref().map(ToString::to_string);
     doc(&went.outcomes, stopped_by, out);
@@ -208,6 +209,20 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     }
     let stuck = !plan.bare && plan.left_out.iter().any(|l| l.stuck);
     Ok(exit_for(&endings, plan.bare, stuck))
+}
+
+/// Notes where `--into` sent the branches that didn't get there: tried again
+/// without it, as a hold says to, they go there too.
+fn remember_into(env: &Env, plan: &Plan, outcomes: &[Outcome]) -> Result<()> {
+    for o in outcomes.iter().filter(|o| o.ending != Some(Ending::Done)) {
+        let item = plan.items.iter().find(|i| i.branch == o.branch);
+        if let Some(into) = item.and_then(|i| i.into.clone()) {
+            let mut rec = BranchRec::load(&*env.store, &o.branch)?;
+            rec.into = Some(into);
+            rec.save(&*env.store)?;
+        }
+    }
+    Ok(())
 }
 
 /// Adds a line to the usage log for a landing that landed a branch, or opened
@@ -311,6 +326,20 @@ fn fetch(env: &Env, args: &LandArgs) -> Result<()> {
     env.git.fetch(&cfg.land.remote, &refs)
 }
 
+/// The newest tip `p` had before its last rebase that is in the history of
+/// `tip` and whose work `p` still has: where a branch made on it then starts.
+fn tip_before(env: &Env, p: &str, tip: &str) -> Result<Option<Sha>> {
+    let Some(now) = env.tip_of(p)? else {
+        return Ok(None);
+    };
+    for old in env.git.rebased()?.remove(p).unwrap_or_default() {
+        if env.git.is_ancestor(&old, tip)? && env.git.lacking(&now, &old, None)? == 0 {
+            return Ok(Some(old));
+        }
+    }
+    Ok(None)
+}
+
 /// The branch a branch lands on: the recorded one, or its type's.
 pub fn target_of(env: &Env, rec: &BranchRec) -> Result<String> {
     let gone = |p: &String| Ok::<_, PawError>(!BranchRec::exists(&*env.store, p)?);
@@ -323,39 +352,56 @@ pub fn target_of(env: &Env, rec: &BranchRec) -> Result<String> {
 }
 
 /// The branch a branch's type lands on.
-fn type_target(env: &Env, b: &str) -> Result<String> {
+pub fn type_target(env: &Env, b: &str) -> Result<String> {
     let kind = env.kind_of(b)?.unwrap_or(None);
     let base = env.loaded.base_name().unwrap_or_default();
     Ok(env.loaded.config.land_target(kind.as_deref(), &base))
 }
 
-/// Whether the host still has what a request merged into `target`, now at
-/// `tip`: when that branch is gone, the one it landed on or the default branch
-/// has to have the work. The inner error says that neither does.
-pub fn still_there(env: &Env, target: &str, tip: &str) -> Result<std::result::Result<(), String>> {
+/// Whether the host still has what a request of `branch` merged into `target`,
+/// now at `tip`: when that is gone, the one it landed on, the branch's own
+/// target or the default branch has to have the work. The inner error says
+/// that none does.
+pub fn still_there(
+    env: &Env,
+    branch: &str,
+    target: &str,
+    tip: &str,
+) -> Result<std::result::Result<(), String>> {
     let at = |t: &str| env.git.tip(&plan::target_ref(env, t));
     if at(target)?.is_some() {
         return Ok(Ok(()));
     }
+    // A squash of the whole branch has it under no commit of its own.
+    let has = |b: &str| {
+        let with = env.git.merge_tree(b, tip)?.tree;
+        Ok::<_, PawError>(
+            env.git.lacking(b, tip, None)? == 0
+                || with.is_some() && with == env.git.merge_tree(b, b)?.tree,
+        )
+    };
+    // The name may have been used again since it landed.
     let gone = BranchRec::load(&*env.store, target)?;
     if let Some(t) = gone.target.filter(|_| gone.landed)
         && at(&t)?.is_some()
     {
-        return Ok(Ok(()));
+        for sha in [gone.landed_head, gone.landed_tip].into_iter().flatten() {
+            if env.git.tip(&sha)?.is_some() && has(&sha)? {
+                return Ok(Ok(()));
+            }
+        }
     }
-    let base = env.loaded.base_name()?;
-    if let Some(b) = at(&base)? {
-        // A squash of the whole branch has it under no commit of its own.
-        let with = env.git.merge_tree(&b, tip)?.tree;
-        if env.git.lacking(&b, tip, None)? == 0
-            || with.is_some() && with == env.git.merge_tree(&b, &b)?.tree
+    let home = type_target(env, branch)?;
+    for t in [&home, &env.loaded.base_name()?] {
+        if let Some(b) = at(t)?
+            && has(&b)?
         {
             return Ok(Ok(()));
         }
     }
     Ok(Err(format!(
-        "it merged into {target}, which is gone, and {base} doesn't have its work: land it with `--into {}`",
-        arg(&base)
+        "it merged into {target}, which is gone, and {home} doesn't have its work: run `git paw land` first; if that work never got there, land it with `--into {}`",
+        arg(&home)
     )))
 }
 
@@ -402,7 +448,7 @@ pub fn has_landed(
         i => Ok::<_, PawError>(i.is_some()),
     };
     let host = env.loaded.config.land.mode == Mode::Host;
-    let safe = !host || still_there(env, target, tip)?.is_ok();
+    let safe = !host || still_there(env, &rec.branch, target, tip)?.is_ok();
     Ok(core::has_landed(&LandedFacts {
         recorded: rec.landed_at(tip) && if host { safe } else { kept()? },
         request: merged.map(|m| m && safe),

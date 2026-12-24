@@ -11,8 +11,10 @@ pushed, held refs and records) without ever losing work that hasn't landed.
 branch only when git-paw created it. A branch has landed when git-paw recorded it so, its request
 merged, or its tip is in the target and it holds work of its own; commits made since SHALL make it
 count as not landed, and so SHALL undoing its landing on a local target, and a merge into a parent that
-had already merged, whether or not `land` recorded either. When the branch it landed on is gone, the default branch SHALL decide,
-in host mode after asking the remote, and a branch whose work it lacks SHALL stay with the reason, exiting 3. A branch that stays SHALL keep
+had already merged, whether or not `land` recorded either. When the branch it landed on is gone, the one its
+type lands on and the default branch SHALL decide, in host mode after asking the remote; what landed before
+under the gone branch's name SHALL count only for the work it held then. A branch whose work neither has SHALL
+stay with the reason, exiting 3, unless it is named, which gives it up and keeps the branch. A branch that stays SHALL keep
 the note that it landed, so it is never landed again as it is. A worktree whose folder is already gone SHALL still have `on_remove` run, from
 the main checkout, and its port slot freed, and its branch SHALL stay unless it landed. A branch
 whose target a running `land` holds SHALL be kept, exiting 3 when it would have been cleaned. The
@@ -51,6 +53,12 @@ hook, SHALL be kept with the reason, exiting 3, and the others SHALL still be cl
 - **GIVEN** a branch whose request merged into `epic`, which was deleted without reaching `main`
 - **WHEN** `git paw clean` runs
 - **THEN** the branch stays, and the reason says that `epic` is gone
+
+#### Scenario: A branch used again after it landed
+
+- **GIVEN** `epic`, which landed on `main` once, then took `feat/b` and was deleted
+- **WHEN** `git paw clean` runs
+- **THEN** `feat/b` stays
 
 #### Scenario: A worktree deleted by hand
 

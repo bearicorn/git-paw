@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::app::Env;
 use crate::app::land::host::{request_of, went_on};
 use crate::app::land::plan::lasting;
-use crate::app::land::{has_landed, still_there, target_of};
+use crate::app::land::{has_landed, still_there, target_of, type_target};
 use crate::app::records::{BranchRec, Journal, WorktreeRec, Worktrees, branch_key, depth, read};
 use crate::app::worktree::{Place, at_risk, place, stopped, tear_down};
 use crate::args::CleanArgs;
@@ -217,10 +217,12 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
     } else {
         match is_landed(env, b, wt.as_ref())? {
             Ok(l) => l,
+            // Named, it can still be given up; its branch stays.
+            Err(_) if (named || args.all) && gone_for_good(env, &rec)? => false,
             Err(why) => {
                 let mut d = Done::new(b, wt.as_ref());
                 d.keep(&format!(
-                    "all of it, since its request couldn't be read, so whether it landed isn't known: {why}"
+                    "all of it, since it isn't known to have landed: {why}"
                 ));
                 return Ok(Step::Short(d));
             }
@@ -306,15 +308,24 @@ fn landing_lock(env: &Env, rec: &BranchRec) -> Result<Option<Box<dyn LockGuard>>
 
 /// As [`still_there`], with the remote asked first whether a target other than
 /// the default branch is still there.
-fn on_host(env: &Env, target: &str, tip: &str) -> Result<std::result::Result<(), String>> {
+fn on_host(env: &Env, b: &str, target: &str, tip: &str) -> Result<std::result::Result<(), String>> {
     let (remote, base) = (&env.loaded.config.land.remote, env.loaded.base_name()?);
+    let mut refs = vec![target.to_string(), type_target(env, b)?, base.clone()];
+    refs.sort();
+    refs.dedup();
     if target != base
-        && let Err(e) = env.git.fetch(remote, &[target.to_string(), base])
+        && let Err(e) = env.git.fetch(remote, &refs)
     {
         let why = format!("{remote} couldn't be asked whether it still has {target}: {e}");
         return Ok(Err(why));
     }
-    still_there(env, target, tip)
+    still_there(env, b, target, tip)
+}
+
+/// Whether the branch it merged into is gone and its work is nowhere else.
+fn gone_for_good(env: &Env, rec: &BranchRec) -> Result<bool> {
+    let tip = env.tip_of(&rec.branch)?.unwrap_or_default();
+    Ok(still_there(env, &rec.branch, &target_of(env, rec)?, &tip)?.is_err())
 }
 
 /// Whether all of `b` has landed, asking the host in host mode; the inner
@@ -330,7 +341,7 @@ pub fn is_landed(
     };
     let target = target_of(env, &rec)?;
     if rec.landed_at(&tip) && env.loaded.config.land.mode == Mode::Host {
-        return Ok(on_host(env, &target, &tip)?.map(|()| true));
+        return Ok(on_host(env, b, &target, &tip)?.map(|()| true));
     }
     let (mut request, mut unread) = (None, None);
     if env.loaded.config.land.mode == Mode::Host {
@@ -341,7 +352,7 @@ pub fn is_landed(
                 {
                     unread = Some(why);
                 } else if q.state == State::Merged {
-                    unread = on_host(env, &target, &tip)?.err();
+                    unread = on_host(env, b, &target, &tip)?.err();
                 }
                 request = Some(q);
             }

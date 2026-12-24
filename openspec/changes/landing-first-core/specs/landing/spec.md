@@ -124,6 +124,12 @@ match exactly, also on a disk that ignores case.
 - **WHEN** `git paw land --all` runs later
 - **THEN** the request still targets `release`
 
+#### Scenario: Held on the way into another branch
+
+- **GIVEN** `git paw land feat/x --into release`, which held `feat/x`
+- **WHEN** it is fixed and `git paw land feat/x` runs
+- **THEN** it lands on `release`
+
 #### Scenario: The branch an earlier `--into` chose is gone
 
 - **GIVEN** that request, and `release` deleted on the remote since
@@ -168,7 +174,20 @@ Branches SHALL land in the order named, or else ordered so that branches without
 first; a branch built on another branch in the set (its parent) SHALL land after it and SHALL NOT
 replay the parent's commits. A branch built on several SHALL land after all of them, and wait when one
 of them doesn't land. A child landed in a later run than its parent SHALL NOT replay the parent's
-commits either, unless the parent got more commits after the child was made.
+commits either, unless the parent got more commits after the child was made. The parent is the
+nearest such branch: never one that another of them is built on.
+
+#### Scenario: The bottom of a stack that went on
+
+- **GIVEN** `feat/c` built on `feat/b`, built on `feat/a`, which got two commits since
+- **WHEN** all three are landed in host mode
+- **THEN** the request of `feat/c` goes into `feat/b`
+
+#### Scenario: A parent that went on and was rebased
+
+- **GIVEN** a parent that changed a file of its own again after a child was made, and that was rebased by `land` or by hand
+- **WHEN** both are landed
+- **THEN** the child lands with only its own commit, without a conflict
 
 #### Scenario: A child some days later
 
@@ -287,9 +306,21 @@ others SHALL still land.
 - **WHEN** both are landed, or only the child
 - **THEN** both together are held; the child alone goes into the parent's request, or the plan names the parent's commits
 
+#### Scenario: A parent that landed and went on
+
+- **GIVEN** a parent that landed, got another commit and is held, and a child made from that commit
+- **WHEN** both are landed
+- **THEN** the child is held too, and nothing of the parent's new work reaches the target
+
+#### Scenario: A commit moved to a branch of its own
+
+- **GIVEN** a branch whose first commit was given a branch of its own, and which was rebased onto a newer `main` without it
+- **WHEN** the plan for the new branch is shown
+- **THEN** it lands on `main`, stacked on nothing
+
 #### Scenario: Work landed again after a revert
 
-- **GIVEN** a landed branch, reverted on `main`, and a new branch made from it
+- **GIVEN** a branch that was rebased as it landed or squash-merged, reverted on `main`, and a new branch made from its old tip with a commit of its own
 - **WHEN** the plan for the new branch is shown
 - **THEN** it says that the reverted commits stay out
 
@@ -459,6 +490,18 @@ after 10 minutes for a fetch or 60 for the rest.
 - **GIVEN** a closed request, and another opened by hand from the same commit
 - **WHEN** `git paw land <branch>` runs
 - **THEN** it follows the other one, and opens none
+
+#### Scenario: Unpushed commits on a branch others land on
+
+- **GIVEN** host mode and a commit on the local `main` that `origin/main` lacks
+- **WHEN** `git paw land main --into develop` runs
+- **THEN** `main` is held, and `origin/main` hasn't moved
+
+#### Scenario: A clone behind the request's branch
+
+- **GIVEN** a clone that never landed `feat/a` and has it one commit behind the remote copy its request is from
+- **WHEN** `git paw land feat/a` runs
+- **THEN** it is fast-forwarded to the remote copy and follows that request
 
 #### Scenario: Releasing a branch others land on
 

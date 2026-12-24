@@ -7,9 +7,9 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::attempt::{Journaled, Want, prepare, stop_on_signal};
-use super::plan::{Item, Plan, target_ref, targets};
+use super::plan::{Item, Plan, lasting, target_ref, targets, undone};
 use super::type_target;
-use super::{Outcome, Went, each, hold, hold_as_is, short};
+use super::{Outcome, Went, each, hold, hold_as_is, short, tip_before};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec, ReqRec, know_login, logins};
 use crate::app::worktree::{Place, gone, in_use, place, stopped, touched};
@@ -140,6 +140,14 @@ fn read_request(
         }
         let copy = copy_of(env, b)?;
         let gone = copy.is_none();
+        // Someone added to it before it merged. One with no work of its own
+        // may be a new branch of that name.
+        let base = target_ref(env, &env.loaded.base_name()?);
+        let began = |h: &str, tip: &str| {
+            let not = std::slice::from_ref(&base);
+            env.git.is_ancestor(tip, h).unwrap_or(false)
+                && env.git.commits(tip, not).is_ok_and(|c| !c.is_empty())
+        };
         let mut here = vec![copy];
         here.push(Some(tip.to_string()).filter(|t| !t.is_empty()));
         here.retain(Option::is_some);
@@ -148,6 +156,7 @@ fn read_request(
             here.is_empty()
                 || (gone && !env.git.tip(h).is_ok_and(|t| t.is_some()))
                 || at.any(|t| env.git.is_ancestor(h, t).unwrap_or(false))
+                || (gone && began(h, tip))
         };
         // The newest comes first in a host's list, and last in this one.
         let own = reqs.iter().rev().filter(|q| q.fork != Some(true));
@@ -160,7 +169,12 @@ fn read_request(
         pushed: &pushed,
         me: &me,
     };
-    let in_history = |h: &str| env.git.is_ancestor(h, tip).unwrap_or(false);
+    let copy = copy_of(env, b)?;
+    // Another clone's push may have taken it past what is here.
+    let in_history = |h: &str| {
+        env.git.is_ancestor(h, tip).unwrap_or(false)
+            || copy.as_deref() == Some(h) && env.git.is_ancestor(tip, h).unwrap_or(false)
+    };
     let picked = pick(&reqs, &known, &in_history);
     reqs.retain(|q| q.fork != Some(true));
     Ok(Ok(match picked {
@@ -437,6 +451,8 @@ struct Look {
     /// landed before.
     upstream: Option<Sha>,
     merged_tip: Sha,
+    /// The merged branches it was stacked on.
+    past: Vec<String>,
     /// Its last request took its commits nowhere, so it needs another.
     again: Option<String>,
     action: HostAction,
@@ -530,6 +546,15 @@ fn ask_about(
     Ok(Ok((parent && new).then_some(into)))
 }
 
+/// Whether all that the branch at `local` holds of a parent merged with it.
+fn all_merged(env: &Env, parent: &BranchRec, local: &str) -> Result<bool> {
+    let (Some(merged), Some(tip)) = (&parent.landed_tip, env.tip_of(&parent.branch)?) else {
+        return Ok(false);
+    };
+    let shared = env.git.merge_base(&tip, local)?;
+    Ok(parent.landed && shared.is_some_and(|s| env.git.is_ancestor(&s, merged).unwrap_or(false)))
+}
+
 fn below(
     env: &Env,
     item: &Item,
@@ -553,10 +578,26 @@ fn below(
         under: Vec::new(),
         wait: None,
     };
+    // Built on one this clone never landed: it may have merged all the same,
+    // where this one goes.
+    if on.parent.is_none() {
+        for p in item.past.iter().chain(&item.carries) {
+            let mut prec = BranchRec::load(&*env.store, p)?;
+            if !targets(env).contains(p)
+                && ask_about(env, &mut prec)?.is_ok()
+                && prec.target.as_ref() == Some(&item.target)
+                && all_merged(env, &prec, local)?
+            {
+                on.parent = Some(p.clone());
+                break;
+            }
+        }
+    }
     let mut bases: Vec<Option<Sha>> = vec![rec.landed_tip.clone(), rec.parent_tip.clone()];
     // A parent that merged into a branch under it leaves this one on that.
     while let Some(p) = on.parent.clone().filter(|p| !on.under.contains(p)) {
         on.under.push(p.clone());
+        bases.push(tip_before(env, &p, local)?);
         let mut prec = BranchRec::load(&*env.store, &p)?;
         let mut found = None;
         if !prec.landed && !known.contains_key(&p) {
@@ -604,8 +645,12 @@ fn below(
         let before = before.filter(|l| l.target == on.target && own.contains(&l.tip));
         bases.extend(before.take(50).map(|l| Some(l.tip)));
     }
-    for sha in bases.into_iter().flatten().filter(|s| s != local) {
-        if within(&sha, local) && on.upstream.as_ref().is_none_or(|up| within(up, &sha)) {
+    for sha in bases.into_iter().flatten() {
+        // A parent that went on since is in it only up to where they part.
+        let Some(sha) = env.git.merge_base(&sha, local).unwrap_or(None) else {
+            continue;
+        };
+        if sha != local && on.upstream.as_ref().is_none_or(|up| within(up, &sha)) {
             on.upstream = Some(sha);
         }
     }
@@ -813,7 +858,7 @@ fn look(
         named: item.named,
         rewrite_remote: args.rewrite_remote,
     });
-    let action = unless_shared(env, b, &target, action);
+    let action = unless_shared(env, b, &target, (&local, remote_tip.as_deref()), action)?;
     Ok(Ok(Look {
         rec,
         local,
@@ -821,6 +866,7 @@ fn look(
         target,
         target_tip,
         parent: on.parent,
+        past: on.under.into_iter().filter(|_| on.parent_merged).collect(),
         request,
         upstream: on.upstream,
         merged_tip,
@@ -829,16 +875,37 @@ fn look(
     }))
 }
 
-/// The step for a branch, unless it rebases one that others land on.
-fn unless_shared(env: &Env, b: &str, target: &str, action: HostAction) -> HostAction {
-    if !matches!(action, HostAction::Push { rebase: true, .. }) || !targets(env).contains(b) {
-        return action;
+/// The step for a branch, now at `local` and on the remote at `copy`, unless it
+/// rebases one that others land on, or pushes commits there that nobody
+/// reviewed.
+fn unless_shared(
+    env: &Env,
+    b: &str,
+    target: &str,
+    (local, copy): (&str, Option<&str>),
+    action: HostAction,
+) -> Result<HostAction> {
+    let HostAction::Push { rebase, .. } = action else {
+        return Ok(action);
+    };
+    let remote = &env.loaded.config.land.remote;
+    if rebase && targets(env).contains(b) {
+        let reason = format!(
+            "other branches land on it, so it isn't rebased onto {remote}/{target}: merge {remote}/{target} into it first"
+        );
+        return Ok(HostAction::Hold { reason });
     }
-    let name = format!("{}/{target}", env.loaded.config.land.remote);
-    let reason = format!(
-        "other branches land on it, so it isn't rebased onto {name}: merge {name} into it first"
-    );
-    HostAction::Hold { reason }
+    if let Some(copy) = copy.filter(|_| lasting(env, b).unwrap_or(true)) {
+        let more = env.git.commits(local, &[copy.to_string()])?.len();
+        if more > 0 {
+            let q = arg(b);
+            let reason = format!(
+                "other branches land on it, and {remote}/{b} lacks {more} commit(s) it has here, which no request would show: land those from a branch of their own, or push them yourself with `git push {remote} {q}`"
+            );
+            return Ok(HostAction::Hold { reason });
+        }
+    }
+    Ok(action)
 }
 
 impl Look {
@@ -929,16 +996,17 @@ pub(super) fn plan_step(
         item.why = "its request goes there".into();
         item.carries.clear();
     }
+    (item.past, item.carries) = (item.carries.drain(..)).partition(|c| l.past.contains(c));
+    if let (HostAction::Push { rebase: true, .. }, Some(start)) = (&l.action, &l.upstream) {
+        item.leaves_out = undone(env, &l.target, start)?;
+    }
     let mut parts: Vec<String> = Vec::new();
     let mut rewrites = false;
     match &l.action {
         HostAction::Landed { since, .. } => {
             parts.push("its request merged: record it as landed".into());
-            if *since > 0 {
-                parts.push(format!(
-                    "{since} commit(s) since need a request of their own"
-                ));
-            }
+            let own = format!("{since} commit(s) since need a request of their own");
+            parts.extend((*since > 0).then_some(own));
         }
         HostAction::Hold { reason } => parts.push(format!("held: {reason}")),
         HostAction::Diverged { commits } => parts.push(format!(
@@ -1234,7 +1302,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
     rec.landed_tip = Some(l.merged_tip.clone());
     rec.merged_requests.extend(request.clone());
     rec.request = None;
-    rec.hold = None;
+    (rec.hold, rec.into) = (None, None);
     rec.target = Some(into.clone());
     rec.save(&*env.store)?;
     Landed::add(
@@ -1352,7 +1420,7 @@ fn push_one<'e>(
     }
     rec.arrived(&tip);
     rec.replaced.extend(how.lease.clone());
-    rec.target = Some(seen.target.clone());
+    (rec.target, rec.into) = (Some(seen.target.clone()), None);
     // What it sits on: the parent's remote copy, not a local tip that may
     // have commits nobody pushed yet.
     rec.parent_tip = seen.target_tip.clone().filter(|_| seen.parent.is_some());

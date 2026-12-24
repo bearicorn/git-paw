@@ -205,7 +205,10 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
     for b in parents_first {
         let rec = BranchRec::load(&*env.store, &b)?;
         let tip = env.tip_of(&b)?.unwrap_or_default();
-        let target = target_of(env, &rec)?;
+        let target = match &rec.into {
+            Some(t) if env.git.tip(&target_ref(env, t))?.is_some() => t.clone(),
+            _ => target_of(env, &rec)?,
+        };
         let parent = rec.stacked_on(&*env.store)?;
         let picked = match &offline {
             _ if !host => Ok(Pick::None),
@@ -291,10 +294,9 @@ fn row(
     recs: &Worktrees,
 ) -> Result<Row> {
     let b = rec.branch.clone();
-    let (ahead, behind) = env
-        .git
-        .ahead_behind(tip, &target_ref(env, &target))
-        .unwrap_or((0, 0));
+    // None while the target isn't there.
+    let counts = env.git.ahead_behind(tip, &target_ref(env, &target)).ok();
+    let (ahead, behind) = counts.unwrap_or((0, 0));
     let wt = wts.iter().find(|w| w.branch.as_ref() == Some(&b));
     let path = wt.map(|w| w.path.display().to_string());
     let made = recs.list.iter().find(|r| Some(&r.path) == path.as_ref());
@@ -315,7 +317,9 @@ fn row(
         !rec.landed_at(tip) && request.as_ref().is_some_and(|q| q.state == State::Merged);
     let by_name = lasting(env, &b)?;
     // One whose target has all of it by now has nothing left to hold.
-    let hold = rec.hold.filter(|h| h.tip == tip && ahead > 0);
+    let hold = rec
+        .hold
+        .filter(|h| h.tip == tip && (ahead > 0 || counts.is_none()));
     let gated = hold.as_ref().is_some_and(|h| h.kind == HoldKind::Gate);
     let gate = rec.gate;
     let held_commit = gate.as_ref().filter(|_| gated).map(|g| g.commit.clone());
@@ -382,7 +386,7 @@ fn note_others(env: &Env, rows: &mut [Row], mut looks: Vec<Look>) -> Result<()> 
     let mut held = Vec::new();
     for rec in BranchRec::all(&*env.store)? {
         let tip = env.tip_of(&rec.branch)?;
-        if !rec.landed && rec.hold.is_some_and(|h| Some(h.tip) == tip) {
+        if rec.hold.is_some_and(|h| Some(h.tip) == tip) {
             held.push(rec.branch);
         }
     }

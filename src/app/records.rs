@@ -236,6 +236,8 @@ pub struct BranchRec {
     pub branch: String,
     /// Where it lands.
     pub target: Option<String>,
+    /// Where `--into` sent it, until it lands or is pushed there.
+    pub into: Option<String>,
     /// The branch it was stacked on.
     pub parent: Option<String>,
     /// The parent's tip when it was stacked.

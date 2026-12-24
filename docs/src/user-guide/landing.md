@@ -117,6 +117,10 @@ When you name a branch built on another that hasn't landed, and leave that one o
 feat/search, which it is built on and which haven't landed`. It says the same of a branch others
 land on, such as for a fix that lands on `release` but was made from `main`.
 
+When a branch has commits that landed there before and were undone since, the plan says `leaves out
+the commits of feat/search, which landed on main and were undone or changed there since`: if
+they were reverted, revert that to bring them back.
+
 A branch that changes git-paw's own config is marked `changes .git-paw/config.toml, which counts only
 once it has landed`: this landing still goes by the copy on the base branch, so a branch can't loosen
 the gate it has to pass.
@@ -161,14 +165,15 @@ branch`.
 moves only those that would land on the default branch: a fix whose type lands on `release` still
 goes there. In host mode a stacked branch's request still targets its parent, except that `--into`
 with only the child named goes past a parent git-paw hasn't recorded for it yet. git-paw refuses
-when the `--into` branch doesn't exist, and names the `git branch` command to make it.
+when the `--into` branch doesn't exist, and names the `git branch` command to make it. A branch held
+on the way goes there too when you land it again without the flag; another `--into` moves it.
 
 ## Order and stacking
 
 A branch is **stacked** on another when the other's tip is in its history and the other has commits
 the base lacks. A parent that got more commits since still counts, while the child holds commits
 that were made on it and that neither the base nor the branch either of them lands on has, also
-after `land` or you rebased the parent onto something newer. Its
+after `land` or you rebased the parent, but not for commits you moved out of it. Its
 **parent** is the nearest such branch, or the one git-paw recorded, unless you put a branch in
 between or moved it onto another. A child always lands after its parent, and the child's rebase
 skips the parent's commits, so they land once. A branch built on several others, by merging them in,
@@ -246,11 +251,14 @@ of its own, or of a parent that had moved on by the time it landed, that the tar
 reverted since is applied again, and one that differs, even only in its spacing, stops at a conflict
 rather than being taken for the same. One the target took as it is, under the same id, as a
 fast-forward or a merge commit does, stays out once reverted, as in any git rebase: revert the
-revert to bring it back.
+revert to bring it back. So does what `land` recorded as landed before from this branch, or from the
+one it was made from.
 
 **Branches others land on.** The default branch and the ones your types name as `land` or `base` are
 never rebased. `git paw land main --into release` lands when `release` only has to move forward, and
-holds `main` otherwise.
+holds `main` otherwise. In host mode such a branch, or one `--into` was used on, is held too while it
+has commits here that its remote copy lacks, since pushing them would put them there without a request:
+land those from a branch of their own, or push them yourself.
 
 **Merge commits.** A rebase leaves merge commits out. When one holds changes of its own, such as a
 conflict someone resolved in it, git-paw holds the branch rather than lose them: `its merge commit
@@ -517,7 +525,8 @@ When a parent's request merges, git-paw restacks each child onto the target:
 So run `git paw land` before you delete a merged parent's branch yourself: a host may close the
 requests that still target it (see [host presets](host-presets.md#deleting-pushed-branches-delete_remote)
 for GitHub and GitLab). `git paw clean` waits for that by itself. When the parent is already gone,
-here and on the host, git-paw asks the host about it and restacks the child all the same.
+here and on the host, git-paw asks the host about it and restacks the child all the same. So it does
+in a clone that still has the parent but never landed it.
 
 Merging a child's request into its parent after the parent itself merged takes the child's commits
 nowhere: only the parent's old branch gets them. git-paw sees that, and the next `land` opens a new

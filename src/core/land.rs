@@ -21,16 +21,20 @@ pub struct Cand {
     pub named: Option<usize>,
 }
 
-/// Each branch's parent: the nearest other branch whose tip is in its
-/// history and that is ahead of the base. `contains(x, y)` says whether x's
-/// tip is in y's history.
+/// Each branch's parent: the nearest other branch that it is built on and that
+/// is ahead of the base, so never one under another of them, however far that
+/// one went on since. `contains(x, y)` says whether y is built on x.
 pub fn parents(cands: &[Cand], contains: &dyn Fn(&str, &str) -> bool) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for y in cands {
-        let best = cands
-            .iter()
-            .filter(|x| x.name != y.name && x.ahead > 0)
-            .filter(|x| contains(&x.name, &y.name) && !contains(&y.name, &x.name))
+        let on = |x: &str, y: &str| contains(x, y) && !contains(y, x);
+        let mut below: Vec<&Cand> = (cands.iter())
+            .filter(|x| x.name != y.name && x.ahead > 0 && on(&x.name, &y.name))
+            .collect();
+        let all = below.clone();
+        below.retain(|x| !all.iter().any(|z| on(&x.name, &z.name)));
+        let best = below
+            .into_iter()
             .max_by(|a, b| a.ahead.cmp(&b.ahead).then_with(|| b.name.cmp(&a.name)));
         if let Some(x) = best {
             out.insert(y.name.clone(), x.name.clone());
@@ -466,6 +470,13 @@ mod tests {
             ..worked
         };
         assert!(has_landed(&asked(true)) && !has_landed(&asked(false)));
+    }
+
+    #[test]
+    fn a_parent_is_never_one_under_another_however_far_that_went_on() {
+        let contains = |x: &str, y: &str| x < y;
+        let cands = [c("a", 9, None), c("b", 2, None), c("c", 3, None)];
+        assert_eq!(parents(&cands, &contains)["c"], "b");
     }
 
     #[test]

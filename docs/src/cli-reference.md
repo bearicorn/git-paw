@@ -340,7 +340,8 @@ leaves the tip out of the target), or when its tip is in its target and it has c
 branch with commits since it landed has not landed. In local mode neither has one whose landing you
 undid on the target. In host mode neither has one that merged into its parent after the parent itself
 had merged: the next `land` opens a new request for it. When the branch it landed on is gone, it has
-landed once the default branch has its work; until then `clean` keeps it and says so.
+landed once the branch its type lands on, or the default branch, has its work. Until then `clean`
+keeps it, and in host mode says so; name it to give it up, which leaves the branch.
 
 When a worktree's folder is already gone, `clean` still runs its `on_remove` hook, from the main
 checkout, frees its port slot and drops its record; the branch stays unless it landed. A branch whose
@@ -383,7 +384,7 @@ gate of a branch git-paw follows, and says how many commits' output went.
 | 0 | Done, or nothing to clean. |
 | 1 | An error, such as a state folder it can't write. |
 | 2 | A named branch git-paw doesn't know. |
-| 3 | Something was kept that should have gone: a process works in the worktree, a rebase or bisect is stopped there, a `land` is running onto its branch's target, or it holds work that is nowhere else, such as uncommitted changes you didn't agree to drop; or a branch's request couldn't be read, its `on_remove` hook failed, or its remote copy couldn't be deleted. |
+| 3 | Something was kept that should have gone: a process works in the worktree, a rebase or bisect is stopped there, a `land` is running onto its branch's target, or it holds work that is nowhere else, such as uncommitted changes you didn't agree to drop; or a branch's request couldn't be read, the branch it landed on is gone or couldn't be asked for, its `on_remove` hook failed, or its remote copy couldn't be deleted. |
 
 ## `git paw doctor`
 

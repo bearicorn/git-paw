@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::attempt::{Journaled, Want, prepare, submodules};
 use super::plan::{Item, Plan};
-use super::{Outcome, Went, each, short};
+use super::{Outcome, Went, each, short, tip_before};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec};
 use crate::app::worktree::{gone, stopped};
@@ -115,10 +115,17 @@ fn one<'e>(
     }
     // Rebase onto the target unless the branch already sits on it; a stacked
     // branch whose parent was rebased here skips the parent's old commits.
-    let parent_old = match item.parent.as_ref().and_then(|p| from.get(p)) {
-        Some(sha) => Some(sha.clone()),
-        None => landed_under(env, item, from, &old, &target_tip)?,
-    };
+    let mut parent_old = None;
+    if let Some(p) = &item.parent {
+        parent_old = match from.get(p) {
+            Some(was) if env.git.is_ancestor(was, &old)? => Some(was.clone()),
+            // It went on since, or was rebased by hand.
+            _ => tip_before(env, p, &old)?,
+        };
+    }
+    if parent_old.is_none() {
+        parent_old = landed_under(env, item, from, &old, &target_tip)?;
+    }
     let rebase = parent_old.is_some() || !env.git.is_ancestor(&target_tip, &old)?;
     let want = Want {
         old: &old,
@@ -188,7 +195,7 @@ fn one<'e>(
 /// to there its commits are that branch's, which the target has already. Of a
 /// branch that had more commits by then, that goes for this run only (`from`
 /// has the tips it rebased): later, the target may have undone them.
-fn landed_under(
+pub(super) fn landed_under(
     env: &Env,
     item: &Item,
     from: &BTreeMap<String, Sha>,
@@ -225,7 +232,7 @@ fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str
     let mut rec = BranchRec::load(&*env.store, &item.branch)?;
     (rec.landed, rec.cleaned) = (true, false);
     rec.landed_tip = Some(tip.to_string());
-    rec.hold = None;
+    (rec.hold, rec.into) = (None, None);
     rec.target = Some(item.target.clone());
     rec.save(&*env.store)?;
     Landed::add(

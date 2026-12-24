@@ -74,9 +74,6 @@ pub enum Lease {
     Expect(Option<Sha>),
 }
 
-/// A tip a branch had before a rebase, and the commits it was rebased onto since.
-pub type Before = (Sha, Vec<Sha>);
-
 /// What moved a branch to a tip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Move {
@@ -187,10 +184,9 @@ pub trait Git {
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
     /// A branch's log, newest first: each tip it had, and what moved it there.
     fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>>;
-    /// Per branch, the tips its own commits gave it before a rebase took it
-    /// elsewhere, as its log has them, each with the commits it was rebased
-    /// onto since. One it was put back on counts from there.
-    fn rebased(&self) -> Result<BTreeMap<String, Vec<Before>>>;
+    /// Per branch, the tips its own commits gave it before its last rebase, as
+    /// its log has them. One it was put back on counts from there.
+    fn rebased(&self) -> Result<BTreeMap<String, Vec<Sha>>>;
     /// The commits of `rev` that none of `not` has.
     fn commits(&self, rev: &str, not: &[String]) -> Result<Vec<Sha>>;
     /// Local branches that hold any commit of `rev` that none of `not` has.

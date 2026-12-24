@@ -175,7 +175,9 @@ Without `target`, git-paw can't tell that a request targets the wrong branch, an
 
 `git paw status` shows the same problem on the branch's line, `its request is unclear: …`, and
 as `request_error` in `--json`. `clean` keeps everything of a branch whose request it can't read
-and exits 3, unless git-paw recorded it as landed or its commits are in the target.
+and exits 3, unless git-paw recorded it as landed or its commits are in the target. One that landed
+on another branch than the default one also stays when the remote can't be asked whether it still
+has that branch.
 
 ### Where `state` runs
 

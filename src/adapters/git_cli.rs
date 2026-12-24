@@ -10,9 +10,7 @@ use crate::adapters::REPO_VARS;
 use crate::adapters::clock_sys::awake_now;
 use crate::adapters::procs_unix::{Pump, Signals, drain};
 use crate::error::{PawError, Result};
-use crate::ports::{
-    Before, BranchInfo, Git, Lease, MergeTree, Move, RebaseOutcome, Sha, WorktreeEntry,
-};
+use crate::ports::{BranchInfo, Git, Lease, MergeTree, Move, RebaseOutcome, Sha, WorktreeEntry};
 
 /// Runs `git` in one repository.
 pub struct SystemGit {
@@ -337,14 +335,13 @@ fn parse_worktrees(text: &str) -> Vec<WorktreeEntry> {
     list
 }
 
-/// The tips in a branch's log, newest first, from before a rebase, each with
-/// what it was rebased onto since.
-fn before(log: &[(&str, &str)]) -> Vec<Before> {
-    let (mut found, mut onto, mut i) = (Vec::new(), Vec::new(), 0);
+/// The tips in a branch's log, newest first, from before its last rebase.
+fn before(log: &[(&str, &str)]) -> Vec<Sha> {
+    let (mut found, mut rebased, mut i) = (Vec::new(), false, 0);
     while let Some((sha, why)) = log.get(i) {
         i += 1;
-        let how = moved(why);
-        if why.to_lowercase().contains("reset") {
+        // Git's own words only: a commit's subject or a name may say "reset".
+        if why.starts_with("reset:") || why.starts_with("branch: Reset to") {
             // What it had between is undone.
             match log[i..].iter().position(|(s, _)| s == sha) {
                 Some(n) => i += n,
@@ -352,12 +349,10 @@ fn before(log: &[(&str, &str)]) -> Vec<Before> {
             }
             continue;
         }
-        if how != Move::Other && !onto.is_empty() {
-            found.push(((*sha).to_string(), onto.clone()));
+        if rebased {
+            found.push((*sha).to_string());
         }
-        if let Move::Rebased(to) = how {
-            onto.push(to);
-        }
+        rebased |= matches!(moved(why), Move::Rebased(_));
     }
     found
 }
@@ -832,7 +827,7 @@ impl Git for SystemGit {
         Ok(out.stdout.lines().filter_map(split).collect())
     }
 
-    fn rebased(&self) -> Result<BTreeMap<String, Vec<Before>>> {
+    fn rebased(&self) -> Result<BTreeMap<String, Vec<Sha>>> {
         let out = self.raw(
             &self.dir,
             &["log", "-g", "--branches", "--format=%gD%x09%H%x09%gs"],
@@ -1045,6 +1040,27 @@ impl Git for SystemGit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reset_undoes_what_a_branch_had_and_the_word_in_a_message_does_not() {
+        let rebase = "rebase (finish): refs/heads/feat/reset onto abc";
+        let log = |back: &'static str| {
+            before(&[
+                ("5", "commit: reset: the form"),
+                ("4", rebase),
+                ("3", "commit: a"),
+                ("2", back),
+                ("1", "commit: undone"),
+                ("2", "commit: b"),
+                ("0", "branch: Created from main"),
+            ])
+        };
+        let all = ["3", "2", "1", "2", "0"];
+        for back in ["reset: moving to HEAD~1", "branch: Reset to HEAD~1"] {
+            assert_eq!(log(back), ["3", "2", "0"], "{back}");
+        }
+        assert_eq!(log("commit: reset: moving"), all);
+    }
 
     #[test]
     fn a_branchs_log_tells_commits_and_rebases_from_mere_moves() {
