@@ -9,10 +9,10 @@ use serde::Serialize;
 use crate::app::Env;
 use crate::app::checks::{kept, word};
 use crate::app::land::host::{next_action, request_of};
-use crate::app::land::plan::{Item, Look, forecast, lasting, no_target, target_ref};
+use crate::app::land::plan::{Item, Look, forecast, lasting, no_target, others, target_ref, under};
 use crate::app::land::{files_line, has_landed, target_of};
 use crate::app::leftovers::{self, Kind};
-use crate::app::records::{BranchRec, HoldKind, Worktrees, depth};
+use crate::app::records::{BranchRec, HoldKind, Worktrees, depth, logins};
 use crate::app::worktree::in_use;
 use crate::args::StatusArgs;
 use crate::config::Mode;
@@ -80,6 +80,9 @@ pub struct Row {
     /// An earlier request of it merged, and it still has to land.
     #[serde(skip)]
     pub sent: bool,
+    /// `target` is on record, not only what its type says.
+    #[serde(skip)]
+    pub placed: bool,
     /// A bare `land` leaves it out: others land on it, or it may be someone
     /// else's.
     #[serde(skip)]
@@ -193,6 +196,7 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
     }
     let wts = env.git.worktrees()?;
     let recs = Worktrees::load(&*env.store)?;
+    let (all, me) = (env.git.branches()?, logins(env)?);
     let (mut rows, mut looks) = (Vec::new(), Vec::new());
     // What happens to a branch depends on the ones it is stacked on.
     let mut known = BTreeMap::new();
@@ -216,7 +220,10 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
             None if parent.is_none() => Some(no_target(env, &target, &env.loaded.base_name()?)?),
             _ => None,
         };
+        let placed = rec.target.is_some();
         let sent = !(rec.landed || rec.merged_requests.is_empty());
+        let info = all.iter().find(|x| x.name == b);
+        let theirs = info.and_then(|i| others(env, i, Some(&rec), &me, &recs.list));
         let mut row = row(env, rec, &tip, target.clone(), request, &wts, &recs)?;
         row.request_error = picked.as_ref().map_or_else(|e| Some(e.clone()), unclear);
         row.no_target = no_target;
@@ -243,7 +250,8 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
             }
             _ => None,
         };
-        row.sent = sent;
+        (row.sent, row.placed) = (sent, placed);
+        row.by_name |= theirs.is_some();
         row.next = next_step(&row, action.as_ref());
         rows.push(row);
         looks.push(Look {
@@ -254,15 +262,6 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
         });
     }
     note_others(env, &mut rows, looks)?;
-    let held = |b: &str| rows.iter().find(|r| r.waiting.iter().any(|w| w == b));
-    let next: Vec<Option<String>> = rows
-        .iter()
-        .map(|r| held(&r.branch).filter(|_| r.hold.is_none()))
-        .map(|p| p.map(|p| format!("waits for {}, which is held", p.branch)))
-        .collect();
-    for (r, waits) in rows.iter_mut().zip(next) {
-        r.next = waits.unwrap_or(std::mem::take(&mut r.next));
-    }
     rows.sort_by(|a, b| {
         let key = |r: &Row| (r.hold.is_none(), r.landed);
         key(a).cmp(&key(b)).then_with(|| a.branch.cmp(&b.branch))
@@ -314,10 +313,9 @@ fn row(
     // Merged on the host, but for `land` to record and act on.
     let to_record =
         !rec.landed_at(tip) && request.as_ref().is_some_and(|q| q.state == State::Merged);
-    let opened = rec.request.as_ref().is_some_and(|q| q.opened);
-    let ours = opened || rec.set_upstream || made.is_some_and(|m| m.made_branch);
-    let by_name = lasting(env, &b)? || !ours;
-    let hold = rec.hold.filter(|h| h.tip == tip);
+    let by_name = lasting(env, &b)?;
+    // One whose target has all of it by now has nothing left to hold.
+    let hold = rec.hold.filter(|h| h.tip == tip && ahead > 0);
     let gated = hold.as_ref().is_some_and(|h| h.kind == HoldKind::Gate);
     let gate = rec.gate;
     let held_commit = gate.as_ref().filter(|_| gated).map(|g| g.commit.clone());
@@ -357,11 +355,12 @@ fn row(
         in_use: busy,
         landed: landed && !to_record,
         cleaned: rec.cleaned && rec.pushed.is_empty(),
-        lasts: lasting(env, &b)?,
+        lasts: by_name,
         request,
         request_error: None,
         no_target: None,
         sent: false,
+        placed: false,
         by_name,
         to_record,
         next: String::new(),
@@ -380,18 +379,37 @@ fn note_others(env: &Env, rows: &mut [Row], mut looks: Vec<Look>) -> Result<()> 
         within.insert(l.branch.clone(), env.git.branches_within(&l.tip)?);
     }
     let (standing, _) = forecast(env, &looks, &within)?;
+    let mut held = Vec::new();
+    for rec in BranchRec::all(&*env.store)? {
+        let tip = env.tip_of(&rec.branch)?;
+        if !rec.landed && rec.hold.is_some_and(|h| Some(h.tip) == tip) {
+            held.push(rec.branch);
+        }
+    }
+    let tips = looks.iter().map(|l| (l.branch.clone(), l.tip.clone()));
+    let on = under(env, &tips.collect(), &within)?;
     for r in rows {
         if let Some(s) = standing.get(&r.branch) {
             r.target_conflicts.clone_from(&s.target_conflicts);
             r.collides_with.clone_from(&s.collides_with);
         }
         if r.hold.is_some() {
-            let tip = looks.iter().find(|l| l.branch == r.branch).map(|l| &l.tip);
-            r.waiting = looks
+            let on_it = on.iter().filter(|(_, under)| under.contains(&r.branch));
+            r.waiting = on_it.map(|(b, _)| b.clone()).collect();
+        } else if let Some(p) = on
+            .get(&r.branch)
+            .and_then(|u| u.iter().find(|p| held.contains(p)))
+            && !r.to_record
+        {
+            r.next = format!("waits for {p}, which is held");
+        } else if let Some([p, ..]) = on.get(&r.branch).map(Vec::as_slice)
+            && looks
                 .iter()
-                .filter(|l| Some(&l.tip) != tip && within[&l.branch].contains(&r.branch))
-                .map(|l| l.branch.clone())
-                .collect();
+                .any(|l| l.branch == r.branch && l.parent.is_none())
+            && !r.placed
+            && r.next.starts_with("git paw land ")
+        {
+            r.next = format!("{}; it is built on {p}, which hasn\'t landed", r.next);
         }
     }
     Ok(())
@@ -473,8 +491,8 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
         _ => {}
     }
     match &r.request {
-        Some(q) if q.target.as_ref().is_some_and(|t| *t != r.target) => {
-            format!("git paw land {b} (moves its request to {})", r.target)
+        Some(q) if r.placed && q.target.as_ref().is_some_and(|t| *t != r.target) => {
+            format!("git paw land {b} (moves its request to {})", arg(&r.target))
         }
         Some(q) if q.checks.as_deref() == Some("failing") => format!(
             "fix the failing checks ({}), commit, then: git paw land {b}",

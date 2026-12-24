@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::app::Env;
 use crate::app::land::host::{request_of, went_on};
 use crate::app::land::plan::lasting;
-use crate::app::land::{has_landed, target_of};
+use crate::app::land::{has_landed, still_there, target_of};
 use crate::app::records::{BranchRec, Journal, WorktreeRec, Worktrees, branch_key, depth, read};
 use crate::app::worktree::{Place, at_risk, place, stopped, tear_down};
 use crate::args::CleanArgs;
@@ -304,6 +304,19 @@ fn landing_lock(env: &Env, rec: &BranchRec) -> Result<Option<Box<dyn LockGuard>>
     lock(&target_of(env, rec)?)
 }
 
+/// As [`still_there`], with the remote asked first whether a target other than
+/// the default branch is still there.
+fn on_host(env: &Env, target: &str, tip: &str) -> Result<std::result::Result<(), String>> {
+    let (remote, base) = (&env.loaded.config.land.remote, env.loaded.base_name()?);
+    if target != base
+        && let Err(e) = env.git.fetch(remote, &[target.to_string(), base])
+    {
+        let why = format!("{remote} couldn't be asked whether it still has {target}: {e}");
+        return Ok(Err(why));
+    }
+    still_there(env, target, tip)
+}
+
 /// Whether all of `b` has landed, asking the host in host mode; the inner
 /// error is why the host couldn't say.
 pub fn is_landed(
@@ -315,10 +328,10 @@ pub fn is_landed(
     let Some(tip) = env.tip_of(b)? else {
         return Ok(Ok(rec.landed));
     };
-    if rec.landed_at(&tip) && env.loaded.config.land.mode == Mode::Host {
-        return Ok(Ok(true));
-    }
     let target = target_of(env, &rec)?;
+    if rec.landed_at(&tip) && env.loaded.config.land.mode == Mode::Host {
+        return Ok(on_host(env, &target, &tip)?.map(|()| true));
+    }
     let (mut request, mut unread) = (None, None);
     if env.loaded.config.land.mode == Mode::Host {
         match request_of(env, b, &target, &rec, &tip)? {
@@ -327,6 +340,8 @@ pub fn is_landed(
                     && let Err(why) = went_on(env, &rec, &q, &tip)?
                 {
                     unread = Some(why);
+                } else if q.state == State::Merged {
+                    unread = on_host(env, &target, &tip)?.err();
                 }
                 request = Some(q);
             }

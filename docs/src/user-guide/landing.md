@@ -113,9 +113,9 @@ so they `merge cleanly`. `feat/search` and `fix/typo` both rewrite the first lin
 so the later of the two, `fix/typo`, will need its conflict resolved.
 
 When you name a branch built on another that hasn't landed, and leave that one out, the plan says so
-(in host mode only when that one has no request yet, since the child's request then goes into it):
-`takes along the commits of feat/search, which it is built on and which haven't landed`. It says the
-same of a branch others land on, such as for a fix that lands on `release` but was made from `main`.
+(in host mode not when the child's request goes into that one): `takes along the commits of
+feat/search, which it is built on and which haven't landed`. It says the same of a branch others
+land on, such as for a fix that lands on `release` but was made from `main`.
 
 A branch that changes git-paw's own config is marked `changes .git-paw/config.toml, which counts only
 once it has landed`: this landing still goes by the copy on the base branch, so a branch can't loosen
@@ -167,12 +167,13 @@ when the `--into` branch doesn't exist, and names the `git branch` command to ma
 
 A branch is **stacked** on another when the other's tip is in its history and the other has commits
 the base lacks. A parent that got more commits since still counts, while the child holds commits
-that were made on it and that the base lacks. Its **parent** is the nearest such branch, or the one
-git-paw recorded, unless you put a branch in between. A child always lands after its parent, and the
-child's rebase skips the parent's commits, so they land once. A branch built on several others, by
-merging them in, lands after all of them, and is held when one of them is. git-paw reads where a
-commit was made from the branch's own log in this clone, which git keeps unless
-`core.logAllRefUpdates` is off.
+that were made on it and that neither the base nor the branch either of them lands on has, also
+after `land` or you rebased the parent onto something newer. Its
+**parent** is the nearest such branch, or the one git-paw recorded, unless you put a branch in
+between or moved it onto another. A child always lands after its parent, and the child's rebase
+skips the parent's commits, so they land once. A branch built on several others, by merging them in,
+lands after all of them, and is held when one of them is. git-paw reads where a commit was made from
+the branch's own log in this clone, which git keeps unless `core.logAllRefUpdates` is off.
 
 The order:
 
@@ -181,9 +182,11 @@ The order:
   fewer other branches, then those with fewer conflicting paths, then by name.
 
 In host mode a child's request targets its parent, not the base, also when you name only the child
-and the parent's request is already on the host. git-paw remembers the parent across days until the
-parent lands. In local mode a child that lands on another branch than its parent, such as a fix for
-`release` built on a feature for `develop`, leaves the parent's commits out when both land together.
+and the parent's request is already on the host. A child you name alone that is built on several
+such branches, none of them on top of the others, goes to its own target instead, and the plan names
+whose commits it takes along. git-paw remembers the parent across days until the parent lands. In
+local mode a child that lands on another branch than its parent, such as a fix for `release` built
+on a feature for `develop`, leaves the parent's commits out when both land together.
 
 ## The forecast
 
@@ -491,13 +494,13 @@ How git-paw tells which request is the branch's, including one you opened by han
 A branch you name is rebased when it lacks its target's latest commit. A bare run leaves an open
 request's branch where it is, unless its parent merged or moved, or the host says it conflicts.
 
-`git paw status` shows each request's state, checks and link, and the next step. That is
-`git paw land <branch>` with what it will do, such as `(pushes its new commits)` or `(rebases it and
-pushes)`, whenever there is something to push, and with `--rewrite-remote` when that would replace
-commits git-paw didn't push. Otherwise it is
-`fix the failing checks (test), commit, then: git paw land <branch>`,
-`address the review, commit, then: git paw land <branch>`, or
-`waiting for review and merge on the host`.
+`git paw status` shows each request's state, checks and link, and the next step. That is `git paw
+land <branch>` with what it will do, such as `(pushes its new commits)` or `(rebases it and
+pushes)`, or `(moves its request to main)`, whenever there is something to push or a request to
+move, and with `--rewrite-remote` when that would replace commits git-paw didn't push. Otherwise it
+is `fix the failing checks (test), commit, then: git paw land <branch>`, `address the review,
+commit, then: git paw land <branch>`, `waits for feat/search, which is held`, or `waiting for review
+and merge on the host`.
 
 ### Restacking after a merge
 
@@ -555,7 +558,8 @@ reviewer committed a suggestion, or the host merged the target in.
 ### When the host doesn't answer
 
 A host command that fails, or takes longer than two minutes, holds the branch with the reason. A
-push the remote refuses does too. Nothing is lost, and the next `land`, bare or named, tries again.
+push the remote refuses does too. Nothing is lost, and the next `land` that names the branch tries
+again; a bare one does too once the branch has a request.
 After one host command got no answer in that time, the rest of the run doesn't wait for the host again.
 
 git's own commands have a limit too: 10 minutes for a fetch, and 60 for a push, a rebase or making a

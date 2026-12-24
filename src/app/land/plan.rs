@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::host::{HostStep, plan_step};
+use super::type_target;
 use crate::app::Env;
 use crate::app::records::{BranchRec, HoldKind, Landed, LandedRec, WorktreeRec, Worktrees, logins};
 use crate::args::LandArgs;
@@ -17,7 +18,7 @@ use crate::core::land::{
 use crate::core::ticks;
 use crate::error::{PawError, Result};
 use crate::output::Output;
-use crate::ports::{BranchInfo, Move, Sha};
+use crate::ports::{Before, BranchInfo, Move, Sha};
 use crate::util::{arg, names as listed};
 
 /// For each branch, some others.
@@ -55,6 +56,9 @@ pub struct Item {
     /// Unlanded branches it is built on that this landing doesn't take: their
     /// commits go along with it.
     pub carries: Vec<String>,
+    /// Branches whose commits it has that landed there before, which the target
+    /// has undone or changed since: the rebase leaves those commits out.
+    pub leaves_out: Vec<String>,
     /// It changes git-paw's own config, which counts only once it has landed.
     pub changes_config: bool,
     /// What host mode will do with it, as its request and remote copy stand.
@@ -157,7 +161,7 @@ fn ahead_of_base(env: &Env, base_ref: &str, base: &str) -> Result<Vec<String>> {
 }
 
 /// Why a bare landing leaves a branch to someone else.
-fn others(
+pub fn others(
     env: &Env,
     info: &BranchInfo,
     rec: Option<&BranchRec>,
@@ -483,22 +487,20 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             .git
             .ahead_behind(&tips[b], &target_ref(env, &t.branch))
             .unwrap_or((0, 0));
-        let mut carries = on[b].clone();
-        if stack.get(b).is_none_or(|p| !tips.contains_key(p)) {
-            carries.extend(strays(env, &tips[b], &t.branch, &carries)?);
-        }
-        let told = |x: &str| x == b || carries.iter().any(|c| c == x);
-        // Its parent on record may have been taken from under it by hand.
-        let is_in = |x: &str| {
-            let on = on[b].iter().any(|o| o == x);
-            !on || holds(x, b) || leans[b].iter().any(|l| l == x)
+        let strays = match stack.get(b) {
+            Some(p) if tips.contains_key(p) => Vec::new(),
+            _ => strays(env, b, &tips[b], &t.branch)?,
         };
-        let carries: Vec<String> = carries
+        let told = |x: &str| x == b || on[b].iter().chain(&strays).any(|c| c == x);
+        // Its parent on record may have been taken from under it by hand.
+        let is_in = |x: &str| holds(x, b) || leans[b].iter().any(|l| l == x);
+        let mut carries: Vec<String> = on[b]
             .iter()
-            .filter(|x| !tips.contains_key(*x) && is_in(x))
+            .filter(|x| !tips.contains_key(*x) && !strays.contains(x) && is_in(x))
             .filter(|x| !arrived(env, x, &t.branch, &told))
             .cloned()
             .collect();
+        carries.extend(strays);
         items.push(Item {
             branch: b.clone(),
             tip: tips[b].clone(),
@@ -517,6 +519,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
                 Some(_) if host => Vec::new(),
                 _ => carries,
             },
+            leaves_out: undone(env, &tips[b], &t.branch)?,
             changes_config: changed
                 .get(b)
                 .is_some_and(|c| c.iter().any(|p| p == REPO_FILE)),
@@ -595,19 +598,56 @@ fn arrived(env: &Env, b: &str, target: &str, told: &dyn Fn(&str) -> bool) -> boo
     done().unwrap_or(false)
 }
 
-/// The branches others land on that brought commits into one that lands on
-/// another of them, which lacks those: a fix for `release` started from `main`.
-fn strays(env: &Env, tip: &str, target: &str, known: &[String]) -> Result<Vec<String>> {
-    let mut not = vec![target_ref(env, target)];
-    if env.git.tip(&not[0])?.is_none() {
+/// The branches with commits under `tip` that landed on `target` before and that
+/// it doesn't hold as they landed: merging them again would bring something
+/// back. One whose lines it changed since conflicts, and isn't told of.
+fn undone(env: &Env, tip: &str, target: &str) -> Result<Vec<String>> {
+    let on = target_ref(env, target);
+    if env.git.tip(&on)?.is_none() {
         return Ok(Vec::new());
     }
-    let all = env.git.commits(tip, &not)?.len();
+    let own = env.git.commits(tip, std::slice::from_ref(&on))?;
+    let mut found = Vec::new();
+    let before = Landed::load(&*env.store)?.list.into_iter().rev();
+    for l in before.filter(|l| l.target == target).take(50) {
+        let was = l.from.unwrap_or(l.tip);
+        if !own.contains(&was) {
+            continue;
+        }
+        let again = env.git.merge_tree(&on, &was)?.tree;
+        if again.is_some() && again != env.git.merge_tree(&on, &on)?.tree {
+            found.push(l.branch);
+        }
+    }
+    Ok(found)
+}
+
+/// The branches others land on that brought commits into `b`, whose own target
+/// lacks them: a fix for `release` started from `main`. One that has only what
+/// was committed on `b`, since `b` landed there too, brought nothing.
+fn strays(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<String>> {
+    let mut not = vec![target_ref(env, target)];
+    // A release of `develop` is no fix cut from `release`, which has its work.
+    if targets(env).iter().any(|t| t == b) || env.git.tip(&not[0])?.is_none() {
+        return Ok(Vec::new());
+    }
+    let all = env.git.commits(tip, &not)?;
+    let moves = env.git.moves(b)?;
+    let mut own = BTreeSet::new();
+    for (sha, how) in moves {
+        match how {
+            Move::Made => own.extend([sha]),
+            Move::Rebased(onto) => own.extend(env.git.commits(&sha, &[onto]).unwrap_or_default()),
+            Move::Other => {}
+        }
+    }
+    let made = |sha: &Sha| own.contains(sha);
     let mut found = Vec::new();
     for t in targets(env) {
-        if all > 0 && !known.contains(&t) && target_tip(env, &t)?.is_some() {
+        if target_tip(env, &t)?.is_some() {
             not.push(target_ref(env, &t));
-            if env.git.commits(tip, &not)?.len() < all {
+            let left = env.git.commits(tip, &not)?;
+            if all.iter().any(|sha| !left.contains(sha) && !made(sha)) {
                 found.push(t);
             }
             not.pop();
@@ -662,7 +702,7 @@ fn sent_parent(
 
 /// For each branch, the unlanded ones it was started from that have moved on
 /// since, so that their tips aren't in it: it holds commits that were made on
-/// them, by their logs, and that no branch others land on has.
+/// them, by their logs, and that neither its own target nor theirs has.
 fn leans_on(
     env: &Env,
     tips: &BTreeMap<String, Sha>,
@@ -671,30 +711,62 @@ fn leans_on(
     within: &Names,
 ) -> Result<Names> {
     let (landed, lasting) = (env.git.branches_within(into)?, targets(env));
-    let mut not = vec![into.to_string()];
-    for t in &lasting {
-        if target_tip(env, t)?.is_some() {
-            not.push(target_ref(env, t));
-        }
-    }
+    let left = env.git.rebased()?;
     let mut on = Names::new();
     for (b, tip) in tips {
+        let to = type_target(env, b)?;
+        let mut not = vec![into.to_string()];
+        if target_tip(env, &to)?.is_some() {
+            not.push(target_ref(env, &to));
+        }
         let has: BTreeSet<Sha> = env.git.commits(tip, &not)?.into_iter().collect();
+        // One rebased onto something newer since, by `land` or by hand, still
+        // has the work this one is built on. One rebased in place may have
+        // dropped it.
+        let on_old = |l: &[Before]| {
+            l.iter().any(|(sha, onto)| {
+                has.contains(sha)
+                    && !onto
+                        .iter()
+                        .all(|o| env.git.is_ancestor(o, sha).unwrap_or(true))
+            })
+        };
+        let rebased: BTreeSet<&String> =
+            (left.iter().filter(|(_, l)| on_old(l)).map(|(p, _)| p)).collect();
+        let mut near = env.git.sharing(tip, &not)?;
+        near.extend(rebased.iter().map(|p| (*p).clone()));
+        near.sort();
+        near.dedup();
         let mut under = Vec::new();
-        for p in env.git.sharing(tip, &not)? {
+        for p in near {
             let passed = p == *b
                 || within[b].contains(&p)
                 || within.get(&p).is_some_and(|w| w.contains(b))
                 || landed.contains(&p)
                 || in_target.contains(&p)
                 || lasting.contains(&p)
-                || p.starts_with("paw/")
-                || BranchRec::load(&*env.store, &p)?.landed;
+                || p.starts_with("paw/");
             if passed {
                 continue;
             }
+            // What it landed where it belongs isn't its own any more, unlike
+            // what only a branch such as `staging` has.
+            let (rec, home) = (BranchRec::load(&*env.store, &p)?, type_target(env, &p)?);
+            if rec.landed && rec.target.is_none_or(|t| t == to || t == home) {
+                continue;
+            }
+            if rebased.contains(&p) {
+                under.push(p);
+                continue;
+            }
+            let mut not = not.clone();
+            if target_tip(env, &home)?.is_some() {
+                not.push(target_ref(env, &home));
+            }
             // What was amended away since is no longer its own.
-            let theirs = env.git.commits(&format!("refs/heads/{p}"), &not)?;
+            // One deleted meanwhile holds nothing up.
+            let Some(at) = env.tip_of(&p)? else { continue };
+            let theirs = env.git.commits(&at, &not)?;
             let moves = env.git.moves(&p)?;
             let own = |sha: &Sha| moves.iter().any(|(s, how)| s == sha && *how != Move::Other);
             if theirs.iter().any(|sha| has.contains(sha) && own(sha)) {
@@ -702,6 +774,25 @@ fn leans_on(
             }
         }
         on.insert(b.clone(), under);
+    }
+    Ok(on)
+}
+
+/// For each branch, the feature branches under it, as `land` would find them:
+/// in it, moved on since, or on record.
+pub fn under(env: &Env, tips: &BTreeMap<String, Sha>, within: &Names) -> Result<Names> {
+    let into = target_ref(env, &env.loaded.base_name()?);
+    let landed = env.git.branches_within(&into)?;
+    let mut on = leans_on(env, tips, &into, &BTreeSet::new(), within)?;
+    for (b, under) in &mut on {
+        under.extend(within[b].iter().cloned());
+        under.extend(BranchRec::load(&*env.store, b)?.stacked_on(&*env.store)?);
+        let there = env
+            .git
+            .branches_within(&target_ref(env, &type_target(env, b)?));
+        let there = there.unwrap_or_default();
+        let done = |p: &String| landed.contains(p) || there.contains(p) || targets(env).contains(p);
+        under.retain(|p| p != b && !done(p));
     }
     Ok(on)
 }
@@ -898,6 +989,12 @@ pub fn print(env: &Env, plan: &Plan, out: &mut Output) {
         };
         note(&i.carries, &|l| {
             format!("takes along the commits of {l}, which it is built on and which haven't landed")
+        });
+        note(&i.leaves_out, &|l| {
+            format!(
+                "leaves out the commits of {l}, which landed on {t} and were undone or changed there since; to bring them back, revert the revert",
+                t = i.target
+            )
         });
         note(&f.target_conflicts, &|l| {
             format!("conflicts with {} in {l}", i.target)

@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::attempt::{Journaled, Want, prepare, stop_on_signal};
-use super::plan::{Item, Plan, targets};
+use super::plan::{Item, Plan, target_ref, targets};
 use super::type_target;
 use super::{Outcome, Went, each, hold, hold_as_is, short};
 use crate::app::Env;
@@ -595,11 +595,15 @@ fn below(
         on.target = p;
         break;
     }
-    // One it was never on record for may have landed there before it.
-    let before = Landed::load(&*env.store)?.list.into_iter().rev();
-    let before = before.filter(|l| l.target == on.target);
-    bases.extend(before.take(50).map(|l| Some(l.tip)));
     let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
+    // One it was never on record for may have landed there before it.
+    let onto = target_ref(env, &on.target);
+    if env.git.tip(&onto)?.is_some() {
+        let own = env.git.commits(local, &[onto])?;
+        let before = Landed::load(&*env.store)?.list.into_iter().rev();
+        let before = before.filter(|l| l.target == on.target && own.contains(&l.tip));
+        bases.extend(before.take(50).map(|l| Some(l.tip)));
+    }
     for sha in bases.into_iter().flatten().filter(|s| s != local) {
         if within(&sha, local) && on.upstream.as_ref().is_none_or(|up| within(up, &sha)) {
             on.upstream = Some(sha);
@@ -1134,7 +1138,7 @@ fn one<'e>(
             ]);
             hold_as_is(env, o, &l.local)
         }
-        HostAction::Nothing { reason } => nothing_to_push(env, b, &l, &reason),
+        HostAction::Nothing { reason } => nothing_to_push(env, args, b, &l, &reason),
         HostAction::Push {
             rebase,
             lease,
@@ -1164,7 +1168,7 @@ fn one<'e>(
 }
 
 /// Leaves an open request that is up to date, but for its target.
-fn nothing_to_push(env: &Env, b: &str, l: &Look, reason: &str) -> Result<Outcome> {
+fn nothing_to_push(env: &Env, args: &LandArgs, b: &str, l: &Look, reason: &str) -> Result<Outcome> {
     let mut o = match &l.parent {
         Some(p) => Outcome::new(
             b,
@@ -1184,6 +1188,9 @@ fn nothing_to_push(env: &Env, b: &str, l: &Look, reason: &str) -> Result<Outcome
         // Stacked in another clone: this one has to know it too.
         (rec.parent, rec.target) = (Some(p.clone()), Some(l.target.clone()));
         rec.parent_tip = Some(at.clone());
+    }
+    if args.into.is_some() {
+        rec.target = Some(l.target.clone());
     }
     rec.save(&*env.store)?;
     o.request = l.request.as_ref().and_then(|r| r.url.clone());

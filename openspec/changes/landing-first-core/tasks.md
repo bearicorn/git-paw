@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 13,445, over by the fixes under 10.2 ah to
-      ca, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 13,672, over by the fixes under 10.2 ah to
+      ci, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -276,6 +276,19 @@
   - [x] bz. A branch published by hand is still followed once git-paw pushed it.
   - [x] ca. A name used before isn't taken as merged while its remote copy is there; in host mode too, a
         child first landed after its parent leaves the parent's commits out.
+
+      From the tenth round, each with a test:
+  - [x] cb. A child stays on its parent though another branch, such as `release`, has the parent's first
+        commits, and though `land` or the person rebased the parent; a held one holds it.
+  - [x] cc. What a fix for `release` brings from `main` is told of when the local `main` is behind; a
+        branch's own commits, landed there before, are not.
+  - [x] cd. Someone else's merge in the target holds no new branch.
+  - [x] ce. In host mode `clean` keeps a branch whose target is gone without its work reaching `main`.
+  - [x] cf. The plan says when commits stay out because they landed before and were undone.
+  - [x] cg. `status` finds held parents and requests to move the way `land` does, names what a branch is
+        built on, and drops a hold once the target has the work.
+  - [x] ch. A request found on the host stays where `--into` left it.
+  - [x] ci. The number of landings on record no longer slows a landing down.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

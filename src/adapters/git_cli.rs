@@ -1,6 +1,6 @@
 //! The [`Git`] port over the system's `git` command.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -10,7 +10,9 @@ use crate::adapters::REPO_VARS;
 use crate::adapters::clock_sys::awake_now;
 use crate::adapters::procs_unix::{Pump, Signals, drain};
 use crate::error::{PawError, Result};
-use crate::ports::{BranchInfo, Git, Lease, MergeTree, Move, RebaseOutcome, Sha, WorktreeEntry};
+use crate::ports::{
+    Before, BranchInfo, Git, Lease, MergeTree, Move, RebaseOutcome, Sha, WorktreeEntry,
+};
 
 /// Runs `git` in one repository.
 pub struct SystemGit {
@@ -335,6 +337,31 @@ fn parse_worktrees(text: &str) -> Vec<WorktreeEntry> {
     list
 }
 
+/// The tips in a branch's log, newest first, from before a rebase, each with
+/// what it was rebased onto since.
+fn before(log: &[(&str, &str)]) -> Vec<Before> {
+    let (mut found, mut onto, mut i) = (Vec::new(), Vec::new(), 0);
+    while let Some((sha, why)) = log.get(i) {
+        i += 1;
+        let how = moved(why);
+        if why.to_lowercase().contains("reset") {
+            // What it had between is undone.
+            match log[i..].iter().position(|(s, _)| s == sha) {
+                Some(n) => i += n,
+                None => break,
+            }
+            continue;
+        }
+        if how != Move::Other && !onto.is_empty() {
+            found.push(((*sha).to_string(), onto.clone()));
+        }
+        if let Move::Rebased(to) = how {
+            onto.push(to);
+        }
+    }
+    found
+}
+
 /// What a line of a branch's log says moved it. A `git pull --rebase` ends in
 /// `(finish)` too, after its own words.
 fn moved(why: &str) -> Move {
@@ -342,7 +369,7 @@ fn moved(why: &str) -> Move {
     if made.iter().any(|p| why.starts_with(p)) || why.contains(": Merge made by") {
         Move::Made
     } else if why.contains(" (finish): ") {
-        Move::Rebased
+        Move::Rebased(why.rsplit_once(" onto ").map_or("", |(_, to)| to).into())
     } else {
         Move::Other
     }
@@ -460,13 +487,16 @@ impl Git for SystemGit {
         match out.code {
             0 => Ok(MergeTree {
                 conflicts: Vec::new(),
+                tree: names(&out.stdout).into_iter().next(),
             }),
             // The merged tree's id comes first.
             1 => Ok(MergeTree {
                 conflicts: names(&out.stdout).split_off(1),
+                tree: None,
             }),
             _ if self.merge_base(a, b)?.is_none() => Ok(MergeTree {
                 conflicts: vec!["every file, since they share no history".into()],
+                tree: None,
             }),
             _ => Err(PawError::failed(format!(
                 "git merge-tree failed: {}",
@@ -758,8 +788,10 @@ impl Git for SystemGit {
         Ok(false)
     }
 
-    fn own_merges(&self, rev: &str, target: &str) -> Result<Vec<(Sha, Vec<String>)>> {
-        let out = self.run(&["rev-list", "--merges", "--parents", rev, "--not", target])?;
+    fn own_merges(&self, rev: &str, not: &[String]) -> Result<Vec<(Sha, Vec<String>)>> {
+        let mut args = vec!["rev-list", "--merges", "--parents", rev, "--not"];
+        args.extend(not.iter().map(String::as_str));
+        let out = self.run(&args)?;
         let mut own = Vec::new();
         for line in out.lines() {
             let ids: Vec<&str> = line.split_whitespace().collect();
@@ -798,6 +830,23 @@ impl Git for SystemGit {
         let out = self.raw(&self.dir, &["log", "-g", "--format=%H %gs", &name, "--"])?;
         let split = |l: &str| l.split_once(' ').map(|(sha, why)| (sha.into(), moved(why)));
         Ok(out.stdout.lines().filter_map(split).collect())
+    }
+
+    fn rebased(&self) -> Result<BTreeMap<String, Vec<Before>>> {
+        let out = self.raw(
+            &self.dir,
+            &["log", "-g", "--branches", "--format=%gD%x09%H%x09%gs"],
+        )?;
+        let mut logs: BTreeMap<String, Vec<(&str, &str)>> = BTreeMap::new();
+        for l in out.stdout.lines() {
+            let mut parts = l.splitn(3, '\t');
+            if let (Some(name), Some(sha), Some(why)) = (parts.next(), parts.next(), parts.next()) {
+                let name = name.split("@{").next().unwrap_or(name);
+                let name = name.strip_prefix("refs/heads/").unwrap_or(name);
+                logs.entry(name.into()).or_default().push((sha, why));
+            }
+        }
+        Ok(logs.into_iter().map(|(b, l)| (b, before(&l))).collect())
     }
 
     fn commits(&self, rev: &str, not: &[String]) -> Result<Vec<Sha>> {
@@ -1002,7 +1051,7 @@ mod tests {
         let r = crate::testing::Repo::new();
         let step = |args: &[&str]| {
             r.git(args);
-            SystemGit::new(&r.dir).moves("feat/a").unwrap()[0].1
+            SystemGit::new(&r.dir).moves("feat/a").unwrap().remove(0).1
         };
         r.branch("feat/up", "up.txt", "up\n");
         r.branch("feat/pick", "pick.txt", "pick\n");
@@ -1011,7 +1060,10 @@ mod tests {
         r.git(&["add", "a.txt"]);
         assert_eq!(step(&["commit", "-qm", "a"]), Move::Made);
         assert_eq!(step(&["commit", "-q", "--amend", "-m", "b"]), Move::Made);
-        assert_eq!(step(&["rebase", "-q", "feat/up"]), Move::Rebased);
+        assert_eq!(
+            step(&["rebase", "-q", "feat/up"]),
+            Move::Rebased(r.tip("feat/up"))
+        );
         assert_eq!(step(&["cherry-pick", "feat/pick"]), Move::Made);
         assert_eq!(step(&["revert", "--no-edit", "HEAD"]), Move::Made);
         assert_eq!(step(&["reset", "-q", "--hard", "HEAD~2"]), Move::Other);
@@ -1019,7 +1071,7 @@ mod tests {
         r.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
         r.git(&["switch", "-q", "feat/a"]);
         let pull = ["pull", "-q", "--rebase", ".", "feat/pick"];
-        assert_eq!(step(&pull), Move::Rebased);
+        assert_eq!(step(&pull), Move::Rebased(r.tip("feat/pick")));
         let merge = ["merge", "-q", "--no-edit", "feat/up"];
         r.git(&["reset", "-q", "--hard", "feat/pick"]);
         r.git(&["commit", "-q", "--allow-empty", "-m", "own"]);

@@ -131,8 +131,11 @@ committed config: read that config first in a repository you don't trust.
 
 Each item in `plan.items` has `branch`, `tip`, `branch_type`, `target`, `why`, `parent`, `named`,
 `ahead`, `behind`, `forecast` (`target_conflicts`, `collides_with`, `overlaps_with`,
-`conflict_paths`), `restack_after`, `carries` (unlanded branches it is built on that this landing
-leaves out, whose commits go along), `changes_config` (it changes `.git-paw/config.toml`) and `host`. In host mode `host` says what the landing will do:
+`conflict_paths`), `restack_after`, `carries` (the branches whose commits go along though its target
+lacks them: unlanded ones it is built on that this landing leaves out, and one others land on, such
+as `main` for a fix to `release` made from it), `leaves_out` (branches whose commits it has that
+landed there before and were undone or changed since: they stay out), `changes_config` (it changes
+`.git-paw/config.toml`) and `host`. In host mode `host` says what the landing will do:
 `step` (its `action` is `push`, `landed`, `nothing`, `hold`, `fast_forward` or `diverged`, with that
 action's own keys, such as `rebase`, `lease` and `open` for a push), `text` (the step in words),
 `request` (its link), `retarget` (the branch its request moves to) and `rewrites_approved`. In
@@ -276,7 +279,7 @@ with its checks and review, or why it can't tell which is the branch's own, and 
 | `--json` | Prints one JSON document on stdout. |
 
 It shows branches with a worktree git-paw set up, branches it has a record of, and branches whose
-name matches a type. A hold shows until the branch's tip moves, or a later `land` lands it or finds the hold settled, with the branches built
+name matches a type. A hold shows until the branch's tip moves, its target has all of it, or a later `land` lands it or finds the hold settled, with the branches built
 on it, which wait for it. A branch that has commits since it landed no longer shows as landed.
 
 **JSON.** Top-level keys:
@@ -306,7 +309,7 @@ Each row:
 | `landed`, `to_record` | Whether it landed, and whether its request merged and the next `land` still has to record that. |
 | `request`, `request_error` | Its request, in the form `[land] state` prints, or why git-paw can't tell: the host didn't answer, the recorded one is gone, several could be its own, it merged and nothing here tells which commits that took in, or it depends on a parent whose request was closed or can't be read. |
 | `no_target` | When the branch it lands on doesn't exist: what to do about it, in words. |
-| `next` | The next command and what it does, or in words what the branch waits for; the branch's parent counts, as in `land`. |
+| `next` | The next command and what it does, or in words what the branch waits for; the branch's parent counts, as in `land`, and a branch it is built on that hasn't landed is named. |
 
 | Exit | When |
 |---|---|
@@ -337,7 +340,7 @@ leaves the tip out of the target), or when its tip is in its target and it has c
 branch with commits since it landed has not landed. In local mode neither has one whose landing you
 undid on the target. In host mode neither has one that merged into its parent after the parent itself
 had merged: the next `land` opens a new request for it. When the branch it landed on is gone, it has
-landed once the default branch has its work.
+landed once the default branch has its work; until then `clean` keeps it and says so.
 
 When a worktree's folder is already gone, `clean` still runs its `on_remove` hook, from the main
 checkout, frees its port slot and drops its record; the branch stays unless it landed. A branch whose

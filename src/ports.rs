@@ -48,6 +48,8 @@ pub struct BranchInfo {
 pub struct MergeTree {
     /// The paths that conflict; empty when the merge is clean.
     pub conflicts: Vec<String>,
+    /// The merged tree's id, when the merge is clean.
+    pub tree: Option<Sha>,
 }
 
 /// How a rebase ended.
@@ -72,13 +74,16 @@ pub enum Lease {
     Expect(Option<Sha>),
 }
 
+/// A tip a branch had before a rebase, and the commits it was rebased onto since.
+pub type Before = (Sha, Vec<Sha>);
+
 /// What moved a branch to a tip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Move {
     /// A commit made on it.
     Made,
-    /// A rebase of its commits.
-    Rebased,
+    /// A rebase of its commits onto this one.
+    Rebased(Sha),
     /// Anything else, to a commit that was there already.
     Other,
 }
@@ -173,15 +178,19 @@ pub trait Git {
     /// Whether `by` took in all of `rev`: some commit on its way since they
     /// parted has it, whatever came after.
     fn took_in(&self, by: &str, rev: &str) -> Result<bool>;
-    /// Merges in `rev`'s history and not in `target`'s that hold something a
+    /// Merges in `rev`'s history that none of `not` has and that hold something a
     /// clean merge of their parents wouldn't, such as a conflict someone
     /// resolved: a rebase drops it. Each with the paths; none when git can't
     /// redo the merge.
-    fn own_merges(&self, rev: &str, target: &str) -> Result<Vec<(Sha, Vec<String>)>>;
+    fn own_merges(&self, rev: &str, not: &[String]) -> Result<Vec<(Sha, Vec<String>)>>;
     /// Local branches whose tip is in `rev`'s history.
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
     /// A branch's log, newest first: each tip it had, and what moved it there.
     fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>>;
+    /// Per branch, the tips its own commits gave it before a rebase took it
+    /// elsewhere, as its log has them, each with the commits it was rebased
+    /// onto since. One it was put back on counts from there.
+    fn rebased(&self) -> Result<BTreeMap<String, Vec<Before>>>;
     /// The commits of `rev` that none of `not` has.
     fn commits(&self, rev: &str, not: &[String]) -> Result<Vec<Sha>>;
     /// Local branches that hold any commit of `rev` that none of `not` has.

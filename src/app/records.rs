@@ -252,7 +252,8 @@ pub struct BranchRec {
     /// The remote copies git-paw pushed over: a merge of one that the host
     /// made on a branch stacked on this one brings in nothing new.
     pub replaced: Vec<Sha>,
-    /// The remote had no copy when git-paw first pushed it.
+    /// It didn't follow its remote copy before a push of git-paw's: one that
+    /// did may be somebody else's.
     pub set_upstream: bool,
     /// The request it follows.
     pub request: Option<ReqRec>,

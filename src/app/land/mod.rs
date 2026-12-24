@@ -21,7 +21,7 @@ use crate::core::requests::{Request, State};
 use crate::error::{Exit, PawError, Result};
 use crate::output::Output;
 use crate::ports::{Move, Sha};
-use crate::util::names;
+use crate::util::{arg, names};
 use attempt::{Journaled, stop_on_signal};
 pub use attempt::{dead_scratch, restore_killed};
 use plan::{Item, Plan};
@@ -329,6 +329,36 @@ fn type_target(env: &Env, b: &str) -> Result<String> {
     Ok(env.loaded.config.land_target(kind.as_deref(), &base))
 }
 
+/// Whether the host still has what a request merged into `target`, now at
+/// `tip`: when that branch is gone, the one it landed on or the default branch
+/// has to have the work. The inner error says that neither does.
+pub fn still_there(env: &Env, target: &str, tip: &str) -> Result<std::result::Result<(), String>> {
+    let at = |t: &str| env.git.tip(&plan::target_ref(env, t));
+    if at(target)?.is_some() {
+        return Ok(Ok(()));
+    }
+    let gone = BranchRec::load(&*env.store, target)?;
+    if let Some(t) = gone.target.filter(|_| gone.landed)
+        && at(&t)?.is_some()
+    {
+        return Ok(Ok(()));
+    }
+    let base = env.loaded.base_name()?;
+    if let Some(b) = at(&base)? {
+        // A squash of the whole branch has it under no commit of its own.
+        let with = env.git.merge_tree(&b, tip)?.tree;
+        if env.git.lacking(&b, tip, None)? == 0
+            || with.is_some() && with == env.git.merge_tree(&b, &b)?.tree
+        {
+            return Ok(Ok(()));
+        }
+    }
+    Ok(Err(format!(
+        "it merged into {target}, which is gone, and {base} doesn't have its work: land it with `--into {}`",
+        arg(&base)
+    )))
+}
+
 /// Whether all of a branch, now at `tip`, has landed on `target`: what
 /// `clean` and `status` go by.
 pub fn has_landed(
@@ -372,9 +402,10 @@ pub fn has_landed(
         i => Ok::<_, PawError>(i.is_some()),
     };
     let host = env.loaded.config.land.mode == Mode::Host;
+    let safe = !host || still_there(env, target, tip)?.is_ok();
     Ok(core::has_landed(&LandedFacts {
-        recorded: rec.landed_at(tip) && (host || kept()?),
-        request: merged,
+        recorded: rec.landed_at(tip) && if host { safe } else { kept()? },
+        request: merged.map(|m| m && safe),
         in_target,
         worked_on: start != Some(tip)
             && env

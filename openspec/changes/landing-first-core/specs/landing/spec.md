@@ -281,6 +281,24 @@ others SHALL still land.
 - **WHEN** both are landed
 - **THEN** the child is held too, and nothing of the parent reaches the target
 
+#### Scenario: A parent rebased since
+
+- **GIVEN** a child made from its parent, which `land` or the person rebased since and which is held
+- **WHEN** both are landed, or only the child
+- **THEN** both together are held; the child alone goes into the parent's request, or the plan names the parent's commits
+
+#### Scenario: Work landed again after a revert
+
+- **GIVEN** a landed branch, reverted on `main`, and a new branch made from it
+- **WHEN** the plan for the new branch is shown
+- **THEN** it says that the reverted commits stay out
+
+#### Scenario: Somebody's merge in the target
+
+- **GIVEN** a merge commit with a resolved conflict in `main`, and a branch started after it
+- **WHEN** `main` moves on and the branch is landed
+- **THEN** that merge doesn't hold it
+
 #### Scenario: A commit in the middle of a stack
 
 - **GIVEN** three stacked branches with requests, the middle one with a new commit

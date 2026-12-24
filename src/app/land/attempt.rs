@@ -666,13 +666,20 @@ fn not_rebased(env: &Env, b: &str, want: &Want<'_>) -> Result<Option<Outcome>> {
         );
         return Ok(Some(Outcome::held(b, why)));
     }
-    own_merge(env, b, want.old, want.upstream.unwrap_or(sha), name)
+    // A landing it is on top of says nothing of merges the target got since.
+    let not: Vec<Sha> = want
+        .upstream
+        .into_iter()
+        .chain([sha])
+        .map(Into::into)
+        .collect();
+    own_merge(env, b, want.old, &not, name)
 }
 
 /// The hold for a branch with a merge commit that holds changes of its own:
 /// the rebase leaves merge commits out, and those changes with them. A merge
 /// that only put checkbox ticks together loses nothing.
-fn own_merge(env: &Env, b: &str, tip: &str, not: &str, onto: &str) -> Result<Option<Outcome>> {
+fn own_merge(env: &Env, b: &str, tip: &str, not: &[Sha], onto: &str) -> Result<Option<Outcome>> {
     let globs = env.loaded.config.land.tick_globs();
     let only_ticks = |merge: &str, path: &str| -> Result<bool> {
         let (one, two) = (format!("{merge}^1"), format!("{merge}^2"));
