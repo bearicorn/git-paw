@@ -454,6 +454,30 @@ impl Landed {
     }
 }
 
+/// `given-up.json`: the branches `clean` stopped following before they landed,
+/// each with its tip then. One with commits since counts again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GivenUp {
+    /// The tip of each.
+    pub tips: BTreeMap<String, Sha>,
+}
+
+impl GivenUp {
+    /// Reads `given-up.json`.
+    pub fn load(store: &dyn Store) -> Result<Self> {
+        Ok(read(store, "given-up.json")?.unwrap_or_default())
+    }
+
+    /// Adds one and writes the file.
+    pub fn add(store: &dyn Store, branch: &str, tip: Sha) -> Result<()> {
+        let _lock = store.lock("given-up", SHORT_TURN)?;
+        let mut all = Self::load(store)?;
+        all.tips.insert(branch.to_string(), tip);
+        write(store, "given-up.json", &all)
+    }
+}
+
 /// `notices.json`: when each once-a-day notice was last shown.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

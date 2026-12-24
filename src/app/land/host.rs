@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::attempt::{Journaled, Want, prepare, stop_on_signal};
-use super::plan::{Item, Plan, lasting, on_record, target_ref, targets, undone};
+use super::plan::{Item, Plan, lasting, none_left, on_record, target_ref, targets, undone};
 use super::type_target;
 use super::{Outcome, Went, each, hold, hold_as_is, kept, short, tip_before};
 use crate::app::Env;
@@ -481,6 +481,14 @@ fn land_first(env: &Env, b: &str) -> Result<String> {
     })
 }
 
+/// Why a branch on top of a parent has to wait.
+enum Stuck {
+    /// The parent was closed, or its merge led nowhere.
+    Nowhere(String),
+    /// What became of it isn't known.
+    Unknown(String),
+}
+
 /// Asks the host about a parent this landing doesn't take, and notes in its
 /// record when it merged and that went on, with the branch it merged into when
 /// that is a parent nothing here knew. The inner error is why the branch on
@@ -488,30 +496,33 @@ fn land_first(env: &Env, b: &str) -> Result<String> {
 fn ask_about(
     env: &Env,
     prec: &mut BranchRec,
-) -> Result<std::result::Result<Option<String>, String>> {
+) -> Result<std::result::Result<Option<String>, Stuck>> {
     let p = prec.branch.clone();
     let base = env.loaded.base_name()?;
     let at = env.tip_of(&p)?.unwrap_or_default();
     let r = match read_request(env, &p, &base, prec, &at, true)? {
         Ok(Pick::One(r, _)) => r,
         Ok(_) => return Ok(Ok(None)),
-        Err(why) => return Ok(Err(format!("{}: {why}", not_known(&p)))),
+        Err(why) => {
+            let why = format!("whether {p} merged isn't known: {why}");
+            return Ok(Err(Stuck::Unknown(why)));
+        }
     };
     if r.state == State::Closed {
         let q = arg(&p);
         if !BranchRec::exists(&*env.store, &p)? {
-            return Ok(Err(format!(
+            return Ok(Err(Stuck::Nowhere(format!(
                 "its request goes into {p}, whose own request was closed: reopen that one on the host, or send this branch elsewhere, with the commits of {p} it is built on, with `git paw land <branch> --into <target>`"
-            )));
+            ))));
         }
         let how = if at.is_empty() {
             "reopen that one on the host".to_string()
         } else {
             format!("`git paw land {q}` says how that goes on")
         };
-        return Ok(Err(format!(
+        return Ok(Err(Stuck::Nowhere(format!(
             "it is stacked on {p}, whose request was closed: {how}, or give it up with `git paw clean {q}`, and this branch goes to its own target with the commits of {p} it is built on"
-        )));
+        ))));
     }
     if r.state != State::Merged {
         return Ok(Ok(None));
@@ -519,24 +530,28 @@ fn ask_about(
     match went_on(env, prec, &r, &at)? {
         Ok(true) => {}
         Ok(false) => {
-            return Ok(Err(format!(
+            return Ok(Err(Stuck::Nowhere(format!(
                 "it is stacked on {p}, whose own request led nowhere: {}",
                 land_first(env, &p)?
-            )));
+            ))));
         }
-        Err(why) => return Ok(Err(format!("it is stacked on {p}: {why}"))),
+        Err(why) => {
+            let why = format!("it is stacked on {p}: {why}");
+            return Ok(Err(Stuck::Unknown(why)));
+        }
     }
     // It may have merged after this run's fetch.
     let into = r.target.or(prec.target.clone()).unwrap_or(base);
     let remote = &env.loaded.config.land.remote;
     if let Err(why) = env.git.fetch(remote, std::slice::from_ref(&into)) {
         stop_on_signal(env)?;
-        return Ok(Err(format!("{p} merged, but not fetched: {why}")));
+        let why = format!("{p} merged, but not fetched: {why}");
+        return Ok(Err(Stuck::Unknown(why)));
     }
     let new = unknown(env, prec, &into)?;
     let parent = match is_parent(env, prec, &into)? {
         Ok(parent) => parent,
-        Err(why) => return Ok(Err(why)),
+        Err(why) => return Ok(Err(Stuck::Unknown(why))),
     };
     if parent {
         prec.on(&into);
@@ -568,8 +583,11 @@ fn merged_under(env: &Env, item: &Item, local: &str) -> Result<(Option<String>, 
         match ask_about(env, &mut prec)? {
             Ok(_) => {}
             Err(why) => {
-                // One that was closed is no parent here.
-                wait = wait.or(Some(why).filter(|w| w.starts_with(&not_known(p))));
+                // One that led nowhere is no parent here.
+                wait = wait.or(match why {
+                    Stuck::Unknown(why) => Some(why),
+                    Stuck::Nowhere(_) => None,
+                });
                 continue;
             }
         }
@@ -596,14 +614,11 @@ fn leave_landed(env: &Env, prec: &BranchRec) -> Result<()> {
         if prec.landed && rec.parent.as_ref() == Some(&prec.branch) && !rec.landed {
             rec.on(&prec.branch);
             rec.parent = None;
+            rec.target = rec.target.filter(|t| *t != prec.branch);
             rec.save(&*env.store)?;
         }
     }
     Ok(())
-}
-
-fn not_known(p: &str) -> String {
-    format!("whether {p} merged isn't known")
 }
 
 fn below(
@@ -644,7 +659,9 @@ fn below(
         if !prec.landed && !known.contains_key(&p) {
             match ask_about(env, &mut prec)? {
                 Ok(new) => found = new,
-                Err(why) => on.wait = Some(why.replace("<branch>", &arg(&item.branch))),
+                Err(Stuck::Unknown(why) | Stuck::Nowhere(why)) => {
+                    on.wait = Some(why.replace("<branch>", &arg(&item.branch)));
+                }
             }
         }
         if prec.landed || known.get(&p) == Some(&Parent::Merged) {
@@ -708,24 +725,42 @@ fn below(
     Ok(on)
 }
 
-/// Where the branch at `local` landed before, while it still has that and
-/// `target` has its work: another one may never have got it.
+/// What the branch at `local` landed before, when it is still in it and on
+/// `target`, or `target` has its work: another one may never have got it.
 fn landed_there(env: &Env, rec: &BranchRec, target: &str, local: &str) -> Result<Option<Sha>> {
     let Some(tip) = rec.landed_tip.clone() else {
         return Ok(None);
     };
-    if !env.git.is_ancestor(&tip, local).unwrap_or(false) {
-        return Ok(None);
-    }
-    if rec.target.as_deref() == Some(target) {
+    let same = rec.target.as_deref() == Some(target);
+    if same && env.git.is_ancestor(&tip, local).unwrap_or(false) {
         return Ok(Some(tip));
     }
-    let on = target_ref(env, target);
-    let has = match env.git.tip(&on)? {
-        Some(at) => env.git.merge_tree(&at, &tip)?.tree == env.git.merge_tree(&at, &at)?.tree,
-        None => false,
+    let Some(at) = env.git.tip(&target_ref(env, target))? else {
+        return Ok(None);
     };
-    Ok(has.then_some(tip))
+    let now = env.git.merge_tree(&at, &at)?.tree;
+    let has = |sha: &str| Ok::<_, PawError>(env.git.merge_tree(&at, sha)?.tree == now);
+    // Amended since, what stays of it is still there, unless that was undone.
+    if env.git.tip(&tip)?.is_some() && has(&tip)? {
+        return Ok(Some(tip));
+    }
+    // It may have landed here first, and then been rebased onto the other one,
+    // whose own commits this one lacks.
+    let other = rec.target.as_ref().filter(|_| !same);
+    let other = other.map(|t| env.git.merge_base(&target_ref(env, t), &tip));
+    let Some(under) = other.and_then(|b| b.unwrap_or(None)).filter(|b| *b != tip) else {
+        return Ok(None);
+    };
+    let all = Landed::load(&*env.store)?.list.into_iter().rev();
+    for l in all.filter(|l| l.branch == rec.branch && l.target == target) {
+        if env.git.tip(&l.tip)?.is_some()
+            && env.git.lacking(&l.tip, &tip, Some(&under))? == 0
+            && has(&l.tip)?
+        {
+            return Ok(Some(tip));
+        }
+    }
+    Ok(None)
 }
 
 /// The branch an open request goes into when that is neither the target nor a
@@ -770,9 +805,16 @@ fn found_parent(
         },
         None => false,
     };
-    // Rewritten since, a parent shares nothing with a branch new to this clone.
+    // Rewritten since, a parent shares no commit with a branch new to this
+    // clone, but the branch holds what it was, amended or not.
+    let old = || {
+        let to = target_ref(env, &on.target);
+        let was = env.git.fork_point(&target_ref(env, &into), local)?;
+        let was = was.filter(|w| !env.git.is_ancestor(w, &to).unwrap_or(true));
+        Ok::<_, PawError>(was.is_some() || !none_left(env, local, &copy, &to)?)
+    };
     let new = rec.target.is_none() && !rec.was_on(&into);
-    Ok(Ok((shared || new).then_some(into)))
+    Ok(Ok((shared || new && old()?).then_some(into)))
 }
 
 /// The commit under the merges a host put on a branch's remote copy, now at
@@ -912,6 +954,14 @@ fn look(
         lacking = env.git.lacking(&local, &u, target_tip.as_deref())?;
         under = Some(u);
     }
+    let has_target = sits_on.is_some_and(|t| within(&t, &local));
+    // Rebased by hand already, or in another clone, and not pushed from here.
+    let done = has_target
+        && remote_tip.as_ref() != Some(&local)
+        && match (&on.upstream, &target_tip) {
+            (Some(start), Some(t)) => within(start, t),
+            (start, _) => start.is_none(),
+        };
     let action = host_action(&HostFacts {
         pick: Some(picked),
         pushed: rec.pushed.clone(),
@@ -923,10 +973,10 @@ fn look(
         remote: remote_tip.clone(),
         remote_under: under,
         lacking,
-        has_target: sits_on.is_some_and(|t| within(&t, &local)),
+        has_target,
         local: local.clone(),
-        parent_merged: on.parent_merged,
-        parent_moved: on.parent_moved,
+        parent_merged: on.parent_merged && !done,
+        parent_moved: on.parent_moved && !done,
         since_merge,
         named: item.named,
         rewrite_remote: args.rewrite_remote,
@@ -1336,7 +1386,7 @@ fn nothing_to_push(env: &Env, args: &LandArgs, b: &str, l: &Look, reason: &str) 
         (rec.parent, rec.target) = (Some(p.clone()), Some(l.target.clone()));
         rec.parent_tip = Some(at.clone());
     }
-    if args.into.is_some() {
+    if args.into.is_some() || rec.into.is_some() {
         (rec.target, rec.into) = (Some(l.target.clone()), None);
     }
     rec.save(&*env.store)?;

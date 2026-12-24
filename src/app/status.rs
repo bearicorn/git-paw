@@ -233,7 +233,8 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
             None if parent.is_none() => Some(no_target(env, &target, &env.loaded.base_name()?)?),
             _ => None,
         };
-        let placed = rec.target.is_some();
+        let opened = rec.request.as_ref().is_some_and(|q| q.opened);
+        let placed = rec.target.is_some() || opened;
         let sent = !(rec.landed || rec.merged_requests.is_empty());
         let info = all.iter().find(|x| x.name == b);
         let theirs = info.and_then(|i| others(env, i, Some(&rec), &me, &recs.list));

@@ -16,7 +16,9 @@ type lands on and the default branch SHALL decide, in host mode after asking the
 under the gone branch's name SHALL count only for the work it held then. A branch whose work neither has SHALL
 stay with the reason, exiting 3, unless it is named, which gives it up and keeps the branch. A branch that stays SHALL keep
 the note that it landed, so it is never landed again as it is. A branch held on its way to where `--into`
-sent it SHALL stay until it gets there, wherever it landed before. A worktree whose folder is already gone SHALL still have `on_remove` run, from
+sent it SHALL stay until it gets there, wherever it landed before, unless it is named: then where it
+landed before counts. A branch given up in local mode SHALL be left out of a bare `land` until it gets another commit or is
+provisioned again. A worktree whose folder is already gone SHALL still have `on_remove` run, from
 the main checkout, and its port slot freed, and its branch SHALL stay unless it landed. A branch
 whose target a running `land` holds SHALL be kept, exiting 3 when it would have been cleaned. The
 record of a landed branch SHALL stay while a branch stacked on it hasn't landed, since moving that
@@ -30,6 +32,18 @@ hook, SHALL be kept with the reason, exiting 3, and the others SHALL still be cl
 - **GIVEN** two provisioned branches, one landed and one with no commits yet
 - **WHEN** `git paw clean --json` runs
 - **THEN** only the landed one is cleaned, its branch deleted; the other's worktree stays
+
+#### Scenario: A branch given up
+
+- **GIVEN** local mode and `feat/spike`, never landed, after `git paw clean feat/spike`
+- **WHEN** `git paw land --all` runs
+- **THEN** it stays out, and the plan says it was given up
+
+#### Scenario: Named on its way elsewhere
+
+- **GIVEN** a branch that landed on `main` and was then held on its way to `release`
+- **WHEN** `git paw clean <branch>` runs
+- **THEN** its worktree and branch are gone
 
 #### Scenario: New work since it landed
 

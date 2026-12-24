@@ -11,7 +11,9 @@ use crate::app::Env;
 use crate::app::land::host::{request_of, went_on};
 use crate::app::land::plan::lasting;
 use crate::app::land::{bound, has_landed, still_there, target_of, type_target};
-use crate::app::records::{BranchRec, Journal, WorktreeRec, Worktrees, branch_key, depth, read};
+use crate::app::records::{
+    BranchRec, GivenUp, Journal, WorktreeRec, Worktrees, branch_key, depth, read,
+};
 use crate::app::worktree::{Place, at_risk, place, stopped, tear_down};
 use crate::args::CleanArgs;
 use crate::config::Mode;
@@ -215,7 +217,7 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
     let landed = if cleaned {
         true
     } else {
-        match is_landed(env, b, wt.as_ref())? {
+        match is_landed(env, b, wt.as_ref(), named)? {
             Ok(l) => l,
             // Named, it can still be given up; its branch stays.
             Err(why) if (named || args.all) && gone_for_good(env, &rec, &why)? => false,
@@ -331,18 +333,20 @@ fn gone_for_good(env: &Env, rec: &BranchRec, why: &str) -> Result<bool> {
 }
 
 /// Whether all of `b` has landed, asking the host in host mode; the inner
-/// error is why the host couldn't say.
+/// error is why the host couldn't say. One the person `named` isn't on its way
+/// to where `--into` sent it any more.
 pub fn is_landed(
     env: &Env,
     b: &str,
     wt: Option<&WorktreeRec>,
+    named: bool,
 ) -> Result<std::result::Result<bool, String>> {
     let rec = BranchRec::load(&*env.store, b)?;
     let Some(tip) = env.tip_of(b)? else {
         return Ok(Ok(rec.landed));
     };
     let target = target_of(env, &rec)?;
-    if bound(env, &rec, &tip) {
+    if !named && bound(env, &rec, &tip) {
         return Ok(Ok(false));
     }
     if rec.landed_at(&tip) && env.loaded.config.land.mode == Mode::Host {
@@ -428,6 +432,7 @@ fn clean_one(
         }
     }
     let (had_landed, there) = (rec.landed, tip.is_some());
+    let tip_now = tip.clone();
     // Without the record, its own copy on the remote looks like anyone's.
     let over = [" --rewrite-remote", ""][usize::from(rec.pushed.is_empty())];
     // Named without having landed, it is given up, also when others are stacked
@@ -442,6 +447,9 @@ fn clean_one(
         if !dropped {
             d.keep(NEEDED);
         }
+    }
+    if let Some(at) = tip_now.filter(|_| !landed) {
+        GivenUp::add(&*env.store, &b, at)?;
     }
     if !(landed || there) {
         d.forgotten = dropped;
@@ -500,7 +508,7 @@ pub(super) fn drop_record(
         }
         rec.merged_requests
             .extend(rec.request.take().and_then(|q| q.id));
-        (rec.hold, rec.gate) = (None, None);
+        (rec.hold, rec.gate, rec.into) = (None, None, None);
         (rec.landed, rec.cleaned) = (true, true);
         rec.save(&*env.store)?;
     }

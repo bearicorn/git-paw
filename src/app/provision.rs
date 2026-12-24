@@ -260,7 +260,7 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
             return Err(PawError::refused(format!("{} stays: {why}", rec.path)));
         }
     }
-    let landed = super::clean::is_landed(env, &rec.branch, Some(&rec))?.unwrap_or(false);
+    let landed = super::clean::is_landed(env, &rec.branch, Some(&rec), false)?.unwrap_or(false);
     tear_down(env, &rec, delete, false)?;
     let mut deleted_branch = false;
     if delete {

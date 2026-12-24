@@ -57,7 +57,7 @@ the branches built on them. The [landing guide](user-guide/landing.md) walks thr
 | `<branch>...` | The branches to land, in this order. A child still lands after its parent. A name that is not a local branch refuses with exit 2. |
 | `--all` | Takes every branch a bare `land` would take, without asking. |
 | `--dry-run` | Prints the plan and changes nothing. |
-| `--into <branch>` | Lands on this branch. With one branch it always applies; with several it moves only those that would land on the default branch, so a fix whose type lands on `release` still goes there. In host mode a stacked branch still targets its parent, unless you name only the child and it has no recorded parent yet. A branch held on the way, and a request already opened there, keep that target in later runs, until another `--into` moves them. Refuses with exit 2 when the branch doesn't exist (on the remote, in host mode). |
+| `--into <branch>` | Lands on this branch. With one branch it always applies; with several it moves only those that would land on the default branch, so a fix whose type lands on `release` still goes there. In host mode a stacked branch still targets its parent, unless you name only the child and it has no recorded parent yet. A branch held on the way or not reached before the run stopped, and a request already opened there, keep that target in later runs, until another `--into` moves them. Refuses with exit 2 when the branch doesn't exist (on the remote, in host mode). |
 | `--force` | Lands a named branch although its worktree has untracked files, or its checks leave some, leaving them out. It never overrides another hold or a refusal. |
 | `--rewrite-remote` | Allows a force-push, with a lease, that rewrites commits on the remote copy git-paw didn't push. Without it, git-paw asks at a terminal and skips the branch off one. Commits the local branch lacks are never overwritten. |
 | `--json` | Prints one JSON document on stdout. |
@@ -82,6 +82,8 @@ the plan:
 - a branch whose request someone else opened, once git-paw knows your login from a request it opened;
 - a branch whose target doesn't exist, with what to do about it;
 - a branch whose name matches two types;
+- in local mode, a branch you gave up with `git paw clean <branch>`, until it gets another commit or a
+  worktree from `git paw provision`;
 - a branch with nothing to land, and a branch built on one left out.
 
 Name a branch to land it although it is someone else's or held. After those, the plan lists the other
@@ -329,7 +331,7 @@ branch that hasn't landed.
 
 | Argument or flag | Does |
 |---|---|
-| `<branch>...` | Cleans these branches, landed or not. A branch that hasn't landed keeps its branch, and git-paw stops following it. |
+| `<branch>...` | Cleans these branches, landed or not. A branch that hasn't landed keeps its branch, and git-paw stops following it: only naming it lands it, until it gets another commit. |
 | `--all` | Cleans every branch git-paw follows, landed or not. |
 | `--force` | Removes worktrees with uncommitted changes without asking. |
 | `--json` | Prints one JSON document on stdout. |
@@ -337,7 +339,8 @@ branch that hasn't landed.
 With no names, it cleans every branch git-paw follows that has landed. A branch has landed when
 git-paw recorded it so, when its request merged (host mode asks `[land] state`, since a squash merge
 leaves the tip out of the target), or when its tip is in its target and it has commits of its own. A
-branch with commits since it landed has not landed. In local mode neither has one whose landing you
+branch with commits since it landed has not landed, nor, unless you name it, has one held on its way
+to where `--into` sent it, until it gets there. In local mode neither has one whose landing you
 undid on the target. In host mode neither has one that merged into its parent after the parent itself
 had merged: the next `land` opens a new request for it. When the branch it landed on is gone, it has
 landed once the branch its type lands on, or the default branch, has its work. Until then `clean`

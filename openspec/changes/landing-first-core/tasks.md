@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,028, over by the fixes under 10.2 ah to
-      df, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,194, over by the fixes under 10.2 ah to
+      dp, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -324,6 +324,20 @@
   - [x] dd. A new branch under a landed parent's name takes none of that one's children.
   - [x] de. A child the person rebased off its parent goes to its own target.
   - [x] df. A parent whose commits all landed with its child has landed.
+
+      From the thirteenth round, each with a test:
+  - [x] dg. A child rebased onto `main` with its parent's commits stays stacked, in local mode too.
+  - [x] dh. A parent's commit that git deleted since stops neither `status` nor `land`.
+  - [x] di. Work amended after a squash merge goes alone; so does what a branch got after it landed on two
+        branches, and the plan names one whose commits it takes along.
+  - [x] dj. A request opened by hand into a branch it isn't built on is moved.
+  - [x] dk. `clean` of a named branch goes by where it landed, not by where `--into` sent it, and that is
+        settled once the request goes there.
+  - [x] dl. A child of a parent that landed and went on is told to land.
+  - [x] dm. A branch given up in local mode is landed by name only.
+  - [x] dn. The plan tells of work that was reverted under its own id.
+  - [x] do. A restacked branch pulled into another clone is pushed without a rewrite.
+  - [x] dp. A child waits while what its parent merged into can't be fetched.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

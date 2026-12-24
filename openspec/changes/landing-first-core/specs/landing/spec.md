@@ -324,6 +324,12 @@ others SHALL still land.
 - **WHEN** the plan for the new branch is shown
 - **THEN** it says that the reverted commits stay out
 
+#### Scenario: Work reverted under its own id
+
+- **GIVEN** a branch that landed as it was, `git revert` of its commit on `main`, and a commit on the branch since
+- **WHEN** the plan for it is shown
+- **THEN** it says that the reverted commit stays out, and no longer once that revert is reverted
+
 #### Scenario: Somebody's merge in the target
 
 - **GIVEN** a merge commit with a resolved conflict in `main`, and a branch started after it
@@ -525,6 +531,18 @@ after 10 minutes for a fetch or 60 for the rest.
 
 - **GIVEN** `feat/b` stacked on `feat/a`, both with requests, and `git rebase --onto main feat/a feat/b` run by hand
 - **WHEN** `git paw land feat/b` runs
+- **THEN** its request goes into `main`
+
+#### Scenario: A child rebased with its parent's commits
+
+- **GIVEN** `feat/b` stacked on `feat/a`, which hasn't landed, and `git rebase main` run in `feat/b`
+- **WHEN** `feat/b` is landed
+- **THEN** it is still stacked on `feat/a`: in host mode its request stays there, and in local mode it waits while `feat/a` is held
+
+#### Scenario: A request into an unrelated branch
+
+- **GIVEN** a clone that never landed `feat/a`, whose request someone opened into `qa`, which it isn't built on
+- **WHEN** `git paw land feat/a` runs
 - **THEN** its request goes into `main`
 
 #### Scenario: A clone behind the request's branch

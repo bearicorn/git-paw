@@ -879,10 +879,11 @@ symlink. Rules for every file:
 | `land/<target>.journal.json` | `land`, before its first rebase | per branch: worktree, old tip, rebased tip and phase, so the next `land` or `doctor --fix` puts back what a killed one left. A branch with commits, edits or a rebase of your own since is never reset: git-paw marks its rebases in git's reflog as `git-paw rebase`, and undoes no other. The target's lock says whether that `land` still runs |
 | `verify/<commit>.json`, `verify/<commit>/<check>.log` | `verify`, `land` | when the first command started, each check's result (pass, fail or timeout), time taken, the argument lists it ran with, and its output. `clean` drops those over 30 days old, except a followed branch's last gate |
 | `landed.json` | `land`; from v0.25.0 the loop | branch, task, tip, the tip before its rebase, target, whether that was its parent, how it landed and when. A child landed later is rebased without the commits up to that earlier tip |
+| `given-up.json` | `clean` | each branch you gave up before it landed, with its tip then: a bare `land` in local mode leaves it out while it is there |
 | `usage.jsonl` | `land`, one line per run that landed, opened or updated something | time, mode, branches landed, requests opened and updated |
 | `notices.json` | any command | when each once-a-day warning was last shown |
 | `v023-sessions.json` | `doctor --fix` | each v0.23.0 worktree's branch, path, CLI and session id |
-| `locks/` | | `state.lock` for single writes, `target-<id>.lock` for a whole landing, one each for `worktrees.json`, `landed.json` and git's exclude file while it is changed, `run.lock` (v0.25.0). A command waits up to a minute for a lock held for one write, and two seconds for a landing's |
+| `locks/` | | `state.lock` for single writes, `target-<id>.lock` for a whole landing, one each for `worktrees.json`, `landed.json`, `given-up.json` and git's exclude file while it is changed, `run.lock` (v0.25.0). A command waits up to a minute for a lock held for one write, and two seconds for a landing's |
 
 **For each run, `<repo>/runs/<run>/` (v0.25.0)**
 

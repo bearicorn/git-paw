@@ -171,6 +171,9 @@ pub trait Git {
     /// As [`Git::lacking`], but going by who made each commit, when and with
     /// what subject: an amended or rebased one keeps those.
     fn dropped(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
+    /// The commits that `git revert` undid in what `rev` has and `not` lacks, by
+    /// what those commits say, unless that was reverted in turn.
+    fn reverts(&self, rev: &str, not: &str) -> Result<Vec<Sha>>;
     /// The commit under the merges of commits in the history of a `known` one
     /// on top of `rev`, such as those a host's "update branch" button makes; a
     /// merge that holds anything else, like a conflict someone resolved, stays.

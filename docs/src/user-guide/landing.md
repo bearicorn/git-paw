@@ -56,6 +56,8 @@ A bare land leaves out:
 - a branch that follows its own copy on the remote, when git-paw neither made it nor pushed it first:
   a colleague's branch you checked out, or one you pushed yourself with `git push -u`. The reason is
   `git-paw didn't make it or push origin/feat/theirs first; name it to land it`;
+- in local mode, a branch you gave up with `git paw clean <branch>`, until it gets another commit or a
+  worktree from `git paw provision`;
 - a branch whose request someone else opened: `octo opened its request; name it to land it`. git-paw
   learns your login from the first request it opens itself, so this starts after that one;
 - a branch whose target doesn't exist. The reason names the way out: the `git branch` command that
@@ -166,7 +168,7 @@ moves only those that would land on the default branch: a fix whose type lands o
 goes there. In host mode a stacked branch's request still targets its parent, except that `--into`
 with only the child named goes past a parent git-paw hasn't recorded for it yet. git-paw refuses
 when the `--into` branch doesn't exist, and names the `git branch` command to make it. A branch held
-on the way goes there too when you land it again without the flag; another `--into` moves it.
+on the way, or that a stopped run never reached, goes there too when you land it again without the flag; another `--into` moves it.
 
 ## Order and stacking
 
@@ -174,7 +176,9 @@ A branch is **stacked** on another when the other's tip is in its history and th
 the base lacks. A parent that got more commits since still counts, while the child holds commits
 that were made on it and that neither the base nor the branch either of them lands on has, also
 after `land` or you rebased the parent, but not for commits you moved out of it. A child you rebased
-off its parent, onto the branch it lands on, isn't stacked any more. Its **parent** is the nearest such
+off its parent, onto the branch it lands on, isn't stacked any more when it left the parent's commits
+behind, as `git rebase --onto main feat/parent` does. A plain `git rebase main` copies them, so it
+stays stacked. Its **parent** is the nearest such
 branch, or the one git-paw recorded, unless you put a branch in between or moved it onto another. A
 child always lands after its parent, and the child's rebase skips the parent's commits, so they land
 once. A branch built on several others, by merging them in, lands after all of them, and is held
@@ -247,7 +251,8 @@ rebase moves a submodule to another commit, the hold names it: run `git submodul
 worktree, then land again.
 
 **Commits the target has already.** A commit whose change is on the target under another id drops
-out of the rebase, and so do the commits of a branch git-paw landed that this one was built on. One
+out of the rebase, and so do the commits of a branch git-paw landed that this one was built on
+([Local mode](#local-mode-fast-forward-only) has one exception). One
 of its own, or of a parent that had moved on by the time it landed, that the target took and
 reverted since is applied again, and one that differs, even only in its spacing, stops at a conflict
 rather than being taken for the same. One the target took as it is, under the same id, as a
@@ -681,7 +686,7 @@ child's request may still target. A later `clean` drops both.
 
 When you deleted a worktree's folder yourself, it runs the `on_remove` hook, frees the port slot and
 keeps the branch. To stop following a branch that won't land, name it: `git paw clean feat/spike`
-removes its worktree and keeps the branch.
+removes its worktree and keeps the branch, and a `git paw land` without names leaves it out.
 
 It also drops check results and their saved output once they are 30 days old, except those of the
 last gate of a branch git-paw follows.

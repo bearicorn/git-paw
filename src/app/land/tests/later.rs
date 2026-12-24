@@ -5,7 +5,7 @@
 use super::host::{clean, clean_named, edit, exists, load, provision, rows};
 use super::safety::first;
 use super::*;
-use crate::app::records::{BranchRec, Journal, JournalEntry, write};
+use crate::app::records::{BranchRec, GivenUp, Journal, JournalEntry, write};
 use crate::args::ProvisionArgs;
 
 fn gated() -> Repo {
@@ -4537,4 +4537,603 @@ fn a_commit_and_its_revert_land_though_they_change_nothing() {
     assert_eq!(results(&doc), ["landed"], "{doc}");
     let log = r.git(&["log", "--format=%s", "main"]);
     assert!(log.contains("Revert"), "{log} {doc}");
+}
+
+// ---- A branch moved by hand, or that landed elsewhere ------------------------
+
+#[test]
+fn a_child_rebased_with_its_parents_commits_stays_on_it() {
+    let plain: [&[&str]; 2] = [
+        &["rebase", "-q", "origin/main"],
+        &["pull", "-q", "--rebase", "origin", "main"],
+    ];
+    for by_hand in plain {
+        let f = Fakes::default();
+        let (r, reqs, [a, b]) = two_high(&f);
+        push_elsewhere(&r, "main", "since.txt");
+        r.git(&["fetch", "-q", "origin"]);
+        r.git_in(&b, by_hand);
+        assert_eq!(row_of(&r, &f, "feat/b")["target"], "feat/a");
+        let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+        assert_eq!(reqs.borrow()["feat/b"]["target"], "feat/a", "{doc}");
+        // Held for a check, the parent holds it too.
+        r.git_in(&b, by_hand);
+        commit_in(&r, &a, "bad.txt");
+        std::fs::write(a.join("a.txt"), "not committed\n").unwrap();
+        land(&r, &f, &args(&["feat/a", "feat/b"]));
+        assert_eq!(reqs.borrow()["feat/b"]["target"], "feat/a");
+        r.git_in(&a, &["checkout", "-q", "--", "."]);
+        squash_merge(&r, &reqs, "feat/a");
+        land(&r, &f, &args(&["feat/a", "feat/b"]));
+        assert_eq!(reqs.borrow()["feat/b"]["target"], "main");
+        let own = r.git(&["log", "--format=%s", "origin/main..origin/feat/b"]);
+        assert_eq!(own.trim(), "b.txt");
+    }
+}
+
+#[test]
+fn a_child_rebased_with_a_held_parents_commits_waits_in_local_mode_too() {
+    let r = gated();
+    let f = Fakes::default();
+    let a = provision(&r, &f, "feat/a");
+    commit_in(&r, &a, "a.txt");
+    r.git(&["branch", "feat/b", "feat/a"]);
+    let b = provision(&r, &f, "feat/b");
+    commit_in(&r, &b, "b.txt");
+    commit_on(&r, "main", "since.txt");
+    r.git_in(&b, &["rebase", "-q", "main"]);
+    assert_eq!(along(&r, &f, "feat/b"), serde_json::json!(["feat/a"]));
+    std::fs::write(a.join("a.txt"), "not committed\n").unwrap();
+    let (_, doc) = land(&r, &f, &args(&["feat/a", "feat/b"]));
+    assert_eq!(results(&doc), ["held"; 2], "{doc}");
+    r.git_in(&a, &["checkout", "-q", "--", "."]);
+    let (_, doc) = land(&r, &f, &args(&["feat/a", "feat/b"]));
+    assert_eq!(results(&doc), ["landed"; 2], "{doc}");
+    let log = r.git(&["log", "--format=%s", "main"]);
+    assert_eq!(log.matches("a.txt").count(), 1, "{log}");
+    // One moved off its parent leaves that behind.
+    commit_in(&r, &a, "a2.txt");
+    r.git(&["branch", "feat/c", "feat/a"]);
+    commit_on(&r, "feat/c", "c.txt");
+    commit_on(&r, "main", "more.txt");
+    r.git(&["rebase", "-q", "--onto", "main", "feat/a", "feat/c"]);
+    r.git(&["checkout", "-q", "main"]);
+    assert_eq!(along(&r, &f, "feat/c"), serde_json::json!([]));
+}
+
+#[test]
+fn a_parents_commit_git_deleted_since_stops_nothing() {
+    let f = Fakes::default();
+    let (r, reqs, [a, b]) = two_high(&f);
+    squash_merge(&r, &reqs, "feat/a");
+    r.git(&["fetch", "-q", "origin"]);
+    r.git_in(
+        &b,
+        &["rebase", "-q", "--onto", "origin/main", "feat/a", "feat/b"],
+    );
+    r.git_in(&b, &["push", "-q", "--force", "origin", "feat/b"]);
+    r.git(&["worktree", "remove", "--force", a.to_str().unwrap()]);
+    r.git(&["branch", "-D", "feat/a"]);
+    delete_there(&r, "feat/a");
+    r.git(&["fetch", "-q", "--prune", "origin"]);
+    r.git(&["reflog", "expire", "--expire=now", "--all"]);
+    r.git(&["gc", "-q", "--prune=now"]);
+    let was = load(&r, &f, "feat/b").parent_tip.unwrap();
+    let env = r.env(&f);
+    assert!(env.git.is_ancestor(&was, "main").is_err(), "it is gone");
+    assert!(row_of(&r, &f, "feat/b")["next"].is_string());
+    let mut dry = args(&["feat/b"]);
+    dry.dry_run = true;
+    assert_eq!(land(&r, &f, &dry).0, Exit::Done);
+}
+
+#[test]
+fn a_landed_commit_amended_since_goes_alone() {
+    let f = Fakes::default();
+    let (r, reqs) = host_repo(&f);
+    let a = provision(&r, &f, "feat/a");
+    put(&r, &a, "same.txt", "one\n");
+    put(&r, &a, "same.txt", "two\n");
+    commit_in(&r, &a, "last.txt");
+    land(&r, &f, &args(&["feat/a"]));
+    squash_merge(&r, &reqs, "feat/a");
+    land(&r, &f, &args(&["feat/a"]));
+    std::fs::write(a.join("forgotten.txt"), "x\n").unwrap();
+    r.git_in(&a, &["add", "forgotten.txt"]);
+    r.git_in(&a, &["commit", "-q", "--amend", "--no-edit"]);
+    let (_, doc) = land(&r, &f, &args(&["feat/a"]));
+    assert_eq!(results(&doc), ["requested"], "{doc}");
+    let own = r.git(&["log", "--format=%s", "origin/main..origin/feat/a"]);
+    assert_eq!(own.trim(), "last.txt");
+}
+
+#[test]
+fn work_that_landed_twice_leaves_the_other_branchs_commits_out_or_tells_of_them() {
+    for main_first in [true, false] {
+        let f = Fakes::default();
+        let (r, reqs) = host_repo(&f);
+        r.git(&["branch", "release"]);
+        commit_on(&r, "release", "only.txt");
+        r.git(&["push", "-q", "origin", "release"]);
+        let a = provision(&r, &f, "feat/a");
+        put(&r, &a, "same.txt", "one\n");
+        put(&r, &a, "same.txt", "two\n");
+        if main_first {
+            land(&r, &f, &args(&["feat/a"]));
+            squash_merge(&r, &reqs, "feat/a");
+            land(&r, &f, &args(&["feat/a"]));
+        }
+        sent(&r, &f, &["feat/a"], "release");
+        merge_there(&r, "feat/a", "release", "--squash");
+        edit(&reqs, "feat/a", "state", "merged".into());
+        land(&r, &f, &args(&["feat/a"]));
+        put(&r, &a, "same.txt", "three\n");
+        if !main_first {
+            // Only the remote has it, as in a clone.
+            r.git(&["branch", "-D", "release"]);
+            assert_eq!(along(&r, &f, "feat/a"), serde_json::json!(["release"]));
+            continue;
+        }
+        let (_, doc) = land(&r, &f, &args(&["feat/a"]));
+        assert_eq!(results(&doc), ["requested"], "{doc}");
+        let own = r.git(&["log", "--format=%s", "origin/main..origin/feat/a"]);
+        assert_eq!(own.lines().count(), 1, "{own}");
+    }
+}
+
+#[test]
+fn a_request_opened_by_hand_into_an_unrelated_branch_is_moved() {
+    for stale in [true, false] {
+        let f = Fakes::default();
+        let (r, reqs, [_, b]) = two_high(&f);
+        r.git(&["branch", "qa", "main"]);
+        if stale {
+            push_elsewhere(&r, "main", "since.txt");
+        } else {
+            commit_on(&r, "qa", "qa.txt");
+        }
+        r.git(&["push", "-q", "origin", "qa"]);
+        r.git_in(&b, &["rebase", "-q", "--onto", "main", "feat/a"]);
+        r.git_in(&b, &["push", "-q", "--force", "origin", "feat/b"]);
+        edit(&reqs, "feat/b", "head", r.tip("feat/b").into());
+        edit(&reqs, "feat/b", "target", "qa".into());
+        as_new_here(&r, &f, &["feat/a", "feat/b"]);
+        assert_eq!(row_of(&r, &f, "feat/b")["target"], "main");
+        let mut over = args(&["feat/b"]);
+        over.rewrite_remote = true;
+        let (_, doc) = land(&r, &f, &over);
+        assert_eq!(reqs.borrow()["feat/b"]["target"], "main", "{stale} {doc}");
+    }
+}
+
+#[test]
+fn a_named_clean_gives_up_where_into_sent_a_landed_branch() {
+    for host in [true, false] {
+        let f = Fakes::default();
+        let (r, reqs) = if host {
+            let (r, reqs) = host_repo(&f);
+            (r, Some(reqs))
+        } else {
+            (gated(), None)
+        };
+        r.git(&["branch", "release"]);
+        if host {
+            r.git(&["push", "-q", "origin", "release"]);
+        }
+        let x = provision(&r, &f, "feat/x");
+        commit_in(&r, &x, "x.txt");
+        land(&r, &f, &args(&["feat/x"]));
+        if let Some(reqs) = &reqs {
+            squash_merge(&r, reqs, "feat/x");
+            land(&r, &f, &args(&["feat/x"]));
+        }
+        std::fs::write(x.join("x.txt"), "not committed\n").unwrap();
+        sent(&r, &f, &["feat/x"], "release");
+        r.git_in(&x, &["checkout", "-q", "--", "."]);
+        clean(&r, &f);
+        assert!(x.exists());
+        let (_, doc) = clean_named(&r, &f, &["feat/x"]);
+        assert_eq!(doc["cleaned"][0]["deleted_branch"], true, "{doc}");
+    }
+}
+
+#[test]
+fn a_remembered_into_with_nothing_to_push_is_settled() {
+    let f = Fakes::default();
+    let (r, reqs) = host_repo(&f);
+    r.git(&["push", "-q", "origin", "main:release"]);
+    let x = provision(&r, &f, "feat/x");
+    commit_in(&r, &x, "x.txt");
+    land(&r, &f, &args(&["feat/x"]));
+    let mut rec = load(&r, &f, "feat/x");
+    rec.into = Some("release".into());
+    rec.save(&*r.env(&f).store).unwrap();
+    land(&r, &f, &args(&["feat/x"]));
+    assert_eq!(reqs.borrow()["feat/x"]["target"], "release");
+    assert_eq!(load(&r, &f, "feat/x").into, None);
+    merge_there(&r, "feat/x", "release", "--squash");
+    edit(&reqs, "feat/x", "state", "merged".into());
+    let (_, doc) = clean(&r, &f);
+    assert!(!x.exists(), "{doc}");
+}
+
+#[test]
+fn a_child_of_a_landed_parent_that_went_on_is_told_to_land() {
+    let f = Fakes::default();
+    let (r, reqs, [a, _]) = two_high(&f);
+    squash_merge(&r, &reqs, "feat/a");
+    land(&r, &f, &args(&["feat/a"]));
+    commit_in(&r, &a, "more.txt");
+    land(&r, &f, &args(&["feat/a"]));
+    let row = row_of(&r, &f, "feat/b");
+    assert_eq!(row["target"], "main", "{row}");
+    let next = row["next"].as_str().unwrap();
+    assert!(next.starts_with("git paw land feat/b"), "{next}");
+    land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(reqs.borrow()["feat/b"]["target"], "main");
+    let own = r.git(&["log", "--format=%s", "origin/main..origin/feat/b"]);
+    assert_eq!(own.trim(), "b.txt");
+}
+
+#[test]
+fn a_branch_given_up_is_landed_only_by_name_until_it_goes_on() {
+    let r = gated();
+    let f = Fakes::default();
+    let a = provision(&r, &f, "feat/a");
+    commit_in(&r, &a, "a.txt");
+    clean_named(&r, &f, &["feat/a"]);
+    let main = r.tip("main");
+    let (_, doc) = land(&r, &f, &every_branch());
+    assert_eq!(r.tip("main"), main, "{doc}");
+    let why = doc["plan"]["left_out"].to_string();
+    assert!(why.contains("you gave it up"), "{why}");
+    // Set up again, it is followed again.
+    let a = provision(&r, &f, "feat/a");
+    let mut dry = every_branch();
+    dry.dry_run = true;
+    let (_, doc) = land(&r, &f, &dry);
+    assert_eq!(doc["plan"]["items"][0]["branch"], "feat/a", "{doc}");
+    commit_in(&r, &a, "more.txt");
+    clean_named(&r, &f, &["feat/a"]);
+    commit_on(&r, "feat/a", "again.txt");
+    let (_, doc) = land(&r, &f, &every_branch());
+    assert_eq!(results(&doc), ["landed"], "{doc}");
+}
+
+#[test]
+fn work_reverted_as_it_landed_is_told_of_until_it_is_brought_back() {
+    for host in [false, true] {
+        let f = Fakes::default();
+        let (r, reqs) = if host {
+            let (r, reqs) = host_repo(&f);
+            (r, Some(reqs))
+        } else {
+            (gated(), None)
+        };
+        let a = provision(&r, &f, "feat/a");
+        commit_in(&r, &a, "a.txt");
+        land(&r, &f, &args(&["feat/a"]));
+        if let Some(reqs) = &reqs {
+            merge_there(&r, "feat/a", "main", "--no-ff");
+            edit(reqs, "feat/a", "state", "merged".into());
+            land(&r, &f, &args(&["feat/a"]));
+            r.git(&["merge", "-q", "--ff-only", "origin/main"]);
+        }
+        let landed = r.tip("feat/a");
+        let push = || {
+            if host {
+                r.git(&["push", "-q", "origin", "main"]);
+            }
+        };
+        r.git(&["revert", "--no-edit", &landed]);
+        push();
+        commit_in(&r, &a, "fix.txt");
+        let mut dry = args(&["feat/a"]);
+        dry.dry_run = true;
+        let (_, doc) = land(&r, &f, &dry);
+        let out = |doc: &serde_json::Value| doc["plan"]["items"][0]["leaves_out"].clone();
+        assert_eq!(out(&doc), serde_json::json!(["feat/a"]), "{host} {doc}");
+        r.git(&["revert", "--no-edit", "HEAD"]);
+        push();
+        let (_, doc) = land(&r, &f, &dry);
+        assert_eq!(out(&doc), serde_json::json!([]), "{host} {doc}");
+    }
+}
+
+#[test]
+fn a_second_clone_adds_to_a_restacked_child_without_a_rewrite() {
+    let f = Fakes::default();
+    let (r, reqs, [_, b]) = two_high(&f);
+    squash_merge(&r, &reqs, "feat/a");
+    // Another clone restacks the child and pushes it.
+    let other = elsewhere(&r);
+    let git = |x: &[&str]| r.git_in(&other, x);
+    git(&["fetch", "-q"]);
+    git(&["checkout", "-q", "-B", "feat/b", "origin/feat/b"]);
+    git(&["rebase", "-q", "--onto", "origin/main", "origin/feat/a"]);
+    git(&["push", "-q", "--force", "origin", "feat/b"]);
+    edit(&reqs, "feat/b", "head", remote_tip(&r, "feat/b").into());
+    edit(&reqs, "feat/b", "target", "main".into());
+    commit_in(&r, &b, "mine.txt");
+    r.git_in(&b, &["pull", "-q", "--rebase", "origin", "feat/b"]);
+    let there = remote_tip(&r, "feat/b");
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["pushed"], "{doc}");
+    assert!(!doc.to_string().contains("force-push"), "{doc}");
+    r.git(&["merge-base", "--is-ancestor", &there, "origin/feat/b"]);
+    assert_eq!(load(&r, &f, "feat/b").parent, None);
+}
+
+#[test]
+fn a_child_waits_while_what_its_parent_merged_into_cannot_be_fetched() {
+    let f = Fakes::default();
+    let (r, reqs, [_, b]) = two_high(&f);
+    as_new_here(&r, &f, &["feat/a", "feat/b"]);
+    edit(&reqs, "feat/b", "target", "main".into());
+    commit_in(&r, &b, "more.txt");
+    let other = elsewhere(&r);
+    r.git_in(&other, &["fetch", "-q"]);
+    r.git_in(&other, &["merge", "-q", "--squash", "origin/feat/a"]);
+    r.git_in(&other, &["commit", "-q", "-m", "squashed"]);
+    edit(&reqs, "feat/a", "state", "merged".into());
+    let merged = reqs.borrow()["feat/a"].to_string();
+    // It merges while this runs, and git can't note where `main` is now.
+    let lock = r.dir.join(".git/refs/remotes/origin/main.lock");
+    let now = move |_: &[String], _: &crate::ports::RunOpts| {
+        by_hand(&other, &["push", "-q", "origin", "HEAD:main"]);
+        std::fs::write(&lock, "").unwrap();
+        crate::ports::RunOutput {
+            stdout: merged.clone(),
+            ..exits(0, "")
+        }
+    };
+    let ask = ["host", "state", "feat/a"].map(String::from).to_vec();
+    let script = (ask, Rc::new(now) as crate::testing::Script);
+    f.procs.0.borrow_mut().scripts.insert(0, script);
+    let was = remote_tip(&r, "feat/b");
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["held"], "{doc}");
+    assert!(detail(&doc, 0).contains("merged, but not fetched"), "{doc}");
+    assert_eq!(remote_tip(&r, "feat/b"), was);
+}
+
+#[test]
+fn a_child_moved_off_its_parent_that_went_on_stays_off() {
+    let f = Fakes::default();
+    let (r, reqs, [_, b]) = two_high(&f);
+    r.git_in(&b, &["rebase", "-q", "--onto", "main", "feat/a"]);
+    commit_in(&r, &b, "more.txt");
+    assert_eq!(row_of(&r, &f, "feat/b")["target"], "main");
+    let (_, doc) = land(&r, &f, &args(&["feat/a", "feat/b"]));
+    assert_eq!(reqs.borrow()["feat/b"]["target"], "main", "{doc}");
+}
+
+#[test]
+fn a_child_new_to_a_clone_keeps_a_commit_its_rewritten_parent_dropped() {
+    let f = Fakes::default();
+    let (r, reqs, [a, b]) = two_high(&f);
+    r.git(&["fetch", "-q", "origin"]);
+    let other = elsewhere(&r);
+    let git = |x: &[&str]| r.git_in(&other, x);
+    git(&["fetch", "-q"]);
+    git(&["checkout", "-q", "-B", "feat/a", "origin/main"]);
+    commit_in(&r, &other, "else.txt");
+    git(&["push", "-q", "--force", "origin", "feat/a"]);
+    let tip = git(&["rev-parse", "HEAD"]);
+    edit(&reqs, "feat/a", "head", tip.trim().into());
+    as_new_here(&r, &f, &["feat/a", "feat/b"]);
+    r.git(&["worktree", "remove", "--force", a.to_str().unwrap()]);
+    r.git(&["branch", "-D", "feat/a"]);
+    commit_in(&r, &b, "more.txt");
+    let mut over = args(&["feat/b"]);
+    over.rewrite_remote = true;
+    let (_, doc) = land(&r, &f, &over);
+    assert_eq!(reqs.borrow()["feat/b"]["target"], "feat/a", "{doc}");
+    let files = r.git(&["ls-tree", "--name-only", "origin/feat/b"]);
+    assert!(
+        files.contains("a.txt") && files.contains("more.txt"),
+        "{files} {doc}"
+    );
+}
+
+#[test]
+fn a_copy_of_reverted_work_is_not_taken_as_there_already() {
+    let r = gated();
+    let f = Fakes::default();
+    let a = provision(&r, &f, "feat/a");
+    commit_in(&r, &a, "a.txt");
+    commit_on(&r, "main", "since.txt");
+    land(&r, &f, &args(&["feat/a"]));
+    r.git(&["revert", "--no-edit", "HEAD"]);
+    r.git(&["branch", "-q", "feat/again", "HEAD~2"]);
+    r.git(&["checkout", "-q", "feat/again"]);
+    r.git(&["cherry-pick", "main~1"]);
+    r.git(&[
+        "commit",
+        "-q",
+        "--amend",
+        "--no-edit",
+        "--date=2020-01-01T00:00:00Z",
+    ]);
+    r.git(&["checkout", "-q", "main"]);
+    let (_, doc) = land(&r, &f, &args(&["feat/again"]));
+    assert!(!doc.to_string().contains("already has it"), "{doc}");
+}
+
+#[test]
+fn the_plan_names_the_into_that_was_just_given() {
+    let f = Fakes::default();
+    let r = gated();
+    let x = held_for_release(&r, &f, false);
+    r.git_in(&x, &["checkout", "-q", "--", "."]);
+    r.git(&["branch", "next"]);
+    let mut dry = args(&["feat/x"]);
+    dry.dry_run = true;
+    dry.into = Some("next".into());
+    let (_, doc) = land(&r, &f, &dry);
+    assert_ne!(doc["plan"]["items"][0]["why"], "an earlier --into");
+}
+
+#[test]
+fn a_parent_that_merged_elsewhere_goes_along_with_its_child() {
+    let f = Fakes::default();
+    let (r, reqs) = host_repo(&f);
+    r.git(&["push", "-q", "origin", "main:release"]);
+    r.branch("feat/a", "a.txt", "a\n");
+    r.git(&["branch", "feat/b", "feat/a"]);
+    commit_on(&r, "feat/b", "b.txt");
+    sent(&r, &f, &["feat/a"], "release");
+    merge_there(&r, "feat/a", "release", "--squash");
+    edit(&reqs, "feat/a", "state", "merged".into());
+    as_new_here(&r, &f, &["feat/a"]);
+    push_elsewhere(&r, "main", "since.txt");
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    let files = r.git(&["ls-tree", "--name-only", "origin/feat/b"]);
+    assert!(files.contains("a.txt"), "{files} {doc}");
+    assert!(files.contains("since.txt"), "{files} {doc}");
+}
+
+#[test]
+fn work_that_landed_here_and_then_elsewhere_goes_whole_when_part_of_it_is_missing_here() {
+    // What `main` lacks: a commit made between the two landings, merged as it
+    // was or squashed; or all of it, reverted there since.
+    for (how, undone) in [("--no-ff", false), ("--squash", false), ("--squash", true)] {
+        let f = Fakes::default();
+        let (r, reqs) = host_repo(&f);
+        r.git(&["branch", "release"]);
+        commit_on(&r, "release", "only.txt");
+        r.git(&["push", "-q", "origin", "release"]);
+        let a = provision(&r, &f, "feat/a");
+        commit_in(&r, &a, "one.txt");
+        land(&r, &f, &args(&["feat/a"]));
+        squash_merge(&r, &reqs, "feat/a");
+        land(&r, &f, &args(&["feat/a"]));
+        if undone {
+            let other = elsewhere(&r);
+            r.git_in(&other, &["checkout", "-q", "-B", "main", "origin/main"]);
+            r.git_in(&other, &["revert", "--no-edit", "HEAD"]);
+            r.git_in(&other, &["push", "-q", "origin", "main"]);
+            r.git(&["fetch", "-q", "origin"]);
+        } else {
+            commit_in(&r, &a, "two.txt");
+        }
+        sent(&r, &f, &["feat/a"], "release");
+        merge_there(&r, "feat/a", "release", how);
+        edit(&reqs, "feat/a", "state", "merged".into());
+        land(&r, &f, &args(&["feat/a"]));
+        commit_in(&r, &a, "three.txt");
+        let doc = sent(&r, &f, &["feat/a"], "main");
+        let files = r.git(&["ls-tree", "--name-only", "origin/feat/a"]);
+        let missing = if undone { "one.txt" } else { "two.txt" };
+        assert!(files.contains(missing), "{how} {undone} {files} {doc}");
+        assert!(files.contains("three.txt"), "{how} {undone} {files} {doc}");
+    }
+}
+
+#[test]
+fn only_the_branch_whose_work_was_reverted_is_named() {
+    let r = gated();
+    let f = Fakes::default();
+    let a = provision(&r, &f, "feat/a");
+    commit_in(&r, &a, "a.txt");
+    let b = provision(&r, &f, "feat/b");
+    commit_in(&r, &b, "b.txt");
+    // Landing rebases `feat/b` over `feat/a`.
+    land(&r, &f, &args(&["feat/a", "feat/b"]));
+    r.git(&["revert", "--no-edit", "HEAD"]);
+    r.git(&["branch", "feat/c", "HEAD~1"]);
+    commit_on(&r, "feat/c", "c.txt");
+    let mut dry = args(&["feat/c"]);
+    dry.dry_run = true;
+    let (_, doc) = land(&r, &f, &dry);
+    let out = &doc["plan"]["items"][0]["leaves_out"];
+    assert_eq!(*out, serde_json::json!(["feat/b"]), "{doc}");
+}
+
+#[test]
+fn a_child_that_merged_the_target_leaves_its_landed_parents_commits_out() {
+    let f = Fakes::default();
+    let (r, reqs, [_, b]) = two_high(&f);
+    squash_merge(&r, &reqs, "feat/a");
+    r.git(&["fetch", "-q", "origin"]);
+    r.git_in(&b, &["merge", "-q", "--no-edit", "origin/main"]);
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    let own = r.git(&[
+        "log",
+        "--no-merges",
+        "--format=%s",
+        "origin/main..origin/feat/b",
+    ]);
+    assert_eq!(own.trim(), "b.txt", "{doc}");
+}
+
+#[test]
+fn a_second_clone_adds_to_a_child_moved_onto_its_parents_new_commits() {
+    let f = Fakes::default();
+    let (r, reqs, [_, b]) = two_high(&f);
+    let other = elsewhere(&r);
+    let git = |x: &[&str]| r.git_in(&other, x);
+    git(&["fetch", "-q"]);
+    git(&["checkout", "-q", "-B", "feat/a", "origin/feat/a"]);
+    let was = git(&["rev-parse", "HEAD"]);
+    git(&["commit", "-q", "--amend", "-m", "reworded"]);
+    git(&["push", "-q", "--force", "origin", "feat/a"]);
+    git(&["checkout", "-q", "-B", "feat/b", "origin/feat/b"]);
+    git(&["rebase", "-q", "--onto", "feat/a", was.trim()]);
+    git(&["push", "-q", "--force", "origin", "feat/b"]);
+    for x in ["feat/a", "feat/b"] {
+        edit(&reqs, x, "head", remote_tip(&r, x).into());
+    }
+    commit_in(&r, &b, "mine.txt");
+    r.git_in(&b, &["pull", "-q", "--rebase", "origin", "feat/b"]);
+    let there = remote_tip(&r, "feat/b");
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["pushed"], "{doc}");
+    r.git(&["merge-base", "--is-ancestor", &there, "origin/feat/b"]);
+}
+
+#[test]
+fn cleaning_landed_work_is_no_giving_up_and_settles_where_it_goes() {
+    let r = gated();
+    let f = Fakes::default();
+    r.git(&["branch", "release"]);
+    r.branch("feat/x", "x.txt", "x\n");
+    let x = provision(&r, &f, "feat/x");
+    land(&r, &f, &args(&["feat/x"]));
+    std::fs::write(x.join("x.txt"), "not committed\n").unwrap();
+    sent(&r, &f, &["feat/x"], "release");
+    r.git_in(&x, &["checkout", "-q", "--", "."]);
+    clean_named(&r, &f, &["feat/x"]);
+    assert!(exists(&r, "feat/x"), "git-paw didn't make it");
+    let given_up = GivenUp::load(&*r.env(&f).store).unwrap();
+    assert!(given_up.tips.is_empty());
+    commit_on(&r, "feat/x", "more.txt");
+    let (_, doc) = land(&r, &f, &args(&["feat/x"]));
+    assert_eq!(doc["plan"]["items"][0]["target"], "main", "{doc}");
+}
+
+#[test]
+fn a_child_in_a_fresh_clone_stays_on_its_rebased_parent() {
+    let f = Fakes::default();
+    let (r, reqs, [a, b]) = two_high(&f);
+    push_elsewhere(&r, "main", "since.txt");
+    let other = elsewhere(&r);
+    let git = |x: &[&str]| r.git_in(&other, x);
+    git(&["checkout", "-q", "-B", "feat/a", "origin/feat/a"]);
+    git(&["rebase", "-q", "origin/main"]);
+    git(&["push", "-q", "--force", "origin", "feat/a"]);
+    edit(&reqs, "feat/a", "head", remote_tip(&r, "feat/a").into());
+    // A clone's log doesn't tell where the parent was.
+    as_new_here(&r, &f, &["feat/a", "feat/b"]);
+    r.git(&["worktree", "remove", "--force", a.to_str().unwrap()]);
+    r.git(&["branch", "-D", "feat/a"]);
+    r.git(&["fetch", "-q", "origin"]);
+    r.git(&["reflog", "expire", "--expire=now", "--all"]);
+    commit_in(&r, &b, "more.txt");
+    let mut over = args(&["feat/b"]);
+    over.rewrite_remote = true;
+    let (_, doc) = land(&r, &f, &over);
+    assert_eq!(reqs.borrow()["feat/b"]["target"], "feat/a", "{doc}");
+    let own = r.git(&["log", "--format=%s", "origin/feat/a..origin/feat/b"]);
+    assert_eq!(own.lines().count(), 2, "{own}");
 }

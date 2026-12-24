@@ -744,6 +744,25 @@ impl Git for SystemGit {
         Ok(gone.count())
     }
 
+    fn reverts(&self, rev: &str, not: &str) -> Result<Vec<Sha>> {
+        let says = "This reverts commit ";
+        let grep = format!("--grep=^{says}");
+        let args = ["log", "-z", "--format=%H%n%B", &grep, rev, "--not", not];
+        let out = self.run(&[&args[..], &["--"]].concat())?;
+        let mut undone: Vec<Sha> = Vec::new();
+        // Newest first, so one that was reverted itself is known by then.
+        for one in out.split('\0') {
+            let by = one.lines().next().unwrap_or_default();
+            if undone.iter().any(|sha| sha == by) {
+                continue;
+            }
+            let shas = one.lines().filter_map(|l| l.strip_prefix(says));
+            let sha = |l: &str| l.chars().take_while(char::is_ascii_hexdigit).collect();
+            undone.extend(shas.map(sha));
+        }
+        Ok(undone)
+    }
+
     fn under_merges_of(&self, rev: &str, known: &[Sha]) -> Result<Sha> {
         let has = |sha: &str| {
             let within = |k: &Sha| self.is_ancestor(sha, k).unwrap_or(false);
