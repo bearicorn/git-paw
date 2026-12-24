@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 13,101, over by the fixes under 10.2 ah to
-      bl, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 13,307, over by the fixes under 10.2 ah to
+      br, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -251,6 +251,16 @@
   - [x] bk. A host's merge of the target that was pulled is neither dropped nor in the way of a release.
   - [x] bl. A child of an older commit of its parent lands without that commit; `land` no longer offers
         branches that landed, and `status` says when `--rewrite-remote` is needed.
+
+      From the eighth round, each with a test:
+  - [x] bm. A branch git-paw knows nothing of counts as a target only when it is there and the host lists
+        no request of its own; else it is a parent, followed down as far as the stack goes.
+  - [x] bn. A rebase leaves out all the target has, so what was undone there stays undone.
+  - [x] bo. Advice given in a second clone works there; a branch landed on staging is still offered for main.
+  - [x] bp. A parent that got commits since its child was made stays its parent, also in the middle of a
+        stack; one already pushed is the child's target when only the child is named.
+  - [x] bq. A child with another target than its parent leaves the parent's commits out in local mode.
+  - [x] br. The advice to pull a branch checked out nowhere starts by switching to it.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

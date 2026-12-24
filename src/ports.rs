@@ -169,9 +169,10 @@ pub trait Git {
     fn own_merges(&self, rev: &str, target: &str) -> Result<Vec<(Sha, Vec<String>)>>;
     /// Local branches whose tip is in `rev`'s history.
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
-    /// Whether a branch's log shows a commit made on it, not only moves to
-    /// commits that were there already.
-    fn worked_on(&self, branch: &str) -> Result<bool>;
+    /// A branch's log, newest first: each tip it had, and what moved it there.
+    fn moves(&self, branch: &str) -> Result<Vec<(Sha, String)>>;
+    /// The commits of `rev` that `target` lacks.
+    fn commits(&self, rev: &str, target: &str) -> Result<Vec<Sha>>;
     /// Pushes `sha` to `branch` on `remote`, and sets the branch's upstream.
     fn push(&self, remote: &str, branch: &str, sha: &str, lease: &Lease) -> Result<()>;
     /// Deletes a branch on a remote, only while it is at `expect`.

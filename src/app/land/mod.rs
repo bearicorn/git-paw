@@ -376,7 +376,12 @@ pub fn has_landed(
         recorded: rec.landed_at(tip) && (host || kept()?),
         request: merged,
         in_target,
-        worked_on: start != Some(tip) && env.git.worked_on(&rec.branch)?,
+        worked_on: start != Some(tip)
+            && env
+                .git
+                .moves(&rec.branch)?
+                .iter()
+                .any(|(_, why)| core::made(why)),
     }))
 }
 
@@ -476,7 +481,10 @@ fn each<'e>(env: &'e Env, plan: &Plan, step: &mut Step<'e, '_>, out: &mut Output
         };
         match stop_on_signal(env).and_then(|()| step(item, j, &from, out)) {
             Ok(o) => {
-                if o.tip.as_ref().is_some_and(|t| *t != item.tip) {
+                // A child that lands elsewhere leaves this one's commits out too.
+                let apart = |i: &Item| i.parent.as_ref() == Some(b) && i.target != item.target;
+                let apart = || plan.items.iter().any(apart);
+                if o.tip.as_ref().is_some_and(|t| *t != item.tip || apart()) {
                     from.insert(b.clone(), item.tip.clone());
                 }
                 if let Some(e @ (Ending::Held | Ending::InUse | Ending::Declined)) = o.ending {

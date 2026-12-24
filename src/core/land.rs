@@ -39,6 +39,13 @@ pub fn parents(cands: &[Cand], contains: &dyn Fn(&str, &str) -> bool) -> BTreeMa
     out
 }
 
+/// Whether a branch's log says a commit was made on it, by `why` it moved: a
+/// rebase, a reset or a fast-forward only moves it.
+pub fn made(why: &str) -> bool {
+    let made = ["commit", "cherry-pick", "revert", "am:"];
+    made.iter().any(|p| why.starts_with(p)) || why.contains(": Merge made by")
+}
+
 /// The landing order. Named branches keep the order named; the rest go
 /// without a conflict with their target first, then by fewer collisions,
 /// fewer conflicting paths and name. Either way a branch follows every one it
@@ -554,6 +561,34 @@ mod tests {
             has_target: true,
             ..HostFacts::default()
         }
+    }
+
+    #[test]
+    fn a_hosts_merge_the_branch_has_too_is_kept() {
+        let merged = HostFacts {
+            remote_under: Some("under".into()),
+            named: true,
+            ..followed()
+        };
+        assert!(matches!(host_action(&merged), HostAction::Nothing { .. }));
+        let more = HostFacts {
+            local: "new".into(),
+            ..merged.clone()
+        };
+        assert_eq!(host_action(&more), push(false, None, false, false));
+        let lacks = HostFacts {
+            local: "new".into(),
+            remote_behind_local: false,
+            ..merged
+        };
+        assert!(matches!(
+            host_action(&lacks),
+            HostAction::Push {
+                rebase: true,
+                drops_merge: true,
+                ..
+            }
+        ));
     }
 
     /// A branch never landed, whose remote copy at `R` the person pushed.

@@ -260,6 +260,24 @@ with a `git am` stopped in its worktree, SHALL be held and the others SHALL stil
 - **WHEN** the branch is landed
 - **THEN** it is held on the conflict, its tip unchanged
 
+#### Scenario: A parent that went on
+
+- **GIVEN** a child made from its parent, which got another commit since and is held
+- **WHEN** both are landed
+- **THEN** the child is held too, and nothing of the parent reaches the target
+
+#### Scenario: A commit in the middle of a stack
+
+- **GIVEN** three stacked branches with requests, the middle one with a new commit
+- **WHEN** all three are landed
+- **THEN** the top one is rebased onto the middle one, and its request stays there
+
+#### Scenario: A target merged into a stacked branch
+
+- **GIVEN** a stacked branch that `main` was merged into, and a commit of `main` from before that, reverted since
+- **WHEN** the stack lands
+- **THEN** the reverted change stays out
+
 #### Scenario: A change the target reverted
 
 - **GIVEN** `main` that took and reverted the first of a branch's two commits
@@ -493,6 +511,12 @@ its parent merged, SHALL get a new one when the child is named, and be held othe
 - **GIVEN** a clone that has both branches and pushed neither, whose child merged late into its landed parent
 - **WHEN** `git paw clean` runs there
 - **THEN** the child stays
+
+#### Scenario: A late merge into a branch only the host knows
+
+- **GIVEN** a request someone moved onto a colleague's branch, whose own request merged with a commit never fetched here
+- **WHEN** it merges into that branch and `git paw clean` runs
+- **THEN** the branch stays
 
 #### Scenario: The host can't be asked
 

@@ -117,7 +117,7 @@ fn one<'e>(
     // branch whose parent was rebased here skips the parent's old commits.
     let parent_old = match item.parent.as_ref().and_then(|p| from.get(p)) {
         Some(sha) => Some(sha.clone()),
-        None => landed_under(env, item, &old, &target_tip)?,
+        None => landed_under(env, item, from, &old, &target_tip)?,
     };
     let rebase = parent_old.is_some() || !env.git.is_ancestor(&target_tip, &old)?;
     let want = Want {
@@ -184,23 +184,41 @@ fn one<'e>(
     Ok(o)
 }
 
-/// Where a branch leaves the history of one that `land` rebased and landed: up
-/// to there its commits are that branch's, which the target has already, also
-/// when that branch had more commits after this one was built on it.
-fn landed_under(env: &Env, item: &Item, old: &str, target: &str) -> Result<Option<Sha>> {
+/// The newest commit under a branch that is in one `land` rebased and landed: up
+/// to there its commits are that branch's, which the target has already. Of a
+/// branch that had more commits by then, that goes for this run only (`from`
+/// has the tips it rebased): later, the target may have undone them.
+fn landed_under(
+    env: &Env,
+    item: &Item,
+    from: &BTreeMap<String, Sha>,
+    old: &str,
+    target: &str,
+) -> Result<Option<Sha>> {
     let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
     let all = Landed::load(&*env.store)?.list;
-    let mut before = all
+    let before = all
         .into_iter()
         .rev()
         .filter(|l| l.target == item.target)
         .filter_map(|l| Some((l.from?, l.tip)))
         .take(50);
-    Ok(before.find_map(|(from, tip)| {
-        let at = env.git.merge_base(&from, old).ok()??;
+    let mut newest: Option<Sha> = None;
+    for (was, tip) in before {
+        let Some(at) = env.git.merge_base(&was, old)? else {
+            continue;
+        };
+        let counts = at == was || from.values().any(|f| *f == was);
         let known = at == old || within(&at, target) || within(&tip, old);
-        (!known && within(&tip, target)).then_some(at)
-    }))
+        if counts
+            && !known
+            && within(&tip, target)
+            && newest.as_ref().is_none_or(|n| within(n, &at))
+        {
+            newest = Some(at);
+        }
+    }
+    Ok(newest)
 }
 
 fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str) -> Result<()> {

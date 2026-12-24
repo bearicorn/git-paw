@@ -290,6 +290,10 @@ mod tests {
         assert_eq!(of(&three, &sent), "2");
         assert_eq!(of(&three[..2], &sent), "3");
         assert_eq!(of(&three, &[]), "1");
+        // One into another branch doesn't stand in for it.
+        let mut aside = three[1].clone();
+        aside.target = Some("staging".into());
+        assert_eq!(of(&[shut.clone(), aside], &sent), "1");
         // 2. A head git-paw pushed: open first, then the newest.
         let pushed = vec!["old".to_string(), "new".to_string()];
         assert_eq!(

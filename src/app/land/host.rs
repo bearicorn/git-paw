@@ -127,14 +127,25 @@ fn read_request(
     });
     let me = logins(env)?;
     let mut pushed = rec.pushed.clone();
-    if below && pushed.is_empty() {
-        // A name can be used again: what is here has to hold that commit.
+    let unsent = below && pushed.is_empty();
+    if unsent {
+        // A name can be used again: what is here has to hold that commit,
+        // unless it was never fetched.
+        if let Err(why) = env
+            .git
+            .fetch(&env.loaded.config.land.remote, &[b.to_string()])
+        {
+            stop_on_signal(env)?;
+            return Ok(Err(format!("{b} couldn't be fetched: {why}")));
+        }
         let mut here = vec![copy_of(env, b)?];
         here.push(Some(tip.to_string()).filter(|t| !t.is_empty()));
         here.retain(Option::is_some);
         let held = |h: &Sha| {
             let mut at = here.iter().flatten();
-            here.is_empty() || at.any(|t| env.git.is_ancestor(h, t).unwrap_or(false))
+            here.is_empty()
+                || !env.git.tip(h).is_ok_and(|t| t.is_some())
+                || at.any(|t| env.git.is_ancestor(h, t).unwrap_or(false))
         };
         // The newest comes first in a host's list, and last in this one.
         let own = reqs.iter().rev().filter(|q| q.fork != Some(true));
@@ -148,7 +159,13 @@ fn read_request(
         me: &me,
     };
     let in_history = |h: &str| env.git.is_ancestor(h, tip).unwrap_or(false);
-    Ok(Ok(pick(&reqs, &known, &in_history)))
+    let picked = pick(&reqs, &known, &in_history);
+    reqs.retain(|q| q.fork != Some(true));
+    Ok(Ok(match picked {
+        // It has requests, though nothing tells which one is this branch's.
+        Pick::None if unsent && !reqs.is_empty() => Pick::Several(reqs),
+        p => p,
+    }))
 }
 
 /// Which local commit a merged request took in, and how many commits the
@@ -184,17 +201,33 @@ pub fn what_merged(
 }
 
 /// Whether a merge into `into` only takes the branch as far as that branch
-/// goes itself: one it is or was stacked on, or one git-paw follows and nobody
-/// named as its target.
-fn passes_through(env: &Env, rec: &BranchRec, into: &str) -> Result<bool> {
-    if targets(env).contains(into) {
-        return Ok(false);
-    }
-    if rec.was_on(into) || rec.target.as_deref() == Some(into) {
-        return Ok(rec.was_on(into));
-    }
+/// goes itself: any branch but one the config names or a person chose for it.
+fn passes_through(env: &Env, rec: &BranchRec, into: &str) -> bool {
+    let chosen = rec.target.as_deref() == Some(into) && !rec.was_on(into);
+    !chosen && !targets(env).contains(into)
+}
+
+/// Whether git-paw has nothing on record that says what `into` is.
+fn unknown(env: &Env, rec: &BranchRec, into: &str) -> Result<bool> {
     let landed = Landed::load(&*env.store)?.list;
-    Ok(BranchRec::exists(&*env.store, into)? || landed.iter().any(|l| l.branch == into))
+    Ok(!rec.was_on(into)
+        && !BranchRec::exists(&*env.store, into)?
+        && !landed.iter().any(|l| l.branch == into))
+}
+
+/// Whether `into`, which the branch's request merged into, is a parent rather
+/// than a target: of a branch nothing here knows, only the host can tell, by a
+/// request of its own. The inner error is why that isn't known.
+fn is_parent(env: &Env, rec: &BranchRec, into: &str) -> Result<std::result::Result<bool, String>> {
+    if !passes_through(env, rec, into) {
+        return Ok(Ok(false));
+    }
+    if !unknown(env, rec, into)? {
+        return Ok(Ok(true));
+    }
+    let (base, none) = (env.loaded.base_name()?, BranchRec::load(&*env.store, into)?);
+    let at = env.tip_of(into)?.unwrap_or_default();
+    Ok(read_request(env, into, &base, &none, &at, true)?.map(|p| p != Pick::None))
 }
 
 /// Whether the work of a branch, now at `tip`, went on from the branch its
@@ -222,10 +255,10 @@ fn follow(
     let Some(into) = q.target.as_ref().or(rec.target.as_ref()) else {
         return Ok(Ok(true));
     };
-    let unknown = !passes_through(env, rec, into)?;
-    if unknown && (targets(env).contains(into) || rec.target.as_ref() == Some(into)) {
+    if !passes_through(env, rec, into) {
         return Ok(Ok(true));
     }
+    let unknown = unknown(env, rec, into)?;
     if seen.contains(into) {
         return Ok(Err(format!(
             "it merged into {into}, which merged back into a branch on top of it"
@@ -252,7 +285,8 @@ fn follow(
                     Ok(true) => merged = true,
                     Ok(false) => {
                         return Ok(Err(format!(
-                            "it merged into {into}, whose own request led nowhere: land {into} first"
+                            "it merged into {into}, whose own request led nowhere: {}",
+                            land_first(env, into)?
                         )));
                     }
                     Err(why) => return Ok(Err(why)),
@@ -260,7 +294,8 @@ fn follow(
                 (below.target, below.landed_head) = (r.target, r.head);
             }
             Ok(Pick::One(r, _)) => (merged, open) = (false, r.state == State::Open),
-            Ok(Pick::None) if unknown => return Ok(Ok(true)),
+            // One without a request of its own is where someone sent it.
+            Ok(Pick::None) if unknown && copy_of(env, into)?.is_some() => return Ok(Ok(true)),
             // Pushed, and its request still to be opened.
             Ok(Pick::None) => (merged, open) = (false, recorded),
             Ok(_) => (merged, open) = (false, false),
@@ -322,7 +357,9 @@ fn dead_end(
             Err(why) => Err(why),
         },
         // A host closes a request when the branch it goes into is deleted.
-        State::Closed if into != target && passes_through(env, rec, into)? => {
+        State::Closed
+            if into != target && passes_through(env, rec, into) && !unknown(env, rec, into)? =>
+        {
             if named {
                 Ok(Some(format!("its request into {into} was closed")))
             } else {
@@ -417,16 +454,29 @@ struct Below {
     wait: Option<String>,
 }
 
+/// How to land a branch first, also when only another clone has it.
+fn land_first(env: &Env, b: &str) -> Result<String> {
+    let q = arg(b);
+    Ok(match env.tip_of(b)? {
+        Some(_) => format!("land {b} first"),
+        None => format!("bring it here with `git paw provision {q}` and land it first"),
+    })
+}
+
 /// Asks the host about a parent this landing doesn't take, and notes in its
-/// record when it merged and that went on. The inner error is why the branch
-/// on top has to wait.
-fn ask_about(env: &Env, prec: &mut BranchRec) -> Result<std::result::Result<(), String>> {
+/// record when it merged and that went on, with the branch it merged into when
+/// that is a parent nothing here knew. The inner error is why the branch on
+/// top has to wait.
+fn ask_about(
+    env: &Env,
+    prec: &mut BranchRec,
+) -> Result<std::result::Result<Option<String>, String>> {
     let p = prec.branch.clone();
     let base = env.loaded.base_name()?;
     let at = env.tip_of(&p)?.unwrap_or_default();
     let r = match read_request(env, &p, &base, prec, &at, true)? {
         Ok(Pick::One(r, _)) => r,
-        Ok(_) => return Ok(Ok(())),
+        Ok(_) => return Ok(Ok(None)),
         Err(why) => return Ok(Err(format!("whether {p} merged isn't known: {why}"))),
     };
     if r.state == State::Closed {
@@ -446,13 +496,14 @@ fn ask_about(env: &Env, prec: &mut BranchRec) -> Result<std::result::Result<(), 
         )));
     }
     if r.state != State::Merged {
-        return Ok(Ok(()));
+        return Ok(Ok(None));
     }
     match went_on(env, prec, &r, &at)? {
         Ok(true) => {}
         Ok(false) => {
             return Ok(Err(format!(
-                "it is stacked on {p}, whose own request led nowhere: land {p} first"
+                "it is stacked on {p}, whose own request led nowhere: {}",
+                land_first(env, &p)?
             )));
         }
         Err(why) => return Ok(Err(format!("it is stacked on {p}: {why}"))),
@@ -464,12 +515,17 @@ fn ask_about(env: &Env, prec: &mut BranchRec) -> Result<std::result::Result<(), 
         stop_on_signal(env)?;
         return Ok(Err(format!("{p} merged, but not fetched: {why}")));
     }
-    if passes_through(env, prec, &into)? {
+    let new = unknown(env, prec, &into)?;
+    let parent = match is_parent(env, prec, &into)? {
+        Ok(parent) => parent,
+        Err(why) => return Ok(Err(why)),
+    };
+    if parent {
         prec.on(&into);
     }
     prec.landed_tip = prec.landed_tip.take().or(r.head);
-    (prec.landed, prec.target) = (true, Some(into));
-    Ok(Ok(()))
+    (prec.landed, prec.target) = (true, Some(into.clone()));
+    Ok(Ok((parent && new).then_some(into)))
 }
 
 fn below(
@@ -500,8 +556,12 @@ fn below(
     while let Some(p) = on.parent.clone().filter(|p| !on.under.contains(p)) {
         on.under.push(p.clone());
         let mut prec = BranchRec::load(&*env.store, &p)?;
+        let mut found = None;
         if !prec.landed && !known.contains_key(&p) {
-            on.wait = ask_about(env, &mut prec)?.err();
+            match ask_about(env, &mut prec)? {
+                Ok(new) => found = new,
+                Err(why) => on.wait = Some(why.replace("<branch>", &arg(&item.branch))),
+            }
         }
         if prec.landed || known.get(&p) == Some(&Parent::Merged) {
             on.parent_merged = true;
@@ -510,7 +570,9 @@ fn below(
             on.target = prec.target.clone().unwrap_or(base);
             on.parent = None;
             if prec.was_on(&on.target) && !targets(env).contains(&on.target) {
-                if BranchRec::exists(&*env.store, &on.target)? {
+                // Once on record here, one without a record was given up.
+                let new = found.is_some_and(|p| !rec.was_on(&p));
+                if new || BranchRec::exists(&*env.store, &on.target)? {
                     on.parent = Some(on.target.clone());
                 } else {
                     on.target = type_target(env, &item.branch)?;
@@ -1048,20 +1110,22 @@ fn one<'e>(
                 Place::Clean(p)
                 | Place::Dirty(p, _)
                 | Place::Untracked(p, _)
-                | Place::Stopped(p) => p,
-                Place::Nowhere | Place::Gone(_) => env.main.clone(),
+                | Place::Stopped(p) => Some(p),
+                Place::Nowhere | Place::Gone(_) => None,
             };
             let why = format!(
                 "{remote}/{b} has {commits} commit(s) the local branch lacks: pull them first, since landing would leave them out"
             );
             let mut o = Outcome::held(b, why);
-            o.next = vec![
-                format!(
-                    "git -C {} pull --rebase {remote} {quoted}",
-                    arg(&wt.display().to_string())
-                ),
+            let at = arg(&wt.as_ref().unwrap_or(&env.main).display().to_string());
+            if wt.is_none() {
+                // Pulled as it is, that checkout's own branch would take them.
+                o.next.push(format!("git -C {at} switch {quoted}"));
+            }
+            o.next.extend([
+                format!("git -C {at} pull --rebase {remote} {quoted}"),
                 format!("then: git paw land {quoted}"),
-            ];
+            ]);
             hold_as_is(env, o, &l.local)
         }
         HostAction::Nothing { reason } => nothing_to_push(env, b, &l, &reason),
@@ -1148,7 +1212,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
         return Ok(Outcome::held(b, why));
     }
     let mut rec = l.rec.clone();
-    let stacked = passes_through(env, &rec, &into)?;
+    let stacked = is_parent(env, &rec, &into)?.unwrap_or(true);
     if stacked {
         rec.on(&into);
     }

@@ -875,7 +875,7 @@ symlink. Rules for every file:
 |---|---|---|
 | `repo.json` | the first command that writes state | the clone's canonical path, so `doctor` can tell a moved clone, and the logins that requests git-paw opened show as their author, which tell your branches from others' |
 | `worktrees.json` | `provision`, `land` and `verify` (scratch worktrees), `clean`, `doctor --fix`; from v0.25.0 the loop and `remove` | per worktree: id, path, branch, type, purpose, who made it, whether git-paw created the branch, port slot, the `setup` it last ran with, the branch's tip when it was set up, and for a scratch one the pid of the command using it. Changed under its own lock, so worktrees set up at once keep their records and slots apart |
-| `branches/<id>.json` | `land`, `clean`, `doctor --fix` | target, parent and parent tip, the tips git-paw pushed (the last 20), the one whose push nobody saw arrive, and whether it pushed the branch first, the request (id, link, head, target, author, whether git-paw opened it), the last gate, a hold with its kind (`gate`, `conflict`, `other`), files, failed checks and next steps, the tip that landed and its request's head at that merge, the ids of merged requests, the remote tips git-paw force-pushed over, and when git-paw last changed its worktree. `clean` removes it, but keeps a landed branch's while the branch is there, an unlanded one is stacked on it or its remote copy is still to delete |
+| `branches/<id>.json` | `land`, `clean`, `doctor --fix` | target, parent and parent tip, every branch it was stacked on, the tips git-paw pushed (the last 20), the one whose push nobody saw arrive, and whether it pushed the branch first, the request (id, link, head, target, author, whether git-paw opened it), the last gate, a hold with its kind (`gate`, `conflict`, `other`), files, failed checks and next steps, the tip that landed and its request's head at that merge, the ids of merged requests, the remote tips git-paw force-pushed over, and when git-paw last changed its worktree. `clean` removes it, but keeps a landed branch's while the branch is there, an unlanded one is stacked on it or its remote copy is still to delete. `land` also makes one for a parent only another clone has, so `clean` can give it up |
 | `land/<target>.journal.json` | `land`, before its first rebase | per branch: worktree, old tip, rebased tip and phase, so the next `land` or `doctor --fix` puts back what a killed one left. A branch with commits, edits or a rebase of your own since is never reset: git-paw marks its rebases in git's reflog as `git-paw rebase`, and undoes no other. The target's lock says whether that `land` still runs |
 | `verify/<commit>.json`, `verify/<commit>/<check>.log` | `verify`, `land` | when the first command started, each check's result (pass, fail or timeout), time taken, the argument lists it ran with, and its output. `clean` drops those over 30 days old, except a followed branch's last gate |
 | `landed.json` | `land`; from v0.25.0 the loop | branch, task, tip, the tip before its rebase, target, whether that was its parent, how it landed and when. A child landed later is rebased without the commits up to that earlier tip |
@@ -935,12 +935,12 @@ the person's own login opened it from a commit git-paw pushed. git-paw then pick
 
 ### The landing order
 
-A branch is stacked on another when the other's tip is in its history and the other is ahead of
-the base; its parent is the nearest such branch, and a child always lands after its parent. One built
-on several, by merging them, lands after all of them.
-Branches named land in the order named, moved only to keep a child after its parent. A bare or
-`--all` land orders the rest by, in turn: no conflict with its target before a conflict, fewer
-branches it collides with, fewer conflicting paths, then the branch name.
+A branch is stacked on another when the other's tip is in its history and the other is ahead of the
+base, or when it holds commits made on a branch that has moved on since; its parent is the nearest
+such branch, and a child always lands after its parent. One built on several, by merging them, lands
+after all of them. Branches named land in the order named, moved only to keep a child after its
+parent. A bare or `--all` land orders the rest by, in turn: no conflict with its target before a
+conflict, fewer branches it collides with, fewer conflicting paths, then the branch name.
 
 Two branches collide when one in-memory `git merge-tree --write-tree` of their tips conflicts in
 a path that isn't a tick-only overlap in a `[land] ticks` file. Both changing a file that merges

@@ -77,6 +77,9 @@ pub struct Row {
     pub no_target: Option<String>,
     /// Its request merged since the last `land`, which records that.
     pub to_record: bool,
+    /// An earlier request of it merged, and it still has to land.
+    #[serde(skip)]
+    pub sent: bool,
     /// The next command.
     pub next: String,
 }
@@ -173,15 +176,19 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
     let host = env.loaded.config.land.mode == Mode::Host;
     let names = shown(env, only)?;
     let mut offline = None;
+    let followed = BranchRec::all(&*env.store)?;
     if host && !names.is_empty() {
         let mut refs = names.clone();
+        let shown = followed.iter().filter(|r| names.contains(&r.branch));
+        refs.extend(shown.filter_map(|r| r.target.clone()));
         refs.extend(env.loaded.base_name());
+        refs.sort();
+        refs.dedup();
         let remote = &env.loaded.config.land.remote;
         offline = env.git.fetch(remote, &refs).err().map(|e| e.to_string());
     }
     let wts = env.git.worktrees()?;
     let recs = Worktrees::load(&*env.store)?;
-    let followed = BranchRec::all(&*env.store)?;
     let (mut rows, mut looks) = (Vec::new(), Vec::new());
     // What happens to a branch depends on the ones it is stacked on.
     let mut known = BTreeMap::new();
@@ -205,6 +212,7 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
             None if parent.is_none() => Some(no_target(env, &target, &env.loaded.base_name()?)?),
             _ => None,
         };
+        let sent = !(rec.landed || rec.merged_requests.is_empty());
         let mut row = row(env, rec, &tip, target.clone(), request, &wts, &recs)?;
         row.request_error = picked.as_ref().map_or_else(|e| Some(e.clone()), unclear);
         row.no_target = no_target;
@@ -231,6 +239,7 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
             }
             _ => None,
         };
+        row.sent = sent;
         row.next = next_step(&row, action.as_ref());
         rows.push(row);
         looks.push(Look {
@@ -336,6 +345,7 @@ fn row(
         request,
         request_error: None,
         no_target: None,
+        sent: false,
         to_record,
         next: String::new(),
     })
@@ -385,6 +395,9 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
             format!("nothing; delete it when you like: git branch -D {b}")
         };
     }
+    if r.landed && r.cleaned && matches!(r.made_by.as_deref(), Some("other" | "main checkout")) {
+        return "nothing".into();
+    }
     if r.landed {
         return format!("git paw clean {b}");
     }
@@ -418,7 +431,9 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
         _ => {}
     }
     match action {
-        _ if r.ahead == 0 && r.request.is_none() => return "nothing to land yet".into(),
+        _ if r.ahead == 0 && r.request.is_none() && !r.sent => {
+            return "nothing to land yet".into();
+        }
         Some(HostAction::Push {
             rebase,
             open,

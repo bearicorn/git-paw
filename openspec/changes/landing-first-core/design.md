@@ -35,8 +35,8 @@ beyond that page.
   repository itself, since that worktree may move, or after the folder around it when it is called `.bare`
   or `.git`. New worktrees go in that same folder: git deletes those inside another one along with it.
 - **Did a child's work go on?** When a request merged into a branch nobody chose as its target,
-  such as any it was ever stacked on, which its record keeps, git-paw asks what became of that branch, and looks for a commit that already holds all of the child: on the
-  head that merged, on where that went, or on the branch itself while its request is open. Without one
+  such as any it was ever stacked on, git-paw asks the host what became of that branch, also when it has
+  no record of it, and looks for a commit that already holds all of the child: on the head that merged, on where that went, or on the branch itself while its request is open. Without one
   the child gets a new request, which a person can close; the other guess would delete its work. `land`,
   `status`, `clean` and `provision --remove` all go by this one answer (`went_on`).
 - **Whose rebase it is.** git-paw runs its rebases with `GIT_REFLOG_ACTION="git-paw rebase"`, and undoes

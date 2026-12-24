@@ -978,7 +978,7 @@ fn commits_someone_pushed_to_the_remote_copy_are_never_overwritten() {
     assert_eq!(exit, Exit::StoppedShort);
     assert_eq!(results(&doc), ["held"]);
     assert_eq!(remote_tip(&r, "feat/a"), theirs);
-    let next = doc["outcomes"][0]["next"][0].as_str().unwrap();
+    let next = doc["outcomes"][0]["next"][1].as_str().unwrap();
     assert!(next.contains("pull --rebase origin feat/a"), "{next}");
 }
 

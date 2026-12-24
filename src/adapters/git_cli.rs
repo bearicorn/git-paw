@@ -611,8 +611,16 @@ impl Git for SystemGit {
             "--no-update-refs",
             "--reapply-cherry-picks",
         ]);
+        // What the target has stays out too, such as commits of it that were
+        // merged into the branch: one that was undone since would come back.
+        let known;
         match upstream {
-            Some(up) => args.extend(["--onto", onto, up]),
+            Some(up) => {
+                let tree = format!("{onto}^{{tree}}");
+                let both = ["commit-tree", &tree, "-p", up, "-p", onto, "-m", "known"];
+                known = self.run_in(wt, &both)?;
+                args.extend(["--onto", onto, known.trim()]);
+            }
             None => args.push(onto),
         }
         self.run_rebase(wt, &args, HOOK_LIMIT)
@@ -771,15 +779,16 @@ impl Git for SystemGit {
         Ok(out.lines().map(str::to_string).collect())
     }
 
-    fn worked_on(&self, branch: &str) -> Result<bool> {
+    fn moves(&self, branch: &str) -> Result<Vec<(Sha, String)>> {
         let name = format!("refs/heads/{branch}");
-        let out = self.raw(&self.dir, &["log", "-g", "--format=%gs", &name, "--"])?;
-        // A rebase, a reset or a fast-forward only moves it.
-        let made = ["commit", "cherry-pick", "revert", "am:"];
-        Ok(out
-            .stdout
-            .lines()
-            .any(|why| made.iter().any(|p| why.starts_with(p)) || why.contains(": Merge made by")))
+        let out = self.raw(&self.dir, &["log", "-g", "--format=%H %gs", &name, "--"])?;
+        let split = |l: &str| l.split_once(' ').map(|(h, why)| (h.into(), why.into()));
+        Ok(out.stdout.lines().filter_map(split).collect())
+    }
+
+    fn commits(&self, rev: &str, target: &str) -> Result<Vec<Sha>> {
+        let out = self.run(&["rev-list", rev, &format!("^{target}"), "--"])?;
+        Ok(out.lines().map(Into::into).collect())
     }
 
     fn merge_ff(&self, wt: &Path, rev: &str) -> Result<()> {

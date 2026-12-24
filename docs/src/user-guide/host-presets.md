@@ -149,7 +149,7 @@ know are ignored.
 | `state` | string | `open`, `merged`, `closed` | `merged` marks the branch landed and restacks what was stacked on it; `closed` holds the branch; `open` is followed |
 | `id` | string or number | the host's id | Recorded the first time, then used to find the same request again |
 | `head` | string | a commit id | Matched against the commits git-paw pushed, and used to adopt a request you opened by hand |
-| `target` | string | a branch | Compared with where the branch lands now; when they differ, `retarget` runs |
+| `target` | string | a branch | Compared with where the branch lands now; when they differ, `retarget` runs, unless it is a branch this one is built on: git-paw then takes that as its parent |
 | `checks` | string | `pending`, `failing`, `passing` | Shown by `status` and `land`; `failing` makes the next step "fix the failing checks" |
 | `failing` | list of strings | check names | Named with a `failing` result |
 | `conflicting` | boolean | | `true` makes the next `land` rebase the branch again and push it |
@@ -198,8 +198,9 @@ opened. git-paw first drops the ones that can't be this branch's new work:
 It then picks the one it follows in this order:
 
 1. **The request it recorded**, by its id, or by its link when there is no id yet. If it is
-   listed, that is the one, even when merged. Only when it was closed, and another that is open or
-   merged goes into the same branch from the same commit or one git-paw pushed, does git-paw follow that other one.
+   listed, that is the one, even when merged. Only when it was closed does git-paw follow another:
+   an open or merged one from the same commit, or one git-paw pushed, that goes into the same branch
+   or the one it lands on now.
    If it isn't listed, the branch is held, naming the id: check the request on the host, or stop
    following the branch with `git paw clean <branch>`.
 2. **A request whose `head` is a commit git-paw pushed for this branch.** Open ones come first,

@@ -162,10 +162,12 @@ there. In host mode a stacked branch's request still targets its parent. git-paw
 
 ## Order and stacking
 
-A branch is **stacked** on another when the other's tip is in its history and the other has
-commits the base lacks. Its **parent** is the nearest such branch. A child always lands after its
-parent, and the child's rebase skips the parent's commits, so they land once. A branch built on
-several others, by merging them in, lands after all of them, and is held when one of them is.
+A branch is **stacked** on another when the other's tip is in its history and the other has commits
+the base lacks. A parent that got more commits since still counts, while the child holds commits
+that were made on it and that the base lacks. Its **parent** is the nearest such branch, or the one
+git-paw recorded, unless you put a branch in between. A child always lands after its parent, and the
+child's rebase skips the parent's commits, so they land once. A branch built on several others, by
+merging them in, lands after all of them, and is held when one of them is.
 
 The order:
 
@@ -173,8 +175,10 @@ The order:
 - Otherwise, branches with no conflict with their target go first, then those that collide with
   fewer other branches, then those with fewer conflicting paths, then by name.
 
-In host mode a child's request targets its parent, not the base. git-paw remembers the parent
-across days until the parent lands.
+In host mode a child's request targets its parent, not the base, also when you name only the child
+and the parent's request is already on the host. git-paw remembers the parent across days until the
+parent lands. In local mode a child that lands on another branch than its parent, such as a fix for
+`release` built on a feature for `develop`, leaves the parent's commits out when both land together.
 
 ## The forecast
 
@@ -230,8 +234,8 @@ worktree, then land again.
 
 **Commits the target has already.** A commit whose change is on the target under another id drops
 out of the rebase, and so do the commits of a branch git-paw landed that this one was built on. One
-the target took and reverted since is applied again, and one that differs, even only in its spacing,
-stops at a conflict rather than being taken for the same.
+of its own that the target took and reverted since is applied again, and one that differs, even only
+in its spacing, stops at a conflict rather than being taken for the same.
 
 **Branches others land on.** The default branch and the ones your types name as `land` or `base` are
 never rebased. `git paw land main --into release` lands when `release` only has to move forward, and
@@ -465,7 +469,7 @@ Each later `land` runs `state` for every branch it follows and acts on what it f
 | Open, nothing new | `up_to_date`, or `waiting` when the branch waits for its parent's request to merge. |
 | Open, with new local commits | Runs the checks and pushes them: `pushed`. |
 | Merged, by any merge method | Records the branch as landed: `landed`. When it has commits since, it says so: land it again and they get a request of their own. When nothing here tells which commits the merge took in, it holds the branch and says what to do. |
-| Closed without merging | Follows the one you opened instead, from the same commits into the same branch, if there is one. Else holds it: `reopen it on the host, or give it up with git paw clean <branch>`. Some hosts close a request when the branch it targets is deleted: once that parent merged, naming the branch opens a new one into the parent's target. A branch stacked on one whose request was closed waits, unless its own request merged into its target, until you reopen that one or give it up with `git paw clean <parent>`; then its request goes into the target, with the given-up commits it is built on, and the plan names them. |
+| Closed without merging | Follows the one you opened instead, from the same commits into the same branch or the one it lands on now, if there is one. Else holds it: `reopen it on the host, or give it up with git paw clean <branch>`. Some hosts close a request when the branch it targets is deleted: once that parent merged, naming the branch opens a new one into the parent's target. A branch stacked on one whose request was closed waits, unless its own request merged into its target, until you reopen that one or give it up with `git paw clean <parent>`; then its request goes into the target, with the given-up commits it is built on, and the plan names them. In a clone with no record of that parent, `git paw land <branch> --into <target>` does that. |
 | The one git-paw recorded is gone | Holds it, naming the request. |
 | Several open, none git-paw's | Holds it and lists them: close the extra ones, or take in the remote copy's commits first if one is this branch's, then land again. |
 | From a fork, with the same branch name | Ignores it: it is somebody else's branch, unless your own login opened it from a commit git-paw pushed. |
@@ -478,7 +482,8 @@ request's branch where it is, unless its parent merged or moved, or the host say
 
 `git paw status` shows each request's state, checks and link, and the next step. That is
 `git paw land <branch>` with what it will do, such as `(pushes its new commits)` or `(rebases it and
-pushes)`, whenever there is something to push. Otherwise it is
+pushes)`, whenever there is something to push, and with `--rewrite-remote` when that would replace
+commits git-paw didn't push. Otherwise it is
 `fix the failing checks (test), commit, then: git paw land <branch>`,
 `address the review, commit, then: git paw land <branch>`, or
 `waiting for review and merge on the host`.
@@ -508,8 +513,9 @@ bring them in. After a merge into a branch whose request was closed, the child w
 reopen that request or give the branch up with `git paw clean <parent>`.
 
 A merge counts as landed only where the work was meant to go: on the default branch, on one your
-config names, on the one you chose with `--into`, or on one that has no request of its own. In any
-other branch, git-paw looks whether the work went on from there, and keeps the child when it can't tell.
+config names, on the one you chose with `--into`, or on one that is there with no request of its
+own. In any other branch, git-paw looks whether the work went on from there, and keeps the child
+when it can't tell.
 
 After any force-push it prints the tip it replaced and the command that puts it back.
 
