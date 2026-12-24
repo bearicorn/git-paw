@@ -8,12 +8,10 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::app::Env;
-use crate::app::land::host::request_of;
-use crate::app::land::plan::targets;
+use crate::app::land::host::{request_of, went_on};
+use crate::app::land::plan::lasting;
 use crate::app::land::{has_landed, target_of};
-use crate::app::records::{
-    BranchRec, Journal, Landed, LandedRec, WorktreeRec, Worktrees, branch_key, depth, read,
-};
+use crate::app::records::{BranchRec, Journal, WorktreeRec, Worktrees, branch_key, depth, read};
 use crate::app::worktree::{Place, at_risk, place, stopped, tear_down};
 use crate::args::CleanArgs;
 use crate::config::Mode;
@@ -316,13 +314,10 @@ pub fn is_landed(
     if env.loaded.config.land.mode == Mode::Host {
         match request_of(env, b, &target, &rec, &tip)? {
             Ok(Pick::One(q, _)) => {
-                if q.state == State::Merged && rec.parent.is_some() {
-                    // What it merged into tells whether its commits went on.
-                    let into = q.target.iter().chain(rec.parent.iter()).cloned();
-                    let refs: Vec<String> = into.chain(env.loaded.base_name()).collect();
-                    if let Err(why) = env.git.fetch(&env.loaded.config.land.remote, &refs) {
-                        return Ok(Err(why.to_string()));
-                    }
+                if q.state == State::Merged
+                    && let Err(why) = went_on(env, &rec, &q, &tip)?
+                {
+                    unread = Some(why);
                 }
                 request = Some(q);
             }
@@ -362,7 +357,7 @@ fn clean_one(
     if landed {
         remote_left = !lasts && !drop_remote(env, &rec, &mut d)?;
         if lasts {
-            d.keep("the branch, here and on the remote, since others land on it");
+            d.keep("the branch, since others land on it");
         } else if made_branch && tip.is_some() {
             let checked_out = env
                 .git
@@ -458,13 +453,6 @@ pub(super) fn drop_record(
         rec.save(&*env.store)?;
     }
     Ok(false)
-}
-
-/// Whether others land on a branch, or start from it, so that it stays when it
-/// lands itself: one the config names, or that a `land --into` used.
-fn lasting(env: &Env, b: &str) -> Result<bool> {
-    let used = |l: &LandedRec| l.target == b && !l.stacked;
-    Ok(targets(env).contains(b) || Landed::load(&*env.store)?.list.iter().any(used))
 }
 
 /// In host mode, deletes a landed branch's copy on the remote when git-paw

@@ -32,12 +32,13 @@ beyond that page.
   the same about each, and a test compares the page with the table.
 - **A bare repository with worktrees** has no main checkout; the worktree with the branch its `HEAD`
   names stands in, for the config, the commands' folder and the target. State is named after the bare
-  repository itself, since that worktree may move, or after the folder around it for a hidden name such
-  as `.bare`. New worktrees go beside that worktree: git deletes those inside another one along with it.
-- **Did a child's work go on?** When a request merged into its parent's branch and the parent merged too,
-  git-paw looks for a commit, on the parent's merged head or on the branch that went into, that already
-  holds all of the child. Without one the child gets a new request, which a person can close; the other
-  guess would delete its work.
+  repository itself, since that worktree may move, or after the folder around it when it is called `.bare`
+  or `.git`. New worktrees go in that same folder: git deletes those inside another one along with it.
+- **Did a child's work go on?** When a request merged into a branch nobody chose as its target, git-paw
+  asks what became of that branch, and looks for a commit that already holds all of the child: on the
+  head that merged, on where that went, or on the branch itself while its request is open. Without one
+  the child gets a new request, which a person can close; the other guess would delete its work. `land`,
+  `status`, `clean` and `provision --remove` all go by this one answer (`went_on`).
 - **Whose rebase it is.** git-paw runs its rebases with `GIT_REFLOG_ACTION="git-paw rebase"`, and undoes
   or resumes only one whose reflog says so, so a rebase the person did meanwhile is theirs.
 - **Same change, other id.** git's patch ids leave out spacing, so git-paw compares the patches byte for

@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::host::{HostStep, plan_step};
 use crate::app::Env;
-use crate::app::records::{BranchRec, HoldKind, WorktreeRec, Worktrees, logins};
+use crate::app::records::{BranchRec, HoldKind, Landed, LandedRec, WorktreeRec, Worktrees, logins};
 use crate::args::LandArgs;
 use crate::config::{HostChecks, Mode, REPO_FILE};
 use crate::core::forecast::{Pair, Standing, may_collide, overlap, standings};
@@ -125,13 +125,20 @@ fn target_tip(env: &Env, target: &str) -> Result<Option<Sha>> {
 }
 
 /// The branches others land on or start from: the default one and each type's.
-pub fn targets(env: &Env) -> BTreeSet<String> {
+pub(super) fn targets(env: &Env) -> BTreeSet<String> {
     let types = env.loaded.config.branches.values();
     types
         .flat_map(|t| [t.land.clone(), t.base.clone()])
         .flatten()
         .chain(env.loaded.base_name())
         .collect()
+}
+
+/// Whether others land on a branch, or start from it, so that it stays when it
+/// lands itself: one the config names, or that a `land --into` used.
+pub fn lasting(env: &Env, b: &str) -> Result<bool> {
+    let used = |l: &LandedRec| l.target == b && !l.stacked;
+    Ok(targets(env).contains(b) || Landed::load(&*env.store)?.list.iter().any(used))
 }
 
 /// Every local branch with commits the base lacks.
@@ -348,7 +355,10 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             left_out.push(Left::stuck(b, no_target(env, &t, &base)?));
             continue;
         }
-        if host && rec.landed_at(&tip) {
+        let at = released(env, b, &tip, &t)?;
+        // Landed on one branch, it can still be taken to another.
+        let elsewhere = args.into.is_some() && rec.target.as_ref() != Some(&t);
+        if host && rec.landed_at(&at) && !elsewhere {
             left_out.push(Left::new(
                 b,
                 format!(
@@ -360,7 +370,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             in_target.insert(b.clone());
             continue;
         }
-        let (ahead, _) = env.git.ahead_behind(&tip, &target_ref(env, &t))?;
+        let (ahead, _) = env.git.ahead_behind(&at, &target_ref(env, &t))?;
         // A branch git-paw follows still has its merge to record.
         if ahead == 0 && !(host && rec.request.is_some()) {
             left_out.push(Left::new(
@@ -395,7 +405,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         for c in &cands {
             let rec = BranchRec::load(&*env.store, &c.name)?;
             if let Some(p) = rec
-                .parent
+                .stacked_on(&*env.store)?
                 .filter(|p| !BranchRec::load(&*env.store, p).map_or(true, |r| r.landed))
             {
                 stack.entry(c.name.clone()).or_insert(p);
@@ -442,6 +452,8 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             .git
             .ahead_behind(&tips[b], &target_ref(env, &t.branch))
             .unwrap_or((0, 0));
+        let mut carries = on[b].clone();
+        carries.retain(|x| !tips.contains_key(x) && !arrived(env, x, &t.branch));
         items.push(Item {
             branch: b.clone(),
             tip: tips[b].clone(),
@@ -458,11 +470,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             carries: match stack.get(b) {
                 // Its request is into its parent, so only its own commits go.
                 Some(_) if host => Vec::new(),
-                _ => on[b]
-                    .iter()
-                    .filter(|x| !tips.contains_key(*x))
-                    .cloned()
-                    .collect(),
+                _ => carries,
             },
             changes_config: changed
                 .get(b)
@@ -495,6 +503,36 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         command: command.join(" "),
         bare: is_bare,
     })
+}
+
+/// The commit a branch others land on is at: its remote copy's, when that has
+/// work the local branch, at `tip`, was never moved to. Else `tip`.
+fn released(env: &Env, b: &str, tip: &Sha, target: &str) -> Result<Sha> {
+    let land = &env.loaded.config.land;
+    let copy = env.git.tip(&format!("refs/remotes/{}/{b}", land.remote))?;
+    Ok(match copy {
+        Some(c)
+            if land.mode == Mode::Host
+                && c != *tip
+                && env.git.is_ancestor(tip, &c)?
+                && lasting(env, b)?
+                && env.git.lacking(&target_ref(env, target), &c, Some(tip))? > 0 =>
+        {
+            c
+        }
+        _ => tip.clone(),
+    })
+}
+
+/// Whether nothing of `b` is left to land for a branch that lands on `target`.
+fn arrived(env: &Env, b: &str, target: &str) -> bool {
+    let done = || {
+        let tip = env.tip_of(b)?.unwrap_or_default();
+        let rec = BranchRec::load(&*env.store, b)?;
+        let on = target_ref(env, target);
+        Ok::<_, PawError>(rec.landed_at(&tip) || env.git.is_ancestor(&tip, &on)?)
+    };
+    done().unwrap_or(false)
 }
 
 /// For each candidate, the other unlanded branches it is built on: their

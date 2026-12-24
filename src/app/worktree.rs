@@ -239,6 +239,18 @@ pub fn exclude(env: &Env, pattern: &str) -> Result<()> {
     env.files.write_file(&common, "info/exclude", &text)
 }
 
+/// The full path of a worktree at `rel`. Without a `location`, a bare
+/// repository's go with the repository: git would remove those inside another
+/// worktree along with it.
+pub fn place_for(env: &Env, rel: &str) -> PathBuf {
+    let set = env.loaded.config.worktree.location.is_some();
+    if set {
+        env.abs(rel)
+    } else {
+        env.home.join(rel)
+    }
+}
+
 /// The path a new worktree for `branch` gets, and its id.
 pub fn new_location(env: &Env, branch: &str, prefix: &str) -> Result<(String, PathBuf)> {
     let all = Worktrees::load(&*env.store)?;
@@ -246,12 +258,7 @@ pub fn new_location(env: &Env, branch: &str, prefix: &str) -> Result<(String, Pa
     let id = unique_id(&format!("{prefix}{branch}"), &taken);
     let location = env.loaded.config.worktree.location.as_deref();
     let rel = worktree_path(location, &repo_name(env), &id);
-    let path = match env.main.parent() {
-        // A bare repository's worktrees go beside each other: git would remove
-        // those inside another one along with it.
-        Some(around) if location.is_none() && env.home != env.main => around.join(&rel),
-        _ => env.abs(&rel),
-    };
+    let path = place_for(env, &rel);
     if location.is_none() {
         exclude(env, "/.git-paw/worktrees/")?;
     }

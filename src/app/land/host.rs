@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::attempt::{Journaled, Want, prepare, stop_on_signal};
-use super::plan::{Item, Plan, targets};
+use super::plan::{Item, Plan, lasting, targets};
 use super::{Outcome, Went, each, hold, hold_as_is, short};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec, ReqRec, know_login, logins};
@@ -154,10 +154,15 @@ pub fn what_merged(
     Ok(None)
 }
 
+/// Whether the branch is to land on `into` itself, not on a branch under it.
+fn chosen(rec: &BranchRec, into: &str) -> bool {
+    rec.parent.is_none() && rec.target.as_deref() == Some(into)
+}
+
 /// Whether the work of a branch, now at `tip`, went on from the branch its
-/// request merged into. Its parent's branch is a dead end once that merged
-/// itself: only what it held by then goes further. The inner error is why the
-/// host couldn't say.
+/// request merged into. Where the person chose to land it, it has arrived.
+/// Any other branch, such as its parent's, has to hold that work and go on
+/// itself. The inner error is why that isn't known yet.
 pub fn went_on(
     env: &Env,
     rec: &BranchRec,
@@ -165,32 +170,69 @@ pub fn went_on(
     tip: &str,
 ) -> Result<std::result::Result<bool, String>> {
     let into = q.target.as_ref().or(rec.target.as_ref());
-    let Some(into) = into.filter(|t| rec.parent.as_ref() == Some(t)) else {
+    let Some(into) = into.filter(|t| !chosen(rec, t)) else {
         return Ok(Ok(true));
     };
-    if targets(env).contains(into) {
+    if lasting(env, into)? {
         return Ok(Ok(true));
     }
+    let base = env.loaded.base_name()?;
+    let landings = Landed::load(&*env.store)?.list;
+    let (mut merged, mut open) = (false, false);
     let mut below = BranchRec::load(&*env.store, into)?;
-    if !below.landed {
-        let base = env.loaded.base_name()?;
+    if let Some(l) = landings.iter().rev().find(|l| l.branch == *into) {
+        // Its own record may be cleaned away.
+        merged = true;
+        below.landed_head = below.landed_head.or_else(|| Some(l.tip.clone()));
+        below.target = below.target.or_else(|| Some(l.target.clone()));
+    }
+    if !below.landed && BranchRec::exists(&*env.store, into)? {
         let at = env.tip_of(into)?.unwrap_or_default();
         match request_of(env, into, &base, &below, &at)? {
             Ok(Pick::One(r, _)) if r.state == State::Merged => {
+                let head = r.head.clone().unwrap_or_default();
+                // What it merged into may be such a branch as well.
+                match went_on(env, &below, &r, &head)? {
+                    Ok(true) => merged = true,
+                    Ok(false) => {
+                        return Ok(Err(format!(
+                            "it merged into {into}, whose own request led nowhere: land {into} first"
+                        )));
+                    }
+                    Err(why) => return Ok(Err(why)),
+                }
                 (below.target, below.landed_head) = (r.target, r.head);
             }
-            Ok(_) => return Ok(Ok(true)),
+            Ok(Pick::One(r, _)) => (merged, open) = (false, r.state == State::Open),
+            // Pushed, and its request still to be opened.
+            Ok(Pick::None) => (merged, open) = (false, true),
+            Ok(_) => (merged, open) = (false, false),
             Err(why) => {
                 return Ok(Err(format!(
                     "it merged into {into}, and whether that went on isn't known: {why}"
                 )));
             }
         }
+    } else if !merged && rec.parent.as_ref() != Some(into) {
+        // A branch git-paw knows nothing of, so someone chose it.
+        return Ok(Ok(true));
     }
-    let end = copy_of(env, &beyond(env, &below, &BTreeMap::new())?)?;
-    let seen = |h: &&Sha| env.git.tip(h).is_ok_and(|t| t.is_some());
-    let tip = q.head.as_ref().filter(seen).map_or(tip, String::as_str);
-    for by in [below.landed_head, end].iter().flatten().filter(seen) {
+    let end = beyond(env, &below, &BTreeMap::new())?;
+    let mut ends = vec![end, base];
+    ends.extend(open.then(|| into.clone()));
+    if let Err(why) = env.git.fetch(&env.loaded.config.land.remote, &ends) {
+        stop_on_signal(env)?;
+        return Ok(Err(format!(
+            "it merged into {into}, but not fetched: {why}"
+        )));
+    }
+    let mut by: Vec<Sha> = below.landed_head.filter(|_| merged).into_iter().collect();
+    for b in &ends {
+        by.extend(copy_of(env, b)?);
+    }
+    let here = |h: &&Sha| env.git.tip(h).is_ok_and(|t| t.is_some());
+    let tip = q.head.as_ref().filter(here).map_or(tip, String::as_str);
+    for by in by.iter().filter(here) {
         if env.git.took_in(by, tip)? {
             return Ok(Ok(true));
         }
@@ -204,29 +246,51 @@ fn dead_end(
     env: &Env,
     rec: &BranchRec,
     r: &Request,
-    (tip, target): (&str, &str),
+    (local, target): (&str, &str),
     named: bool,
 ) -> Result<std::result::Result<Option<String>, String>> {
-    let into = r.target.as_ref().filter(|t| *t != target);
-    let Some(into) = into.filter(|t| rec.parent.as_ref() == Some(t)) else {
-        return Ok(Ok(None));
-    };
+    let b = arg(&rec.branch);
+    let into = r.target.as_deref().unwrap_or(target);
     Ok(match r.state {
-        State::Merged => went_on(env, rec, r, tip)?.map(|on| {
-            (!on).then(|| {
-                format!("its request merged into {into}, which had merged itself, and nothing shows its commits on {target}")
-            })
-        }),
+        State::Merged => match went_on(env, rec, r, local)? {
+            Ok(true) => Ok(None),
+            Ok(false) if lacks_head(env, rec, r, local)? => Err(format!(
+                "its request merged into {into}, which goes no further, with commits this clone lacks: add those from {into} to it, then run `git paw clean {b}` and `git paw land {b}` to open a new request"
+            )),
+            Ok(false) => Ok(Some(format!(
+                "its request merged into {into}, which goes no further, and nothing shows its commits on {target}"
+            ))),
+            Err(why) => Err(why),
+        },
         // A host closes a request when the branch it goes into is deleted.
-        State::Closed if named => Ok(Some(format!(
-            "its request into {into}, which merged, was closed"
-        ))),
-        State::Closed => Err(format!(
-            "its request into {into}, which merged, was closed: `git paw land {b}` opens a new one into {target}, `git paw clean {b}` gives it up",
-            b = arg(&rec.branch)
-        )),
-        State::Open => Ok(None),
+        State::Closed if into != target && !chosen(rec, into) => {
+            if named {
+                Ok(Some(format!("its request into {into} was closed")))
+            } else {
+                Err(format!(
+                    "its request into {into} was closed: `git paw land {b}` opens a new one into {target}, `git paw clean {b}` gives it up"
+                ))
+            }
+        }
+        _ => Ok(None),
     })
+}
+
+/// Whether a merged request held commits of others that the branch, now at
+/// `local`, lacks, and its remote copy is gone, so nothing brings them in.
+fn lacks_head(env: &Env, rec: &BranchRec, r: &Request, local: &str) -> Result<bool> {
+    let Some(head) = r.head.as_ref().filter(|h| !rec.pushed.contains(h)) else {
+        return Ok(false);
+    };
+    if env.git.tip(head)?.is_none() {
+        return Ok(true);
+    }
+    if let Some(copy) = copy_of(env, &rec.branch)?
+        && env.git.is_ancestor(head, &copy)?
+    {
+        return Ok(false);
+    }
+    Ok(env.git.lacking(local, head, None)? > 0)
 }
 
 /// What the plan already knows about a parent it hasn't acted on yet.
@@ -236,6 +300,8 @@ pub enum Parent {
     Merged,
     /// It will be rebased.
     Moves,
+    /// Neither.
+    Stays,
 }
 
 /// What host mode found out about one branch, and so what it does.
@@ -294,7 +360,7 @@ fn below(
         parent: item
             .parent
             .clone()
-            .or_else(|| rec.parent.clone().filter(|_| !rec.landed)),
+            .or(rec.stacked_on(&*env.store)?.filter(|_| !rec.landed)),
         parent_merged: false,
         parent_moved: false,
         upstream: None,
@@ -302,9 +368,8 @@ fn below(
     let mut bases: Vec<Option<Sha>> = vec![rec.landed_tip.clone()];
     if let Some(p) = on.parent.clone() {
         let mut prec = BranchRec::load(&*env.store, &p)?;
-        if !prec.landed && env.tip_of(&p)?.is_none() {
-            // Deleted before `land` saw its merge, as `gh pr merge
-            // --delete-branch` does: only the host still knows.
+        if !prec.landed && !known.contains_key(&p) {
+            // It isn't in this landing: only the host knows.
             match request_of(env, &p, &item.target, &prec, "")? {
                 Ok(Pick::One(r, _)) if r.state == State::Merged => {
                     // It may have merged after this run's fetch.
@@ -315,6 +380,13 @@ fn below(
                         return Ok(Err(format!("{p} merged, but not fetched: {why}")));
                     }
                     (prec.landed, prec.target) = (true, Some(into));
+                }
+                Ok(Pick::One(r, _)) if r.state == State::Closed => {
+                    return Ok(Err(format!(
+                        "it is stacked on {p}, whose request was closed: reopen that on the host, or give {p} up with `git paw clean {}`: this branch then goes to {} with the commits of {p} it is built on",
+                        arg(&p),
+                        env.loaded.base_name()?
+                    )));
                 }
                 Ok(_) => {}
                 Err(why) => return Ok(Err(format!("whether {p} merged isn't known: {why}"))),
@@ -474,6 +546,7 @@ fn look(
         named: item.named,
         rewrite_remote: args.rewrite_remote,
     });
+    let action = unless_shared(env, b, &target, action);
     Ok(Ok(Look {
         rec,
         local,
@@ -487,6 +560,18 @@ fn look(
         again,
         action,
     }))
+}
+
+/// The step for a branch, unless it rebases one that others land on.
+fn unless_shared(env: &Env, b: &str, target: &str, action: HostAction) -> HostAction {
+    if !matches!(action, HostAction::Push { rebase: true, .. }) || !targets(env).contains(b) {
+        return action;
+    }
+    let name = format!("{}/{target}", env.loaded.config.land.remote);
+    let reason = format!(
+        "other branches land on it, so it isn't rebased onto {name}: merge {name} into it first"
+    );
+    HostAction::Hold { reason }
 }
 
 impl Look {
@@ -526,7 +611,9 @@ fn note_step(known: &mut BTreeMap<String, Parent>, b: &str, step: &HostAction) {
         HostAction::FastForward { .. }
         | HostAction::Push { rebase: true, .. }
         | HostAction::Push { open: false, .. } => Parent::Moves,
-        _ => return,
+        // Its children say themselves why it can't go on.
+        HostAction::Hold { .. } => return,
+        _ => Parent::Stays,
     };
     known.insert(b.to_string(), then);
 }
@@ -840,7 +927,8 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
         return Ok(Outcome::held(b, why));
     }
     let mut rec = l.rec.clone();
-    let stacked = rec.parent.as_ref() == Some(&into);
+    let stacked = !chosen(&rec, &into)
+        && (rec.parent.as_ref() == Some(&into) || BranchRec::exists(&*env.store, &into)?);
     rec.landed_head = l.request.as_ref().and_then(|r| r.head.clone());
     (rec.landed, rec.cleaned) = (true, false);
     rec.landed_tip = Some(l.merged_tip.clone());

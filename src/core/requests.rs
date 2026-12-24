@@ -159,7 +159,18 @@ pub fn pick(reqs: &[Request], known: &Known<'_>, in_history: &dyn Fn(&str) -> bo
             Some(_) => r.id.is_some(),
             None => r.url.is_some(),
         };
-        return match reqs.iter().find(|r| known.is(r)) {
+        let found = reqs.iter().find(|r| known.is(r));
+        // Someone closed it and opened another from the same commits.
+        if let Some(old) = found.filter(|r| r.state == State::Closed) {
+            let sent = |h: &Sha| pushed.contains(h) || old.head.as_ref() == Some(h);
+            let mut new: Vec<&Request> = reqs.iter().collect();
+            new.retain(|r| r.state != State::Closed && r.head.as_ref().is_some_and(sent));
+            new.sort_by_key(|r| r.state != State::Open);
+            if let Some(r) = new.first() {
+                return Pick::One((*r).clone(), "opened instead of the recorded one");
+            }
+        }
+        return match found {
             Some(r) => Pick::One(r.clone(), "recorded"),
             None if reqs.iter().any(named) || reqs.is_empty() => Pick::Gone(what.to_string()),
             None => {

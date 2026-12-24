@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 12,651, over by the fixes under 10.2 ah to
-      ba, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 12,809, over by the fixes under 10.2 ah to
+      be, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -217,7 +217,7 @@
   - [x] ao. A rebase the person did, while a gate ran or after a kill, is never undone.
   - [x] ap. `clean` keeps edits, stashes and commits in any submodule, also ignored or dropped ones, and
         lets a shallow one go.
-  - [x] aq. A child merged into a parent that had landed is held, and gets a new request; one landed in a
+  - [x] aq. A child merged into a parent that had landed gets a new request; one landed in a
         later run than its parent leaves the parent's commits out.
   - [x] ar. A bare repository works from the worktree with its default branch, with no `.git` file.
   - [x] as. Two alike commits count as two; a branch a type starts from is never rebased.
@@ -233,6 +233,13 @@
   - [x] ay. A bare repository stored as `proj/.git` works too; its worktrees go beside the main one.
   - [x] az. A child's request that closed with its parent's branch gets a new one by name.
   - [x] ba. A rebase killed along with its git is put back; a target's outdated submodule names its way out.
+
+      From the sixth round, each with a test:
+  - [x] bb. One answer to whether merged work went on, also for a child named alone, one never retargeted,
+        a parent that was closed or given up, and a grandchild; commits only the host had hold the branch.
+  - [x] bc. A request someone replaced is followed; a branch landed on staging still lands on `main`.
+  - [x] bd. `land develop` brings what was merged on the host since; `status` never says to delete it.
+  - [x] be. Bare repositories side by side share neither records nor worktree folders.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

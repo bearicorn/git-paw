@@ -263,7 +263,7 @@ fn worktree_folder(env: &Env, fix: bool, checks: &mut Checks) -> Result<()> {
         .next()
         .unwrap_or("")
         .replace("{repo}", &crate::app::worktree::repo_name(env));
-    let path = env.abs(&folder);
+    let path = crate::app::worktree::place_for(env, &folder);
     let inside = path.starts_with(&env.main);
     if !inside {
         checks.ok(

@@ -63,7 +63,8 @@ isn't there, and when a rebase or bisect stopped halfway in the worktree.
 Worktrees SHALL go under `[worktree] location` (default `.git-paw/worktrees`), where `{repo}`
 is the repository's folder name and `{id}` the worktree's id; a location without `{id}` is a
 folder that holds one sub-folder per id. A default location inside the repository SHALL be
-ignored through `.git/info/exclude` so it never shows as untracked.
+ignored through `.git/info/exclude` so it never shows as untracked. For a bare repository the default
+SHALL be in the folder its state is named after, not inside a worktree.
 
 #### Scenario: The default folder stays out of git status
 

@@ -212,7 +212,7 @@ path is the last line it prints, so `cd "$(git paw provision feat/login | tail -
 |---|---|
 | `<branch>` | Makes a worktree for this branch, creating the branch when it doesn't exist: from the remote's copy when there is one, saying so, else from its type's `base` or the default branch. When the branch is already checked out in a linked worktree, sets that one up instead. |
 | `<path>` | Sets up a worktree another tool made, at this path. With no argument, the worktree you are in. |
-| `--name <slug>` | Builds the branch name from a type's `name` template; the name is made lower-case and slugged, so `"Login Page"` gives `feat/login-page`. Refuses a name the remote has a branch of. Needs `--type`. |
+| `--name <slug>` | Builds the branch name from a type's `name` template; the name is made lower-case and slugged, so `"Login Page"` gives `feat/login-page`. Refuses a name the remote has a branch of, as of the last fetch. Needs `--type`. |
 | `--type <type>` | The branch type for `--name`. Needs `--name`. |
 | `--remove <path>` | Undoes the setup of the worktree at this path: runs `on_remove`, unlinks shared folders, frees the port slot and drops git-paw's record. |
 | `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes or something `clean` would keep it for, and deletes the branch when git-paw created it and it has landed. |
@@ -304,7 +304,7 @@ Each row:
 | `waiting` | For a held branch, the ones built on it. |
 | `in_use` | Why its worktree looks in use. |
 | `landed`, `to_record` | Whether it landed, and whether its request merged and the next `land` still has to record that. |
-| `request`, `request_error` | Its request, in the form `[land] state` prints, or why git-paw can't tell: the host didn't answer, the recorded one is gone, several could be its own, or it merged and nothing here tells which commits that took in. |
+| `request`, `request_error` | Its request, in the form `[land] state` prints, or why git-paw can't tell: the host didn't answer, the recorded one is gone, several could be its own, it merged and nothing here tells which commits that took in, or it depends on a parent whose request was closed or can't be read. |
 | `no_target` | When the branch it lands on doesn't exist: what to do about it, in words. |
 | `next` | The next command and what it does, or in words what the branch waits for; the branch's parent counts, as in `land`. |
 

@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::app::Env;
 use crate::app::checks::{kept, word};
 use crate::app::land::host::{next_action, request_of};
-use crate::app::land::plan::{Item, Look, forecast, no_target, target_ref};
+use crate::app::land::plan::{Item, Look, forecast, lasting, no_target, target_ref};
 use crate::app::land::{files_line, has_landed, target_of};
 use crate::app::leftovers::{self, Kind};
 use crate::app::records::{BranchRec, HoldKind, Worktrees, depth};
@@ -66,6 +66,9 @@ pub struct Row {
     /// Landed and cleaned: only the branch is left.
     #[serde(skip)]
     pub cleaned: bool,
+    /// Others land on it.
+    #[serde(skip)]
+    pub lasts: bool,
     /// The request, in host mode.
     pub request: Option<Request>,
     /// Why the request couldn't be read, or told apart from others.
@@ -188,7 +191,7 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
         let rec = BranchRec::load(&*env.store, &b)?;
         let tip = env.tip_of(&b)?.unwrap_or_default();
         let target = target_of(env, &rec)?;
-        let parent = rec.parent.clone();
+        let parent = rec.stacked_on(&*env.store)?;
         let picked = match &offline {
             _ if !host => Ok(Pick::None),
             Some(why) => Err(why.clone()),
@@ -303,7 +306,7 @@ fn row(
     };
     Ok(Row {
         branch_type: env.kind_of(&b)?.unwrap_or(None),
-        branch: b,
+        branch: b.clone(),
         target,
         worktree: path,
         made_by: made_by.map(str::to_string),
@@ -329,6 +332,7 @@ fn row(
         in_use: busy,
         landed: landed && !to_record,
         cleaned: rec.cleaned && rec.pushed.is_empty(),
+        lasts: lasting(env, &b)?,
         request,
         request_error: None,
         no_target: None,
@@ -371,7 +375,11 @@ fn note_others(env: &Env, rows: &mut [Row], mut looks: Vec<Look>) -> Result<()> 
 fn next_step(r: &Row, action: Option<&HostAction>) -> String {
     let b = arg(&r.branch);
     if r.landed && r.cleaned && r.worktree.is_none() {
-        return format!("nothing; delete it when you like: git branch -D {b}");
+        return if r.lasts {
+            "nothing".into()
+        } else {
+            format!("nothing; delete it when you like: git branch -D {b}")
+        };
     }
     if r.landed {
         return format!("git paw clean {b}");
@@ -387,7 +395,13 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
     }
     match &r.request {
         Some(q) if q.state == State::Merged && r.to_record => {
-            return "git paw land (records the merge and restacks what needs it)".into();
+            // A bare landing leaves out a branch others land on.
+            let which = if r.lasts {
+                format!(" {b}")
+            } else {
+                String::new()
+            };
+            return format!("git paw land{which} (records the merge and restacks what needs it)");
         }
         Some(q) if q.state == State::Closed => {
             return format!("reopen it on the host, or: git paw clean {b}");
@@ -407,6 +421,7 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
         Some(HostAction::FastForward { .. }) => {
             return format!("git paw land {b} (takes the commits on its remote copy first)");
         }
+        Some(HostAction::Hold { reason }) => return reason.replace("<branch>", &b),
         Some(HostAction::Diverged { commits }) => {
             return format!(
                 "pull the {commits} commit(s) only its remote copy has, then: git paw land {b}"
@@ -525,7 +540,7 @@ fn print(env: &Env, rows: &[Row], detail: bool, out: &mut Output) {
     }
     if !merged.is_empty() {
         out.line(&format!(
-            "merged since the last land: {} — `git paw land` records them",
+            "merged since the last land: {} — their next step records that",
             merged.join(", ")
         ));
     }

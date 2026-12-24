@@ -76,8 +76,8 @@ before you commit it.
 
 The local file serves one clone. `<repo>` is the main checkout's folder name and a short hash of
 its full path, such as `app-1a2b3c4d.toml`, so two clones both named `app` never share a file. For a
-bare repository it is that repository's folder, or the one around it when the name starts with a dot,
-as in `app/.bare`.
+bare repository it is that repository's folder, or the one around it when it is called `.bare` or
+`.git`, as in `app/.bare`.
 `git paw config check` prints the exact path.
 
 `git paw init --local` writes it, with one extra key, `clone`, holding the clone's path. If you
@@ -284,7 +284,8 @@ worktrees the same way.
 | `hooks.on_create` | argument list | unset | Runs after a worktree is set up |
 | `hooks.on_remove` | argument list | unset | Runs before a worktree is removed |
 
-The default location, `.git-paw/worktrees`, is inside the repository. git-paw adds it to
+The default location, `.git-paw/worktrees`, is inside the repository. For a bare repository it is in
+that repository's folder, or beside it when it is called `.bare` or `.git`. git-paw adds it to
 `.git/info/exclude` so it never shows as untracked, and `git paw init` adds
 `/.git-paw/worktrees/` to `.gitignore`. A location outside the repository, such as
 `"../{repo}-{id}"`, keeps worktrees beside the main checkout.

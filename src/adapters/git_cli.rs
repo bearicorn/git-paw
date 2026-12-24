@@ -352,17 +352,24 @@ impl Git for SystemGit {
         }
         let common = PathBuf::from(out.stdout.trim());
         let around = common.parent().unwrap_or(&common).to_path_buf();
-        let hidden = common.file_name();
-        let hidden = hidden.is_some_and(|n| n.to_string_lossy().starts_with('.'));
-        let bare = self.run_in(&common, &["rev-parse", "--is-bare-repository"])?;
-        if bare.trim() == "true" {
+        // Asked inside it, git takes any folder without the setting for bare.
+        let at = format!("--git-dir={}", common.display());
+        let bare = self.raw(dir, &[&at, "config", "--type=bool", "core.bare"])?;
+        if bare.stdout.trim() == "true" {
             let head = self.run_in(&common, &["symbolic-ref", "--short", "HEAD"])?;
             let head = head.trim();
             let at = SystemGit::new(&common).worktrees()?.into_iter();
             let mut at = at.filter(|w| !w.prunable);
             return match at.find(|w| [&w.branch, &w.stopped].contains(&&Some(head.to_string()))) {
                 // `proj/.bare` is the project `proj`.
-                Some(w) => Ok((w.path, if hidden { around } else { common })),
+                Some(w) => Ok((
+                    w.path,
+                    if common.ends_with(".bare") || common.ends_with(".git") {
+                        around
+                    } else {
+                        common
+                    },
+                )),
                 None => Err(PawError::refused(format!(
                     "{} is a bare repository, and git-paw works from the worktree that has its default branch, {}, checked out: there is none, so add one with `git worktree add`",
                     common.display(),
@@ -705,15 +712,16 @@ impl Git for SystemGit {
         if self.is_ancestor(rev, by)? {
             return Ok(true);
         }
-        let walk = [
-            "log",
-            "--first-parent",
-            "-200",
-            "--format=%H %T",
-            by,
-            "--not",
-        ];
-        for line in self.run(&[&walk[..], &[rev]].concat())?.lines() {
+        let base = self.raw(&self.dir, &["merge-base", by, rev])?;
+        if base.code != 0 {
+            return Ok(false);
+        }
+        // Only a commit that touches one of its files can be the one.
+        let files = self.changed_paths(base.stdout.trim(), rev)?;
+        let mut walk = vec!["--literal-pathspecs", "log", "--first-parent", "-200"];
+        walk.extend(["--format=%H %T", by, "--not", rev, "--"]);
+        walk.extend(files.iter().map(String::as_str));
+        for line in self.run(&walk)?.lines() {
             let (at, tree) = line.split_once(' ').unwrap_or_default();
             let args = ["merge-tree", "--write-tree", "--no-messages", at, rev];
             let merged = self.raw(&self.dir, &args)?;

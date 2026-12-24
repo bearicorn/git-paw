@@ -187,7 +187,10 @@ fn fake_host(r: &Repo, f: &Fakes) -> Rc<RefCell<BTreeMap<String, serde_json::Val
     });
     let q = Rc::clone(&reqs);
     f.procs.on(&["host", "state"], move |argv, _| {
-        let list: Vec<_> = q.borrow().get(&argv[2]).cloned().into_iter().collect();
+        let list = match q.borrow().get(&argv[2]) {
+            Some(serde_json::Value::Array(several)) => several.clone(),
+            one => one.cloned().into_iter().collect(),
+        };
         exits(0, &serde_json::to_string(&list).unwrap())
     });
     let q = Rc::clone(&reqs);

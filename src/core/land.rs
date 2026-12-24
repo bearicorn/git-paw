@@ -320,7 +320,7 @@ pub fn host_action(f: &HostFacts) -> HostAction {
         Some(Pick::Several(list)) => {
             let ids: Vec<String> = list.iter().map(Request::label).collect();
             return hold(format!(
-                "open requests on the host that git-paw can't match to this branch: {}; close the extra ones, then land again",
+                "open requests on the host that git-paw can't match to this branch: {}; close the extra ones, or take in the remote copy's commits first if one is this branch's, then land again",
                 ids.join(", ")
             ));
         }

@@ -11,8 +11,8 @@ behind.
 State SHALL live in `$XDG_STATE_HOME/git-paw/<repo>/` (default `~/.local/state`), where
 `<repo>` is the clone's folder name and a hash of its canonical path, so two clones of the same
 name never share state; nothing SHALL be written inside the repository's tracked tree. The worktrees of a bare repository SHALL
-share one folder, named after that repository, or after the folder around it when its name starts with a
-dot; the worktree that has the branch its `HEAD` names SHALL
+share one folder, named after that repository, or after the folder around it when it is called
+`.bare` or `.git`; the worktree that has the branch its `HEAD` names SHALL
 serve as the main checkout, and without one git-paw SHALL refuse, saying to add it.
 
 #### Scenario: A bare repository

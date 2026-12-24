@@ -356,9 +356,9 @@ fix before you land again.
 In local mode (`[land] mode = "local"`, the default) a gated branch lands by fast-forwarding its
 target. git-paw never makes a merge commit. A branch stacked on one that landed in an earlier run is
 rebased without that parent's commits, also when others changed the same lines since. When you rewrite
-a parent before it lands, such as to drop a commit, rebase its children yourself (`git rebase --onto
-<new parent> <old parent> <child>`): local mode doesn't track that, and the old commits would land with
-the child.
+a parent before it lands, such as to drop a commit, rebase its children yourself, each in its own
+worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, and the
+old commits would land with the child.
 
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.
@@ -422,7 +422,8 @@ tip and exits 130, 143 or 129. What landed before that stays landed, and the out
 was killed: feat/x is back on its old tip, 1b2c3d4e5f`) and removes its scratch worktrees, and so
 does `git paw doctor --fix`. A branch it can't put back yet is tried again the next time. One that
 gained commits or was rebased by hand since is left as it is, with both tips named, and so is one that
-had landed just before. A stopped rebase whose conflicts you already resolved is left for you to finish.
+had landed just before. A stopped rebase whose conflicts you already resolved and staged (`git add`) is
+left for you to finish.
 
 ## Host mode
 
@@ -461,7 +462,7 @@ Each later `land` runs `state` for every branch it follows and acts on what it f
 | Open, nothing new | `up_to_date`, or `waiting` when the branch waits for its parent's request to merge. |
 | Open, with new local commits | Runs the checks and pushes them: `pushed`. |
 | Merged, by any merge method | Records the branch as landed: `landed`. When it has commits since, it says so: land it again and they get a request of their own. When nothing here tells which commits the merge took in, it holds the branch and says what to do. |
-| Closed without merging | Holds it: `reopen it on the host, or give it up with git paw clean <branch>`. Some hosts close a request when the branch it targets is deleted: once that parent merged, naming the branch opens a new one into the parent's target. |
+| Closed without merging | Follows the one you opened instead from the same commits, if there is one. Else holds it: `reopen it on the host, or give it up with git paw clean <branch>`. Some hosts close a request when the branch it targets is deleted: once that parent merged, naming the branch opens a new one into the parent's target. A branch stacked on one whose request was closed waits, until you reopen that one or give it up with `git paw clean <parent>`; then its request goes into the target, with the given-up commits it is built on, and the plan names them. |
 | The one git-paw recorded is gone | Holds it, naming the request. |
 | Several open, none git-paw's | Holds it and lists them: close the extra ones, then land again. |
 | From a fork, with the same branch name | Ignores it: it is somebody else's branch, unless your own login opened it from a commit git-paw pushed. |
@@ -498,7 +499,9 @@ here and on the host, git-paw asks the host about it and restacks the child all 
 
 Merging a child's request into its parent after the parent itself merged takes the child's commits
 nowhere: only the parent's old branch gets them. git-paw sees that, and the next `land` opens a new
-request for the child into the parent's target, saying why.
+request for the child into the parent's target, saying why. When that merge also took in commits you
+don't have, such as a reviewer's, and the child's remote copy is gone, it holds the child until you
+bring them in. The same goes for a merge into a branch whose request was closed.
 
 After any force-push it prints the tip it replaced and the command that puts it back.
 

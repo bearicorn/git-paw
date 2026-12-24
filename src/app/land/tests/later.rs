@@ -320,7 +320,7 @@ fn merged_too_late(cleaned: bool) {
     let went = ["landed", "requested", "pushed"];
     assert_eq!(results(&doc), went[usize::from(cleaned)..], "{doc}");
     assert!(
-        doc.to_string().contains("feat/a, which had merged itself"),
+        doc.to_string().contains("feat/a, which goes no further"),
         "{doc}"
     );
     assert_eq!(reqs.borrow()["feat/b"]["target"], "main");
@@ -440,7 +440,8 @@ fn a_branch_others_land_on_outlives_its_own_landing() {
         let (_, doc) = clean(&r, &f);
         assert!(!remote_tip(&r, "develop").is_empty(), "{doc}");
         assert!(exists(&r, "develop"));
-        assert!(!doc.to_string().contains("branch -D"), "{doc}");
+        let next = rows(&r, &f).to_string();
+        assert!(!format!("{doc}{next}").contains("branch -D"), "{next}");
         one_feature(&r, &f, &reqs, "feat/next");
     }
 }
@@ -874,4 +875,325 @@ fn a_merge_that_cannot_be_fetched_holds_the_branch_and_its_child() {
     f.procs.0.borrow_mut().scripts.remove(0);
     let (_, doc) = land(&r, &f, &args(&["feat/a", "feat/b"]));
     assert_eq!(results(&doc), ["landed", "pushed"], "{doc}");
+}
+
+// ---- Whether a merge took the work on ---
+
+/// The host merged `feat/a`, and only then `feat/b` into its old branch.
+fn late(f: &Fakes) -> (Repo, Requests) {
+    let (r, reqs, _) = two_high(f);
+    squash_merge(&r, &reqs, "feat/a");
+    merge_there(&r, "feat/b", "feat/a", "--squash");
+    edit(&reqs, "feat/b", "state", "merged".into());
+    (r, reqs)
+}
+
+/// The host deletes a branch, as many do once its request merged.
+fn delete_there(r: &Repo, branch: &str) {
+    let gone = format!(":{branch}");
+    r.git_in(&elsewhere(r), &["push", "-q", "origin", &gone]);
+}
+
+/// Runs `clean` and checks that `branch` is still here and on the remote.
+fn stays(r: &Repo, f: &Fakes, branch: &str) {
+    let (_, doc) = clean(r, f);
+    assert!(exists(r, branch), "{doc}");
+    assert!(!remote_tip(r, branch).is_empty(), "{doc}");
+}
+
+#[test]
+fn a_child_named_alone_is_not_landed_when_its_parent_merged_before_it() {
+    let f = Fakes::default();
+    let (r, reqs) = late(&f);
+    // Nothing recorded yet that feat/a merged.
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["requested"], "{doc}");
+    assert_eq!(reqs.borrow()["feat/b"]["target"], "main");
+    stays(&r, &f, "feat/b");
+}
+
+#[test]
+fn a_child_waits_while_the_host_cannot_say_whether_its_parent_merged() {
+    let f = Fakes::default();
+    let (r, _reqs) = late(&f);
+    let entry: (Vec<String>, crate::testing::Script) = (
+        ["host", "state", "feat/a"].map(String::from).to_vec(),
+        Rc::new(|_, _| exits(1, "")),
+    );
+    f.procs.0.borrow_mut().scripts.insert(0, entry);
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["held"], "{doc}");
+    assert!(detail(&doc, 0).contains("feat/a"), "{doc}");
+    stays(&r, &f, "feat/b");
+}
+
+#[test]
+fn a_child_whose_request_was_never_retargeted_is_not_landed_by_the_old_branch() {
+    for cleaned in [false, true] {
+        let f = Fakes::default();
+        let (r, reqs, _) = two_high(&f);
+        let config = std::fs::read_to_string(r.dir.join(".git-paw/config.toml")).unwrap();
+        let kept: Vec<&str> = config.lines().filter(|l| !l.contains("retarget")).collect();
+        r.config(&kept.join("\n"));
+        r.git(&["push", "-q", "origin", "main"]);
+        squash_merge(&r, &reqs, "feat/a");
+        let (_, doc) = land(&r, &f, &args(&["feat/a", "feat/b"]));
+        assert_eq!(results(&doc), ["landed", "pushed"], "{doc}");
+        assert_eq!(reqs.borrow()["feat/b"]["target"], "feat/a");
+        if cleaned {
+            // Its remote copy goes too, and someone brings it back.
+            let old = remote_tip(&r, "feat/a");
+            clean(&r, &f);
+            assert!(!exists(&r, "feat/a"));
+            let back = format!("{old}:refs/heads/feat/a");
+            if remote_tip(&r, "feat/a").is_empty() {
+                r.git_in(&elsewhere(&r), &["push", "-q", "origin", &back]);
+            }
+        }
+        merge_there(&r, "feat/b", "feat/a", "--squash");
+        edit(&reqs, "feat/b", "state", "merged".into());
+        stays(&r, &f, "feat/b");
+        let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+        assert_eq!(results(&doc), ["requested"], "{doc}");
+        assert_eq!(reqs.borrow()["feat/b"]["target"], "main");
+        stays(&r, &f, "feat/b");
+    }
+}
+
+#[test]
+fn a_reviewers_commit_in_a_late_merge_holds_the_branch_until_it_is_here() {
+    let f = Fakes::default();
+    let (r, reqs, [_, b]) = two_high(&f);
+    let head = push_elsewhere(&r, "feat/b", "review.txt");
+    squash_merge(&r, &reqs, "feat/a");
+    merge_there(&r, "feat/b", "feat/a", "--squash");
+    edit(&reqs, "feat/b", "state", "merged".into());
+    edit(&reqs, "feat/b", "head", head.into());
+    delete_there(&r, "feat/b");
+    let (_, doc) = land(&r, &f, &args(&["feat/a", "feat/b"]));
+    assert_eq!(results(&doc), ["landed", "held"], "{doc}");
+    assert!(
+        detail(&doc, 1).contains("commits this clone lacks"),
+        "{doc}"
+    );
+    // What the hold says works.
+    r.git_in(&b, &["cherry-pick", "origin/feat/a"]);
+    clean_named(&r, &f, &["feat/b"]);
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["requested"], "{doc}");
+    let files = r.git(&["ls-tree", "--name-only", "origin/feat/b"]);
+    assert!(files.contains("review.txt"), "{files}");
+}
+
+#[test]
+fn a_grandchild_waits_for_a_parent_that_merged_too_late() {
+    let f = Fakes::default();
+    let (r, reqs, _) = two_high(&f);
+    let c = provision(&r, &f, "feat/c");
+    r.git_in(&c, &["merge", "-q", "--ff-only", "feat/b"]);
+    commit_in(&r, &c, "c.txt");
+    land(&r, &f, &args(&["feat/b", "feat/c"]));
+    assert_eq!(reqs.borrow()["feat/c"]["target"], "feat/b");
+    // c into b in time, a into main, and b into a too late.
+    merge_there(&r, "feat/c", "feat/b", "--squash");
+    edit(&reqs, "feat/c", "state", "merged".into());
+    let head = remote_tip(&r, "feat/b");
+    squash_merge(&r, &reqs, "feat/a");
+    merge_there(&r, "feat/b", "feat/a", "--squash");
+    edit(&reqs, "feat/b", "state", "merged".into());
+    edit(&reqs, "feat/b", "head", head.into());
+    delete_there(&r, "feat/b");
+    let all = args(&["feat/a", "feat/b", "feat/c"]);
+    let (_, doc) = land(&r, &f, &all);
+    assert_eq!(results(&doc), ["landed", "held", "held"], "{doc}");
+    stays(&r, &f, "feat/c");
+    // Also when feat/b lands later without that work.
+    clean_named(&r, &f, &["feat/b"]);
+    land(&r, &f, &args(&["feat/b"]));
+    stays(&r, &f, "feat/c");
+    let (_, doc) = land(&r, &f, &args(&["feat/c"]));
+    assert_eq!(results(&doc), ["requested"], "{doc}");
+}
+
+#[test]
+fn a_request_closed_with_its_parents_branch_needs_no_land_in_between() {
+    let f = Fakes::default();
+    let (r, reqs, _) = two_high(&f);
+    squash_merge(&r, &reqs, "feat/a");
+    delete_there(&r, "feat/a");
+    edit(&reqs, "feat/b", "state", "closed".into());
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["requested"], "{doc}");
+    assert_eq!(reqs.borrow()["feat/b"]["target"], "main");
+}
+
+#[test]
+fn a_child_of_a_closed_parent_waits_until_that_is_given_up() {
+    for merged in [false, true] {
+        let f = Fakes::default();
+        let (r, reqs, _) = two_high(&f);
+        edit(&reqs, "feat/a", "state", "closed".into());
+        if merged {
+            merge_there(&r, "feat/b", "feat/a", "--squash");
+            edit(&reqs, "feat/b", "state", "merged".into());
+        }
+        let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+        assert_eq!(results(&doc), ["held"], "{doc}");
+        assert!(detail(&doc, 0).contains("git paw clean feat/a"), "{doc}");
+        stays(&r, &f, "feat/b");
+        clean_named(&r, &f, &["feat/a"]);
+        stays(&r, &f, "feat/b");
+        let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+        let went = if merged { "requested" } else { "up_to_date" };
+        assert_eq!(results(&doc), [went], "{doc}");
+        assert_eq!(reqs.borrow()["feat/b"]["target"], "main");
+        // It says that the given-up commits go along.
+        assert_eq!(doc["plan"]["items"][0]["carries"][0], "feat/a", "{doc}");
+    }
+}
+
+// ---- Requests and long-lived branches ---
+
+#[test]
+fn a_request_someone_replaced_is_followed_instead_of_the_closed_one() {
+    let f = Fakes::default();
+    let (r, reqs) = host_repo(&f);
+    let wt = provision(&r, &f, "feat/a");
+    commit_in(&r, &wt, "a.txt");
+    land(&r, &f, &args(&["feat/a"]));
+    let mut old = reqs.borrow()["feat/a"].clone();
+    let mut new = old.clone();
+    old["state"] = "closed".into();
+    (new["id"], new["url"]) = ("77".into(), "https://host/77".into());
+    let both = |new: &serde_json::Value| serde_json::json!([old.clone(), new.clone()]);
+    reqs.borrow_mut().insert("feat/a".into(), both(&new));
+    let (_, doc) = land(&r, &f, &args(&["feat/a"]));
+    assert_eq!(results(&doc), ["up_to_date"], "{doc}");
+    assert_eq!(doc["outcomes"][0]["request"], "https://host/77", "{doc}");
+    merge_there(&r, "feat/a", "main", "--squash");
+    new["state"] = "merged".into();
+    reqs.borrow_mut().insert("feat/a".into(), both(&new));
+    let (_, doc) = land(&r, &f, &args(&["feat/a"]));
+    assert_eq!(results(&doc), ["landed"], "{doc}");
+}
+
+#[test]
+fn a_branch_landed_on_staging_still_lands_on_main() {
+    let f = Fakes::default();
+    let (r, reqs) = host_repo(&f);
+    r.git(&["push", "-q", "origin", "main:staging"]);
+    let wt = provision(&r, &f, "feat/a");
+    commit_in(&r, &wt, "a.txt");
+    let on = |into: &str| LandArgs {
+        into: Some(into.into()),
+        ..args(&["feat/a"])
+    };
+    land(&r, &f, &on("staging"));
+    merge_there(&r, "feat/a", "staging", "--squash");
+    edit(&reqs, "feat/a", "state", "merged".into());
+    let (_, doc) = land(&r, &f, &on("staging"));
+    assert_eq!(results(&doc), ["landed"], "{doc}");
+    let (_, doc) = land(&r, &f, &on("main"));
+    assert_eq!(results(&doc), ["requested"], "{doc}");
+    assert_eq!(reqs.borrow()["feat/a"]["target"], "main");
+}
+
+#[test]
+fn a_release_brings_what_was_merged_on_the_host_since() {
+    let f = Fakes::default();
+    let (r, reqs) = released(&f, true);
+    clean(&r, &f);
+    // Nothing new yet, then a feature the local develop hasn't got.
+    let (_, doc) = land(&r, &f, &args(&["develop"]));
+    assert_eq!(doc["outcomes"], serde_json::json!([]), "{doc}");
+    one_feature(&r, &f, &reqs, "feat/next");
+    let (_, doc) = land(&r, &f, &args(&["develop"]));
+    assert_ne!(doc["outcomes"], serde_json::json!([]), "{doc}");
+    assert_eq!(r.tip("develop"), r.git(&["rev-parse", "origin/develop"]));
+    // The squash left main ahead, and develop is never rebased onto it.
+    assert_eq!(results(&doc), ["held"], "{doc}");
+    let how = "merge origin/main into it first";
+    assert!(detail(&doc, 0).contains(how), "{doc}");
+    assert!(rows(&r, &f).to_string().contains(how));
+}
+
+#[test]
+fn a_child_waits_when_the_host_fails_on_its_merged_parent() {
+    let f = Fakes::default();
+    let (r, reqs, _) = two_high(&f);
+    squash_merge(&r, &reqs, "feat/a");
+    merge_there(&r, "feat/b", "feat/a", "--squash");
+    edit(&reqs, "feat/b", "state", "merged".into());
+    let down = |_: &[String], _: &crate::ports::RunOpts| exits(1, "HTTP 502");
+    let ask = ["host", "state", "feat/a"].map(String::from).to_vec();
+    let script = (ask, Rc::new(down) as crate::testing::Script);
+    f.procs.0.borrow_mut().scripts.insert(0, script);
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["held"], "{doc}");
+    clean(&r, &f);
+    assert!(exists(&r, "feat/b"));
+}
+
+#[test]
+fn a_parent_its_child_merged_into_is_cleaned_once_it_landed() {
+    let f = Fakes::default();
+    let (r, reqs, _) = two_high(&f);
+    merge_there(&r, "feat/b", "feat/a", "--squash");
+    edit(&reqs, "feat/b", "state", "merged".into());
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["landed"], "{doc}");
+    let head = remote_tip(&r, "feat/a");
+    edit(&reqs, "feat/a", "head", head.into());
+    squash_merge(&r, &reqs, "feat/a");
+    land(&r, &f, &every_branch());
+    let (_, doc) = clean(&r, &f);
+    assert!(!exists(&r, "feat/a"), "{doc}");
+}
+
+#[test]
+fn a_commit_made_after_a_child_went_along_leaves_it_landed() {
+    let f = Fakes::default();
+    let (r, reqs, [_, b]) = two_high(&f);
+    merge_there(&r, "feat/b", "feat/a", "--squash");
+    edit(&reqs, "feat/b", "state", "merged".into());
+    let head = remote_tip(&r, "feat/a");
+    edit(&reqs, "feat/a", "head", head.into());
+    squash_merge(&r, &reqs, "feat/a");
+    commit_in(&r, &b, "since.txt");
+    let (_, doc) = land(&r, &f, &args(&["feat/a", "feat/b"]));
+    assert_eq!(results(&doc), ["landed"; 2], "{doc}");
+    let (_, doc) = clean_named(&r, &f, &["feat/b"]);
+    let text = doc.to_string();
+    assert!(
+        text.contains("which has commits that never landed"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_child_closed_while_its_parent_is_open_is_held_by_name() {
+    let f = Fakes::default();
+    let (r, reqs, _) = two_high(&f);
+    edit(&reqs, "feat/b", "state", "closed".into());
+    let (_, doc) = land(&r, &f, &args(&["feat/b"]));
+    assert_eq!(results(&doc), ["held"], "{doc}");
+    assert_eq!(f.procs.ran(&["host", "request"]).len(), 2, "{doc}");
+}
+
+#[test]
+fn a_branch_only_the_config_names_outlives_its_first_release() {
+    let f = Fakes::default();
+    let (r, reqs) = host_repo(&f);
+    let config = std::fs::read_to_string(r.dir.join(".git-paw/config.toml")).unwrap();
+    let on = "[branches.feature]\nbase = \"develop\"\nland = \"develop\"";
+    r.config(&config.replace("[branches.feature]", on));
+    r.git(&["push", "-q", "origin", "main"]);
+    r.branch("develop", "d.txt", "d\n");
+    let (_, doc) = land(&r, &f, &args(&["develop"]));
+    assert_eq!(results(&doc), ["requested"], "{doc}");
+    squash_merge(&r, &reqs, "develop");
+    land(&r, &f, &args(&["develop"]));
+    let (_, doc) = clean(&r, &f);
+    assert!(exists(&r, "develop"), "{doc}");
+    assert!(!remote_tip(&r, "develop").is_empty(), "{doc}");
 }

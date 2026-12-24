@@ -313,7 +313,8 @@ fn fetch(env: &Env, args: &LandArgs) -> Result<()> {
 
 /// The branch a branch lands on: the recorded one, or its type's.
 pub fn target_of(env: &Env, rec: &BranchRec) -> Result<String> {
-    if let Some(t) = &rec.target {
+    let given_up = rec.parent.is_some() && rec.stacked_on(&*env.store)?.is_none();
+    if let Some(t) = rec.target.as_ref().filter(|_| !given_up) {
         return Ok(t.clone());
     }
     let kind = env.kind_of(&rec.branch)?.unwrap_or(None);

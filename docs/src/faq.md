@@ -66,7 +66,8 @@ lands it without them.
 Yes. All its worktrees share git-paw's records. The worktree that has the default branch checked out,
 the one the bare repository's `HEAD` names, does what the main checkout does elsewhere: git-paw reads
 and writes `.git-paw/config.toml` there, runs commands from there, and `land` moves it. New worktrees go in
-`.git-paw/worktrees/` beside it. Without such a worktree git-paw refuses; add one with `git worktree add`.
+`.git-paw/worktrees/` in the bare repository's folder, or beside it when it is called `.bare` or
+`.git`. Without such a worktree git-paw refuses; add one with `git worktree add`.
 
 ### Why did a bare `land` leave my branch out?
 

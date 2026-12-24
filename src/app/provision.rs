@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::app::Env;
+use crate::app::land::plan::lasting;
 use crate::app::records::{BranchRec, WorktreeRec, Worktrees};
 use crate::app::worktree::{SetUp, at_risk, new_location, set_up, stopped, tear_down};
 use crate::args::ProvisionArgs;
@@ -264,7 +265,7 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
     let mut deleted_branch = false;
     if delete {
         let there = env.tip_of(&rec.branch)?.is_some();
-        if landed && rec.made_branch && there {
+        if landed && rec.made_branch && there && !lasting(env, &rec.branch)? {
             let tip = env.tip_of(&rec.branch)?;
             let followed = BranchRec::load(&*env.store, &rec.branch)?;
             env.git.delete_branch(&rec.branch)?;

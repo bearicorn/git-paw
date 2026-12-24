@@ -197,8 +197,9 @@ opened. git-paw first drops the ones that can't be this branch's new work:
 
 It then picks the one it follows in this order:
 
-1. **The request it recorded**, by its id, or by its link when there is no id yet. If that one is
-   listed, that is the one, even when merged.
+1. **The request it recorded**, by its id, or by its link when there is no id yet. If it is
+   listed, that is the one, even when merged. Only when it was closed, and another that is open or
+   merged is at the same commit or one git-paw pushed, does git-paw follow that other one.
    If it isn't listed, the branch is held, naming the id: check the request on the host, or stop
    following the branch with `git paw clean <branch>`.
 2. **A request whose `head` is a commit git-paw pushed for this branch.** Open ones come first,

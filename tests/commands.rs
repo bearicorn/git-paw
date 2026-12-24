@@ -645,3 +645,38 @@ fn an_old_git_is_refused_before_anything_is_done() {
     assert!(run.err().contains("2.34.1"), "{}", run.err());
     assert_eq!(r.tip("main"), main);
 }
+
+#[test]
+fn bare_repositories_side_by_side_share_nothing() {
+    let r = Repo::new();
+    let dir = r.tmp.path().join("all");
+    for name in ["a", "b", ".c", ".d"] {
+        let bare = dir.join(format!("{name}.git"));
+        r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+        let main = format!("../main{name}");
+        r.git_in(&bare, &["worktree", "add", "-q", &main, "main"]);
+        let main = dir.join(format!("main{name}"));
+        let made = r.paw_in(&main, &["provision", "feat/x"]).expect(0);
+        let wt = made.out().lines().last().unwrap().to_string();
+        assert!(wt.contains(&format!("{name}.git/.git-paw")), "{wt}");
+        let said = r.paw_in(&main, &["doctor"]);
+        assert!(said.out().contains("1 recorded"), "{}", said.out());
+        assert!(said.out().contains("outside the repo"), "{}", said.out());
+    }
+    // A location the config sets is read from the main worktree.
+    let main = dir.join("maina");
+    std::fs::create_dir_all(main.join(".git-paw")).unwrap();
+    let set = "version = 3\n[worktree]\nlocation = \"apart/{id}\"\n";
+    std::fs::write(main.join(".git-paw/config.toml"), set).unwrap();
+    r.git_in(&main, &["add", ".git-paw/config.toml"]);
+    r.git_in(&main, &["commit", "-q", "-m", "config"]);
+    r.paw_in(&main, &["provision", "feat/y"]).expect(0);
+    assert!(main.join("apart/feat-y").is_dir());
+}
+
+#[test]
+fn a_repository_whose_config_never_says_bare_is_an_ordinary_one() {
+    let r = Repo::new();
+    r.git(&["config", "--unset", "core.bare"]);
+    r.paw(&["status"]).expect(0);
+}

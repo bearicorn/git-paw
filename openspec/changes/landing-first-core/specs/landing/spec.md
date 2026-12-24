@@ -403,6 +403,18 @@ a signal, except the fast-forward of the target's own checkout, and after 10 min
 - **WHEN** `git paw land <branch>` runs
 - **THEN** it exits 3, naming reopening the request as the way on
 
+#### Scenario: A request someone replaced
+
+- **GIVEN** a closed request, and another opened by hand from the same commit
+- **WHEN** `git paw land <branch>` runs
+- **THEN** it follows the other one, and opens none
+
+#### Scenario: Releasing a branch others land on
+
+- **GIVEN** `develop`, whose remote copy gained merged features the local one lacks
+- **WHEN** `git paw land develop` runs
+- **THEN** it is fast-forwarded first, and held rather than rebased when `main` has commits it lacks
+
 #### Scenario: A fork's branch of the same name
 
 - **GIVEN** a branch with no request, and an open one from a fork whose branch has the same name
@@ -446,8 +458,10 @@ recorded parent tip, so a squash merge leaves no parent commits in it, force-pus
 on the tip git-paw pushed, and its request retargeted. That SHALL also hold for a parent that was
 cleaned away, removed with `provision --remove --delete`, or deleted by hand before git-paw saw its
 merge, and at each level of a deeper stack. A child whose request merged into its parent's branch after
-the parent had merged SHALL get a new request, with the reason; one that went along with its parent
-SHALL count as landed, whatever changed on the same lines since. A child's request that was closed, with
+the parent had merged, or was given up, SHALL get a new request, with the reason, also when `land` names
+only the child; one that went along with its parent SHALL count as landed, whatever changed on the same
+lines since. When that merge held commits this clone lacks and the child's remote copy is gone, or when
+the parent's own request can't be read or was closed, the child SHALL be held. A child's request that was closed, with
 its parent merged, SHALL get a new one when the child is named, and be held otherwise.
 
 #### Scenario: A child merged into a landed parent
@@ -455,6 +469,18 @@ its parent merged, SHALL get a new one when the child is named, and be held othe
 - **GIVEN** `feat/a` merged into `main`, then `feat/b`'s request merged into `feat/a`'s old branch
 - **WHEN** `git paw land feat/b` runs
 - **THEN** it says so and opens a request into `main` with only `feat/b`'s commit
+
+#### Scenario: A reviewer's commit in a late merge
+
+- **GIVEN** a commit a reviewer added to `feat/b` on the host, merged late, and `feat/b` deleted there
+- **WHEN** `git paw land feat/b` runs
+- **THEN** it exits 3, saying that the merge has commits this clone lacks and how to go on
+
+#### Scenario: A closed parent
+
+- **GIVEN** `feat/a`'s request closed, and `feat/b` stacked on it
+- **WHEN** `git paw land feat/b` runs, and again after `git paw clean feat/a`
+- **THEN** the first holds it naming that command, and the second moves its request to `main`
 
 #### Scenario: A child that went along
 

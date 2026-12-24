@@ -305,6 +305,14 @@ impl BranchRec {
         store.remove(&format!("branches/{}.json", branch_key(branch)))
     }
 
+    /// The branch it is still stacked on. One without a record was given up.
+    pub fn stacked_on(&self, store: &dyn Store) -> Result<Option<String>> {
+        Ok(match &self.parent {
+            Some(p) if BranchRec::exists(store, p)? => Some(p.clone()),
+            _ => None,
+        })
+    }
+
     /// Whether the branch, now at `tip`, is what landed.
     pub fn landed_at(&self, tip: &str) -> bool {
         self.landed && self.landed_tip.as_deref() == Some(tip)
