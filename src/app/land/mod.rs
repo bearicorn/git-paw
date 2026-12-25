@@ -348,30 +348,59 @@ fn kept(env: &Env, now: &str, old: &str) -> Result<bool> {
     Ok(env.git.lacking(now, old, None)? == 0 || env.git.dropped(now, old, None)? == 0)
 }
 
-/// Whether a branch now at `now` still has what its tip `old` was amended into:
-/// that may have been undone or dropped since.
-fn has_amended(env: &Env, past: &Past, now: &str, old: &str) -> Result<bool> {
-    let mut at = old;
-    // It may have been amended several times.
-    for _ in 0..past.amended.len() {
-        let Some(new) = past.amended.get(at) else {
-            break;
-        };
-        if env.git.tip(new)?.is_some() && (kept(env, now, new)? || has_work(env, now, new)?) {
-            return Ok(true);
-        }
-        at = new;
+/// Whether a branch now at `now` still has some of what its tip `old` was
+/// amended into: that may have been undone or dropped since. `known` has the
+/// answers so far, as each version leads to the ones after it.
+fn has_amended(
+    env: &Env,
+    past: &Past,
+    now: &str,
+    old: &str,
+    known: &mut BTreeMap<Sha, bool>,
+) -> Result<bool> {
+    let Some(new) = past.amended.get(old) else {
+        return Ok(false);
+    };
+    if let Some(has) = known.get(old) {
+        return Ok(*has);
     }
-    Ok(false)
+    known.insert(old.into(), false);
+    // It may have been amended several times.
+    let has = env.git.tip(new)?.is_some() && plan::some_left(env, now, new)?
+        || has_amended(env, past, now, new, known)?;
+    known.insert(old.into(), has);
+    Ok(has)
+}
+
+/// Whether a branch now at `now` still has some of each commit under `old`:
+/// what an amended one was made on may have been given up as well. `known` has
+/// the answers so far by that commit, which an amend keeps.
+fn has_under(env: &Env, now: &str, old: &str, known: &mut BTreeMap<Sha, bool>) -> Result<bool> {
+    let Some(under) = env.git.tip(&format!("{old}^"))? else {
+        return Ok(true);
+    };
+    if let Some(has) = known.get(&under) {
+        return Ok(*has);
+    }
+    let mut has = true;
+    for sha in env.git.commits(&under, &[now.to_string()])? {
+        has = has && plan::some_left(env, now, &sha)?;
+    }
+    known.insert(under, has);
+    Ok(has)
 }
 
 /// The tips `b` had that a rebase or an amend replaced, newest first, and whose
 /// work it still has at `now`, but for what an amend changed.
 fn replaced(env: &Env, b: &str, now: &str, within: &BTreeSet<Sha>) -> Result<Vec<Sha>> {
     let past = env.git.past()?.remove(b).unwrap_or_default();
+    let (mut amended, mut under) = (BTreeMap::new(), BTreeMap::new());
     let mut found = Vec::new();
     for old in past.tips.iter().filter(|old| within.contains(*old)) {
-        if kept(env, now, old)? || has_amended(env, &past, now, old)? {
+        if kept(env, now, old)?
+            || has_amended(env, &past, now, old, &mut amended)?
+                && has_under(env, now, old, &mut under)?
+        {
             found.push(old.clone());
         }
     }
@@ -381,9 +410,15 @@ fn replaced(env: &Env, b: &str, now: &str, within: &BTreeSet<Sha>) -> Result<Vec
 /// What a landing of `b` at `tip` notes of its replaced tips.
 fn replaced_for(env: &Env, b: &str, tip: &str) -> Result<Vec<Sha>> {
     let past = env.git.past()?.remove(b).unwrap_or_default();
-    // Of one it only grew from, the target may have undone a part since.
     let mut gone = past.moved;
     gone.extend(past.amended.into_keys());
+    // Of one it only grew from, the target may have undone a part since: that
+    // counts when the branch changed the work itself, as a fixup does.
+    for old in past.tips {
+        if !gone.contains(&old) && env.git.lacking(tip, &old, None)? > 0 {
+            gone.insert(old);
+        }
+    }
     gone.retain(|old| !env.git.is_ancestor(old, tip).unwrap_or(false));
     replaced(env, b, tip, &gone)
 }
@@ -432,7 +467,7 @@ fn on_merged(env: &Env, b: &str, tip: &str, (target, at): (&str, &str)) -> Resul
 
 /// Whether the commit `on` has all the work up to `tip`: a squash has it under
 /// no commit of its own.
-fn has_work(env: &Env, on: &str, tip: &str) -> Result<bool> {
+pub fn has_work(env: &Env, on: &str, tip: &str) -> Result<bool> {
     let with = env.git.merge_tree(on, tip)?.tree;
     Ok(env.git.lacking(on, tip, None)? == 0
         || with.is_some() && with == env.git.merge_tree(on, on)?.tree)

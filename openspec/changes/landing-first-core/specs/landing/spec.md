@@ -174,7 +174,8 @@ Branches SHALL land in the order named, or else ordered so that branches without
 first; a branch built on another branch in the set (its parent) SHALL land after it and SHALL NOT
 replay the parent's commits. A branch built on several SHALL land after all of them, and wait when one
 of them doesn't land. A child landed in a later run than its parent SHALL NOT replay the parent's
-commits either, unless the parent got more commits after the child was made. The parent is the
+commits either, unless the parent got more commits after the child was made and left those of the
+child as they were. The parent is the
 nearest such branch: never one that another of them is built on.
 
 #### Scenario: The bottom of a stack that went on
@@ -366,6 +367,12 @@ others SHALL still land.
 - **GIVEN** a branch that merged `main` and added a file in the merge commit
 - **WHEN** the branch is landed
 - **THEN** it exits 3 naming the file, and the branch keeps its tip
+
+#### Scenario: A merge with changes of its own on an amended parent
+
+- **GIVEN** `feat/b` made from `feat/a`, with such a merge, and `feat/a` amended since to take out a file
+- **WHEN** `feat/b` is held, made one commit as the hold says, and landed
+- **THEN** `main` has what the merge held, and not that file
 
 #### Scenario: A plain merge
 
@@ -569,6 +576,13 @@ after 10 minutes for a fetch or 60 for the rest.
 - **GIVEN** `feat/b` made from `feat/a`, whose commit was amended since to take out a file
 - **WHEN** both are landed, together or `feat/a` first
 - **THEN** that file isn't on the target, and the plan names the commit it was in
+
+#### Scenario: An amended parent that changed again
+
+- **GIVEN** `feat/b` made from `feat/a`, whose commit was amended to take out a file, then rebased and
+  changed again under another message
+- **WHEN** both are landed, together or `feat/a` first
+- **THEN** that file is not on `main`, and the plan names the commit that is left out
 
 #### Scenario: A child landed without its amended parent
 

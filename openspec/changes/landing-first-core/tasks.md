@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 15,154, over by the fixes under 10.2 ah to
-      fr, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 15,304, over by the fixes under 10.2 ah to
+      ga, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -424,6 +424,18 @@
   - [x] fq. A shared branch that got its target on the host is fast-forwarded to its remote copy.
   - [x] fr. `status` gives no steps onto a branch that is gone, and `clean` says why it keeps a branch whose
         worktree folder is gone.
+  - [x] fs. What an amend took out stays out as long as the branch has some of the rest, also after a rebase
+        in between, a squash under another message, or a later edit of the same work.
+  - [x] ft. What a fixup took out of a parent that got more commits stays out of a child landed later.
+  - [x] fu. The plan warns of an amend it can't follow, says where to run its command, and doesn't give one
+        that would empty a branch the commit was moved to.
+  - [x] fv. The plan says so when it looked at none of the remote's branches that matter, newest first.
+  - [x] fw. `status` keeps the steps of a conflict that don't name the branch that is gone.
+  - [x] fx. `develop`, behind a colleague's commit and a merge made on the host, gets both at once.
+  - [x] fy. Landing a branch amended many times asks git once for each version.
+  - [x] fz. The steps to keep what a merge commit holds don't fold in the parent's old commits, and name the
+        branches built on the folded one.
+  - [x] ga. A branch that landed by way of its parent stays landed when the parent's record is cleaned away.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

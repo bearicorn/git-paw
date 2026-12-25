@@ -138,8 +138,8 @@ lacks them: unlanded ones it is built on that this landing leaves out, and one o
 as `main` for a fix to `release` made from it; one only the remote has as `origin/<branch>`),
 `carries_more` (only when the remote has more than ten such branches: how many of them git-paw didn't
 look at), `outdated` (the branches whose commits it takes along as they were before an amend or a
-reset there, as `[branch, commit]` pairs), `leaves_out` (branches whose commits it has that landed there before and were undone or
-changed since: they stay out), `drops` (the commit its rebase
+reset there, as `[branch, commit]` pairs), `leaves_out` (branches whose commits it has that landed
+there before and were undone or changed since: they stay out), `drops` (the commit its rebase
 starts after, when that has work which the branch it was built on lost since, such as by an amend:
 that stays out too; else `null`), `changes_config` (it changes
 `.git-paw/config.toml`) and `host`. In host mode `host` says what the landing will do:

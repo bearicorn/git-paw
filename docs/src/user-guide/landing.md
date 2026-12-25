@@ -128,7 +128,9 @@ reverts commit …` that git writes in its message.
 
 When a branch was built on a commit that its parent has amended since, and that commit had something
 the parent doesn't have any more, the plan says `leaves out 1a2b3c4d5e, an earlier version of what this
-one was built on`. `git show 1a2b3c4d5e` shows what that was.
+one was built on`. `git show 1a2b3c4d5e` shows what that was. Landed without that parent, the branch
+takes the old commit along instead, and the plan warns of it, as [Local mode](#local-mode-fast-forward-only)
+explains; host mode does the same.
 
 A branch that changes git-paw's own config is marked `changes .git-paw/config.toml, which counts only
 once it has landed`: this landing still goes by the copy on the base branch, so a branch can't loosen
@@ -298,7 +300,10 @@ their own, or push them yourself. So is one that `--into` was used on, unless it
 **Merge commits.** A rebase leaves merge commits out. When one holds changes of its own, such as a
 conflict someone resolved in it, git-paw holds the branch rather than lose them: `its merge commit
 3f1c9a2b4d holds changes of its own, which rebasing onto main would drop`. The hold shows how to see
-them, and how to fold the branch into one plain commit. A merge that only combined ticks is fine.
+them, and how to fold the branch into one plain commit. Use the commit it names: folded further
+back, a branch built on another takes in that one's old commits, and what was taken out of them
+since. When other branches are built on the one you fold, the hold gives the `git rebase --onto` for
+them too. A merge that only combined ticks is fine.
 
 Then the **gate** runs on the rebased commit: the checks the branch's type names in its `gate`, or
 else the checks `[verify] gate` names. Each check is a named argument list under `[verify.checks]`.
@@ -421,18 +426,25 @@ In local mode (`[land] mode = "local"`, the default) a gated branch lands by fas
 target. git-paw never makes a merge commit. A branch stacked on one that landed in an earlier run is
 rebased without that parent's commits, also when others changed the same lines since. When the
 parent got more commits after the child was made, that holds only when both land together. Later, a
-parent's commit the child has drops out while the target still has the same change; it conflicts
-when those lines changed since, and is applied again when it was reverted. When you amend a commit
-on the parent, its old version stays out of the child's landing. If the old version had something
-the parent doesn't have now, the plan names it: `leaves out 1a2b3c4d5e, an earlier version of what
-this one was built on`. When you moved that work to the child on purpose, commit it there again.
+parent's unchanged commit the child has drops out while the target still has the same change; it
+conflicts when those lines changed since, and is applied again when it was reverted.
+
+When you amend a commit on the parent, or change it with a fixup or `git rebase -i`, its old version
+stays out of the child's landing. If the old version had something the parent doesn't have now, the
+plan names it: `leaves out 1a2b3c4d5e, an earlier version of what this one was built on`. When you
+moved that work to the child on purpose, commit it there again.
+
 When you drop a commit from a parent before it lands, rebase its children yourself, each in its own
 worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, nor
 does host mode for a child this clone never landed, and the old commits would land with the child.
 The same goes for a commit you redo with `git reset` and a new commit, and for an amended parent
-whose child you land alone first. The plan warns you then: `takes along 1a2b3c4d5e, which feat/a had
-and has changed or given up since`, with the `git rebase --onto` that leaves it out. It can only do
-so while the parent's branch is still here, so rebase the child before you clean the parent.
+whose child you land alone first. The plan warns you of these two, and of a commit you dropped with
+`git reset`, but not of one you dropped with `git rebase -i`: `takes along 1a2b3c4d5e, which feat/a
+had and has changed or given up since`, with the `git rebase --onto` that leaves it out, to run in
+the child's worktree. It can only do so while the parent's branch is still here, so rebase the child
+before you clean the parent. A commit made before the parent's branch was, such as on `main` by
+mistake, also lands in its old version with a child that starts at that very commit. The plan warns
+of it after an amend, but not after a fixup.
 
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.

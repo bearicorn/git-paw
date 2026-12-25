@@ -405,11 +405,12 @@ fn before(
         if own {
             past.own.insert(sha.clone());
         }
-        if let Some(new) = amended.take()
-            && own
-            && new != sha
-        {
-            past.amended.entry(sha.clone()).or_insert(new);
+        if let Some(new) = amended.take().filter(|new| *new != sha) {
+            if own {
+                past.amended.entry(sha.clone()).or_insert(new);
+            } else {
+                past.undone.insert(sha.clone());
+            }
         }
         if reset && own {
             past.moved.insert(sha.clone());
@@ -980,7 +981,7 @@ impl Git for SystemGit {
         let not: Vec<String> = not.iter().map(|n| format!("--no-merged={n}")).collect();
         let all = format!("refs/remotes/{remote}/");
         let format = "--format=%(objectname) %(refname)";
-        let mut args = vec!["for-each-ref", format, &merged];
+        let mut args = vec!["for-each-ref", "--sort=-committerdate", format, &merged];
         args.extend(not.iter().map(String::as_str));
         args.push(&all);
         let out = self.run(&args)?;
@@ -1241,6 +1242,37 @@ impl Git for SystemGit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_of_the_remotes_branches_come_first() {
+        let r = crate::testing::Repo::new();
+        for (name, day) in [("b", 2), ("c", 3), ("a", 1)] {
+            let at = format!("2026-01-0{day}T12:00:00Z");
+            let tree = r.git(&["rev-parse", "main^{tree}"]);
+            let made = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["commit-tree", tree.trim(), "-p", "main", "-m", name])
+                .env("GIT_COMMITTER_DATE", at)
+                .current_dir(&r.dir)
+                .output()
+                .unwrap();
+            let sha = String::from_utf8(made.stdout).unwrap();
+            let to = format!("refs/remotes/origin/{name}");
+            r.git(&["update-ref", &to, sha.trim()]);
+        }
+        let all = "refs/remotes/origin/";
+        r.git(&[
+            "merge",
+            "-q",
+            &format!("{all}a"),
+            &format!("{all}b"),
+            &format!("{all}c"),
+        ]);
+        let env = r.env(&crate::testing::Fakes::default());
+        let found = env.git.copies_within("origin", "main", &[]).unwrap();
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["c", "b", "a"]);
+    }
 
     #[test]
     fn a_reset_undoes_what_a_branch_had_and_the_word_in_a_message_does_not() {

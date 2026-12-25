@@ -10,7 +10,9 @@ use serde::Serialize;
 use crate::app::Env;
 use crate::app::land::host::{request_of, went_on};
 use crate::app::land::plan::lasting;
-use crate::app::land::{bound, has_landed, kept_for, still_there, target_of, type_target};
+use crate::app::land::{
+    bound, has_landed, has_work, kept_for, still_there, target_of, type_target,
+};
 use crate::app::records::{
     BranchRec, GivenUp, Journal, WorktreeRec, Worktrees, branch_key, depth, read,
 };
@@ -524,6 +526,9 @@ pub(super) fn drop_record(
 ) -> Result<bool> {
     if !remote_left && !has_children(env, &rec.branch)? {
         if !(landed && env.tip_of(&rec.branch)?.is_some()) {
+            if landed {
+                hand_on(env, &rec)?;
+            }
             return forget(env, &rec.branch);
         }
         rec.pushed.clear();
@@ -542,6 +547,29 @@ pub(super) fn drop_record(
         rec.save(&*env.store)?;
     }
     Ok(false)
+}
+
+/// Notes, for each branch that landed on the landed `rec`, that its work went
+/// on to where that one landed, before the record that tells so goes.
+fn hand_on(env: &Env, rec: &BranchRec) -> Result<()> {
+    let to = target_of(env, rec)?;
+    let heads: Vec<&Sha> = rec.landed_head.iter().chain(&rec.landed_tip).collect();
+    for mut on in BranchRec::all(&*env.store)? {
+        let Some(tip) = on.landed_tip.clone().filter(|_| on.landed) else {
+            continue;
+        };
+        if on.target.as_ref() != Some(&rec.branch) || env.git.tip(&tip)?.is_none() {
+            continue;
+        }
+        for sha in &heads {
+            if env.git.tip(sha)?.is_some() && has_work(env, sha, &tip)? {
+                on.target = Some(to.clone());
+                on.save(&*env.store)?;
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// In host mode, deletes a landed branch's copy on the remote when git-paw

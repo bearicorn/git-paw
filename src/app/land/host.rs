@@ -1139,12 +1139,11 @@ fn unless_shared(
     (local, copy, open): (&str, Option<&str>, bool),
     action: HostAction,
 ) -> Result<HostAction> {
-    let HostAction::Push { rebase, .. } = action else {
-        return Ok(action);
-    };
     let remote = &env.loaded.config.land.remote;
     let named = targets(env).contains(b);
-    if rebase && named {
+    let forward = matches!(action, HostAction::FastForward { .. });
+    let rebase = matches!(action, HostAction::Push { rebase: true, .. });
+    if named && (forward || rebase) {
         let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
         // The target was merged in on the host already.
         if let Some(copy) = copy.filter(|copy| *copy != local && within(local, copy))
@@ -1152,6 +1151,11 @@ fn unless_shared(
         {
             return Ok(HostAction::FastForward { to: copy.into() });
         }
+    }
+    if !matches!(action, HostAction::Push { .. }) {
+        return Ok(action);
+    }
+    if rebase && named {
         let reason = format!(
             "other branches land on it, so it isn't rebased onto {remote}/{target}: merge {remote}/{target} into it first, and push it"
         );
@@ -1211,11 +1215,11 @@ fn note_left_out(
 ) -> Result<()> {
     if let (HostAction::Push { rebase, .. }, Some(start)) = (&l.action, &l.upstream) {
         if *rebase {
-            item.starts_at(env, start);
             item.leaves_out = undone(env, &l.target, start)?;
         }
         // A parent pushed anew in this run takes the child along.
         if *rebase || l.parent.as_ref().is_some_and(|p| known.contains_key(p)) {
+            item.starts_at(env, start);
             item.drops = lost(env, item, l.parent.as_deref(), &l.target, start)?;
         }
     }

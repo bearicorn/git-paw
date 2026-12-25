@@ -94,7 +94,8 @@ pub struct Past {
     pub tips: Vec<Sha>,
     /// The ones of its own that were amended, each with what it became.
     pub amended: BTreeMap<Sha, Sha>,
-    /// The ones made here that a reset took off it since.
+    /// The ones made here that a reset took off it since, and the one it was
+    /// only started at when that was amended.
     pub undone: BTreeSet<Sha>,
     /// Every tip that was the branch's own work: committed or rebased there, or
     /// fetched as its remote copy.
@@ -224,7 +225,7 @@ pub trait Git {
     /// Local branches whose tip is in `rev`'s history.
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
     /// The branches of `remote`, each with its tip, whose tip is in `rev`'s
-    /// history and in that of none of `not`.
+    /// history and in that of none of `not`; those with the newest one first.
     fn copies_within(&self, remote: &str, rev: &str, not: &[String]) -> Result<Vec<(String, Sha)>>;
     /// A branch's log, newest first: each tip it had, and what moved it there.
     fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>>;

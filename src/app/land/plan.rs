@@ -21,7 +21,7 @@ use crate::core::land::{
 use crate::core::ticks;
 use crate::error::{PawError, Result};
 use crate::output::Output;
-use crate::ports::{BranchInfo, Move, Sha};
+use crate::ports::{BranchInfo, Move, Past, Sha};
 use crate::util::{arg, names as listed};
 
 /// For each branch, some others.
@@ -581,11 +581,13 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
     for i in items.iter_mut().filter(|_| !host) {
         if let Some(p) = i.parent.clone() {
             if let Some(start) = tip_before(env, &p, &i.branch, &i.tip)? {
+                i.starts_at(env, &start);
                 i.drops = lost(env, i, Some(&p), &i.target, &start)?;
             }
         } else if let Some(on) = env.tip_of(&i.target)?
             && let Some(start) = landed_under(env, i, &BTreeMap::new(), &i.tip, &on)?
         {
+            i.starts_at(env, &start);
             i.leaves_out = undone(env, &i.target, &start)?;
             i.drops = lost(env, i, None, &i.target, &start)?;
         }
@@ -877,13 +879,20 @@ fn strays(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<String>> {
     Ok(found)
 }
 
-/// Says which old commits of other branches go along.
+/// Says which old commits of other branches go along, and that the remote's may
+/// when the plan names none of those.
 fn say_outdated(i: &Item, out: &mut Output) {
+    if i.carries.is_empty() && i.carries_more > 0 {
+        out.line(&format!(
+            "     may take along the commits of {} branch(es) of the remote that this plan didn't look at",
+            i.carries_more
+        ));
+    }
     let b = arg(&i.branch);
     for (p, sha) in &i.outdated {
         let (sha, onto) = (super::short(sha), arg(p));
         out.line(&format!(
-            "     takes along {sha}, which {p} had and has changed or given up since; to leave that out, first: git rebase --onto {onto} {sha} {b}"
+            "     takes along {sha}, which {p} had and has changed or given up since; unless that is meant to land, first run in its worktree: git rebase --onto {onto} {sha} {b}"
         ));
     }
 }
@@ -896,8 +905,9 @@ impl Item {
     }
 }
 
-/// The branches whose commits `item` has as they were before a reset there, or
-/// before an amend when this landing takes them along, each with the last one.
+/// The branches whose commits `item` has as they were before a reset or an amend
+/// there, each with the last one, but for those that are another's own.
+/// One at its very tip was moved to it: without that it would have nothing.
 fn outdated(env: &Env, item: &Item) -> Result<Vec<(String, Sha)>> {
     let onto = target_ref(env, &item.target);
     if env.git.tip(&onto)?.is_none() {
@@ -905,14 +915,19 @@ fn outdated(env: &Env, item: &Item) -> Result<Vec<(String, Sha)>> {
     }
     let has = env.git.commits(&item.tip, &[onto])?;
     let mut found = Vec::new();
-    for (p, past) in env.git.past()?.iter().filter(|(p, _)| **p != item.branch) {
-        let along = item.carries.contains(p);
-        let old =
-            |sha: &&Sha| past.undone.contains(*sha) || along && past.amended.contains_key(*sha);
-        let (Some(sha), Some(at)) = (has.iter().find(old), env.tip_of(p)?) else {
-            continue;
+    let all = env.git.past()?;
+    for (p, past) in all.iter().filter(|(p, _)| **p != item.branch) {
+        let old = |sha: &&Sha| {
+            let own = |(x, o): (&String, &Past)| x != p && o.own.contains(*sha);
+            (past.undone.contains(*sha) || past.amended.contains_key(*sha)) && !all.iter().any(own)
         };
-        if !targets(env).contains(p) && !super::has_work(env, &at, sha)? {
+        if targets(env).contains(p) {
+            continue;
+        }
+        if let Some(sha) = has.iter().find(old).filter(|sha| **sha != item.tip)
+            && let Some(at) = env.tip_of(p)?
+            && !super::has_work(env, &at, sha)?
+        {
             found.push((p.clone(), sha.clone()));
         }
     }
@@ -1084,7 +1099,9 @@ fn leans_on(
             let mut old = on_old(&p).filter(|sha| got(sha));
             let amended = |sha: &Sha| {
                 let past = left.get(&p);
-                past.is_some_and(|l| super::has_amended(env, l, &at, sha).unwrap_or(false))
+                past.is_some_and(|l| {
+                    super::has_amended(env, l, &at, sha, &mut BTreeMap::new()).unwrap_or(false)
+                })
             };
             if old.any(|sha| amended(sha) || !taken_out(env, &at, sha, into).unwrap_or(false)) {
                 under.push(p);
@@ -1117,6 +1134,15 @@ fn taken_out(env: &Env, now: &str, old: &str, into: &str) -> Result<bool> {
     Ok(none_left(env, now, old, into)?
         && with.is_some()
         && with != env.git.merge_tree(now, now)?.tree)
+}
+
+/// Whether `now` still has some of what the commit `sha` itself changed.
+pub(super) fn some_left(env: &Env, now: &str, sha: &str) -> Result<bool> {
+    let under = format!("{sha}^");
+    // A first commit has nothing under it, and an empty one nothing to lose.
+    Ok(env.git.tip(&under)?.is_none()
+        || env.git.changed_paths(&under, sha)?.is_empty()
+        || !none_left(env, now, sha, &under)?)
 }
 
 /// Whether none of the commits up to `old`, beyond `into`, is in `now` under

@@ -369,9 +369,13 @@ fn row(
     let mut hold = rec
         .hold
         .filter(|h| h.tip == tip && (ahead > 0 || counts.is_none()));
-    // The steps to solve a conflict name a branch that may be gone by now.
+    // The steps to solve a conflict may name a branch that is gone by now.
+    let onto = target_ref(env, &target);
+    let name = onto.trim_start_matches("refs/remotes/");
+    let named = format!(" onto {} ", name.trim_start_matches("refs/heads/"));
     if let Some(h) = hold.as_mut().filter(|h| h.kind == HoldKind::Conflict)
-        && env.git.tip(&target_ref(env, &target))?.is_none()
+        && h.next.iter().any(|step| step.contains(&named))
+        && env.git.tip(&onto)?.is_none()
     {
         h.next = vec![format!(
             "{target} is gone since: `git paw land {}` tells what to do now",

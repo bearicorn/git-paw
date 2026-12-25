@@ -466,7 +466,7 @@ pub(super) fn prepare<'a, 'e>(
     out: &mut Output,
 ) -> Result<std::result::Result<Attempt<'a, 'e>, Outcome>> {
     let b = item.branch.as_str();
-    if let Some(o) = not_rebased(env, b, &want)? {
+    if let Some(o) = not_rebased(env, item, &want)? {
         hold(env, &o, want.old)?;
         return Ok(Err(o));
     }
@@ -660,7 +660,8 @@ impl Attempt<'_, '_> {
 
 /// The hold for a branch that must not be rebased: others land on it, or a
 /// merge commit of its own would lose something.
-fn not_rebased(env: &Env, b: &str, want: &Want<'_>) -> Result<Option<Outcome>> {
+fn not_rebased(env: &Env, item: &Item, want: &Want<'_>) -> Result<Option<Outcome>> {
+    let b = item.branch.as_str();
     let Some((sha, name)) = want.onto else {
         return Ok(None);
     };
@@ -677,13 +678,74 @@ fn not_rebased(env: &Env, b: &str, want: &Want<'_>) -> Result<Option<Outcome>> {
         .chain([sha])
         .map(Into::into)
         .collect();
-    own_merge(env, b, want.old, &not, name)
+    let Some((merge, mut o)) = own_merge(env, b, want.old, &not, name)? else {
+        return Ok(None);
+    };
+    o.next.extend(fold(env, item, want, (sha, name), &merge)?);
+    let on_it: Vec<String> = (env.git.branches()?.into_iter())
+        .filter(|x| x.name != b && !targets(env).contains(&x.name))
+        .filter(|x| env.git.is_ancestor(want.old, &x.tip).unwrap_or(false))
+        .map(|x| x.name)
+        .collect();
+    if !on_it.is_empty() {
+        o.next.push(format!(
+            "then leave its old commits out of {}, where that is checked out: git rebase --onto {} {}",
+            names(&on_it),
+            arg(b),
+            short(want.old)
+        ));
+    }
+    o.next.push(format!("then: git paw land {}", arg(b)));
+    Ok(Some(o))
 }
 
-/// The hold for a branch with a merge commit that holds changes of its own:
+/// The steps that make a branch one commit to keep what its `merge` holds. What
+/// it was built on stays out of that commit: the target may have it by other
+/// ids, and what was taken out of it since would come back.
+fn fold(
+    env: &Env,
+    item: &Item,
+    want: &Want<'_>,
+    (sha, name): (&str, &str),
+    merge: &str,
+) -> Result<Vec<String>> {
+    let b = &item.branch;
+    let base = env.git.merge_base(sha, want.old)?;
+    let own = |at: &str| {
+        let has = |x: &Sha| env.git.is_ancestor(at, x).unwrap_or(true);
+        !base.as_ref().is_some_and(has)
+    };
+    let keep =
+        format!("to keep them, make {b} one commit, where it is checked out: git reset --soft");
+    let name = arg(name);
+    if let Some(at) = want.upstream.filter(|at| own(at)) {
+        return Ok(vec![format!("{keep} {}, then git commit", short(at))]);
+    }
+    let all = format!("{keep} $(git merge-base {name} HEAD), then git commit");
+    let Some((p, at)) = item.outdated.iter().find(|(_, at)| own(at)) else {
+        return Ok(vec![all]);
+    };
+    let off = format!("git rebase --onto {name} {}", short(at));
+    if !env.git.is_ancestor(merge, at)? {
+        let steps = format!("{keep} {}, git commit, then {off}", short(at));
+        return Ok(vec![steps]);
+    }
+    let gone = format!(
+        "{p} had that merge and has changed or given it up since; to leave it out, where {b} is checked out: {off}"
+    );
+    Ok(vec![gone, all])
+}
+
+/// The merge commit of a branch that holds changes of its own, and the hold:
 /// the rebase leaves merge commits out, and those changes with them. A merge
 /// that only put checkbox ticks together loses nothing.
-fn own_merge(env: &Env, b: &str, tip: &str, not: &[Sha], onto: &str) -> Result<Option<Outcome>> {
+fn own_merge(
+    env: &Env,
+    b: &str,
+    tip: &str,
+    not: &[Sha],
+    onto: &str,
+) -> Result<Option<(Sha, Outcome)>> {
     let globs = env.loaded.config.land.tick_globs();
     let only_ticks = |merge: &str, path: &str| -> Result<bool> {
         let (one, two) = (format!("{merge}^1"), format!("{merge}^2"));
@@ -717,15 +779,8 @@ fn own_merge(env: &Env, b: &str, tip: &str, not: &[Sha], onto: &str) -> Result<O
         );
         o.kind = HoldKind::Conflict;
         o.files = files;
-        o.next = vec![
-            format!("see them: git show --remerge-diff {merge}"),
-            format!(
-                "to keep them, make {b} one commit, where it is checked out: git reset --soft $(git merge-base {} HEAD), then git commit",
-                arg(onto)
-            ),
-            format!("then: git paw land {}", arg(b)),
-        ];
-        return Ok(Some(o));
+        o.next = vec![format!("see them: git show --remerge-diff {merge}")];
+        return Ok(Some((merge, o)));
     }
     Ok(None)
 }
