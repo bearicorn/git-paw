@@ -342,7 +342,9 @@ fn replaced(env: &Env, b: &str, now: &str, within: &BTreeSet<Sha>) -> Result<Vec
     let mut found = Vec::new();
     for old in past.tips.iter().filter(|old| within.contains(*old)) {
         let under = format!("{old}^");
-        if kept(env, now, old)? || past.amended.contains(old) && kept(env, now, &under)? {
+        // A first commit has nothing under it.
+        let rest = || kept(env, now, &under).unwrap_or(false);
+        if kept(env, now, old)? || past.amended.contains(old) && rest() {
             found.push(old.clone());
         }
     }
@@ -352,9 +354,9 @@ fn replaced(env: &Env, b: &str, now: &str, within: &BTreeSet<Sha>) -> Result<Vec
 /// What a landing of `b` at `tip` notes of its replaced tips.
 fn replaced_for(env: &Env, b: &str, tip: &str) -> Result<Vec<Sha>> {
     let past = env.git.past()?.remove(b).unwrap_or_default();
-    // Of an older one the target may have undone a part since.
+    // Of one it only grew from, the target may have undone a part since.
     let mut gone = past.amended;
-    gone.extend(past.rebased.map(|(old, _)| old));
+    gone.extend(past.moved);
     gone.retain(|old| !env.git.is_ancestor(old, tip).unwrap_or(false));
     replaced(env, b, tip, &gone)
 }

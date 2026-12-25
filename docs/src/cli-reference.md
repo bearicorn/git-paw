@@ -59,7 +59,7 @@ the branches built on them. The [landing guide](user-guide/landing.md) walks thr
 | `--dry-run` | Prints the plan and changes nothing. |
 | `--into <branch>` | Lands on this branch. With one branch it always applies; with several it moves only those that would land on the default branch, so a fix whose type lands on `release` still goes there. In host mode a stacked branch still targets its parent, unless you name only the child and it has no recorded parent yet. A branch held on the way or not reached before the run stopped, and a request already opened there, keep that target in later runs, until another `--into` moves them. Refuses with exit 2 when the branch doesn't exist (on the remote, in host mode). |
 | `--force` | Lands a named branch although its worktree has untracked files, or its checks leave some, leaving them out. It never overrides another hold or a refusal. |
-| `--rewrite-remote` | Allows a force-push, with a lease, that rewrites commits on the remote copy git-paw didn't push. Without it, git-paw asks at a terminal and skips the branch off one. Commits the local branch lacks are never overwritten. |
+| `--rewrite-remote` | Allows a force-push, with a lease, that rewrites commits on the remote copy git-paw didn't push, or a push that puts back commits someone took out of it. Without it, git-paw asks at a terminal and skips the branch off one. Commits the local branch lacks are never overwritten. |
 | `--json` | Prints one JSON document on stdout. |
 
 `--strategy` is reserved: it refuses with exit 2, because this release always rebases.
@@ -136,7 +136,9 @@ Each item in `plan.items` has `branch`, `tip`, `branch_type`, `target`, `why`, `
 `conflict_paths`), `restack_after`, `carries` (the branches whose commits go along though its target
 lacks them: unlanded ones it is built on that this landing leaves out, and one others land on, such
 as `main` for a fix to `release` made from it), `leaves_out` (branches whose commits it has that
-landed there before and were undone or changed since: they stay out), `changes_config` (it changes
+landed there before and were undone or changed since: they stay out), `drops` (the commit its rebase
+starts after, when that has work which the branch it was built on lost since, such as by an amend:
+that stays out too; else `null`), `changes_config` (it changes
 `.git-paw/config.toml`) and `host`. In host mode `host` says what the landing will do:
 `step` (its `action` is `push`, `landed`, `nothing`, `hold`, `fast_forward` or `diverged`, with that
 action's own keys, such as `rebase`, `lease` and `open` for a push), `text` (the step in words),

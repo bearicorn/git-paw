@@ -125,6 +125,9 @@ changed there since`: if they were reverted, revert that to bring them back. It 
 built on that one too, but not of one started from `main`. git-paw knows a revert by the line `This
 reverts commit …` that git writes in its message.
 
+When a branch was built on a commit that its parent has amended since, and the amend took work out,
+the plan says `leaves out what feat/search lost since 1a2b3c4d5e, which this one was built on`.
+
 A branch that changes git-paw's own config is marked `changes .git-paw/config.toml, which counts only
 once it has landed`: this landing still goes by the copy on the base branch, so a branch can't loosen
 the gate it has to pass.
@@ -172,6 +175,10 @@ with only the child named goes past a parent git-paw hasn't recorded for it yet.
 when the `--into` branch doesn't exist, and names the `git branch` command to make it. A branch held
 on the way, or that a stopped run never reached, goes there too when you land it again without the
 flag; another `--into` moves it.
+A branch tried on `staging` first sits on top of everything `staging` has by then. Landing it on
+`main` next takes all of that along: the plan says `takes along the commits of staging`, so read it
+first. To land the branch alone, put it on `main` by hand before that:
+`git rebase --onto main <the commit staging was at> <branch>`.
 
 In host mode a request somebody else opened for a branch your clone never landed stays where it goes,
 until `--into` moves it. Into the default branch, or one your config names, it moves to the branch's
@@ -261,7 +268,8 @@ rebase moves a submodule to another commit, the hold names it: run `git submodul
 worktree, then land again.
 
 **Commits the target has already.** A commit whose change is on the target under another id drops
-out of the rebase, unless a later commit there changed the same lines, which conflicts. So do the commits of a branch git-paw landed that this one was built on
+out of the rebase, unless a later commit there changed the same lines, which conflicts. The commits of
+a branch git-paw landed that this one was built on stay out too, also when those lines changed since
 ([Local mode](#local-mode-fast-forward-only) has one exception). One
 of its own, or of a parent that had moved on by the time it landed, that the target took and
 reverted since is applied again, and one that differs, even only in its spacing, stops at a conflict
@@ -333,8 +341,11 @@ fix/typo: held — rebasing onto main conflicts
   conflicted: README.md
   resolve by hand in a checkout of fix/typo: git rebase main, fix the files, git add them, git rebase --continue
   then: git paw land fix/typo
-  prompt for its agent: "rebase fix/typo onto main and resolve the conflicts in README.md, keeping both sides' intent; run the quick checks and commit"
+  prompt for its agent: "rebase fix/typo onto main with `git rebase main` and resolve the conflicts in README.md, keeping both sides' intent; run the quick checks and commit"
 ```
+
+For a branch built on one that landed, the command is `git rebase --onto main <commit>`: run it as
+printed, since a plain `git rebase main` can bring that branch's old commits back.
 
 When the branch has a worktree, the hold names it: `resolve by hand in <worktree>: ...` and
 `fix it in <worktree>, commit, then: git paw land feat/export`.
@@ -398,8 +409,10 @@ target. git-paw never makes a merge commit. A branch stacked on one that landed 
 rebased without that parent's commits, also when others changed the same lines since. When the
 parent got more commits after the child was made, that holds only when both land together. Later, a
 parent's commit the child has drops out while the target still has the same change; it conflicts
-when those lines changed since, and is applied again when it was reverted. A commit you amended on the parent stays out as it was
-before. When you drop a commit from a parent before it lands, rebase its children yourself, each in
+when those lines changed since, and is applied again when it was reverted. When you amend a commit on
+the parent, its old version stays out of the child's landing. If the old version had work the parent
+lost since, the plan says so: `leaves out what feat/a lost since 1a2b3c4d5e`. When you moved that work
+to the child on purpose, commit it there again. When you drop a commit from a parent before it lands, rebase its children yourself, each in
 its own worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that,
 nor does host mode for a child this clone never landed, and the old commits would land with the
 child.
@@ -577,6 +590,9 @@ reviewer committed a suggestion, or the host merged the target in.
   them, git-paw asks at a terminal. Off one it skips the branch (exit 3): `landing would rewrite
   origin/feat/login, which has commits git-paw didn't push; land it with --rewrite-remote to allow
   that`. `--rewrite-remote` says yes in advance; the push still goes with a lease.
+- **Commits someone took out of it stay out.** When the remote copy no longer has commits git-paw
+  pushed, and the local branch still does, the branch is held: take them out of it too, or push them
+  again with `--rewrite-remote`.
 - **A merge of the target the host added** (its "update branch" button) counts as nothing new.
   git-paw leaves it there, and drops it the next time it pushes your commits, saying `without the
   merge the host added`. Once you pulled it, your commits go on top of it.

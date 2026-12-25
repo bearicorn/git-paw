@@ -568,7 +568,13 @@ after 10 minutes for a fetch or 60 for the rest.
 
 - **GIVEN** `feat/b` made from `feat/a`, whose commit was amended since to take out a file
 - **WHEN** both are landed, together or `feat/a` first
-- **THEN** that file isn't on the target
+- **THEN** that file isn't on the target, and the plan names the commit it was in
+
+#### Scenario: A branch whose amended copy landed first
+
+- **GIVEN** `feat/part` made from `feat/a`, its commit amended there to have one of two files, and landed
+- **WHEN** `feat/a`, which has another commit by now, is landed
+- **THEN** both files and that commit are on the target
 
 #### Scenario: A conflict in a child of a squashed parent
 
@@ -742,6 +748,12 @@ none of its own SHALL be fast-forwarded to them first, and any other held, namin
 skipped, unless the person says yes at a terminal or passes `--rewrite-remote`. A merge of the
 target the host added to the remote copy SHALL count as nothing new, and SHALL be dropped, saying
 so, by the next push, unless the local branch has it too.
+
+#### Scenario: Commits taken out of the remote copy
+
+- **GIVEN** a branch `land` pushed, and a remote copy that somebody moved back by a commit since
+- **WHEN** a bare `git paw land --all` runs
+- **THEN** the branch is held and the remote copy stays as it is
 
 #### Scenario: A copy the person pushed
 

@@ -96,6 +96,8 @@ pub struct Past {
     pub amended: BTreeSet<Sha>,
     /// The tip before its last rebase, and the commit that put it on.
     pub rebased: Option<(Sha, Sha)>,
+    /// The tip before each of its rebases.
+    pub moved: BTreeSet<Sha>,
 }
 
 /// The git port.
@@ -125,6 +127,8 @@ pub trait Git {
     fn show_file(&self, rev: &str, path: &str) -> Result<Option<String>>;
     /// Paths that differ between two revisions.
     fn changed_paths(&self, a: &str, b: &str) -> Result<Vec<String>>;
+    /// Each path that differs, after how many lines it gains and loses.
+    fn line_counts(&self, a: &str, b: &str) -> Result<Vec<String>>;
     /// Paths in one commit that another lacks, renamed ones included.
     fn deleted_paths(&self, a: &str, b: &str) -> Result<Vec<String>>;
     /// Local branches.

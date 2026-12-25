@@ -96,6 +96,14 @@ fn a_push_that_did_arrive_is_sure_once_the_remote_shows_it() {
 }
 
 #[test]
+fn a_push_that_never_arrived_goes_again_and_is_no_commit_taken_out() {
+    let f = Fakes::default();
+    let (r, _reqs) = a_push_nobody_saw_arrive(&f);
+    let (_, doc) = land(&r, &f, &args(&["feat/a"]));
+    assert_eq!(results(&doc), ["pushed"], "{doc}");
+}
+
+#[test]
 fn a_merge_that_cannot_be_matched_to_a_commit_deletes_nothing() {
     let f = Fakes::default();
     let (r, reqs) = host_repo(&f);

@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,475, over by the fixes under 10.2 ah to
-      ed, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,581, over by the fixes under 10.2 ah to
+      em, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -364,6 +364,21 @@
         told of it.
   - [x] ed. `status` gives a deleted target no advice to push it, goes on when a branch is deleted
         meanwhile, and says when `given-up.json` can't be read.
+
+      From the sixteenth round, each with a test:
+  - [x] ee. A branch whose amended copy landed first lands with all of its commits.
+  - [x] ef. The plan names the commit whose work an amend took out of a parent, which stays out of the
+        child.
+  - [x] eg. A landing is recorded whole, also of a branch whose very first commit was amended or one that
+        is stopped just after.
+  - [x] eh. A child squashed after it undid a part of its parent's change to a file stays stacked.
+  - [x] ei. A branch `provision` made isn't told of work reverted since, and that check, like a child's
+        search for its landed parent, stays quick and right after many landings.
+  - [x] ej. A named branch tells of one under it whose local landing was undone.
+  - [x] ek. Commits someone took out of a request's branch aren't pushed back without
+        `--rewrite-remote`.
+  - [x] el. A child leaves out a parent rebased by hand and again by its landing.
+  - [x] em. A child of an amended parent is told when that was reverted, in local mode too.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

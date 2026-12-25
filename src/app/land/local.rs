@@ -125,7 +125,8 @@ fn one<'e>(
     // The target may have every commit of it under other ids, such as through
     // a child that landed first.
     if env.git.is_ancestor(&old, &target_tip)? || has_all(env, &target_tip, &old)? {
-        record_landed(env, item, &old, None, "already in target")?;
+        let replaced = replaced_for(env, b, &old)?;
+        record_landed(env, item, &old, (None, replaced), "already in target")?;
         return Ok(Outcome::new(
             b,
             "landed",
@@ -165,6 +166,8 @@ fn one<'e>(
         Err(o) => return Ok(o),
     };
     let tip = a.tip.clone();
+    // Slow after many amends: once the target moved, a stop would lose it.
+    let replaced = replaced_for(env, b, &tip)?;
     let moved = forward(env, item, &target_tip, &tip)?;
     if let Err(mut o) = moved {
         o.detail
@@ -173,7 +176,7 @@ fn one<'e>(
     }
     a.landed(out)?;
     let before = (tip != old).then(|| old.clone());
-    record_landed(env, item, &tip, before, "fast-forward")?;
+    record_landed(env, item, &tip, (before, replaced), "fast-forward")?;
     let mut o = Outcome::new(
         b,
         "landed",
@@ -254,7 +257,15 @@ fn has_all(env: &Env, target: &str, tip: &str) -> Result<bool> {
     Ok(env.git.lacking(target, tip, None)? == 0 && with(tip)? == with(target)?)
 }
 
-fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str) -> Result<()> {
+/// Records a landing at `tip`, with the tip before its rebase and those
+/// replaced earlier.
+fn record_landed(
+    env: &Env,
+    item: &Item,
+    tip: &str,
+    (from, replaced): (Option<Sha>, Vec<Sha>),
+    how: &str,
+) -> Result<()> {
     let mut rec = BranchRec::load(&*env.store, &item.branch)?;
     (rec.landed, rec.cleaned) = (true, false);
     rec.landed_tip = Some(tip.to_string());
@@ -267,7 +278,7 @@ fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str
             branch: item.branch.clone(),
             tip: tip.to_string(),
             from,
-            replaced: replaced_for(env, &item.branch, tip)?,
+            replaced,
             target: item.target.clone(),
             stacked: false,
             how: how.to_string(),

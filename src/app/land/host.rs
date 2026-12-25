@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::attempt::{Journaled, Want, prepare, stop_on_signal};
-use super::plan::{Item, Plan, lasting, on_record, target_ref, targets, undone};
+use super::plan::{Item, Plan, lasting, lost, on_record, target_ref, targets, undone};
 use super::type_target;
 use super::{Outcome, Went, each, hold, hold_as_is, kept, replaced_for, short, tip_before};
 use crate::app::Env;
@@ -724,9 +724,9 @@ fn below(
     if env.git.tip(&onto)?.is_some() {
         let own = env.git.commits(local, &[onto])?;
         let before = Landed::load(&*env.store)?.list.into_iter().rev();
-        let before = before.filter(|l| l.target == on.target).take(50);
+        let before = before.filter(|l| l.target == on.target);
         let tips = before.flat_map(|l| l.replaced.into_iter().chain([l.tip]));
-        bases.extend(tips.filter(|t| own.contains(t)).map(Some));
+        bases.extend(tips.filter(|t| own.contains(t)).take(50).map(Some));
     }
     bases.push(landed_there(env, rec, &on.target, local)?);
     for sha in bases.into_iter().flatten() {
@@ -941,6 +941,22 @@ fn sits(
     Ok(Ok((on, picked)))
 }
 
+/// How many commits `land` pushed someone took out of the remote copy since,
+/// that `local` still has.
+fn taken_out(env: &Env, rec: &BranchRec, copy: Option<&Sha>, local: &str) -> Result<usize> {
+    let sent = rec.pushed.last().filter(|_| rec.unsure.is_none());
+    Ok(match (copy, sent) {
+        (Some(copy), Some(sent))
+            if copy != sent
+                && env.git.is_ancestor(copy, sent).unwrap_or(false)
+                && env.git.lacking(local, sent, Some(copy))? == 0 =>
+        {
+            env.git.commits(sent, std::slice::from_ref(copy))?.len()
+        }
+        _ => 0,
+    })
+}
+
 /// Looks at one branch: its request (`picked`, or read from the host now), its
 /// remote copy and its parent, and what follows from them.
 fn look(
@@ -1007,6 +1023,7 @@ fn look(
         lacking = env.git.lacking(&local, &u, target_tip.as_deref())?;
         under = Some(u);
     }
+    let taken_out = taken_out(env, &rec, remote_tip.as_ref(), &local)?;
     let has_target = sits_on.is_some_and(|t| within(&t, &local));
     // Rebased by hand already, or in another clone.
     let sent = remote_tip.as_ref() == Some(&local);
@@ -1026,6 +1043,7 @@ fn look(
         remote: remote_tip.clone(),
         remote_under: under,
         lacking,
+        taken_out,
         has_target,
         local: local.clone(),
         parent_merged: on.parent_merged && !done,
@@ -1183,6 +1201,7 @@ pub(super) fn plan_step(
     (item.past, item.carries) = (item.carries.drain(..)).partition(|c| l.past.contains(c));
     if let (HostAction::Push { rebase: true, .. }, Some(start)) = (&l.action, &l.upstream) {
         item.leaves_out = undone(env, &l.target, start)?;
+        item.drops = lost(env, item, l.parent.as_deref(), &l.target, start)?;
     }
     let (mut parts, mut rewrites) = (Vec::<String>::new(), false);
     match &l.action {
@@ -1248,9 +1267,7 @@ pub(super) fn plan_step(
         }
     }
     let retarget = l.retarget().map(str::to_string);
-    if let Some(t) = &retarget {
-        parts.push(format!("retarget its request to {t}"));
-    }
+    parts.extend((retarget.iter()).map(|t| format!("retarget its request to {t}")));
     Ok(HostStep {
         text: parts.join(", "),
         request: l.request.as_ref().and_then(|r| r.url.clone()),
@@ -1478,6 +1495,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
     }
     let mut rec = l.rec.clone();
     let stacked = is_parent(env, &rec, &into)?.unwrap_or(true);
+    let replaced = replaced_for(env, b, &l.merged_tip)?;
     if stacked {
         rec.on(&into);
     }
@@ -1495,7 +1513,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
             branch: b.to_string(),
             tip: l.merged_tip.clone(),
             from: None,
-            replaced: replaced_for(env, b, &l.merged_tip)?,
+            replaced,
             target: into.clone(),
             stacked,
             how: "request merged".into(),

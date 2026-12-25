@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::host::{HostStep, plan_step};
 use super::local::landed_under;
-use super::type_target;
+use super::{tip_before, type_target};
 use crate::app::Env;
 use crate::app::records::{
     BranchRec, GivenUp, HoldKind, Landed, LandedRec, WorktreeRec, Worktrees, logins,
@@ -71,6 +71,9 @@ pub struct Item {
     /// Branches whose commits it has that landed there before, which the target
     /// has undone or changed since: the rebase leaves those commits out.
     pub leaves_out: Vec<String>,
+    /// The commit its rebase starts after, when that has work which the branch
+    /// it was built on has lost since, such as by an amend: that stays out too.
+    pub drops: Option<Sha>,
     /// It changes git-paw's own config, which counts only once it has landed.
     pub changes_config: bool,
     /// What host mode will do with it, as its request and remote copy stand.
@@ -550,17 +553,23 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             past: Vec::new(),
             carries,
             leaves_out: Vec::new(),
+            drops: None,
             changes_config: changed
                 .get(b)
                 .is_some_and(|c| c.iter().any(|p| p == REPO_FILE)),
             host: None,
         });
     }
-    for i in items.iter_mut().filter(|i| !host && i.parent.is_none()) {
-        if let Some(on) = env.tip_of(&i.target)?
+    for i in items.iter_mut().filter(|_| !host) {
+        if let Some(p) = i.parent.clone() {
+            if let Some(start) = tip_before(env, &p, &i.tip)? {
+                i.drops = lost(env, i, Some(&p), &i.target, &start)?;
+            }
+        } else if let Some(on) = env.tip_of(&i.target)?
             && let Some(start) = landed_under(env, i, &BTreeMap::new(), &i.tip, &on)?
         {
             i.leaves_out = undone(env, &i.target, &start)?;
+            i.drops = lost(env, i, None, &i.target, &start)?;
         }
     }
     if host && cfg.land.state.is_some() {
@@ -635,8 +644,15 @@ fn arrived(env: &Env, b: &str, target: &str, told: &dyn Fn(&str) -> bool) -> boo
         let tip = env.tip_of(b)?.unwrap_or_default();
         let rec = BranchRec::load(&*env.store, b)?;
         let on = target_ref(env, target);
-        // Landed elsewhere, it counts once that branch is told of too.
-        let there = rec.landed_at(&tip) && rec.target.is_some_and(|t| t == target || told(&t));
+        // Landed elsewhere, it counts once that branch is told of too. A local
+        // landing may have been undone since.
+        let host = env.loaded.config.land.mode == Mode::Host;
+        let has =
+            |t: &str| Ok::<_, PawError>(env.git.lacking(&target_ref(env, t), &tip, None)? == 0);
+        let there = match rec.target.as_deref().filter(|_| rec.landed_at(&tip)) {
+            Some(t) => (t == target || told(t)) && (host || has(t)?),
+            None => false,
+        };
         Ok::<_, PawError>(there || env.git.is_ancestor(&tip, &on)?)
     };
     done().unwrap_or(false)
@@ -657,17 +673,44 @@ pub fn undone(env: &Env, target: &str, start: &str) -> Result<Vec<String>> {
     let before = Landed::load(&*env.store)?.list.into_iter().rev();
     for l in before.filter(|l| l.target == target).take(50) {
         let old = l.replaced.iter().any(|was| own.contains(was));
-        let was = l.from.unwrap_or_else(|| l.tip.clone());
-        let was = if own.contains(&was) { was } else { l.tip };
+        let was = l.from.filter(|was| own.contains(was));
+        let was = was.unwrap_or_else(|| l.tip.clone());
         if !old && !own.contains(&was) {
             continue;
         }
         let again = env.git.merge_tree(&on, &was)?.tree;
-        if again.is_some() && again != env.git.merge_tree(&on, &on)?.tree {
+        // As it landed it is in the target's history, reverted or not.
+        let back = old && env.git.reverts(&on, &l.tip)?.contains(&l.tip);
+        if back || again.is_some() && again != env.git.merge_tree(&on, &on)?.tree {
             found.push(l.branch);
         }
     }
     Ok(found)
+}
+
+/// `start`, where the rebase of `item` starts, when it has work that `parent`,
+/// or else the target, doesn't have any more and the plan doesn't tell of yet.
+/// Lines both changed count only for a parent that was amended.
+pub fn lost(
+    env: &Env,
+    item: &Item,
+    parent: Option<&str>,
+    target: &str,
+    start: &str,
+) -> Result<Option<Sha>> {
+    let on = parent.map_or_else(|| target_ref(env, target), |p| format!("refs/heads/{p}"));
+    if !item.leaves_out.is_empty() || env.git.tip(&on)?.is_none() {
+        return Ok(None);
+    }
+    let gone = match (env.git.merge_tree(&on, start)?.tree, parent) {
+        (Some(with), _) => Some(with) != env.git.merge_tree(&on, &on)?.tree,
+        (None, Some(p)) => {
+            let past = env.git.past()?.remove(p).unwrap_or_default();
+            past.amended.contains(start)
+        }
+        (None, None) => false,
+    };
+    Ok(gone.then(|| start.to_string()))
 }
 
 /// The branches whose work `b`, at `tip`, has, that landed on `target` as it was
@@ -700,6 +743,11 @@ fn reverted(env: &Env, b: &str, target: &str, tip: &str) -> Result<Vec<String>> 
         let Move::Started(from) = how else {
             return false;
         };
+        // `provision` starts one from a commit.
+        let id = from.len() >= 40 && from.bytes().all(|c| c.is_ascii_hexdigit());
+        if id && env.git.is_ancestor(from, &on).unwrap_or(false) {
+            return true;
+        }
         let from = from.split(['~', '^', '@']).next().unwrap_or(from);
         let from = from.strip_prefix("refs/heads/").unwrap_or(from);
         let from = from.strip_prefix("refs/remotes/").unwrap_or(from);
@@ -712,7 +760,8 @@ fn reverted(env: &Env, b: &str, target: &str, tip: &str) -> Result<Vec<String>> 
         let list = Landed::load(&*env.store)?.list;
         let first = |sha: &Sha| {
             let has = |l: &&LandedRec| env.git.is_ancestor(sha, &l.tip).unwrap_or(false);
-            let l = list.iter().filter(|l| l.target == target).find(has);
+            let new = list.iter().rev().filter(|l| l.target == target).take(50);
+            let l = new.filter(has).last();
             l.map(|l| l.branch.clone())
         };
         found.extend(gone.iter().filter_map(first));
@@ -935,11 +984,12 @@ fn none_left(env: &Env, now: &str, old: &str, into: &str) -> Result<bool> {
     {
         return Ok(false);
     }
-    // Squashed, or changed on top, it brings less than it would without them.
+    // Squashed, or changed on top, it brings less than it would without them,
+    // be it in one file.
     let brings = |at: &str| {
         let with = env.git.merge_tree(at, old)?;
         Ok::<_, PawError>(match with.tree {
-            Some(tree) => Ok(env.git.changed_paths(at, &tree)?),
+            Some(tree) => Ok(env.git.line_counts(at, &tree)?),
             None => Err(with.conflicts),
         })
     };
@@ -1237,6 +1287,14 @@ pub fn print(env: &Env, plan: &Plan, out: &mut Output) {
             format!(
                 "leaves out the commits of {l}, which landed on {t} and were undone or changed there since; if they were reverted, revert that to bring them back",
                 t = i.target
+            )
+        });
+        let drops: Vec<String> = i.drops.iter().cloned().collect();
+        note(&drops, &|l| {
+            format!(
+                "leaves out what {p} lost since {l}, which this one was built on, such as by an amend; to land that too, commit it again",
+                p = i.parent.as_ref().unwrap_or(&i.target),
+                l = super::short(l)
             )
         });
         note(&f.target_conflicts, &|l| {

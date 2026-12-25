@@ -54,7 +54,7 @@ fix/typo: held — rebasing onto main conflicts
   conflicted: README.md
   resolve by hand in a checkout of fix/typo: git rebase main, fix the files, git add them, git rebase --continue
   then: git paw land fix/typo
-  prompt for its agent: "rebase fix/typo onto main and resolve the conflicts in README.md, keeping both sides' intent; run the quick checks and commit"
+  prompt for its agent: "rebase fix/typo onto main with `git rebase main` and resolve the conflicts in README.md, keeping both sides' intent; run the quick checks and commit"
 ```
 
 ## Why git-paw changed

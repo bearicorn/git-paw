@@ -237,6 +237,9 @@ pub struct HostFacts {
     /// The local branch has nothing of its own: `remote_under` holds it all
     /// and more.
     pub local_behind_remote: bool,
+    /// Commits git-paw pushed that someone took out of the remote copy since,
+    /// and that the local branch still has.
+    pub taken_out: usize,
     /// Commits in the remote copy that the local branch lacks.
     pub lacking: usize,
     /// The local branch already holds its target's remote tip.
@@ -361,6 +364,12 @@ pub fn host_action(f: &HostFacts) -> HostAction {
         if f.lacking > 0 {
             return HostAction::Diverged { commits: f.lacking };
         }
+    }
+    if f.taken_out > 0 && !f.rewrite_remote {
+        return hold(format!(
+            "its remote copy no longer has {} commit(s) git-paw pushed, which landing would put back: take them out of the local branch too, or land it with --rewrite-remote",
+            f.taken_out
+        ));
     }
     let conflicting = request.is_some_and(|r| r.conflicting == Some(true));
     let same = f.remote.as_ref() == Some(&f.local);

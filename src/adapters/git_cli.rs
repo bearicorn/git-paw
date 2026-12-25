@@ -359,11 +359,13 @@ fn before(log: &[(&str, &str)]) -> Past {
             continue;
         }
         let sha = (*sha).to_string();
-        if amended {
+        // What it was made on is another branch's.
+        if amended && matches!(moved(why), Move::Made | Move::Rebased(_)) {
             past.amended.insert(sha.clone());
         }
         if let Some(onto) = onto.take() {
-            past.rebased = Some((sha.clone(), onto));
+            past.moved.insert(sha.clone());
+            past.rebased.get_or_insert((sha.clone(), onto));
         }
         if replaced {
             past.tips.push(sha);
@@ -371,7 +373,7 @@ fn before(log: &[(&str, &str)]) -> Past {
         amended = why.starts_with("commit (amend):");
         if let Move::Rebased(to) = moved(why) {
             replaced = true;
-            onto = past.rebased.is_none().then_some(to);
+            onto = Some(to);
         }
         replaced |= amended;
     }
@@ -532,6 +534,11 @@ impl Git for SystemGit {
     fn changed_paths(&self, a: &str, b: &str) -> Result<Vec<String>> {
         // A renamed file counts under both names.
         let args = ["diff", "--name-only", "--no-renames", "-z", a, b];
+        Ok(names(&self.run(&args)?))
+    }
+
+    fn line_counts(&self, a: &str, b: &str) -> Result<Vec<String>> {
+        let args = ["diff", "--numstat", "--no-renames", "-z", a, b];
         Ok(names(&self.run(&args)?))
     }
 
