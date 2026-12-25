@@ -551,15 +551,17 @@ pub(super) fn prepare<'a, 'e>(
     if let Some(o) = a.worked_on()? {
         return a.leave(o, out).map(Err);
     }
-    let made = run.map(|r| r.disturbed).unwrap_or_default();
+    let (made, edited) = run.map(|r| (r.disturbed, r.edited)).unwrap_or_default();
     let allowed = item.named && want.force;
     if !(made.is_empty() || allowed) {
-        let mut o = Outcome::held(
-            b,
+        let why = if edited {
+            "its checks changed files git tracks, so they passed on files the commit doesn't have: run the checks on the branch, commit what they change, then land again".into()
+        } else {
             format!(
                 "its checks left files that git neither tracks nor ignores, and the commit wouldn't have what a check may have needed: ignore them ({IGNORE}) or commit them, then land again"
-            ),
-        );
+            )
+        };
+        let mut o = Outcome::held(b, why);
         o.files = made;
         return a.give_up(o, out).map(Err);
     }

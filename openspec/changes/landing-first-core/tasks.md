@@ -136,7 +136,7 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,581, over by the fixes under 10.2 ah to
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,856, over by the fixes under 10.2 ah to
       em, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
@@ -379,6 +379,22 @@
         `--rewrite-remote`.
   - [x] el. A child leaves out a parent rebased by hand and again by its landing.
   - [x] em. A child of an amended parent is told when that was reverted, in local mode too.
+
+      From the seventeenth round, each with a test:
+  - [x] en. What an amend took out of a parent stays out of its child also when the amended commit was
+        pulled, or its branch renamed, or `main` got the parent without its own landing.
+  - [x] eo. A branch keeps its work when a copy of it was rebased, copied with its log or moved onto it
+        before an amend.
+  - [x] ep. `git paw clean` without names keeps a branch that landed only elsewhere, such as on `staging`,
+        until its own target has it; `[land] keep_until_target` turns that off.
+  - [x] eq. After `staging`, the plan and `status` name the command that lands a branch on its own target.
+  - [x] er. Commits taken out of a request's branch stay out after a rebase or an amend, too.
+  - [x] es. A child `provision` made is told when its parent's landed work was reverted.
+  - [x] et. The plan names an earlier version that stays out, without blaming a branch, and not one the
+        parent's remote copy still has.
+  - [x] eu. A landing doesn't crash when git has deleted the commit a parent landed as.
+  - [x] ev. A check that edits tracked files, and a name used again after its branch merged, are told as
+        what they are.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

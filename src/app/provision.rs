@@ -265,9 +265,13 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
     let mut deleted_branch = false;
     if delete {
         let there = env.tip_of(&rec.branch)?.is_some();
-        if landed && rec.made_branch && there && !lasting(env, &rec.branch)? {
-            let tip = env.tip_of(&rec.branch)?;
-            let followed = BranchRec::load(&*env.store, &rec.branch)?;
+        let tip = env.tip_of(&rec.branch)?;
+        let followed = BranchRec::load(&*env.store, &rec.branch)?;
+        let done = || {
+            let at = tip.as_deref().unwrap_or_default();
+            Ok::<_, PawError>(super::land::kept_for(env, &followed, at)?.is_none())
+        };
+        if landed && rec.made_branch && there && !lasting(env, &rec.branch)? && done()? {
             env.git.delete_branch(&rec.branch)?;
             super::clean::drop_record(env, followed, true, tip, false)?;
             deleted_branch = true;
@@ -281,7 +285,7 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
         out.line(if deleted_branch {
             "deleted the worktree and its branch, which had landed"
         } else {
-            "deleted the worktree; kept the branch (not landed, not made by git-paw, or others land on it)"
+            "deleted the worktree; kept the branch (not landed on its own target, not made by git-paw, or others land on it)"
         });
     }
     report(&rec, &SetUp::default(), true, out);

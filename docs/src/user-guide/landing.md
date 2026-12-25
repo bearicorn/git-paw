@@ -125,8 +125,9 @@ changed there since`: if they were reverted, revert that to bring them back. It 
 built on that one too, but not of one started from `main`. git-paw knows a revert by the line `This
 reverts commit …` that git writes in its message.
 
-When a branch was built on a commit that its parent has amended since, and the amend took work out,
-the plan says `leaves out what feat/search lost since 1a2b3c4d5e, which this one was built on`.
+When a branch was built on a commit that its parent has amended since, and that commit had something
+the parent doesn't have any more, the plan says `leaves out 1a2b3c4d5e, an earlier version of what this
+one was built on`. `git show 1a2b3c4d5e` shows what that was.
 
 A branch that changes git-paw's own config is marked `changes .git-paw/config.toml, which counts only
 once it has landed`: this landing still goes by the copy on the base branch, so a branch can't loosen
@@ -177,8 +178,14 @@ on the way, or that a stopped run never reached, goes there too when you land it
 flag; another `--into` moves it.
 A branch tried on `staging` first sits on top of everything `staging` has by then. Landing it on
 `main` next takes all of that along: the plan says `takes along the commits of staging`, so read it
-first. To land the branch alone, put it on `main` by hand before that:
-`git rebase --onto main <the commit staging was at> <branch>`.
+first. To land the branch alone, first run `git rebase --onto main <commit>` in its worktree, or in a
+checkout of it. `<commit>` is the one `git reflog <branch>` shows after `onto` in the branch's
+`git-paw rebase (finish)` line; without such a line, it is the commit of `staging` you made it from.
+
+A branch that landed only on `staging` still has to reach its own target: `status` names the command,
+`git paw land <branch> --into main`, and `git paw clean` without names keeps the branch until then. In
+local mode a `git paw land` without names takes it there too. Set `keep_until_target = false` under
+`[land]` when landing there is the end of it.
 
 In host mode a request somebody else opened for a branch your clone never landed stays where it goes,
 until `--into` moves it. Into the default branch, or one your config names, it moves to the branch's
@@ -410,9 +417,9 @@ rebased without that parent's commits, also when others changed the same lines s
 parent got more commits after the child was made, that holds only when both land together. Later, a
 parent's commit the child has drops out while the target still has the same change; it conflicts
 when those lines changed since, and is applied again when it was reverted. When you amend a commit on
-the parent, its old version stays out of the child's landing. If the old version had work the parent
-lost since, the plan says so: `leaves out what feat/a lost since 1a2b3c4d5e`. When you moved that work
-to the child on purpose, commit it there again. When you drop a commit from a parent before it lands, rebase its children yourself, each in
+the parent, its old version stays out of the child's landing. If the old version had
+something the parent doesn't have now, the plan names it: `leaves out 1a2b3c4d5e, an earlier version of
+what this one was built on`. When you moved that work to the child on purpose, commit it there again. When you drop a commit from a parent before it lands, rebase its children yourself, each in
 its own worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that,
 nor does host mode for a child this clone never landed, and the old commits would land with the
 child.
@@ -698,7 +705,9 @@ removes it too.
 `git paw clean` removes what landed branches leave behind: the worktree git-paw made, the branch
 when git-paw created it, in host mode the remote copy it pushed (with a lease, while it is still at a
 commit git-paw pushed), and the held ref. It never deletes a branch that hasn't landed, and one with
-commits since it landed counts as not landed. A branch others land on, such as `develop`, stays here and
+commits since it landed counts as not landed. Without names it also keeps one that landed only on
+another branch than its own target, such as `staging`, until its work is there too
+([`keep_until_target`](../configuration/README.md) turns that off). A branch others land on, such as `develop`, stays here and
 on the remote when it lands itself. Files git ignores go with their worktree without a question.
 
 What it keeps, it names, with the reason: a worktree with a process working in it, a rebase or bisect

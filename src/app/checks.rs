@@ -42,6 +42,8 @@ pub struct GateRun {
     /// Files that changed or appeared while the checks ran: what they said
     /// isn't about the commit alone, so none of it is kept.
     pub disturbed: Vec<String>,
+    /// Some of those are files git tracks.
+    pub edited: bool,
 }
 
 impl GateRun {
@@ -251,6 +253,7 @@ pub fn run_gate(env: &Env, input: &GateInput<'_>, out: &mut Output) -> Result<Ga
             format_duration(std::time::Duration::from_secs(secs))
         ));
         run.disturbed = disturbed(env, input.wt, had)?;
+        run.edited = !run.disturbed.is_empty() && !env.git.dirty_paths(input.wt, false)?.is_empty();
         // A result belongs to a commit: one from other files isn't kept.
         alone &=
             run.disturbed.is_empty() && head_of(env, input.wt)?.as_deref() == Some(input.commit);

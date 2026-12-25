@@ -604,6 +604,21 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn commits_taken_out_of_the_remote_copy_go_back_only_when_asked() {
+        let taken = HostFacts {
+            local: "new".into(),
+            taken_out: 1,
+            ..followed()
+        };
+        assert!(matches!(host_action(&taken), HostAction::Hold { .. }));
+        let asked = HostFacts {
+            rewrite_remote: true,
+            ..taken
+        };
+        assert_eq!(host_action(&asked), push(false, None, false, false));
+    }
+
     /// A branch never landed, whose remote copy at `R` the person pushed.
     fn theirs() -> HostFacts {
         HostFacts {

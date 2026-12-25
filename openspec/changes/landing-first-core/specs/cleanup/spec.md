@@ -26,6 +26,21 @@ one needs it, however it is removed. When a branch's request can't be read, all 
 stay, exiting 3 with the reason. The record of a branch deleted by hand before it landed SHALL go,
 unless a branch stacked on it needs it. A branch whose cleaning fails, such as at its `on_remove`
 hook, SHALL be kept with the reason, exiting 3, and the others SHALL still be cleaned. `status` SHALL use the same rule for what has landed.
+A branch that landed only on another branch than its own target SHALL stay, with the command that lands it
+there, until its own target has its work, unless it is named, `--all` is given, or
+`[land] keep_until_target` is `false`; `status` SHALL name that command as its next step.
+
+#### Scenario: Landed on staging only
+
+- **GIVEN** a branch whose type lands on `main`, landed with `--into staging`
+- **WHEN** `git paw clean` runs, and again after `git paw land <branch> --into main`
+- **THEN** the first keeps its worktree and branch, and the second removes them
+
+#### Scenario: Landing on staging is the end
+
+- **GIVEN** `keep_until_target = false` and a branch landed with `--into staging`
+- **WHEN** `git paw clean` runs
+- **THEN** its worktree and branch are gone
 
 #### Scenario: One landed, one not
 

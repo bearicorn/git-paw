@@ -22,7 +22,8 @@ pub struct LandArgs {
     /// there and don't land; the checks may have used them.
     #[arg(long)]
     pub force: bool,
-    /// Allow a force-push that rewrites commits git-paw didn't push.
+    /// Allow a force-push that rewrites commits git-paw didn't push, or a push
+    /// that puts back commits someone took out of the remote copy.
     #[arg(long)]
     pub rewrite_remote: bool,
     /// Reserved for v0.25.x.

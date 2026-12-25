@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::app::Env;
-use crate::app::records::{BranchRec, HoldKind, HoldRec, Worktrees, branch_key};
+use crate::app::records::{BranchRec, HoldKind, HoldRec, Landed, Worktrees, branch_key};
 use crate::args::LandArgs;
 use crate::config::Mode;
 use crate::core::land::{self as core, Ending, LandedFacts, exit_for};
@@ -343,8 +343,8 @@ fn replaced(env: &Env, b: &str, now: &str, within: &BTreeSet<Sha>) -> Result<Vec
     for old in past.tips.iter().filter(|old| within.contains(*old)) {
         let under = format!("{old}^");
         // A first commit has nothing under it.
-        let rest = || kept(env, now, &under).unwrap_or(false);
-        if kept(env, now, old)? || past.amended.contains(old) && rest() {
+        let rest = || Ok::<_, PawError>(env.git.tip(&under)?.is_some() && kept(env, now, &under)?);
+        if kept(env, now, old)? || past.amended.contains(old) && rest()? {
             found.push(old.clone());
         }
     }
@@ -362,15 +362,76 @@ fn replaced_for(env: &Env, b: &str, tip: &str) -> Result<Vec<Sha>> {
 }
 
 /// The newest tip `p` had before a rebase or an amend that is in the history of
-/// `tip` and whose work `p` still has: where a branch made on it then starts.
-fn tip_before(env: &Env, p: &str, tip: &str) -> Result<Option<Sha>> {
+/// `b`, at `tip`, and whose work `p` still has: where `b`, made on it, then
+/// starts. What `b` got itself isn't `p`'s, such as when `p` is a copy of it.
+fn tip_before(env: &Env, p: &str, b: &str, tip: &str) -> Result<Option<Sha>> {
     let Some(now) = env.tip_of(p)? else {
         return Ok(None);
     };
+    let own = env.git.past()?.remove(b).unwrap_or_default().own;
     let has = env.git.commits(tip, std::slice::from_ref(&now))?;
-    Ok(replaced(env, p, &now, &has.into_iter().collect())?
-        .into_iter()
-        .next())
+    let has = has.into_iter().filter(|sha| !own.contains(sha)).collect();
+    Ok(replaced(env, p, &now, &has)?.into_iter().next())
+}
+
+/// Where `b`, at `tip`, starts by the branches it was made on that `target` has
+/// without a landing of their own: merged by hand, or taken along by another.
+fn on_merged(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<Sha>> {
+    let new = env.git.commits(tip, &[target.to_string()])?;
+    let new: BTreeSet<Sha> = new.into_iter().collect();
+    let landed = Landed::load(&*env.store)?.list;
+    let mut found = Vec::new();
+    for (p, past) in env.git.past()? {
+        if p == b || !past.tips.iter().any(|sha| new.contains(sha)) {
+            continue;
+        }
+        if let Some(at) = env.tip_of(&p)?
+            && !landed.iter().any(|l| l.branch == p && l.tip == at)
+            && env.git.lacking(target, &at, None)? == 0
+        {
+            let start = tip_before(env, &p, b, tip)?;
+            found.extend(start.filter(|sha| new.contains(sha)));
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the commit `on` has all the work up to `tip`: a squash has it under
+/// no commit of its own.
+fn has_work(env: &Env, on: &str, tip: &str) -> Result<bool> {
+    let with = env.git.merge_tree(on, tip)?.tree;
+    Ok(env.git.lacking(on, tip, None)? == 0
+        || with.is_some() && with == env.git.merge_tree(on, on)?.tree)
+}
+
+/// The branch's own target, for one that landed on another, such as `staging`,
+/// when neither its own nor the default branch has its work yet.
+pub fn yet_to_reach(env: &Env, rec: &BranchRec, tip: &str) -> Result<Option<String>> {
+    let (home, on) = (type_target(env, &rec.branch)?, target_of(env, rec)?);
+    // Its parent's branch is on its way itself.
+    if on == home || rec.was_on(&on) && !plan::targets(env).contains(&on) {
+        return Ok(None);
+    }
+    if env.git.tip(&plan::target_ref(env, &home))?.is_none() {
+        return Ok(None);
+    }
+    for t in [&home, &env.loaded.base_name()?] {
+        let at = env.git.tip(&plan::target_ref(env, t))?;
+        if let Some(at) = at
+            && has_work(env, &at, tip)?
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(home))
+}
+
+/// As [`yet_to_reach`], when `[land] keep_until_target` keeps such a branch.
+pub fn kept_for(env: &Env, rec: &BranchRec, tip: &str) -> Result<Option<String>> {
+    if !env.loaded.config.land.keep_until_target {
+        return Ok(None);
+    }
+    yet_to_reach(env, rec, tip)
 }
 
 /// The branch a branch lands on: the recorded one, or its type's.
@@ -413,21 +474,13 @@ pub fn still_there(
     if at(target)?.is_some() {
         return Ok(Ok(()));
     }
-    // A squash of the whole branch has it under no commit of its own.
-    let has = |b: &str| {
-        let with = env.git.merge_tree(b, tip)?.tree;
-        Ok::<_, PawError>(
-            env.git.lacking(b, tip, None)? == 0
-                || with.is_some() && with == env.git.merge_tree(b, b)?.tree,
-        )
-    };
     // The name may have been used again since it landed.
     let gone = BranchRec::load(&*env.store, target)?;
     if let Some(t) = gone.target.filter(|_| gone.landed)
         && at(&t)?.is_some()
     {
         for sha in [gone.landed_head, gone.landed_tip].into_iter().flatten() {
-            if env.git.tip(&sha)?.is_some() && has(&sha)? {
+            if env.git.tip(&sha)?.is_some() && has_work(env, &sha, tip)? {
                 return Ok(Ok(()));
             }
         }
@@ -435,7 +488,7 @@ pub fn still_there(
     let home = type_target(env, branch)?;
     for t in [&home, &env.loaded.base_name()?] {
         if let Some(b) = at(t)?
-            && has(&b)?
+            && has_work(env, &b, tip)?
         {
             return Ok(Ok(()));
         }

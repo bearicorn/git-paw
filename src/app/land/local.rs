@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::attempt::{Journaled, Want, prepare, submodules};
+use super::attempt::{Journaled, Want, prepare, stop_on_signal, submodules};
 use super::plan::{Item, Plan};
-use super::{Outcome, Went, each, replaced_for, short, tip_before};
+use super::{Outcome, Went, each, on_merged, replaced_for, short, tip_before};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec};
 use crate::app::worktree::{gone, stopped};
@@ -146,7 +146,7 @@ fn one<'e>(
         parent_old = match from.get(p) {
             Some(was) if env.git.is_ancestor(was, &old)? => Some(was.clone()),
             // It went on since, or was rebased by hand.
-            _ => tip_before(env, p, &old)?,
+            _ => tip_before(env, p, b, &old)?,
         };
     }
     if parent_old.is_none() {
@@ -168,6 +168,7 @@ fn one<'e>(
     let tip = a.tip.clone();
     // Slow after many amends: once the target moved, a stop would lose it.
     let replaced = replaced_for(env, b, &tip)?;
+    stop_on_signal(env)?;
     let moved = forward(env, item, &target_tip, &tip)?;
     if let Err(mut o) = moved {
         o.detail
@@ -220,7 +221,8 @@ pub(super) fn landed_under(
         .filter(|l| l.target == item.target)
         .take(50);
     let own = env.git.commits(old, &[target.to_string()])?;
-    let mut newest: Option<Sha> = None;
+    let its = env.git.past()?.remove(&item.branch).unwrap_or_default().own;
+    let mut found: Vec<Sha> = Vec::new();
     for l in before {
         // A rebase of the target gives what landed there other ids.
         let there = within(&l.tip, target);
@@ -232,7 +234,9 @@ pub(super) fn landed_under(
         if !counts {
             continue;
         }
-        let tips = l.replaced.into_iter().chain([l.tip]);
+        // What this one made itself stays, whoever amended it since.
+        let was = l.replaced.into_iter().filter(|sha| !its.contains(sha));
+        let tips = was.chain([l.tip]);
         let mut starts: Vec<Sha> = tips.filter(|was| own.contains(was)).collect();
         if let Some(was) = l.from
             && let Some(at) = env.git.merge_base(&was, old)?
@@ -241,10 +245,13 @@ pub(super) fn landed_under(
         {
             starts.push(at);
         }
-        for at in starts {
-            if at != old && newest.as_ref().is_none_or(|n| within(n, &at)) {
-                newest = Some(at);
-            }
+        found.extend(starts);
+    }
+    found.extend(on_merged(env, &item.branch, old, target)?);
+    let mut newest: Option<Sha> = None;
+    for at in found.into_iter().filter(|at| at != old) {
+        if newest.as_ref().is_none_or(|n| within(n, &at)) {
+            newest = Some(at);
         }
     }
     Ok(newest)

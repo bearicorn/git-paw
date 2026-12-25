@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::app::Env;
 use crate::app::land::host::{request_of, went_on};
 use crate::app::land::plan::lasting;
-use crate::app::land::{bound, has_landed, still_there, target_of, type_target};
+use crate::app::land::{bound, has_landed, kept_for, still_there, target_of, type_target};
 use crate::app::records::{
     BranchRec, GivenUp, Journal, WorktreeRec, Worktrees, branch_key, depth, read,
 };
@@ -249,6 +249,12 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
         };
     }
     let mut stays = Done::new(b, wt.as_ref());
+    if !(named || args.all || cleaned)
+        && let Some(why) = only_elsewhere(env, &rec)?
+    {
+        stays.keep(&why);
+        return Ok(Step::Done(stays));
+    }
     let Some(_lock) = landing_lock(env, &rec)? else {
         stays.keep("a `git paw land` onto its target is running");
         return Ok(Step::Short(stays));
@@ -285,6 +291,21 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
         }
     }
     clean_one(env, rec, wt.as_ref(), landed, force)
+}
+
+/// Why a branch that landed on another branch than its own target stays.
+fn only_elsewhere(env: &Env, rec: &BranchRec) -> Result<Option<String>> {
+    let Some(tip) = env.tip_of(&rec.branch)? else {
+        return Ok(None);
+    };
+    let Some(home) = kept_for(env, rec, &tip)? else {
+        return Ok(None);
+    };
+    let (on, q) = (target_of(env, rec)?, arg(&rec.branch));
+    Ok(Some(format!(
+        "all of it, since its work is on {on} but not yet on {home}: land it there with `git paw land {q} --into {}`, or drop it with `git paw clean {q}`",
+        arg(&home)
+    )))
 }
 
 /// The lock of the target a branch lands on, so `clean` never takes away a

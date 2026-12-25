@@ -391,14 +391,12 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         let elsewhere =
             (args.into.is_some() || rec.into.is_some()) && rec.target.as_ref() != Some(&t);
         if host && rec.landed_at(&at) && !elsewhere {
-            left_out.push(Left::new(
-                b,
-                format!(
-                    "already landed on {}; `git paw clean {}` removes what it left",
-                    rec.target.as_deref().unwrap_or(&t),
-                    arg(b)
-                ),
-            ));
+            let then = match super::yet_to_reach(env, &rec, &tip)? {
+                Some(home) => onward(b, &home),
+                None => format!("`git paw clean {}` removes what it left", arg(b)),
+            };
+            let on = rec.target.as_deref().unwrap_or(&t);
+            left_out.push(Left::new(b, format!("already landed on {on}; {then}")));
             in_target.insert(b.clone());
             continue;
         }
@@ -562,7 +560,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
     }
     for i in items.iter_mut().filter(|_| !host) {
         if let Some(p) = i.parent.clone() {
-            if let Some(start) = tip_before(env, &p, &i.tip)? {
+            if let Some(start) = tip_before(env, &p, &i.branch, &i.tip)? {
                 i.drops = lost(env, i, Some(&p), &i.target, &start)?;
             }
         } else if let Some(on) = env.tip_of(&i.target)?
@@ -592,6 +590,19 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             let seen = names.contains(b) || left_out.iter().any(|l| &l.branch == b);
             !seen && !settled(env, b)
         });
+        for b in others.clone().iter().filter(|_| host) {
+            let (rec, tip) = (BranchRec::load(&*env.store, b)?, env.tip_of(b)?);
+            let tip = tip.filter(|t| rec.landed_at(t)).unwrap_or_default();
+            // Named alone it would stay where it landed.
+            if !tip.is_empty()
+                && let Some(home) = super::yet_to_reach(env, &rec, &tip)?
+            {
+                let on = rec.target.as_deref().unwrap_or_default();
+                let why = format!("already landed on {on}; {}", onward(b, &home));
+                left_out.push(Left::new(b, why));
+                others.retain(|x| x != b);
+            }
+        }
     }
     let mut command = vec!["git paw land".to_string()];
     command.extend(items.iter().map(|i| arg(&i.branch)));
@@ -607,6 +618,12 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         command: command.join(" "),
         bare: is_bare,
     })
+}
+
+/// How to take a branch that landed elsewhere to its own target.
+fn onward(b: &str, home: &str) -> String {
+    let (b, into) = (arg(b), arg(home));
+    format!("to land it on {home} too: git paw land {b} --into {into}")
 }
 
 /// The commit a branch others land on is at: its remote copy's, when that has
@@ -675,6 +692,10 @@ pub fn undone(env: &Env, target: &str, start: &str) -> Result<Vec<String>> {
         let old = l.replaced.iter().any(|was| own.contains(was));
         let was = l.from.filter(|was| own.contains(was));
         let was = was.unwrap_or_else(|| l.tip.clone());
+        // Git may have deleted it since.
+        if env.git.tip(&l.tip)?.is_none() || env.git.tip(&was)?.is_none() {
+            continue;
+        }
         if !old && !own.contains(&was) {
             continue;
         }
@@ -698,7 +719,14 @@ pub fn lost(
     target: &str,
     start: &str,
 ) -> Result<Option<Sha>> {
-    let on = parent.map_or_else(|| target_ref(env, target), |p| format!("refs/heads/{p}"));
+    let mut on = parent.map_or_else(|| target_ref(env, target), |p| format!("refs/heads/{p}"));
+    if let (Some(p), Mode::Host) = (parent, env.loaded.config.land.mode) {
+        // Only behind its remote copy, the local branch isn't what counts.
+        let copy = target_ref(env, p);
+        if env.git.tip(&copy)?.is_some() && env.git.is_ancestor(&on, &copy).unwrap_or(false) {
+            on = copy;
+        }
+    }
     if !item.leaves_out.is_empty() || env.git.tip(&on)?.is_none() {
         return Ok(None);
     }
@@ -738,16 +766,21 @@ fn reverted(env: &Env, b: &str, target: &str, tip: &str) -> Result<Vec<String>> 
     if gone.iter().any(|sha| made(sha) || rebased.contains(sha)) {
         found.insert(b.to_string());
     }
+    // `provision` starts one from a commit of the target, whose work it had.
+    let starts = moves.iter().filter_map(|(_, how)| match how {
+        Move::Started(from) if from.len() >= 40 => Some(from),
+        _ => None,
+    });
+    for id in starts.filter(|id| id.bytes().all(|c| c.is_ascii_hexdigit())) {
+        if env.git.is_ancestor(id, &on).unwrap_or(false) {
+            gone.retain(|sha| !env.git.is_ancestor(sha, id).unwrap_or(false));
+        }
+    }
     let (all, remote) = (targets(env), &env.loaded.config.land.remote);
     let shared = moves.iter().any(|(_, how)| {
         let Move::Started(from) = how else {
             return false;
         };
-        // `provision` starts one from a commit.
-        let id = from.len() >= 40 && from.bytes().all(|c| c.is_ascii_hexdigit());
-        if id && env.git.is_ancestor(from, &on).unwrap_or(false) {
-            return true;
-        }
         let from = from.split(['~', '^', '@']).next().unwrap_or(from);
         let from = from.strip_prefix("refs/heads/").unwrap_or(from);
         let from = from.strip_prefix("refs/remotes/").unwrap_or(from);
@@ -881,7 +914,7 @@ fn leans_on(
     in_target: &BTreeSet<String>,
     within: &Names,
 ) -> Result<Names> {
-    let (landed, lasting) = (env.git.branches_within(into)?, targets(env));
+    let (landed, stay) = (env.git.branches_within(into)?, targets(env));
     let left = env.git.past()?;
     let mut on = Names::new();
     for (b, tip) in tips {
@@ -899,9 +932,10 @@ fn leans_on(
         };
         // One rebased or amended since, by `land` or by hand, still has the
         // work this one is built on.
+        let its = left.get(b).map(|past| &past.own);
         let on_old = |p: &String| {
             let tips = left.get(p).into_iter().flat_map(|past| &past.tips);
-            tips.filter(|s| has.contains(*s))
+            tips.filter(|s| has.contains(*s) && its.is_none_or(|o| !o.contains(*s)))
         };
         let mut near = env.git.sharing(tip, &not)?;
         near.extend(left.keys().filter(|p| on_old(p).next().is_some()).cloned());
@@ -922,7 +956,7 @@ fn leans_on(
                 || within.get(&p).is_some_and(|w| w.contains(b))
                 || landed.contains(&p)
                 || in_target.contains(&p)
-                || lasting.contains(&p)
+                || stay.contains(&p)
                 || p.starts_with("paw/");
             if passed {
                 continue;
@@ -940,9 +974,13 @@ fn leans_on(
                 log.iter()
                     .any(|(s, how)| s == sha && matches!(how, Move::Made | Move::Rebased(_)))
             };
+            let got = |sha: &Sha| {
+                let theirs = left.get(&p).is_some_and(|l| l.own.contains(sha));
+                theirs && log.iter().any(|(s, _)| s == sha)
+            };
             // One deleted meanwhile holds nothing up.
             let Some(at) = env.tip_of(&p)? else { continue };
-            let mut old = on_old(&p).filter(|sha| own(sha));
+            let mut old = on_old(&p).filter(|sha| got(sha));
             let amended = |sha: &Sha| left.get(&p).is_some_and(|l| l.amended.contains(sha));
             if old.any(|sha| amended(sha) || !taken_out(env, &at, sha, into).unwrap_or(false)) {
                 under.push(p);
@@ -955,7 +993,9 @@ fn leans_on(
             // What was amended away since is no longer its own.
             let theirs = env.git.commits(&at, &not)?;
             let shared = |with: &BTreeSet<Sha>| theirs.iter().any(|s| with.contains(s) && own(s));
-            if shared(&has) || shared(&had) && !none_left(env, tip, &at, &onto)? {
+            // One that others land on has the work of what was tried there.
+            let copied = || Ok::<_, PawError>(!lasting(env, &p)?);
+            if shared(&has) || shared(&had) && copied()? && !none_left(env, tip, &at, &onto)? {
                 under.push(p);
             }
         }
@@ -1292,8 +1332,7 @@ pub fn print(env: &Env, plan: &Plan, out: &mut Output) {
         let drops: Vec<String> = i.drops.iter().cloned().collect();
         note(&drops, &|l| {
             format!(
-                "leaves out what {p} lost since {l}, which this one was built on, such as by an amend; to land that too, commit it again",
-                p = i.parent.as_ref().unwrap_or(&i.target),
+                "leaves out {l}, an earlier version of what this one was built on, changed since, such as by an amend; to land what only {l} had, commit it again",
                 l = super::short(l)
             )
         });

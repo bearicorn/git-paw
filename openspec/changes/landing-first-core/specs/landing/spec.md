@@ -745,7 +745,10 @@ child is named, and be held otherwise.
 Commits the remote copy has and the local branch lacks SHALL never be overwritten: a branch with
 none of its own SHALL be fast-forwarded to them first, and any other held, naming the
 `git pull --rebase` command. A push that rewrites other commits git-paw didn't push SHALL be
-skipped, unless the person says yes at a terminal or passes `--rewrite-remote`. A merge of the
+skipped, unless the person says yes at a terminal or passes `--rewrite-remote`. A branch that still
+has commits git-paw pushed and someone took out of the remote copy since SHALL be held, unless
+`--rewrite-remote` is passed. When the target has all of the commits the local branch lacks and no request
+is open, the hold SHALL name the command that deletes the old copy instead. A merge of the
 target the host added to the remote copy SHALL count as nothing new, and SHALL be dropped, saying
 so, by the next push, unless the local branch has it too.
 

@@ -9,7 +9,10 @@ use serde::Serialize;
 use super::attempt::{Journaled, Want, prepare, stop_on_signal};
 use super::plan::{Item, Plan, lasting, lost, on_record, target_ref, targets, undone};
 use super::type_target;
-use super::{Outcome, Went, each, hold, hold_as_is, kept, replaced_for, short, tip_before};
+use super::{
+    Outcome, Went, each, has_work, hold, hold_as_is, kept, on_merged, replaced_for, short,
+    tip_before,
+};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec, ReqRec, know_login, logins};
 use crate::app::worktree::{Place, gone, in_use, place, stopped, touched};
@@ -668,7 +671,7 @@ fn below(
     // A parent that merged into a branch under it leaves this one on that.
     while let Some(p) = on.parent.clone().filter(|p| !on.under.contains(p)) {
         on.under.push(p.clone());
-        bases.push(tip_before(env, &p, local)?);
+        bases.push(tip_before(env, &p, &item.branch, local)?);
         let mut prec = BranchRec::load(&*env.store, &p)?;
         let mut found = None;
         if !prec.landed && !known.contains_key(&p) {
@@ -722,11 +725,18 @@ fn below(
     // One it was never on record for may have landed there before it.
     let onto = target_ref(env, &on.target);
     if env.git.tip(&onto)?.is_some() {
-        let own = env.git.commits(local, &[onto])?;
+        let own = env.git.commits(local, std::slice::from_ref(&onto))?;
         let before = Landed::load(&*env.store)?.list.into_iter().rev();
         let before = before.filter(|l| l.target == on.target);
-        let tips = before.flat_map(|l| l.replaced.into_iter().chain([l.tip]));
+        // What this one made itself stays, whoever amended it since.
+        let its = env.git.past()?.remove(&item.branch).unwrap_or_default().own;
+        let tips = before.flat_map(|mut l| {
+            l.replaced.retain(|sha| !its.contains(sha));
+            l.replaced.into_iter().chain([l.tip])
+        });
         bases.extend(tips.filter(|t| own.contains(t)).take(50).map(Some));
+        let merged = on_merged(env, &item.branch, local, &onto)?;
+        bases.extend(merged.into_iter().map(Some));
     }
     bases.push(landed_there(env, rec, &on.target, local)?);
     for sha in bases.into_iter().flatten() {
@@ -943,18 +953,51 @@ fn sits(
 
 /// How many commits `land` pushed someone took out of the remote copy since,
 /// that `local` still has.
-fn taken_out(env: &Env, rec: &BranchRec, copy: Option<&Sha>, local: &str) -> Result<usize> {
+fn taken_out(
+    env: &Env,
+    rec: &BranchRec,
+    copy: Option<&Sha>,
+    (local, target): (&str, Option<&Sha>),
+) -> Result<usize> {
     let sent = rec.pushed.last().filter(|_| rec.unsure.is_none());
-    Ok(match (copy, sent) {
-        (Some(copy), Some(sent))
-            if copy != sent
-                && env.git.is_ancestor(copy, sent).unwrap_or(false)
-                && env.git.lacking(local, sent, Some(copy))? == 0 =>
-        {
-            env.git.commits(sent, std::slice::from_ref(copy))?.len()
+    let (Some(copy), Some(sent)) = (copy, sent) else {
+        return Ok(0);
+    };
+    // Put back to an earlier push, it isn't in the history of the last one when
+    // that was rebased.
+    let back = rec.pushed.contains(copy) || env.git.is_ancestor(copy, sent).unwrap_or(false);
+    if copy == sent || !back {
+        return Ok(0);
+    }
+    let mut not = vec![copy.clone()];
+    not.extend(target.cloned());
+    let mut gone = 0;
+    for sha in env.git.commits(sent, &not)? {
+        let under = format!("{sha}^");
+        let lacks = |at: &str| env.git.lacking(at, &sha, Some(&under));
+        // A first commit has nothing under it.
+        if env.git.tip(&under)?.is_some() && lacks(copy)? > 0 && lacks(local)? == 0 {
+            gone += 1;
         }
-        _ => 0,
-    })
+    }
+    Ok(gone)
+}
+
+/// The remote copy without the merges a host made on it, and how many of its
+/// commits `local` lacks.
+fn beyond(
+    env: &Env,
+    rec: &BranchRec,
+    copy: Option<&Sha>,
+    local: &str,
+    target: Option<&Sha>,
+) -> Result<(Option<Sha>, usize)> {
+    let Some(copy) = copy else {
+        return Ok((None, 0));
+    };
+    let under = under_host_merges(env, rec, copy, target)?;
+    let lacking = env.git.lacking(local, &under, target.map(String::as_str))?;
+    Ok((Some(under), lacking))
 }
 
 /// Looks at one branch: its request (`picked`, or read from the host now), its
@@ -1017,13 +1060,13 @@ fn look(
     if remote_tip.is_some() && remote_tip == rec.unsure {
         rec.unsure = None;
     }
-    let (mut under, mut lacking) = (None, 0);
-    if let Some(r) = &remote_tip {
-        let u = under_host_merges(env, &rec, r, target_tip.as_ref())?;
-        lacking = env.git.lacking(&local, &u, target_tip.as_deref())?;
-        under = Some(u);
-    }
-    let taken_out = taken_out(env, &rec, remote_tip.as_ref(), &local)?;
+    let (under, lacking) = beyond(env, &rec, remote_tip.as_ref(), &local, target_tip.as_ref())?;
+    let taken_out = taken_out(
+        env,
+        &rec,
+        remote_tip.as_ref(),
+        (&local, target_tip.as_ref()),
+    )?;
     let has_target = sits_on.is_some_and(|t| within(&t, &local));
     // Rebased by hand already, or in another clone.
     let sent = remote_tip.as_ref() == Some(&local);
@@ -1331,6 +1374,49 @@ fn catch_up(
     Ok(None)
 }
 
+/// Holds a branch that lacks commits its remote copy has.
+fn diverged(env: &Env, b: &str, l: &Look, commits: usize) -> Result<Outcome> {
+    let remote = &env.loaded.config.land.remote;
+    let quoted = arg(b);
+    let wt = match place(env, b)? {
+        Place::Clean(p) | Place::Dirty(p, _) | Place::Untracked(p, _) | Place::Stopped(p) => {
+            Some(p)
+        }
+        Place::Nowhere | Place::Gone(_) => None,
+    };
+    let copy = copy_of(env, b)?.unwrap_or_default();
+    let on = target_ref(env, &l.target);
+    // Of a branch that had this name before: pulled, it would conflict.
+    if l.request.is_none() && has_work(env, &on, &copy)? {
+        let mut o = Outcome::held(
+            b,
+            format!(
+                "{remote}/{b} has {commits} commit(s) the local branch lacks, all on {} already, such as from an earlier branch of that name: delete that copy, or land this work under another name",
+                l.target
+            ),
+        );
+        o.next.extend([
+            format!("git push {} --delete {quoted}", arg(remote)),
+            format!("then: git paw land {quoted}"),
+        ]);
+        return hold_as_is(env, o, &l.local);
+    }
+    let why = format!(
+        "{remote}/{b} has {commits} commit(s) the local branch lacks: pull them first, since landing would leave them out"
+    );
+    let mut o = Outcome::held(b, why);
+    let at = arg(&wt.as_ref().unwrap_or(&env.main).display().to_string());
+    if wt.is_none() {
+        // Pulled as it is, that checkout's own branch would take them.
+        o.next.push(format!("git -C {at} switch {quoted}"));
+    }
+    o.next.extend([
+        format!("git -C {at} pull --rebase {remote} {quoted}"),
+        format!("then: git paw land {quoted}"),
+    ]);
+    hold_as_is(env, o, &l.local)
+}
+
 fn one<'e>(
     env: &'e Env,
     args: &LandArgs,
@@ -1382,30 +1468,7 @@ fn one<'e>(
             Outcome::held(b, format!("{remote}/{b} is still moving; land again")),
             &l.local,
         ),
-        HostAction::Diverged { commits } => {
-            let quoted = arg(b);
-            let wt = match place(env, b)? {
-                Place::Clean(p)
-                | Place::Dirty(p, _)
-                | Place::Untracked(p, _)
-                | Place::Stopped(p) => Some(p),
-                Place::Nowhere | Place::Gone(_) => None,
-            };
-            let why = format!(
-                "{remote}/{b} has {commits} commit(s) the local branch lacks: pull them first, since landing would leave them out"
-            );
-            let mut o = Outcome::held(b, why);
-            let at = arg(&wt.as_ref().unwrap_or(&env.main).display().to_string());
-            if wt.is_none() {
-                // Pulled as it is, that checkout's own branch would take them.
-                o.next.push(format!("git -C {at} switch {quoted}"));
-            }
-            o.next.extend([
-                format!("git -C {at} pull --rebase {remote} {quoted}"),
-                format!("then: git paw land {quoted}"),
-            ]);
-            hold_as_is(env, o, &l.local)
-        }
+        HostAction::Diverged { commits } => diverged(env, b, &l, commits),
         HostAction::Nothing { reason } => nothing_to_push(env, args, b, &l, &reason),
         HostAction::Push {
             rebase,
@@ -1496,6 +1559,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
     let mut rec = l.rec.clone();
     let stacked = is_parent(env, &rec, &into)?.unwrap_or(true);
     let replaced = replaced_for(env, b, &l.merged_tip)?;
+    stop_on_signal(env)?;
     if stacked {
         rec.on(&into);
     }

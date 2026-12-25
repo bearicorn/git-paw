@@ -13,7 +13,7 @@ use crate::app::land::plan::{
     Item, Look, Names, forecast, lasting, moved_off, no_target, on_record, others, own_target,
     sent_parent, target_ref, under,
 };
-use crate::app::land::{bound, files_line, has_landed, target_of};
+use crate::app::land::{bound, files_line, has_landed, kept_for, target_of};
 use crate::app::leftovers::{self, Kind};
 use crate::app::records::{BranchRec, GivenUp, HoldKind, Worktrees, depth, logins};
 use crate::app::worktree::in_use;
@@ -72,6 +72,9 @@ pub struct Row {
     /// Others land on it.
     #[serde(skip)]
     pub lasts: bool,
+    /// Its own target, when it landed only elsewhere and `clean` keeps it.
+    #[serde(skip)]
+    pub home: Option<String>,
     /// The request, in host mode.
     pub request: Option<Request>,
     /// Why the request couldn't be read, or told apart from others.
@@ -357,6 +360,11 @@ fn row(
     let to_record =
         !rec.landed_at(tip) && request.as_ref().is_some_and(|q| q.state == State::Merged);
     let by_name = lasting(env, &b)?;
+    let home = if landed && !rec.cleaned {
+        kept_for(env, &rec, tip)?
+    } else {
+        None
+    };
     // One whose target has all of it by now has nothing left to hold.
     let hold = rec
         .hold
@@ -401,6 +409,7 @@ fn row(
         landed: landed && !to_record,
         cleaned: rec.cleaned && rec.pushed.is_empty(),
         lasts: by_name,
+        home,
         request,
         request_error: None,
         no_target: None,
@@ -495,6 +504,10 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
     }
     if r.landed && r.cleaned && matches!(r.made_by.as_deref(), Some("other" | "main checkout")) {
         return "nothing".into();
+    }
+    if let Some(home) = &r.home {
+        let (on, into) = (&r.target, arg(home));
+        return format!("git paw land {b} --into {into} (so far it landed only on {on})");
     }
     if r.landed {
         return format!("git paw clean {b}");

@@ -190,6 +190,9 @@ pub struct LandCfg {
     pub checks: HostChecks,
     /// Whether `clean` deletes pushed branches once merged.
     pub delete_remote: bool,
+    /// Whether a bare `clean` keeps a branch that landed only on another branch
+    /// than its own target, such as `staging`, until its work is there too.
+    pub keep_until_target: bool,
 }
 
 impl Default for LandCfg {
@@ -206,6 +209,7 @@ impl Default for LandCfg {
             login: None,
             checks: HostChecks::Gate,
             delete_remote: true,
+            keep_until_target: true,
         }
     }
 }
@@ -380,7 +384,7 @@ mod tests {
     fn defaults_hold_when_sections_are_missing() {
         let c = Config::default();
         assert_eq!(c.land.remote, "origin");
-        assert!(c.land.delete_remote);
+        assert!(c.land.delete_remote && c.land.keep_until_target);
         assert_eq!(c.verify.timeout(), Duration::from_mins(30));
         assert_eq!(c.land.tick_globs(), vec!["tasks.md"]);
         assert!(!c.guards.provisioned && c.guards.push);

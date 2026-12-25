@@ -94,6 +94,9 @@ pub struct Past {
     pub tips: Vec<Sha>,
     /// The ones amended.
     pub amended: BTreeSet<Sha>,
+    /// Every tip that was the branch's own work: committed or rebased there, or
+    /// fetched as its remote copy.
+    pub own: BTreeSet<Sha>,
     /// The tip before its last rebase, and the commit that put it on.
     pub rebased: Option<(Sha, Sha)>,
     /// The tip before each of its rebases.

@@ -212,3 +212,37 @@ fn a_check_does_not_get_the_git_folder_this_run_was_given() {
     r.paw_with(("GIT_DIR", own.to_str().unwrap()), &["verify", "feat/x"])
         .expect(0);
 }
+
+/// Once the gate has run, reading the branches' logs is interrupted or fails.
+#[test]
+fn a_stop_between_the_gate_and_the_landing_lands_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    for (how, code) in [("kill -INT $PPID", 130), ("exit 1", 1)] {
+        let r = Repo::new();
+        let flag = r.tmp.path().join("gated");
+        r.config(&GATED.replace("test ! -f broken", &format!("touch '{}'", flag.display())));
+        r.branch("feat/a", "a.txt", "a\n");
+        r.git(&["branch", "feat/b", "feat/a"]);
+        r.git(&["checkout", "-q", "feat/a"]);
+        r.git(&["commit", "-q", "--amend", "-m", "again"]);
+        r.git(&["checkout", "-q", "main"]);
+        let bin = r.tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let text = format!(
+            "#!/bin/sh\nPATH=\"${{PATH#*:}}\"\ncase \" $* \" in *' --branches '*) [ -f '{}' ] && {how} ;; esac\nexec git \"$@\"\n",
+            flag.display()
+        );
+        std::fs::write(bin.join("git"), text).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(bin.join("git"), mode).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let main = r.tip("main");
+        r.paw_with(("PATH", &path), &["land", "feat/a"])
+            .expect(code);
+        assert!(flag.exists(), "{how}: the gate ran");
+        assert_eq!(r.tip("main"), main, "{how}");
+        r.paw(&["land", "feat/a"]).expect(0);
+        let landed = std::fs::read_to_string(r.state().join("landed.json")).unwrap();
+        assert!(landed.contains(&r.tip("feat/b")), "{how}: {landed}");
+    }
+}

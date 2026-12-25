@@ -82,6 +82,7 @@ const KEYS: &[(&str, &[&str])] = &[
     ("=land.login", &[]),
     ("land.checks", &[]),
     ("land.delete_remote", &[]),
+    ("land.keep_until_target", &[]),
     ("guards.provisioned", &[]),
     ("guards.push", &[]),
     ("guards.branch", &[]),
