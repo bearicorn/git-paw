@@ -135,8 +135,11 @@ Each item in `plan.items` has `branch`, `tip`, `branch_type`, `target`, `why`, `
 `ahead`, `behind`, `forecast` (`target_conflicts`, `collides_with`, `overlaps_with`,
 `conflict_paths`), `restack_after`, `carries` (the branches whose commits go along though its target
 lacks them: unlanded ones it is built on that this landing leaves out, and one others land on, such
-as `main` for a fix to `release` made from it; one only the remote has as `origin/<branch>`), `leaves_out` (branches whose commits it has that
-landed there before and were undone or changed since: they stay out), `drops` (the commit its rebase
+as `main` for a fix to `release` made from it; one only the remote has as `origin/<branch>`),
+`carries_more` (only when the remote has more than ten such branches: how many of them git-paw didn't
+look at), `outdated` (the branches whose commits it takes along as they were before an amend or a
+reset there, as `[branch, commit]` pairs), `leaves_out` (branches whose commits it has that landed there before and were undone or
+changed since: they stay out), `drops` (the commit its rebase
 starts after, when that has work which the branch it was built on lost since, such as by an amend:
 that stays out too; else `null`), `changes_config` (it changes
 `.git-paw/config.toml`) and `host`. In host mode `host` says what the landing will do:
@@ -351,8 +354,8 @@ landed once the branch its type lands on, or the default branch, has its work. U
 keeps it, and in host mode says so; name it to give it up, which leaves the branch.
 
 When a worktree's folder is already gone, `clean` still runs its `on_remove` hook, from the main
-checkout, frees its port slot and drops its record; the branch stays unless it landed. A branch whose
-target a running `land` is landing on is kept.
+checkout, frees its port slot and drops its record; the branch stays unless it landed where
+`clean` lets it go, as above. A branch whose target a running `land` is landing on is kept.
 
 It removes only worktrees git-paw made, running `on_remove` and unlinking shared folders first. A
 worktree it adopted stays: it runs `on_remove`, unlinks the shared folders and drops its record.

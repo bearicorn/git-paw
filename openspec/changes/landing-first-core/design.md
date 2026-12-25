@@ -15,8 +15,8 @@ beyond that page.
   `130`, `143` for a `land` stopped by a signal after restoring what it rebased. A refusal partway
   through a `land` that already landed or tried a branch is an error, so `2` always means that nothing
   was attempted.
-- **`land --force`** means "despite untracked files", for named branches only. It overrides nothing
-  else: uncommitted changes, a stopped rebase and git's index lock still stop a branch, and commits on
+- **`land --force`** means "despite untracked files", for named branches only, and with checks that
+  change tracked files it leaves those changes out. It overrides nothing else: uncommitted changes, a stopped rebase and git's index lock still stop a branch, and commits on
   the remote copy that the local branch lacks are never overwritten.
 - **Whose branches a bare `land` takes.** A branch or request that somebody else pushed or opened is
   landed only when named. Being checked out here doesn't make it ours.

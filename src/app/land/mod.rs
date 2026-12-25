@@ -20,7 +20,7 @@ use crate::core::land::{self as core, Ending, LandedFacts, exit_for};
 use crate::core::requests::{Request, State};
 use crate::error::{Exit, PawError, Result};
 use crate::output::Output;
-use crate::ports::{Move, Sha};
+use crate::ports::{Move, Past, Sha};
 use crate::util::{arg, names};
 use attempt::{Journaled, stop_on_signal};
 pub use attempt::{dead_scratch, restore_killed};
@@ -348,16 +348,30 @@ fn kept(env: &Env, now: &str, old: &str) -> Result<bool> {
     Ok(env.git.lacking(now, old, None)? == 0 || env.git.dropped(now, old, None)? == 0)
 }
 
+/// Whether a branch now at `now` still has what its tip `old` was amended into:
+/// that may have been undone or dropped since.
+fn has_amended(env: &Env, past: &Past, now: &str, old: &str) -> Result<bool> {
+    let mut at = old;
+    // It may have been amended several times.
+    for _ in 0..past.amended.len() {
+        let Some(new) = past.amended.get(at) else {
+            break;
+        };
+        if env.git.tip(new)?.is_some() && (kept(env, now, new)? || has_work(env, now, new)?) {
+            return Ok(true);
+        }
+        at = new;
+    }
+    Ok(false)
+}
+
 /// The tips `b` had that a rebase or an amend replaced, newest first, and whose
 /// work it still has at `now`, but for what an amend changed.
 fn replaced(env: &Env, b: &str, now: &str, within: &BTreeSet<Sha>) -> Result<Vec<Sha>> {
     let past = env.git.past()?.remove(b).unwrap_or_default();
     let mut found = Vec::new();
     for old in past.tips.iter().filter(|old| within.contains(*old)) {
-        let under = format!("{old}^");
-        // A first commit has nothing under it.
-        let rest = || Ok::<_, PawError>(env.git.tip(&under)?.is_some() && kept(env, now, &under)?);
-        if kept(env, now, old)? || past.amended.contains(old) && rest()? {
+        if kept(env, now, old)? || has_amended(env, &past, now, old)? {
             found.push(old.clone());
         }
     }
@@ -368,22 +382,25 @@ fn replaced(env: &Env, b: &str, now: &str, within: &BTreeSet<Sha>) -> Result<Vec
 fn replaced_for(env: &Env, b: &str, tip: &str) -> Result<Vec<Sha>> {
     let past = env.git.past()?.remove(b).unwrap_or_default();
     // Of one it only grew from, the target may have undone a part since.
-    let mut gone = past.amended;
-    gone.extend(past.moved);
+    let mut gone = past.moved;
+    gone.extend(past.amended.into_keys());
     gone.retain(|old| !env.git.is_ancestor(old, tip).unwrap_or(false));
     replaced(env, b, tip, &gone)
 }
 
 /// The newest tip `p` had before a rebase or an amend that is in the history of
 /// `b`, at `tip`, and whose work `p` still has: where `b`, made on it, then
-/// starts. What `b` made itself isn't `p`'s, such as when `p` is a copy of it.
+/// starts. What `p` was only started from isn't `p`'s, such as when it was made
+/// from `b`.
 fn tip_before(env: &Env, p: &str, b: &str, tip: &str) -> Result<Option<Sha>> {
     let Some(now) = env.tip_of(p)? else {
         return Ok(None);
     };
-    let own = env.git.past()?.remove(b).unwrap_or_default().made;
+    let mut past = env.git.past()?;
+    let (its, theirs) = (past.remove(b), past.remove(p).unwrap_or_default());
     let has = env.git.commits(tip, std::slice::from_ref(&now))?;
-    let has = has.into_iter().filter(|sha| !own.contains(sha)).collect();
+    let has = has.into_iter();
+    let has = has.filter(|sha| theirs.lent(sha, its.as_ref())).collect();
     Ok(replaced(env, p, &now, &has)?.into_iter().next())
 }
 
@@ -436,6 +453,8 @@ pub fn yet_to_reach(env: &Env, rec: &BranchRec, tip: &str) -> Result<Option<Stri
     // What its last rebase put it on isn't its own work.
     let past = env.git.past()?.remove(&rec.branch).unwrap_or_default();
     let not = past.rebased.map(|(_, onto)| onto);
+    // Only moved forward by it, all of it is in there.
+    let not = not.filter(|onto| !env.git.is_ancestor(tip, onto).unwrap_or(false));
     for t in [&home, &env.loaded.base_name()?] {
         let Some(at) = env.git.tip(&plan::target_ref(env, t))? else {
             continue;

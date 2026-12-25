@@ -601,7 +601,8 @@ fn merged_under(env: &Env, item: &Item, local: &str) -> Result<(Option<String>, 
     let mut near: Option<(String, Sha)> = None;
     let mut wait = None;
     for p in item.past.iter().chain(&item.carries) {
-        if targets(env).contains(p) {
+        // A name of the remote's is no branch here.
+        if targets(env).contains(p) || env.tip_of(p)?.is_none() {
             continue;
         }
         let mut prec = BranchRec::load(&*env.store, p)?;
@@ -964,17 +965,22 @@ fn sits(
 }
 
 /// How many commits `land` pushed someone took out of the remote copy since,
-/// that `local` still has. `copy` is that one without the host's own merges.
+/// that `local` still has. The second in `there` is the first, that copy, without
+/// the host's own merges.
 fn taken_out(
     env: &Env,
     rec: &BranchRec,
-    copy: Option<&Sha>,
+    there: Option<(&Sha, &Sha)>,
     (local, target): (&str, Option<&Sha>),
 ) -> Result<usize> {
     let sent = rec.pushed.last().filter(|_| rec.unsure.is_none());
-    let (Some(copy), Some(sent)) = (copy, sent) else {
+    let (Some((whole, copy)), Some(sent)) = (there, sent) else {
         return Ok(0);
     };
+    // The last push may have been of such a merge itself.
+    if env.git.is_ancestor(sent, whole).unwrap_or(false) {
+        return Ok(0);
+    }
     // Put back to an earlier push, it isn't in the history of the last one when
     // that was rebased.
     let back = rec.pushed.contains(copy) || env.git.is_ancestor(copy, sent).unwrap_or(false);
@@ -1073,7 +1079,8 @@ fn look(
         rec.unsure = None;
     }
     let (under, lacking) = beyond(env, &rec, remote_tip.as_ref(), &local, target_tip.as_ref())?;
-    let taken_out = taken_out(env, &rec, under.as_ref(), (&local, target_tip.as_ref()))?;
+    let there = remote_tip.as_ref().zip(under.as_ref());
+    let taken_out = taken_out(env, &rec, there, (&local, target_tip.as_ref()))?;
     let has_target = sits_on.is_some_and(|t| within(&t, &local));
     // Rebased by hand already, or in another clone.
     let sent = remote_tip.as_ref() == Some(&local);
@@ -1138,6 +1145,13 @@ fn unless_shared(
     let remote = &env.loaded.config.land.remote;
     let named = targets(env).contains(b);
     if rebase && named {
+        let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
+        // The target was merged in on the host already.
+        if let Some(copy) = copy.filter(|copy| *copy != local && within(local, copy))
+            && within(&target_ref(env, target), copy)
+        {
+            return Ok(HostAction::FastForward { to: copy.into() });
+        }
         let reason = format!(
             "other branches land on it, so it isn't rebased onto {remote}/{target}: merge {remote}/{target} into it first, and push it"
         );
@@ -1197,6 +1211,7 @@ fn note_left_out(
 ) -> Result<()> {
     if let (HostAction::Push { rebase, .. }, Some(start)) = (&l.action, &l.upstream) {
         if *rebase {
+            item.starts_at(env, start);
             item.leaves_out = undone(env, &l.target, start)?;
         }
         // A parent pushed anew in this run takes the child along.
@@ -1819,6 +1834,9 @@ fn retarget(env: &Env, b: &str, l: &Look, o: &mut Outcome) -> Result<()> {
     let mut rec = BranchRec::load(&*env.store, b)?;
     rec.target = Some(target.to_string());
     rec.parent.clone_from(&l.parent);
+    if let Some(q) = &mut rec.request {
+        q.target = Some(target.to_string());
+    }
     rec.save(&*env.store)?;
     o.next.push(format!("retargeted its request to {target}"));
     Ok(())

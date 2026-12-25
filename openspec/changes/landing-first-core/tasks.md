@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,980, over by the fixes under 10.2 ah to
-      fi, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 15,154, over by the fixes under 10.2 ah to
+      fr, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -412,6 +412,18 @@
   - [x] fg. An `--into` that moves none of several branches is told.
   - [x] fh. A child landed alone keeps the work of its amended parent.
   - [x] fi. A landing whose commit git threw away since stops neither `clean` nor `status`.
+  - [x] fj. A branch never loses a commit to one that was only started from it, amended and merged by hand.
+  - [x] fk. An amended commit counts as replaced only while its branch still has what it became, and what
+        was given up by a reset to a colleague's push, or never pushed, lands with the branch that has it.
+  - [x] fl. A branch moved forward onto `staging` still has to reach its own target.
+  - [x] fm. The host is asked only about branches that are here.
+  - [x] fn. The plan names no branch merged into one others land on, and looks at ten others at most.
+  - [x] fo. The plan warns of an old version of another branch's commits that goes along, with the command
+        that leaves it out.
+  - [x] fp. `clean` keeps a merged branch's remote copy while a request, as last seen, goes into it.
+  - [x] fq. A shared branch that got its target on the host is fast-forwarded to its remote copy.
+  - [x] fr. `status` gives no steps onto a branch that is gone, and `clean` says why it keeps a branch whose
+        worktree folder is gone.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

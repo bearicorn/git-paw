@@ -366,9 +366,18 @@ fn row(
         None
     };
     // One whose target has all of it by now has nothing left to hold.
-    let hold = rec
+    let mut hold = rec
         .hold
         .filter(|h| h.tip == tip && (ahead > 0 || counts.is_none()));
+    // The steps to solve a conflict name a branch that may be gone by now.
+    if let Some(h) = hold.as_mut().filter(|h| h.kind == HoldKind::Conflict)
+        && env.git.tip(&target_ref(env, &target))?.is_none()
+    {
+        h.next = vec![format!(
+            "{target} is gone since: `git paw land {}` tells what to do now",
+            arg(&b)
+        )];
+    }
     let gated = hold.as_ref().is_some_and(|h| h.kind == HoldKind::Gate);
     let gate = rec.gate;
     let held_commit = gate.as_ref().filter(|_| gated).map(|g| g.commit.clone());

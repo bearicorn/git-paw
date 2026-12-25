@@ -344,10 +344,25 @@ fn parse_worktrees(text: &str) -> Vec<WorktreeEntry> {
 }
 
 /// What the log of `branch`, newest first, says a rebase or an amend replaced.
-/// `fetched` has the tips its remote copy got by a fetch.
-fn before(branch: &str, log: &[(&str, &str)], fetched: &BTreeSet<&str>, remotes: &[&str]) -> Past {
+/// `copy` has the tips its remote copy had, each with whether a fetch brought it.
+fn before(
+    branch: &str,
+    log: &[(&str, &str)],
+    copy: &BTreeMap<&str, bool>,
+    remotes: &[&str],
+) -> Past {
     let (mut past, mut i, mut name) = (Past::default(), 0, branch);
-    let (mut replaced, mut amended, mut reset, mut onto) = (false, false, false, None);
+    let (mut replaced, mut amended, mut reset, mut onto) = (false, None, false, None);
+    let fetched = |sha: &str| copy.get(sha) == Some(&true);
+    // Whether a line says that the branch was put on its remote copy.
+    let copied = |why: &str, name: &str| match moved(why) {
+        Move::Started(from) => is_copy(&from, name, remotes),
+        Move::Other => {
+            let from = why.strip_prefix("merge ").and_then(|w| w.split(':').next());
+            from.is_some_and(|f| is_copy(f, name, remotes))
+        }
+        _ => false,
+    };
     while let Some((sha, why)) = log.get(i) {
         i += 1;
         if let Some(names) = why.strip_prefix("Branch: renamed refs/heads/") {
@@ -359,32 +374,30 @@ fn before(branch: &str, log: &[(&str, &str)], fetched: &BTreeSet<&str>, remotes:
         // Git's own words only: a commit's subject or a name may say "reset".
         if why.starts_with("reset:") || why.starts_with("branch: Reset to") {
             // What it had between is undone.
-            if let Some(n) = log[i..].iter().position(|(s, _)| s == sha) {
+            let same = log[i..].iter().position(|(s, _)| s == sha);
+            if let Some(n) = same {
+                past.undone.extend(made(&log[i..i + n]));
                 i += n;
                 continue;
             }
             // New to the branch, all else is gone; from its remote copy, that is
-            // how someone else's amend or rebase arrives.
-            taken = fetched.contains(sha);
-            if !taken {
-                i = log.len();
-            }
+            // how someone else's amend or rebase arrives. They had only what was
+            // on the remote: the rest was given up here, or moved elsewhere.
+            taken = fetched(sha);
+            let shared = |(sha, why): &(&str, &str)| copy.contains_key(sha) || copied(why, name);
+            let next = log[i..].iter().position(shared).filter(|_| taken);
+            let n = next.map_or(log.len(), |n| i + n);
+            past.undone.extend(made(&log[i..n]));
+            i = n;
         }
         // What it was made on, or only moved to, is another branch's.
         let own = match moved(why) {
             Move::Made => true,
             Move::Rebased(to) => to != *sha,
-            Move::Started(from) => is_copy(&from, name, remotes),
-            Move::Other => {
-                let from = why.strip_prefix("merge ").and_then(|w| w.split(':').next());
-                fetched.contains(sha) || from.is_some_and(|f| is_copy(f, name, remotes))
-            }
+            Move::Started(_) => copied(why, name),
+            Move::Other => fetched(sha) || copied(why, name),
         };
-        let here = match moved(why) {
-            Move::Made => true,
-            Move::Rebased(to) => to != *sha,
-            _ => false,
-        };
+        let here = !made(&[(sha, why)]).is_empty();
         let sha = (*sha).to_string();
         if here {
             past.made.insert(sha.clone());
@@ -392,8 +405,11 @@ fn before(branch: &str, log: &[(&str, &str)], fetched: &BTreeSet<&str>, remotes:
         if own {
             past.own.insert(sha.clone());
         }
-        if amended && own {
-            past.amended.insert(sha.clone());
+        if let Some(new) = amended.take()
+            && own
+            && new != sha
+        {
+            past.amended.entry(sha.clone()).or_insert(new);
         }
         if reset && own {
             past.moved.insert(sha.clone());
@@ -405,17 +421,27 @@ fn before(branch: &str, log: &[(&str, &str)], fetched: &BTreeSet<&str>, remotes:
             past.rebased.get_or_insert((sha.clone(), onto));
         }
         if replaced {
-            past.tips.push(sha);
+            past.tips.push(sha.clone());
         }
-        amended = why.starts_with("commit (amend):");
+        amended = why.starts_with("commit (amend):").then_some(sha);
         if let Move::Rebased(to) = moved(why) {
             replaced = true;
             onto = Some(to);
         }
         reset = taken;
-        replaced |= amended || reset;
+        replaced |= amended.is_some() || reset;
     }
     past
+}
+
+/// The tips that these lines of a branch's log say were made on it.
+fn made(log: &[(&str, &str)]) -> Vec<Sha> {
+    let here = |(sha, why): &&(&str, &str)| match moved(why) {
+        Move::Made => true,
+        Move::Rebased(to) => to != *sha,
+        _ => false,
+    };
+    log.iter().filter(here).map(|(s, _)| (*s).into()).collect()
 }
 
 /// Whether `from`, as a log names it, is the remote copy of `branch`.
@@ -949,11 +975,15 @@ impl Git for SystemGit {
         Ok(out.stdout.lines().filter_map(split).collect())
     }
 
-    fn copies_within(&self, remote: &str, rev: &str, not: &str) -> Result<Vec<(String, Sha)>> {
-        let (merged, not) = (format!("--merged={rev}"), format!("--no-merged={not}"));
+    fn copies_within(&self, remote: &str, rev: &str, not: &[String]) -> Result<Vec<(String, Sha)>> {
+        let merged = format!("--merged={rev}");
+        let not: Vec<String> = not.iter().map(|n| format!("--no-merged={n}")).collect();
         let all = format!("refs/remotes/{remote}/");
         let format = "--format=%(objectname) %(refname)";
-        let out = self.run(&["for-each-ref", format, &merged, &not, &all])?;
+        let mut args = vec!["for-each-ref", format, &merged];
+        args.extend(not.iter().map(String::as_str));
+        args.push(&all);
+        let out = self.run(&args)?;
         let split = |l: &str| {
             let (sha, name) = l.split_once(' ')?;
             Some((name.strip_prefix(&all)?.into(), sha.into()))
@@ -981,16 +1011,15 @@ impl Git for SystemGit {
             )));
         }
         let mut logs: BTreeMap<String, Vec<(&str, &str)>> = BTreeMap::new();
-        let mut copies: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut copies: BTreeMap<&str, BTreeMap<&str, bool>> = BTreeMap::new();
         for l in out.stdout.lines() {
             let mut parts = l.splitn(3, '\t');
             if let (Some(name), Some(sha), Some(why)) = (parts.next(), parts.next(), parts.next()) {
                 let name = name.split("@{").next().unwrap_or(name);
                 if let Some(copy) = name.strip_prefix("refs/remotes/") {
                     // What was pushed from here may be another branch's.
-                    if why != "update by push" {
-                        copies.entry(copy).or_default().insert(sha);
-                    }
+                    let tips = copies.entry(copy).or_default();
+                    *tips.entry(sha).or_default() |= why != "update by push";
                     continue;
                 }
                 let name = name.strip_prefix("refs/heads/").unwrap_or(name);
@@ -1001,8 +1030,11 @@ impl Git for SystemGit {
             let own = copies
                 .iter()
                 .filter(|(copy, _)| is_copy(copy, &b, &remotes));
-            let fetched = own.flat_map(|(_, shas)| shas).copied().collect();
-            let past = before(&b, &since_copied(log), &fetched, &remotes);
+            let mut copy: BTreeMap<&str, bool> = BTreeMap::new();
+            for (sha, fetched) in own.flat_map(|(_, tips)| tips) {
+                *copy.entry(sha).or_default() |= fetched;
+            }
+            let past = before(&b, &since_copied(log), &copy, &remotes);
             (b, past)
         };
         Ok(logs.into_iter().map(past).collect())
@@ -1225,7 +1257,7 @@ mod tests {
                     ("2", "commit: b"),
                     ("0", "branch: Created from main"),
                 ],
-                &BTreeSet::new(),
+                &BTreeMap::new(),
                 &[],
             )
             .tips
@@ -1235,6 +1267,26 @@ mod tests {
             assert_eq!(log(back), ["3", "2", "0"], "{back}");
         }
         assert_eq!(log("commit: reset: moving"), all);
+    }
+
+    #[test]
+    fn a_reset_to_what_a_fetch_brought_leaves_what_was_pushed_before_as_replaced() {
+        let tips = |fetched: bool| {
+            let log = [
+                ("4", "reset: moving to origin/feat/a"),
+                ("3", "commit: never pushed"),
+                ("2", "commit: pushed"),
+                ("0", "branch: Created from main"),
+            ];
+            let copy = BTreeMap::from([("4", fetched), ("2", false)]);
+            let past = before("feat/a", &log, &copy, &["origin"]);
+            assert!(past.undone.contains("3"));
+            assert_eq!(past.undone.contains("2"), !fetched);
+            (past.tips, past.moved)
+        };
+        let moved = BTreeSet::from(["2".to_string()]);
+        assert_eq!(tips(true), (vec!["2".into(), "0".into()], moved));
+        assert_eq!(tips(false), (vec![], BTreeSet::new()), "from elsewhere");
     }
 
     #[test]
@@ -1248,7 +1300,7 @@ mod tests {
                 ("2", "rebase (finish): refs/heads/feat/b onto one"),
                 ("1", "commit: a"),
             ],
-            &BTreeSet::new(),
+            &BTreeMap::new(),
             &[],
         );
         assert_eq!(past.rebased, Some(("3".into(), "two".into())));

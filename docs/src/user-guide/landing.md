@@ -220,9 +220,9 @@ The order:
 
 In host mode a child's request targets its parent, not the base, also when you name only the child
 and git-paw opened the parent's request before. Built on a branch that only the remote has, such as a
-colleague's, it goes to its own target, and the plan says it takes that branch's commits along. A child you name alone that is built on several
-such branches, none of them on top of the others, goes to its own target instead, and the plan names
-whose commits it takes along. git-paw remembers the parent across days until the parent lands. In
+colleague's, it goes to its own target, and the plan says it takes that branch's commits along. A
+child you name alone that is built on several branches with a request, none of them on top of the
+others, goes to its own target too, and the plan names whose commits it takes along. git-paw remembers the parent across days until the parent lands. In
 local mode a child that lands on another branch than its parent, such as a fix for `release` built
 on a feature for `develop`, leaves the parent's commits out when both land together.
 
@@ -422,13 +422,17 @@ target. git-paw never makes a merge commit. A branch stacked on one that landed 
 rebased without that parent's commits, also when others changed the same lines since. When the
 parent got more commits after the child was made, that holds only when both land together. Later, a
 parent's commit the child has drops out while the target still has the same change; it conflicts
-when those lines changed since, and is applied again when it was reverted. When you amend a commit on
-the parent, its old version stays out of the child's landing. If the old version had
-something the parent doesn't have now, the plan names it: `leaves out 1a2b3c4d5e, an earlier version of
-what this one was built on`. When you moved that work to the child on purpose, commit it there again. When you drop a commit from a parent before it lands, rebase its children yourself, each in
-its own worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that,
-nor does host mode for a child this clone never landed, and the old commits would land with the
-child.
+when those lines changed since, and is applied again when it was reverted. When you amend a commit
+on the parent, its old version stays out of the child's landing. If the old version had something
+the parent doesn't have now, the plan names it: `leaves out 1a2b3c4d5e, an earlier version of what
+this one was built on`. When you moved that work to the child on purpose, commit it there again.
+When you drop a commit from a parent before it lands, rebase its children yourself, each in its own
+worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, nor
+does host mode for a child this clone never landed, and the old commits would land with the child.
+The same goes for a commit you redo with `git reset` and a new commit, and for an amended parent
+whose child you land alone first. The plan warns you then: `takes along 1a2b3c4d5e, which feat/a had
+and has changed or given up since`, with the `git rebase --onto` that leaves it out. It can only do
+so while the parent's branch is still here, so rebase the child before you clean the parent.
 
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.

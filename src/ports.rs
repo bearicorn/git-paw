@@ -92,8 +92,10 @@ pub enum Move {
 pub struct Past {
     /// All of them and those before, newest first.
     pub tips: Vec<Sha>,
-    /// The ones of its own that were amended.
-    pub amended: BTreeSet<Sha>,
+    /// The ones of its own that were amended, each with what it became.
+    pub amended: BTreeMap<Sha, Sha>,
+    /// The ones made here that a reset took off it since.
+    pub undone: BTreeSet<Sha>,
     /// Every tip that was the branch's own work: committed or rebased there, or
     /// fetched as its remote copy.
     pub own: BTreeSet<Sha>,
@@ -105,6 +107,15 @@ pub struct Past {
     /// The tips of its own before each of its rebases, and before a reset to a
     /// newer remote copy of it.
     pub moved: BTreeSet<Sha>,
+}
+
+impl Past {
+    /// Whether a branch with the past `other` that has `sha` has it from this
+    /// one: it was this one's own work, and that one didn't make it itself.
+    #[must_use]
+    pub fn lent(&self, sha: &str, other: Option<&Past>) -> bool {
+        self.own.contains(sha) && !other.is_some_and(|o| o.made.contains(sha))
+    }
 }
 
 /// The git port.
@@ -213,8 +224,8 @@ pub trait Git {
     /// Local branches whose tip is in `rev`'s history.
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
     /// The branches of `remote`, each with its tip, whose tip is in `rev`'s
-    /// history and not in that of `not`.
-    fn copies_within(&self, remote: &str, rev: &str, not: &str) -> Result<Vec<(String, Sha)>>;
+    /// history and in that of none of `not`.
+    fn copies_within(&self, remote: &str, rev: &str, not: &[String]) -> Result<Vec<(String, Sha)>>;
     /// A branch's log, newest first: each tip it had, and what moved it there.
     fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>>;
     /// Per branch, the tips it had before a rebase or an amend, as its log has

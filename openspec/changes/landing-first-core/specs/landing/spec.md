@@ -570,6 +570,18 @@ after 10 minutes for a fetch or 60 for the rest.
 - **WHEN** both are landed, together or `feat/a` first
 - **THEN** that file isn't on the target, and the plan names the commit it was in
 
+#### Scenario: A child landed without its amended parent
+
+- **GIVEN** `feat/b` made from `feat/a`, whose commit was amended since to take out a file
+- **WHEN** only `feat/b` is landed
+- **THEN** the old commit goes along, and the plan names it with the `git rebase --onto` that leaves it out
+
+#### Scenario: Work given up by its parent
+
+- **GIVEN** `feat/b` made from `feat/a`, which was reset to a colleague's push that never had its last commit, amended before or not
+- **WHEN** both are landed
+- **THEN** that commit lands with `feat/b`
+
 #### Scenario: A branch whose amended copy landed first
 
 - **GIVEN** `feat/part` made from `feat/a`, its commit amended there to have one of two files, and landed

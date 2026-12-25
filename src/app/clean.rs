@@ -242,7 +242,7 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
         // on following the branch.
         return match wt.filter(|w| !there(w)) {
             None => Ok(Step::Nothing),
-            Some(w) => Ok(Step::Done(finish(env, b, &w)?)),
+            Some(w) => Ok(Step::Done(finish(env, b, &w, elsewhere)?)),
         };
     }
     let mut stays = Done::new(b, wt.as_ref());
@@ -289,13 +289,14 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
 }
 
 /// Undoes what is left of the setup of a worktree whose folder is gone.
-fn finish(env: &Env, b: &str, w: &WorktreeRec) -> Result<Done> {
+fn finish(env: &Env, b: &str, w: &WorktreeRec, stays: Option<String>) -> Result<Done> {
     tear_down(env, w, false, false)?;
     let mut d = Done::new(b, Some(w));
     let left = "its worktree was already gone, so only what was left of its setup went";
-    d.keep(&match env.tip_of(b)? {
-        Some(_) => format!("the branch; {left}"),
-        None => format!("git-paw's record of it; {left}"),
+    d.keep(&match (stays, env.tip_of(b)?) {
+        (Some(why), _) => format!("{why}; {left}"),
+        (None, Some(_)) => format!("the branch; {left}"),
+        (None, None) => format!("git-paw's record of it; {left}"),
     });
     Ok(d)
 }
@@ -588,11 +589,13 @@ fn drop_remote(env: &Env, rec: &BranchRec, d: &mut Done) -> Result<bool> {
 }
 
 /// Whether a branch is recorded as stacked on `b` and still needs to know
-/// where it went: one that hasn't landed, or one kept for others itself.
+/// where it went: one that hasn't landed, or one kept for others itself. So
+/// does one whose request, as last seen, still goes into `b`.
 fn has_children(env: &Env, b: &str) -> Result<bool> {
-    Ok(BranchRec::all(&*env.store)?
-        .iter()
-        .any(|r| r.parent.as_deref() == Some(b) && (!r.landed || r.cleaned)))
+    Ok(BranchRec::all(&*env.store)?.iter().any(|r| {
+        let into = r.request.as_ref().and_then(|q| q.target.as_deref());
+        r.parent.as_deref() == Some(b) && (!r.landed || r.cleaned) || into == Some(b)
+    }))
 }
 
 #[cfg(test)]
