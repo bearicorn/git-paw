@@ -507,7 +507,9 @@ fn next_step(r: &Row, action: Option<&HostAction>) -> String {
     }
     if let Some(home) = &r.home {
         let (on, into) = (&r.target, arg(home));
-        return format!("git paw land {b} --into {into} (so far it landed only on {on})");
+        return format!(
+            "git paw land {b} --into {into} (it landed on {on}, and git-paw doesn't see it on {home} yet)"
+        );
     }
     if r.landed {
         return format!("git paw clean {b}");

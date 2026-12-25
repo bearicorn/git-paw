@@ -27,8 +27,9 @@ stay, exiting 3 with the reason. The record of a branch deleted by hand before i
 unless a branch stacked on it needs it. A branch whose cleaning fails, such as at its `on_remove`
 hook, SHALL be kept with the reason, exiting 3, and the others SHALL still be cleaned. `status` SHALL use the same rule for what has landed.
 A branch that landed only on another branch than its own target SHALL stay, with the command that lands it
-there, until its own target has its work, unless it is named, `--all` is given, or
-`[land] keep_until_target` is `false`; `status` SHALL name that command as its next step.
+there, until its own target or the default branch has its work, unless it is named, `--all` is given, or
+`[land] keep_until_target` is `false`; `status` SHALL name that command as its next step. When the
+folder of such a branch's worktree is gone, the rest of its setup SHALL still be undone.
 
 #### Scenario: Landed on staging only
 

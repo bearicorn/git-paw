@@ -396,7 +396,7 @@ How branches land: by fast-forward in local mode, or by push and request in host
 | `login` | argument list | from `host` | Checks the host login without changing anything; `git paw doctor` runs it |
 | `checks` | `"gate"`, `"quick"` or `"none"` | `"gate"` | Host mode: what runs before a push. Local mode always runs the gate |
 | `delete_remote` | boolean | `true` | Host mode: `git paw clean` deletes a landed branch's remote copy |
-| `keep_until_target` | boolean | `true` | `git paw clean` without names keeps a branch that landed only on another branch than its own target, such as `staging`, until its own target has the work. `false` cleans it as soon as it landed anywhere |
+| `keep_until_target` | boolean | `true` | `git paw clean` without names, and `git paw provision --remove --delete`, keep a branch that landed only on another branch than its own target, such as `staging`, until its own target or the default branch has the work. `false` cleans it as soon as it landed anywhere; it doesn't change where `land` takes it |
 
 Host mode needs `state`: without it, `land` refuses and says to set `host` or the commands. The
 [host presets page](../user-guide/host-presets.md) quotes what each preset fills in, documents the

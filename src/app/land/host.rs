@@ -209,7 +209,14 @@ pub fn what_merged(
         if env.git.tip(head)?.is_none() {
             continue;
         }
-        let since = env.git.lacking(head, local, target_tip)?;
+        let mut since = env.git.lacking(head, local, target_tip)?;
+        // Restacked elsewhere, it merged without its parent's commits.
+        if let Some(under) = &rec.parent_tip
+            && env.git.tip(under)?.is_some()
+            && env.git.is_ancestor(under, local)?
+        {
+            since = since.min(env.git.lacking(head, local, Some(under))?);
+        }
         return Ok(Some(if since == 0 || env.git.is_ancestor(local, head)? {
             (local.to_string(), 0)
         } else {
@@ -729,13 +736,18 @@ fn below(
         let before = Landed::load(&*env.store)?.list.into_iter().rev();
         let before = before.filter(|l| l.target == on.target);
         // What this one made itself stays, whoever amended it since.
-        let its = env.git.past()?.remove(&item.branch).unwrap_or_default().own;
+        let its = env
+            .git
+            .past()?
+            .remove(&item.branch)
+            .unwrap_or_default()
+            .made;
         let tips = before.flat_map(|mut l| {
             l.replaced.retain(|sha| !its.contains(sha));
             l.replaced.into_iter().chain([l.tip])
         });
         bases.extend(tips.filter(|t| own.contains(t)).take(50).map(Some));
-        let merged = on_merged(env, &item.branch, local, &onto)?;
+        let merged = on_merged(env, &item.branch, local, (&on.target, &onto))?;
         bases.extend(merged.into_iter().map(Some));
     }
     bases.push(landed_there(env, rec, &on.target, local)?);
@@ -952,7 +964,7 @@ fn sits(
 }
 
 /// How many commits `land` pushed someone took out of the remote copy since,
-/// that `local` still has.
+/// that `local` still has. `copy` is that one without the host's own merges.
 fn taken_out(
     env: &Env,
     rec: &BranchRec,
@@ -1061,12 +1073,7 @@ fn look(
         rec.unsure = None;
     }
     let (under, lacking) = beyond(env, &rec, remote_tip.as_ref(), &local, target_tip.as_ref())?;
-    let taken_out = taken_out(
-        env,
-        &rec,
-        remote_tip.as_ref(),
-        (&local, target_tip.as_ref()),
-    )?;
+    let taken_out = taken_out(env, &rec, under.as_ref(), (&local, target_tip.as_ref()))?;
     let has_target = sits_on.is_some_and(|t| within(&t, &local));
     // Rebased by hand already, or in another clone.
     let sent = remote_tip.as_ref() == Some(&local);
@@ -1181,6 +1188,25 @@ pub struct HostStep {
     pub rewrites_approved: bool,
 }
 
+/// Notes on `item` what stays out of its landing.
+fn note_left_out(
+    env: &Env,
+    item: &mut Item,
+    l: &Look,
+    known: &BTreeMap<String, Parent>,
+) -> Result<()> {
+    if let (HostAction::Push { rebase, .. }, Some(start)) = (&l.action, &l.upstream) {
+        if *rebase {
+            item.leaves_out = undone(env, &l.target, start)?;
+        }
+        // A parent pushed anew in this run takes the child along.
+        if *rebase || l.parent.as_ref().is_some_and(|p| known.contains_key(p)) {
+            item.drops = lost(env, item, l.parent.as_deref(), &l.target, start)?;
+        }
+    }
+    Ok(())
+}
+
 /// What a step means for the branches stacked on this one.
 fn note_step(known: &mut BTreeMap<String, Parent>, b: &str, step: &HostAction) {
     let then = match step {
@@ -1242,10 +1268,7 @@ pub(super) fn plan_step(
         item.found = sent && l.rec.found;
     }
     (item.past, item.carries) = (item.carries.drain(..)).partition(|c| l.past.contains(c));
-    if let (HostAction::Push { rebase: true, .. }, Some(start)) = (&l.action, &l.upstream) {
-        item.leaves_out = undone(env, &l.target, start)?;
-        item.drops = lost(env, item, l.parent.as_deref(), &l.target, start)?;
-    }
+    note_left_out(env, item, &l, known)?;
     let (mut parts, mut rewrites) = (Vec::<String>::new(), false);
     match &l.action {
         HostAction::Landed { since, .. } => {

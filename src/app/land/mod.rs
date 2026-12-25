@@ -110,6 +110,18 @@ struct Doc<'a> {
     stopped_by: Option<String>,
 }
 
+/// Says when `--into` applies to none of the branches.
+fn say_unmoved(args: &LandArgs, plan: &plan::Plan, out: &mut Output) {
+    if let Some(t) = &args.into
+        && !plan.items.is_empty()
+        && plan.items.iter().all(|i| i.into.is_none())
+    {
+        out.note(&format!(
+            "note: --into {t} moves none of these: with several branches it moves only those that would land on the default branch; name one to land it on {t}"
+        ));
+    }
+}
+
 /// Runs `land`.
 pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     env.print_notes(out);
@@ -148,6 +160,7 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     }
     let plan = plan::build(env, args)?;
     plan::print(env, &plan, out);
+    say_unmoved(args, &plan, out);
     let doc = |outcomes: &[Outcome], stopped_by: Option<String>, out: &mut Output| {
         out.doc(&Doc {
             dry_run: args.dry_run,
@@ -363,21 +376,22 @@ fn replaced_for(env: &Env, b: &str, tip: &str) -> Result<Vec<Sha>> {
 
 /// The newest tip `p` had before a rebase or an amend that is in the history of
 /// `b`, at `tip`, and whose work `p` still has: where `b`, made on it, then
-/// starts. What `b` got itself isn't `p`'s, such as when `p` is a copy of it.
+/// starts. What `b` made itself isn't `p`'s, such as when `p` is a copy of it.
 fn tip_before(env: &Env, p: &str, b: &str, tip: &str) -> Result<Option<Sha>> {
     let Some(now) = env.tip_of(p)? else {
         return Ok(None);
     };
-    let own = env.git.past()?.remove(b).unwrap_or_default().own;
+    let own = env.git.past()?.remove(b).unwrap_or_default().made;
     let has = env.git.commits(tip, std::slice::from_ref(&now))?;
     let has = has.into_iter().filter(|sha| !own.contains(sha)).collect();
     Ok(replaced(env, p, &now, &has)?.into_iter().next())
 }
 
 /// Where `b`, at `tip`, starts by the branches it was made on that `target` has
-/// without a landing of their own: merged by hand, or taken along by another.
-fn on_merged(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<Sha>> {
-    let new = env.git.commits(tip, &[target.to_string()])?;
+/// without a landing of their own there: merged by hand, taken along by another,
+/// or come by way of a branch such as `staging`. `at` is the commit it is at.
+fn on_merged(env: &Env, b: &str, tip: &str, (target, at): (&str, &str)) -> Result<Vec<Sha>> {
+    let new = env.git.commits(tip, &[at.to_string()])?;
     let new: BTreeSet<Sha> = new.into_iter().collect();
     let landed = Landed::load(&*env.store)?.list;
     let mut found = Vec::new();
@@ -385,9 +399,12 @@ fn on_merged(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<Sha>> {
         if p == b || !past.tips.iter().any(|sha| new.contains(sha)) {
             continue;
         }
-        if let Some(at) = env.tip_of(&p)?
-            && !landed.iter().any(|l| l.branch == p && l.tip == at)
-            && env.git.lacking(target, &at, None)? == 0
+        let here = |l: &crate::app::records::LandedRec, now: &Sha| {
+            l.branch == p && l.tip == *now && l.target == target
+        };
+        if let Some(now) = env.tip_of(&p)?
+            && !landed.iter().any(|l| here(l, &now))
+            && has_work(env, at, &now)?
         {
             let start = tip_before(env, &p, b, tip)?;
             found.extend(start.filter(|sha| new.contains(sha)));
@@ -415,12 +432,28 @@ pub fn yet_to_reach(env: &Env, rec: &BranchRec, tip: &str) -> Result<Option<Stri
     if env.git.tip(&plan::target_ref(env, &home))?.is_none() {
         return Ok(None);
     }
+    let landed = Landed::load(&*env.store)?.list;
+    // What its last rebase put it on isn't its own work.
+    let past = env.git.past()?.remove(&rec.branch).unwrap_or_default();
+    let not = past.rebased.map(|(_, onto)| onto);
     for t in [&home, &env.loaded.base_name()?] {
-        let at = env.git.tip(&plan::target_ref(env, t))?;
-        if let Some(at) = at
-            && has_work(env, &at, tip)?
-        {
+        let Some(at) = env.git.tip(&plan::target_ref(env, t))? else {
+            continue;
+        };
+        if has_work(env, &at, tip)? {
             return Ok(None);
+        }
+        // Landed there before it went on, it may look changed since: by a
+        // conflict solved on the way, or by what came after it there.
+        let there = landed.iter().filter(|l| l.branch == rec.branch);
+        for l in there.filter(|l| l.target == *t) {
+            // Git may have thrown away the commit it landed as.
+            if env.git.tip(&l.tip)?.is_some()
+                && (l.how != "fast-forward" || env.git.is_ancestor(&l.tip, &at)?)
+                && env.git.dropped(&l.tip, tip, not.as_deref())? == 0
+            {
+                return Ok(None);
+            }
         }
     }
     Ok(Some(home))

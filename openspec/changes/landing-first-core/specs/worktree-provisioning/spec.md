@@ -125,7 +125,7 @@ ignores.
 
 `git paw provision --remove <path>` SHALL run `on_remove` and remove git-paw's setup; with
 `--delete` it SHALL remove the worktree, refusing when it has uncommitted changes or work that is nowhere else, as `clean` does, and delete the
-branch only when git-paw created it, it has landed and no others land on it. For a path that is already gone it SHALL do
+branch only when git-paw created it, it has landed, on its own target or the default branch too unless `[land] keep_until_target` is `false`, and no others land on it. For a path that is already gone it SHALL do
 nothing and exit 0; a folder git-paw has no record of it SHALL refuse.
 
 #### Scenario: Delete an unlanded worktree

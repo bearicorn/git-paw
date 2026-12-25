@@ -231,27 +231,22 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
         }
     };
     let there = |w: &WorktreeRec| env.files.exists(Path::new(&w.path));
-    if !(landed || named || args.all) {
+    let elsewhere = if !landed || named || args.all || cleaned {
+        None
+    } else {
+        only_elsewhere(env, &rec)?
+    };
+    let gone = wt.as_ref().is_some_and(|w| !there(w));
+    if !(landed || named || args.all) || elsewhere.is_some() && gone {
         // Its folder was deleted by hand: undo the rest of its setup, and go
         // on following the branch.
         return match wt.filter(|w| !there(w)) {
             None => Ok(Step::Nothing),
-            Some(w) => {
-                tear_down(env, &w, false, false)?;
-                let mut d = Done::new(b, Some(&w));
-                let left = "its worktree was already gone, so only what was left of its setup went";
-                d.keep(&match env.tip_of(b)? {
-                    Some(_) => format!("the branch; {left}"),
-                    None => format!("git-paw's record of it; {left}"),
-                });
-                Ok(Step::Done(d))
-            }
+            Some(w) => Ok(Step::Done(finish(env, b, &w)?)),
         };
     }
     let mut stays = Done::new(b, wt.as_ref());
-    if !(named || args.all || cleaned)
-        && let Some(why) = only_elsewhere(env, &rec)?
-    {
+    if let Some(why) = elsewhere {
         stays.keep(&why);
         return Ok(Step::Done(stays));
     }
@@ -293,6 +288,18 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
     clean_one(env, rec, wt.as_ref(), landed, force)
 }
 
+/// Undoes what is left of the setup of a worktree whose folder is gone.
+fn finish(env: &Env, b: &str, w: &WorktreeRec) -> Result<Done> {
+    tear_down(env, w, false, false)?;
+    let mut d = Done::new(b, Some(w));
+    let left = "its worktree was already gone, so only what was left of its setup went";
+    d.keep(&match env.tip_of(b)? {
+        Some(_) => format!("the branch; {left}"),
+        None => format!("git-paw's record of it; {left}"),
+    });
+    Ok(d)
+}
+
 /// Why a branch that landed on another branch than its own target stays.
 fn only_elsewhere(env: &Env, rec: &BranchRec) -> Result<Option<String>> {
     let Some(tip) = env.tip_of(&rec.branch)? else {
@@ -303,7 +310,7 @@ fn only_elsewhere(env: &Env, rec: &BranchRec) -> Result<Option<String>> {
     };
     let (on, q) = (target_of(env, rec)?, arg(&rec.branch));
     Ok(Some(format!(
-        "all of it, since its work is on {on} but not yet on {home}: land it there with `git paw land {q} --into {}`, or drop it with `git paw clean {q}`",
+        "all of it, since its work landed on {on} and git-paw doesn't see it on {home} yet: land it there with `git paw land {q} --into {}`, or if it is there or not wanted, `git paw clean {q}`",
         arg(&home)
     )))
 }

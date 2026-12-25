@@ -523,15 +523,15 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             .filter(|x| !arrived(env, x, &t.branch, &told))
             .cloned()
             .collect();
-        match stack.get(b).filter(|_| host) {
+        if let Some(p) = stack.get(b).filter(|_| host) {
             // Its request is into its parent, so what that has doesn't go.
-            Some(p) => {
-                let mut below = env.git.branches_within(&at(p)).unwrap_or_default();
-                below.extend(chain(env, p)?);
-                // What landed where it goes in the end isn't unlanded either.
-                carries.retain(|x| !below.contains(x) && !arrived(env, x, &own[b], &told));
-            }
-            None => carries.extend(strays),
+            let mut below = env.git.branches_within(&at(p)).unwrap_or_default();
+            below.extend(chain(env, p)?);
+            // What landed where it goes in the end isn't unlanded either.
+            carries.retain(|x| !below.contains(x) && !arrived(env, x, &own[b], &told));
+        } else {
+            carries.extend(strays);
+            carries.extend(theirs(env, b, &tips[b], &t.branch)?);
         }
         items.push(Item {
             branch: b.clone(),
@@ -857,6 +857,27 @@ fn strays(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<String>> {
     Ok(found)
 }
 
+/// The remote's branches without one here that `b` is built on and `target`
+/// lacks, such as a colleague's.
+fn theirs(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<String>> {
+    let onto = target_ref(env, target);
+    let Some(at) = env.git.tip(&onto)? else {
+        return Ok(Vec::new());
+    };
+    let remote = &env.loaded.config.land.remote;
+    let landed = Landed::load(&*env.store)?.list;
+    let own = env.git.past()?.remove(b).unwrap_or_default().own;
+    let mut found = Vec::new();
+    for (x, sha) in env.git.copies_within(remote, tip, &onto)? {
+        let known = x == b || env.tip_of(&x)?.is_some() || own.contains(&sha);
+        let known = known || targets(env).contains(&x) || landed.iter().any(|l| l.branch == x);
+        if !known && !super::has_work(env, &at, &sha)? {
+            found.push(format!("{remote}/{x}"));
+        }
+    }
+    Ok(found)
+}
+
 /// A branch and the parents under it, as recorded.
 fn chain(env: &Env, b: &str) -> Result<Vec<String>> {
     let mut all = Vec::new();
@@ -932,7 +953,7 @@ fn leans_on(
         };
         // One rebased or amended since, by `land` or by hand, still has the
         // work this one is built on.
-        let its = left.get(b).map(|past| &past.own);
+        let its = left.get(b).map(|past| &past.made);
         let on_old = |p: &String| {
             let tips = left.get(p).into_iter().flat_map(|past| &past.tips);
             tips.filter(|s| has.contains(*s) && its.is_none_or(|o| !o.contains(*s)))

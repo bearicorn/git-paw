@@ -221,7 +221,12 @@ pub(super) fn landed_under(
         .filter(|l| l.target == item.target)
         .take(50);
     let own = env.git.commits(old, &[target.to_string()])?;
-    let its = env.git.past()?.remove(&item.branch).unwrap_or_default().own;
+    let its = env
+        .git
+        .past()?
+        .remove(&item.branch)
+        .unwrap_or_default()
+        .made;
     let mut found: Vec<Sha> = Vec::new();
     for l in before {
         // A rebase of the target gives what landed there other ids.
@@ -247,7 +252,7 @@ pub(super) fn landed_under(
         }
         found.extend(starts);
     }
-    found.extend(on_merged(env, &item.branch, old, target)?);
+    found.extend(on_merged(env, &item.branch, old, (&item.target, target))?);
     let mut newest: Option<Sha> = None;
     for at in found.into_iter().filter(|at| at != old) {
         if newest.as_ref().is_none_or(|n| within(n, &at)) {

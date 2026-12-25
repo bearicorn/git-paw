@@ -68,7 +68,8 @@ A bare land leaves out:
 - a branch built on one that is left out: `waits on feat/search, which it is built on and which is
   left out too`. Landing it would land that branch's commits as well;
 - in host mode, a branch that landed and has nothing new: `already landed on main`, with the
-  `git paw clean` command that removes what it left;
+  `git paw clean` command that removes what it left, or, when it landed only on another branch such as
+  `staging`, the command that lands it on its own target;
 - a branch whose name matches two types: land it with `--into <branch>`.
 
 Name a branch to land it although it is someone else's or held unchanged. A branch you name is still
@@ -183,9 +184,11 @@ checkout of it. `<commit>` is the one `git reflog <branch>` shows after `onto` i
 `git-paw rebase (finish)` line; without such a line, it is the commit of `staging` you made it from.
 
 A branch that landed only on `staging` still has to reach its own target: `status` names the command,
-`git paw land <branch> --into main`, and `git paw clean` without names keeps the branch until then. In
-local mode a `git paw land` without names takes it there too. Set `keep_until_target = false` under
-`[land]` when landing there is the end of it.
+`git paw land <branch> --into main`, and `git paw clean` without names keeps the branch until its own
+target or the default branch has the work. In local mode a `git paw land` without names takes it to its
+own target too. To have `clean` remove such branches at once, set `keep_until_target = false` under
+`[land]`. That only decides what is cleaned up: until the branch is cleaned, `git paw land` without
+names still takes it on in local mode.
 
 In host mode a request somebody else opened for a branch your clone never landed stays where it goes,
 until `--into` moves it. Into the default branch, or one your config names, it moves to the branch's
@@ -216,7 +219,8 @@ The order:
   fewer other branches, then those with fewer conflicting paths, then by name.
 
 In host mode a child's request targets its parent, not the base, also when you name only the child
-and the parent's request is already on the host. A child you name alone that is built on several
+and git-paw opened the parent's request before. Built on a branch that only the remote has, such as a
+colleague's, it goes to its own target, and the plan says it takes that branch's commits along. A child you name alone that is built on several
 such branches, none of them on top of the others, goes to its own target instead, and the plan names
 whose commits it takes along. git-paw remembers the parent across days until the parent lands. In
 local mode a child that lands on another branch than its parent, such as a fix for `release` built
@@ -306,7 +310,9 @@ The checks must leave the worktree as they found it. When one leaves a file git 
 ignores, the branch is held, naming the files: a check may have needed them, and the commit wouldn't
 have them. Ignore them, in the branch's own `.gitignore` or in `.git/info/exclude` for this clone, or
 commit them. A line added to `.gitignore` on `main` doesn't reach a branch that lacks that commit.
-`--force` on a named branch lands it anyway.
+`--force` on a named branch lands it anyway. A check that changes files git tracks, such as a
+formatter, holds the branch too: run it on the branch and commit what it changes, or give the gate the
+form of it that only checks.
 
 Worktrees live inside the repository by default, under `.git-paw/worktrees/`. git ignores that folder,
 but a test runner or linter started in the main checkout may still walk into it and run every
@@ -592,7 +598,8 @@ reviewer committed a suggestion, or the host merged the target in.
   branch has none of its own, git-paw fast-forwards it to the remote copy first and says so. When
   both have commits the other lacks, it holds the branch and names the
   `git -C <path> pull --rebase origin <branch>` command that brings them in, after a `git switch
-  <branch>` when it is checked out nowhere.
+  <branch>` when it is checked out nowhere. When the target has all of those already, such as from an
+  earlier branch of that name, it names the command that deletes the old copy instead.
 - **Rewriting them needs your yes.** When the local branch has them all but landing would rebase
   them, git-paw asks at a terminal. Off one it skips the branch (exit 3): `landing would rewrite
   origin/feat/login, which has commits git-paw didn't push; land it with --rewrite-remote to allow
@@ -706,9 +713,9 @@ removes it too.
 when git-paw created it, in host mode the remote copy it pushed (with a lease, while it is still at a
 commit git-paw pushed), and the held ref. It never deletes a branch that hasn't landed, and one with
 commits since it landed counts as not landed. Without names it also keeps one that landed only on
-another branch than its own target, such as `staging`, until its work is there too
-([`keep_until_target`](../configuration/README.md) turns that off). A branch others land on, such as `develop`, stays here and
-on the remote when it lands itself. Files git ignores go with their worktree without a question.
+another branch than its own target, such as `staging`, until that target or the default branch has the
+work too ([`keep_until_target`](../configuration/README.md) turns that off). A branch others land on,
+such as `develop`, stays here and on the remote when it lands itself. Files git ignores go with their worktree without a question.
 
 What it keeps, it names, with the reason: a worktree with a process working in it, a rebase or bisect
 under way or uncommitted changes; a branch you made yourself; a remote copy with commits git-paw

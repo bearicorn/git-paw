@@ -92,14 +92,18 @@ pub enum Move {
 pub struct Past {
     /// All of them and those before, newest first.
     pub tips: Vec<Sha>,
-    /// The ones amended.
+    /// The ones of its own that were amended.
     pub amended: BTreeSet<Sha>,
     /// Every tip that was the branch's own work: committed or rebased there, or
     /// fetched as its remote copy.
     pub own: BTreeSet<Sha>,
+    /// Those of them committed or rebased here: a tip it started from or fetched
+    /// may be the work of the branch it was made on elsewhere.
+    pub made: BTreeSet<Sha>,
     /// The tip before its last rebase, and the commit that put it on.
     pub rebased: Option<(Sha, Sha)>,
-    /// The tip before each of its rebases.
+    /// The tips of its own before each of its rebases, and before a reset to a
+    /// newer remote copy of it.
     pub moved: BTreeSet<Sha>,
 }
 
@@ -208,6 +212,9 @@ pub trait Git {
     fn own_merges(&self, rev: &str, not: &[String]) -> Result<Vec<(Sha, Vec<String>)>>;
     /// Local branches whose tip is in `rev`'s history.
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
+    /// The branches of `remote`, each with its tip, whose tip is in `rev`'s
+    /// history and not in that of `not`.
+    fn copies_within(&self, remote: &str, rev: &str, not: &str) -> Result<Vec<(String, Sha)>>;
     /// A branch's log, newest first: each tip it had, and what moved it there.
     fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>>;
     /// Per branch, the tips it had before a rebase or an amend, as its log has

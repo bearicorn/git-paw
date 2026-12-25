@@ -58,7 +58,7 @@ the branches built on them. The [landing guide](user-guide/landing.md) walks thr
 | `--all` | Takes every branch a bare `land` would take, without asking. |
 | `--dry-run` | Prints the plan and changes nothing. |
 | `--into <branch>` | Lands on this branch. With one branch it always applies; with several it moves only those that would land on the default branch, so a fix whose type lands on `release` still goes there. In host mode a stacked branch still targets its parent, unless you name only the child and it has no recorded parent yet. A branch held on the way or not reached before the run stopped, and a request already opened there, keep that target in later runs, until another `--into` moves them. Refuses with exit 2 when the branch doesn't exist (on the remote, in host mode). |
-| `--force` | Lands a named branch although its worktree has untracked files, or its checks leave some or change tracked ones, leaving all of that out. It never overrides another hold or a refusal. |
+| `--force` | Lands a named branch although its worktree has untracked files, or its checks leave some, leaving them out. Tracked files its checks change are left out too when the branch is checked out nowhere; in its own worktree they still hold it. It never overrides another hold or a refusal. |
 | `--rewrite-remote` | Allows a force-push, with a lease, that rewrites commits on the remote copy git-paw didn't push, or a push that puts back commits someone took out of it. Without it, git-paw asks at a terminal before such a rewrite and skips the branch off one; a branch whose commits were taken out is held, at a terminal too. Commits the local branch lacks are never overwritten. |
 | `--json` | Prints one JSON document on stdout. |
 
@@ -135,7 +135,7 @@ Each item in `plan.items` has `branch`, `tip`, `branch_type`, `target`, `why`, `
 `ahead`, `behind`, `forecast` (`target_conflicts`, `collides_with`, `overlaps_with`,
 `conflict_paths`), `restack_after`, `carries` (the branches whose commits go along though its target
 lacks them: unlanded ones it is built on that this landing leaves out, and one others land on, such
-as `main` for a fix to `release` made from it), `leaves_out` (branches whose commits it has that
+as `main` for a fix to `release` made from it; one only the remote has as `origin/<branch>`), `leaves_out` (branches whose commits it has that
 landed there before and were undone or changed since: they stay out), `drops` (the commit its rebase
 starts after, when that has work which the branch it was built on lost since, such as by an amend:
 that stays out too; else `null`), `changes_config` (it changes
@@ -222,7 +222,7 @@ path is the last line it prints, so `cd "$(git paw provision feat/login | tail -
 | `--name <slug>` | Builds the branch name from a type's `name` template; the name is made lower-case and slugged, so `"Login Page"` gives `feat/login-page`. Refuses a name the remote has a branch of, as of the last fetch. Needs `--type`. |
 | `--type <type>` | The branch type for `--name`. Needs `--name`. |
 | `--remove <path>` | Undoes the setup of the worktree at this path: runs `on_remove`, unlinks shared folders, frees the port slot and drops git-paw's record. |
-| `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes or something `clean` would keep it for, and deletes the branch when git-paw created it, it has landed and no others land on it. |
+| `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes or something `clean` would keep it for, and deletes the branch when git-paw created it, it has landed, on its own target or the default branch too unless `[land] keep_until_target` is `false`, and no others land on it. |
 | `--json` | Prints one JSON document on stdout. |
 
 New worktrees go under `[worktree] location`, by default `.git-paw/worktrees/<id>`, where the id is
@@ -339,9 +339,9 @@ branch that hasn't landed.
 | `--json` | Prints one JSON document on stdout. |
 
 With no names, it cleans every branch git-paw follows that has landed. One that landed only on another
-branch than its own target, such as `staging` with `--into`, stays until its own target has the work
-too; `[land] keep_until_target = false` cleans it at once, and so does naming it, or `--all`. A branch has landed when
-git-paw recorded it so, when its request merged (host mode asks `[land] state`, since a squash merge
+branch than its own target, such as `staging` with `--into`, stays until its own target or the default
+branch has the work too; `[land] keep_until_target = false` cleans it at once, and so does naming it,
+or `--all`. A branch has landed when git-paw recorded it so, when its request merged (host mode asks `[land] state`, since a squash merge
 leaves the tip out of the target), or when its tip is in its target and it has commits of its own. A
 branch with commits since it landed has not landed, nor, unless you name it, has one held on its way
 to where `--into` sent it, until it gets there. In local mode neither has one whose landing you

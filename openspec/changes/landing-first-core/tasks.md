@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,856, over by the fixes under 10.2 ah to
-      em, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,980, over by the fixes under 10.2 ah to
+      fi, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -395,6 +395,23 @@
   - [x] eu. A landing doesn't crash when git has deleted the commit a parent landed as.
   - [x] ev. A check that edits tracked files, and a name used again after its branch merged, are told as
         what they are.
+
+      From the eighteenth round, each with a test:
+  - [x] ew. What an amend took out of a parent stays out of its child also when the parent reached
+        `main` by way of `staging`.
+  - [x] ex. And when the child was fetched at its parent's tip, or its name is the end of its parent's.
+  - [x] ey. A parent reset to a colleague's amend stays the parent, and the old version stays out.
+  - [x] ez. A commit taken out of a request stays out after the host merged the target in.
+  - [x] fa. Only the logs of the remote copies of branches here are read.
+  - [x] fb. A branch that was on its own target before it went to another is done.
+  - [x] fc. `git paw clean` undoes the setup of a worktree deleted by hand, though its branch stays.
+  - [x] fd. The plan names a branch that only the remote has and that goes along.
+  - [x] fe. A child another clone restacked and merged has no commits left to land.
+  - [x] ff. In host mode the plan names the earlier version a child leaves out also when the child has no
+        request yet.
+  - [x] fg. An `--into` that moves none of several branches is told.
+  - [x] fh. A child landed alone keeps the work of its amended parent.
+  - [x] fi. A landing whose commit git threw away since stops neither `clean` nor `status`.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.
