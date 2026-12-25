@@ -82,7 +82,7 @@ the plan:
 - a branch whose request someone else opened, once git-paw knows your login from a request it opened;
 - a branch whose target doesn't exist, with what to do about it;
 - a branch whose name matches two types;
-- in local mode, a branch you gave up with `git paw clean <branch>`, until it gets another commit or a
+- in local mode, a branch you gave up with `git paw clean`, until it gets another commit or a
   worktree from `git paw provision`;
 - a branch with nothing to land, and a branch built on one left out.
 
@@ -331,8 +331,8 @@ branch that hasn't landed.
 
 | Argument or flag | Does |
 |---|---|
-| `<branch>...` | Cleans these branches, landed or not. A branch that hasn't landed keeps its branch, and git-paw stops following it: only naming it lands it, until it gets another commit. |
-| `--all` | Cleans every branch git-paw follows, landed or not. |
+| `<branch>...` | Cleans these branches, landed or not. A branch that hasn't landed keeps its branch, and git-paw stops following it: a bare `land` in local mode leaves it out until it gets another commit or a worktree from `git paw provision`. |
+| `--all` | Cleans every branch git-paw follows, landed or not. One that hasn't landed is given up, as when you name it. |
 | `--force` | Removes worktrees with uncommitted changes without asking. |
 | `--json` | Prints one JSON document on stdout. |
 

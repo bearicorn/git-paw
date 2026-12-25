@@ -206,6 +206,24 @@ fn a_target_edited_while_the_gate_ran_is_not_overwritten() {
 }
 
 #[test]
+fn a_target_that_moved_while_the_gate_ran_says_to_land_again() {
+    let r = Repo::new();
+    r.config(GATED);
+    r.branch("feat/x", "x.txt", "x\n");
+    let f = Fakes::default();
+    let main = r.dir.clone();
+    f.procs.on(&["run-tests"], move |_, _| {
+        let made = ["commit", "-q", "--allow-empty", "-m", "meanwhile"];
+        super::later::by_hand(&main, &made);
+        exits(0, "")
+    });
+    let (_, doc) = land(&r, &f, &args(&["feat/x"]));
+    let says = doc["outcomes"][0]["detail"].as_str().unwrap();
+    assert!(says.contains("moved while its checks ran"), "{says}");
+    assert!(!says.contains("--no-ff"), "{says}");
+}
+
+#[test]
 fn a_failed_setup_holds_the_branch_and_runs_no_check() {
     let r = Repo::new();
     r.config(&GATED.replace("[verify]\n", "[verify]\nsetup = [\"install\"]\n"));

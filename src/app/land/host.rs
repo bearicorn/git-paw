@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::attempt::{Journaled, Want, prepare, stop_on_signal};
-use super::plan::{Item, Plan, lasting, none_left, on_record, target_ref, targets, undone};
+use super::plan::{Item, Plan, lasting, on_record, target_ref, targets, undone};
 use super::type_target;
 use super::{Outcome, Went, each, hold, hold_as_is, kept, short, tip_before};
 use crate::app::Env;
@@ -364,6 +364,14 @@ fn dead_end(
     Ok(match r.state {
         State::Merged => match went_on(env, rec, r, local)? {
             Ok(true) => Ok(None),
+            Ok(false)
+                if lacks_head(env, rec, r, local)? && went_on_there(env, &rec.branch, local)? =>
+            {
+                let remote = arg(&env.loaded.config.land.remote);
+                Err(format!(
+                    "its request merged into {into}, which goes no further, with commits this clone lacks: run `git pull --rebase {remote} {b}` in it, then `git paw land {b}`"
+                ))
+            }
             Ok(false) if lacks_head(env, rec, r, local)? => Err(format!(
                 "its request merged into {into}, which goes no further, with commits this clone lacks: add those from {into} to it, then run `git paw clean {b}` and `git paw land {b}` to open a new request"
             )),
@@ -407,6 +415,13 @@ fn past_dead_end(
         rec.request = None;
         (Pick::None, why)
     }))
+}
+
+/// Whether the remote copy of `b` has commits the branch, at `local`, lacks:
+/// another clone went on with it.
+fn went_on_there(env: &Env, b: &str, local: &str) -> Result<bool> {
+    let copy = copy_of(env, b)?;
+    Ok(copy.is_some_and(|c| env.git.lacking(local, &c, None).is_ok_and(|n| n > 0)))
 }
 
 /// Whether a merged request held commits of others that the branch, now at
@@ -764,16 +779,16 @@ fn landed_there(env: &Env, rec: &BranchRec, target: &str, local: &str) -> Result
 }
 
 /// The branch an open request goes into when that is neither the target nor a
-/// branch git-paw has on record, and the branch at `local` holds commits of it:
-/// a stack made in another clone, or by hand. The inner error is why that isn't
-/// known.
+/// branch git-paw has on record, and the branch at `local` holds commits of it
+/// or is new to this clone; true with it when it is a parent, of a stack made in
+/// another clone or by hand. The inner error is why that isn't known.
 fn found_parent(
     env: &Env,
     rec: &BranchRec,
     picked: &Pick,
     on: &Below,
     local: &str,
-) -> Result<std::result::Result<Option<String>, String>> {
+) -> Result<std::result::Result<Option<(String, bool)>, String>> {
     let open = match picked {
         Pick::One(r, _) if r.state == State::Open => r.target.clone(),
         _ => None,
@@ -805,16 +820,13 @@ fn found_parent(
         },
         None => false,
     };
-    // Rewritten since, a parent shares no commit with a branch new to this
-    // clone, but the branch holds what it was, amended or not.
-    let old = || {
-        let to = target_ref(env, &on.target);
-        let was = env.git.fork_point(&target_ref(env, &into), local)?;
-        let was = was.filter(|w| !env.git.is_ancestor(w, &to).unwrap_or(true));
-        Ok::<_, PawError>(was.is_some() || !none_left(env, local, &copy, &to)?)
-    };
+    // Rewritten since, a parent shares nothing with a branch new to this clone.
+    // Whoever sent it elsewhere on purpose looks the same: it stays there.
     let new = rec.target.is_none() && !rec.was_on(&into);
-    Ok(Ok((shared || new && old()?).then_some(into)))
+    if !(shared || new) {
+        return Ok(Ok(None));
+    }
+    Ok(is_parent(env, rec, &into)?.map(|parent| Some((into, parent))))
 }
 
 /// The commit under the merges a host put on a branch's remote copy, now at
@@ -868,9 +880,17 @@ fn sits(
     if args.into.is_none() {
         match found_parent(env, rec, &picked, &on, local)? {
             Ok(None) => {}
-            Ok(p) => {
-                rec.parent = p;
+            Ok(Some((p, true))) => {
+                rec.parent = Some(p);
                 on = below(env, item, rec, local, known, from)?;
+            }
+            Ok(Some((target, false))) => {
+                rec.target = Some(target.clone());
+                let there = Item {
+                    target,
+                    ..item.clone()
+                };
+                on = below(env, &there, rec, local, known, from)?;
             }
             Err(why) => return Ok(Err(why)),
         }
@@ -1120,10 +1140,11 @@ pub(super) fn plan_step(
         }
     };
     note_step(known, b, &l.action);
-    if l.parent.is_some() && item.parent.is_none() {
+    let sent = l.target != item.target && l.rec.target.as_ref() == Some(&l.target);
+    if item.parent.is_none() && (l.parent.is_some() || sent) {
         (item.target, item.parent) = (l.target.clone(), l.parent.clone());
         item.why = "its request goes there".into();
-        item.carries.clear();
+        item.carries.retain(|_| l.parent.is_none());
     }
     (item.past, item.carries) = (item.carries.drain(..)).partition(|c| l.past.contains(c));
     if let (HostAction::Push { rebase: true, .. }, Some(start)) = (&l.action, &l.upstream) {

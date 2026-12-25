@@ -81,6 +81,29 @@ fn blocked(env: &Env, item: &Item, at: &std::path::Path, files: Vec<String>) -> 
     o
 }
 
+/// Fast-forwards the target from `was` to `tip`, where it is checked out or as
+/// a ref; the inner error is the hold.
+fn forward(
+    env: &Env,
+    item: &Item,
+    was: &Sha,
+    tip: &Sha,
+) -> Result<std::result::Result<(), Outcome>> {
+    let target_ref = format!("refs/heads/{}", item.target);
+    let done = match in_the_way(env, item, was, tip)? {
+        Err(o) => return Ok(Err(o)),
+        Ok(Some(at)) => env.git.merge_ff(&at, tip),
+        Ok(None) => env.git.update_ref(&target_ref, tip, Some(was)),
+    };
+    let Err(e) = done else { return Ok(Ok(())) };
+    let why = if env.git.tip(&target_ref)?.as_ref() == Some(was) {
+        format!("{} couldn't be fast-forwarded: {e}", item.target)
+    } else {
+        format!("{} moved while its checks ran; land again", item.target)
+    };
+    Ok(Err(Outcome::held(&item.branch, why)))
+}
+
 fn one<'e>(
     env: &'e Env,
     args: &LandArgs,
@@ -147,25 +170,7 @@ fn one<'e>(
         Err(o) => return Ok(o),
     };
     let tip = a.tip.clone();
-    // Fast-forward the target, where it is checked out or as a ref.
-    let moved = match in_the_way(env, item, &target_tip, &tip)? {
-        Err(o) => Err(o),
-        Ok(Some(at)) => env.git.merge_ff(&at, &tip).map_err(|e| {
-            Outcome::held(
-                b,
-                format!("{} couldn't be fast-forwarded: {e}", item.target),
-            )
-        }),
-        Ok(None) => env
-            .git
-            .update_ref(&target_ref, &tip, Some(&target_tip))
-            .map_err(|_| {
-                Outcome::held(
-                    b,
-                    format!("{} moved while its checks ran; land again", item.target),
-                )
-            }),
-    };
+    let moved = forward(env, item, &target_tip, &tip)?;
     if let Err(mut o) = moved {
         o.detail
             .push_str(" (the branch stays rebased, and its gate's result is kept)");

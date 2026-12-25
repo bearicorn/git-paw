@@ -53,7 +53,13 @@ impl SystemGit {
         for v in REPO_VARS {
             cmd.env_remove(v);
         }
-        cmd.args(args)
+        // With `log.showSignature` on, signatures come between the lines read.
+        let sub = args.iter().position(|a| !a.starts_with("--"));
+        let (first, rest) = args.split_at(sub.map_or(0, |i| i + 1));
+        let logs = matches!(first.last(), Some(&("log" | "show")));
+        cmd.args(first)
+            .args(logs.then_some("--no-show-signature"))
+            .args(rest)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -193,7 +199,7 @@ impl SystemGit {
     /// the lines that say where; none for a merge. Compared byte for byte:
     /// git's own patch ids leave out spacing, which can be all a commit is for.
     fn patches(&self, from: &str, to: &str, not: Option<&str>) -> Result<Vec<Option<Vec<u8>>>> {
-        let mut args = vec!["-c", "log.showSignature=false", "log", "--format=commit %P"];
+        let mut args = vec!["log", "--format=commit %P"];
         args.extend([
             "-p",
             "--binary",
@@ -747,8 +753,8 @@ impl Git for SystemGit {
     fn reverts(&self, rev: &str, not: &str) -> Result<Vec<Sha>> {
         let says = "This reverts commit ";
         let grep = format!("--grep=^{says}");
-        let args = ["log", "-z", "--format=%H%n%B", &grep, rev, "--not", not];
-        let out = self.run(&[&args[..], &["--"]].concat())?;
+        let args = ["log", "-z", "--format=%H%n%B", "--basic-regexp", &grep, rev];
+        let out = self.run(&[&args[..], &["--not", not, "--"]].concat())?;
         let mut undone: Vec<Sha> = Vec::new();
         // Newest first, so one that was reverted itself is known by then.
         for one in out.split('\0') {
@@ -1118,6 +1124,32 @@ mod tests {
         let git = SystemGit::new(&r.dir);
         assert_eq!(git.dropped("one", "two", None).unwrap(), 1);
         assert_eq!(git.dropped("two", "one", None).unwrap(), 0);
+    }
+
+    #[test]
+    fn signatures_shown_in_logs_change_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = crate::testing::Repo::new();
+        // Signs and checks the way gpg does, with its words on stderr.
+        let gpg = r.tmp.path().join("gpg");
+        let script = "#!/bin/sh\ncat >/dev/null\ncase \" $* \" in\n*' --verify '*) echo '[GNUPG:] GOODSIG 0 Me'; echo 'gpg: Good signature' >&2 ;;\n*) printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nabc\\n-----END PGP SIGNATURE-----\\n'; echo '[GNUPG:] SIG_CREATED D' >&2 ;;\nesac\n";
+        std::fs::write(&gpg, script).unwrap();
+        std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.git(&["config", "gpg.program", gpg.to_str().unwrap()]);
+        r.git(&["config", "log.showSignature", "true"]);
+        r.git(&["checkout", "-q", "-b", "feat/a"]);
+        r.write("one.txt", "one\n");
+        r.git(&["add", "one.txt"]);
+        r.git(&["commit", "-q", "-S", "-m", "one"]);
+        let one = r.tip("feat/a");
+        r.git(&["revert", "--no-edit", "-S", "HEAD"]);
+        assert!(r.git(&["log", "-1"]).contains("gpg: Good signature"));
+        let git = SystemGit::new(&r.dir);
+        let made = [(r.tip("feat/a"), Move::Made), (one.clone(), Move::Made)];
+        assert_eq!(git.moves("feat/a").unwrap()[..2], made);
+        assert_eq!(git.dropped("main", "feat/a", None).unwrap(), 2);
+        assert_eq!(git.reverts("feat/a", "main").unwrap(), [one]);
+        assert_eq!(git.lacking("main", "feat/a", None).unwrap(), 2);
     }
 
     #[test]

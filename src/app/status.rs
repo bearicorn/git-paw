@@ -10,12 +10,12 @@ use crate::app::Env;
 use crate::app::checks::{kept, word};
 use crate::app::land::host::{next_action, request_of};
 use crate::app::land::plan::{
-    Item, Look, forecast, lasting, moved_off, no_target, on_record, others, own_target, target_ref,
-    under,
+    Item, Look, Names, forecast, lasting, moved_off, no_target, on_record, others, own_target,
+    sent_parent, target_ref, under,
 };
 use crate::app::land::{bound, files_line, has_landed, target_of};
 use crate::app::leftovers::{self, Kind};
-use crate::app::records::{BranchRec, HoldKind, Worktrees, depth, logins};
+use crate::app::records::{BranchRec, GivenUp, HoldKind, Worktrees, depth, logins};
 use crate::app::worktree::in_use;
 use crate::args::StatusArgs;
 use crate::config::Mode;
@@ -24,7 +24,7 @@ use crate::core::requests::{Pick, Request, State};
 use crate::core::verify::Outcome;
 use crate::error::{Exit, PawError, Result};
 use crate::output::Output;
-use crate::ports::WorktreeEntry;
+use crate::ports::{Sha, WorktreeEntry};
 use crate::util::{arg, format_duration, names};
 
 /// One branch on the board.
@@ -205,21 +205,12 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
     let mut known = BTreeMap::new();
     let mut parents_first = names;
     parents_first.sort_by_cached_key(|b| depth(&followed, b));
+    let on = all_under(env, &parents_first)?;
+    let given_up = GivenUp::load(&*env.store).unwrap_or_default().tips;
     for b in parents_first {
         let rec = BranchRec::load(&*env.store, &b)?;
         let tip = env.tip_of(&b)?.unwrap_or_default();
-        let target = match &rec.into {
-            Some(t) if env.git.tip(&target_ref(env, t))?.is_some() => t.clone(),
-            // What it got since goes where `land` takes it, not where it landed.
-            _ if rec.landed && !rec.landed_at(&tip) && rec.parent.is_none()
-                || moved_off(env, &rec)? =>
-            {
-                let kind = env.kind_of(&b)?.unwrap_or(None);
-                own_target(env, &rec, kind.as_deref(), &env.loaded.base_name()?)
-            }
-            _ => target_of(env, &rec)?,
-        };
-        let parent = on_record(env, &rec)?;
+        let (target, parent) = goes_to(env, &rec, &tip, on.get(&b))?;
         let picked = match &offline {
             _ if !host => Ok(Pick::None),
             Some(why) => Err(why.clone()),
@@ -267,6 +258,11 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
         (row.sent, row.placed) = (sent, placed);
         row.by_name |= theirs.is_some();
         row.next = next_step(&row, action.as_ref());
+        let made = recs.list.iter().any(|w| w.branch == b);
+        let dropped = !made && !followed.iter().any(|r| r.branch == b);
+        if dropped && given_up.get(&b) == Some(&tip) && row.next.starts_with("git paw land ") {
+            row.next = format!("you gave it up; to land it after all: {}", row.next);
+        }
         rows.push(row);
         looks.push(Look {
             branch: b,
@@ -275,12 +271,38 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
             parent,
         });
     }
-    note_others(env, &mut rows, looks)?;
+    note_others(env, &mut rows, looks, &on)?;
     rows.sort_by(|a, b| {
         let key = |r: &Row| (r.hold.is_none(), r.landed);
         key(a).cmp(&key(b)).then_with(|| a.branch.cmp(&b.branch))
     });
     Ok(rows)
+}
+
+/// Where `land` would take a branch, and the parent it is stacked on.
+fn goes_to(
+    env: &Env,
+    rec: &BranchRec,
+    tip: &Sha,
+    under: Option<&Vec<String>>,
+) -> Result<(String, Option<String>)> {
+    if env.loaded.config.land.mode == Mode::Host
+        && rec.parent.is_some()
+        && let Some(under) = under
+        && let Some(p) = sent_parent(env, &rec.branch, under, &BTreeMap::new())?
+    {
+        return Ok((p.clone(), Some(p)));
+    }
+    let target = match &rec.into {
+        Some(t) if env.git.tip(&target_ref(env, t))?.is_some() => t.clone(),
+        // What it got since goes where `land` takes it, not where it landed.
+        _ if rec.landed && !rec.landed_at(tip) && rec.parent.is_none() || moved_off(env, rec)? => {
+            let kind = env.kind_of(&rec.branch)?.unwrap_or(None);
+            own_target(env, rec, kind.as_deref(), &env.loaded.base_name()?)
+        }
+        _ => target_of(env, rec)?,
+    };
+    Ok((target, on_record(env, rec)?))
 }
 
 /// Why a branch's request can't be told, when it can't.
@@ -383,9 +405,26 @@ fn row(
     })
 }
 
+/// Under each branch still to land, the ones it is built on.
+fn all_under(env: &Env, names: &[String]) -> Result<Names> {
+    let (mut tips, mut within) = (BTreeMap::new(), Names::new());
+    if env.loaded.base.is_none() {
+        return Ok(within);
+    }
+    for b in names {
+        let tip = env.tip_of(b)?.unwrap_or_default();
+        if BranchRec::load(&*env.store, b)?.landed_at(&tip) {
+            continue;
+        }
+        within.insert(b.clone(), env.git.branches_within(&tip)?);
+        tips.insert(b.clone(), tip);
+    }
+    under(env, &tips, &within)
+}
+
 /// Adds what each branch still to land collides with, and under each held
 /// one those built on it, which wait for it.
-fn note_others(env: &Env, rows: &mut [Row], mut looks: Vec<Look>) -> Result<()> {
+fn note_others(env: &Env, rows: &mut [Row], mut looks: Vec<Look>, on: &Names) -> Result<()> {
     looks.retain(|l| {
         rows.iter()
             .any(|r| r.branch == l.branch && !r.landed && r.ahead > 0)
@@ -402,16 +441,15 @@ fn note_others(env: &Env, rows: &mut [Row], mut looks: Vec<Look>) -> Result<()> 
             held.push(rec.branch);
         }
     }
-    let tips = looks.iter().map(|l| (l.branch.clone(), l.tip.clone()));
-    let on = under(env, &tips.collect(), &within)?;
     for r in rows {
         if let Some(s) = standing.get(&r.branch) {
             r.target_conflicts.clone_from(&s.target_conflicts);
             r.collides_with.clone_from(&s.collides_with);
         }
         if r.hold.is_some() {
-            let on_it = on.iter().filter(|(_, under)| under.contains(&r.branch));
-            r.waiting = on_it.map(|(b, _)| b.clone()).collect();
+            let on_it = looks.iter().map(|l| &l.branch);
+            let on_it = on_it.filter(|b| on.get(*b).is_some_and(|u| u.contains(&r.branch)));
+            r.waiting = on_it.cloned().collect();
         } else if let Some(p) = on
             .get(&r.branch)
             .and_then(|u| u.iter().find(|p| held.contains(p)))

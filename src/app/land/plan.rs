@@ -25,7 +25,7 @@ use crate::ports::{BranchInfo, Move, Sha};
 use crate::util::{arg, names as listed};
 
 /// For each branch, some others.
-type Names = BTreeMap<String, Vec<String>>;
+pub type Names = BTreeMap<String, Vec<String>>;
 
 /// One branch in the plan.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -458,9 +458,9 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
     }
     if host && args.into.is_none() {
         for c in &cands {
-            if !stack.contains_key(&c.name)
-                && let Some(p) = sent_parent(env, &c.name, &on[&c.name], &tips, &into)?
-            {
+            // One put in between, or that this was moved onto, comes before
+            // the one on record.
+            if let Some(p) = sent_parent(env, &c.name, &on[&c.name], &tips)? {
                 stack.insert(c.name.clone(), p);
             }
         }
@@ -519,7 +519,15 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             .filter(|x| !arrived(env, x, &t.branch, &told))
             .cloned()
             .collect();
-        carries.extend(strays);
+        match stack.get(b).filter(|_| host) {
+            // Its request is into its parent, so what that has doesn't go.
+            Some(p) => {
+                let mut below = env.git.branches_within(&at(p)).unwrap_or_default();
+                below.extend(chain(env, p)?);
+                carries.retain(|x| !below.contains(x));
+            }
+            None => carries.extend(strays),
+        }
         items.push(Item {
             branch: b.clone(),
             tip: tips[b].clone(),
@@ -535,11 +543,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             under: under.remove(b).unwrap_or_default(),
             into: into_for(&own[b]).map(Into::into),
             past: Vec::new(),
-            carries: match stack.get(b) {
-                // Its request is into its parent, so only its own commits go.
-                Some(_) if host => Vec::new(),
-                _ => carries,
-            },
+            carries,
             leaves_out: Vec::new(),
             changes_config: changed
                 .get(b)
@@ -561,10 +565,8 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         }
     }
     for i in &mut items {
-        for b in reverted(env, &i.target, &i.tip)? {
-            if !i.leaves_out.contains(&b) {
-                i.leaves_out.push(b);
-            }
+        if !i.leaves_out.contains(&i.branch) && reverted(env, &i.branch, &i.target, &i.tip)? {
+            i.leaves_out.push(i.branch.clone());
         }
     }
     let mut others = Vec::new();
@@ -659,29 +661,28 @@ pub fn undone(env: &Env, target: &str, start: &str) -> Result<Vec<String>> {
     Ok(found)
 }
 
-/// The branches that landed on `target` under `tip` as they were, and that a
-/// commit there reverted since: a rebase doesn't bring them back.
-fn reverted(env: &Env, target: &str, tip: &str) -> Result<Vec<String>> {
+/// Whether work of `b`, whose tip is `tip`, landed on `target` as it was and a
+/// commit there reverted it since: a rebase doesn't bring it back.
+fn reverted(env: &Env, b: &str, target: &str, tip: &str) -> Result<bool> {
     let on = target_ref(env, target);
     if env.git.tip(&on)?.is_none() {
-        return Ok(Vec::new());
+        return Ok(false);
     }
-    let within = |sha: &Sha| env.git.is_ancestor(sha, tip).unwrap_or(false);
     let gone = env.git.reverts(&on, tip)?;
-    let mut found = Vec::new();
-    let before = Landed::load(&*env.store)?.list.into_iter().rev();
-    for l in before.filter(|l| l.target == target).take(50) {
-        if gone.is_empty() || found.contains(&l.branch) || !within(&l.tip) {
-            continue;
-        }
-        let moves = env.git.moves(&l.branch)?;
-        let made = |sha: &Sha| moves.iter().any(|(s, how)| s == sha && *how == Move::Made);
-        let own = rebased_own(env, &moves);
-        if gone.iter().any(|sha| made(sha) || own.contains(sha)) {
-            found.push(l.branch);
-        }
+    if gone.is_empty() {
+        return Ok(false);
     }
-    Ok(found)
+    let moves = env.git.moves(b)?;
+    let rebased = rebased_own(env, &moves);
+    let made = |sha: &Sha| moves.iter().any(|(s, how)| s == sha && *how == Move::Made);
+    let its = |sha: &Sha| {
+        (made(sha) || rebased.contains(sha)) && env.git.is_ancestor(sha, tip).unwrap_or(false)
+    };
+    Ok(gone.iter().any(|sha| {
+        // A reverted merge took back what it had merged.
+        let merged = env.git.tip(&format!("{sha}^2")).unwrap_or(None);
+        its(sha) || merged.is_some_and(|sha| its(&sha))
+    }))
 }
 
 /// The commits its rebases made on a branch: what one left as it was isn't the
@@ -750,18 +751,20 @@ fn chain(env: &Env, b: &str) -> Result<Vec<String>> {
     Ok(all)
 }
 
-/// The branch a child that has no request yet is built on, when this landing
+/// The branch a child is built on that has no request yet, or one into its
+/// parent on record, when this landing
 /// doesn't take that one but its request is on the host: the child's goes into
 /// it. None when the child has the commits of a second one that isn't under
 /// the first, or when others land on it, so that it stays.
-fn sent_parent(
+pub fn sent_parent(
     env: &Env,
     child: &str,
     on: &[String],
     tips: &BTreeMap<String, Sha>,
-    into: &str,
 ) -> Result<Option<String>> {
-    if BranchRec::load(&*env.store, child)?.request.is_some() {
+    let into = target_ref(env, &env.loaded.base_name()?);
+    let rec = BranchRec::load(&*env.store, child)?;
+    if rec.request.is_some() && rec.parent.is_none() {
         return Ok(None);
     }
     let mut best = None;
@@ -770,8 +773,9 @@ fn sent_parent(
         let sent = rec.request.is_some() && !rec.pushed.is_empty();
         // One it took in itself, such as its own child, isn't under it.
         let above = chain(env, p)?.iter().any(|b| b == child);
-        if sent && !above && !tips.contains_key(p) && !lasting(env, p)? {
-            let (ahead, _) = env.git.ahead_behind(&format!("refs/heads/{p}"), into)?;
+        if sent && !above && env.tip_of(p)?.is_some() && !tips.contains_key(p) && !lasting(env, p)?
+        {
+            let (ahead, _) = env.git.ahead_behind(&format!("refs/heads/{p}"), &into)?;
             best = best.max(Some((ahead, p.clone())));
         }
     }
@@ -881,11 +885,19 @@ fn taken_out(env: &Env, now: &str, old: &str, into: &str) -> Result<bool> {
 }
 
 /// Whether none of the commits up to `old`, beyond `into`, is in `now` under
-/// another id, amended or not.
-pub fn none_left(env: &Env, now: &str, old: &str, into: &str) -> Result<bool> {
+/// another id, amended or not, or squashed.
+fn none_left(env: &Env, now: &str, old: &str, into: &str) -> Result<bool> {
     let all = env.git.commits(old, &[into.to_string()])?.len();
-    Ok(env.git.lacking(now, old, Some(into))? == all
-        && env.git.dropped(now, old, Some(into))? == all)
+    if env.git.lacking(now, old, Some(into))? != all
+        || env.git.dropped(now, old, Some(into))? != all
+    {
+        return Ok(false);
+    }
+    let has = |at: &str| {
+        let with = env.git.merge_tree(at, old)?.tree;
+        Ok::<_, PawError>(with.is_some() && with == env.git.merge_tree(at, at)?.tree)
+    };
+    Ok(!has(now)? || has(into)?)
 }
 
 /// A branch's log since it landed; empty when that isn't in it. A host may have
@@ -933,7 +945,8 @@ pub fn on_record(env: &Env, rec: &BranchRec) -> Result<Option<String>> {
     })
 }
 
-/// Whether the person rebased a branch off the parent on record, onto its target.
+/// Whether the person rebased a branch off the parent on record, onto its
+/// target or another branch.
 pub fn moved_off(env: &Env, rec: &BranchRec) -> Result<bool> {
     let (Some(was), Some(tip)) = (&rec.parent_tip, env.tip_of(&rec.branch)?) else {
         return Ok(false);
@@ -950,9 +963,29 @@ pub fn moved_off(env: &Env, rec: &BranchRec) -> Result<bool> {
     let moves = env.git.moves(&rec.branch)?;
     let last = moves.into_iter().find(|(_, how)| *how != Move::Made);
     Ok(match last {
-        Some((_, Move::Rebased(onto))) => env.git.is_ancestor(&onto, &to).unwrap_or(false),
+        Some((_, Move::Rebased(onto))) => {
+            env.git.is_ancestor(&onto, &to).unwrap_or(false) || others_work(env, rec, &onto, &to)?
+        }
         _ => false,
     })
+}
+
+/// Whether `onto`, which a branch was rebased onto, was made on another branch
+/// than itself and the parent on record. One that only sits on the parent, such
+/// as another child of it, tells nothing.
+fn others_work(env: &Env, rec: &BranchRec, onto: &Sha, to: &str) -> Result<bool> {
+    for b in env.git.sharing(onto, &[to.to_string()])? {
+        let made = |(sha, how): &(Sha, Move)| match how {
+            _ if sha != onto => false,
+            Move::Rebased(on) => on != onto,
+            how => *how == Move::Made,
+        };
+        if b != rec.branch && Some(&b) != rec.parent.as_ref() && env.git.moves(&b)?.iter().any(made)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// For each candidate, the other unlanded branches it is built on: their

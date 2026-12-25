@@ -329,6 +329,7 @@ others SHALL still land.
 - **GIVEN** a branch that landed as it was, `git revert` of its commit on `main`, and a commit on the branch since
 - **WHEN** the plan for it is shown
 - **THEN** it says that the reverted commit stays out, and no longer once that revert is reverted
+- **AND** it says the same when `git revert -m 1` took back the merge that landed it, and nothing on a branch cut from `main` in between
 
 #### Scenario: Somebody's merge in the target
 
@@ -539,11 +540,23 @@ after 10 minutes for a fetch or 60 for the rest.
 - **WHEN** `feat/b` is landed
 - **THEN** it is still stacked on `feat/a`: in host mode its request stays there, and in local mode it waits while `feat/a` is held
 
-#### Scenario: A request into an unrelated branch
+#### Scenario: A child squashed with its parent's commits
 
-- **GIVEN** a clone that never landed `feat/a`, whose request someone opened into `qa`, which it isn't built on
+- **GIVEN** host mode, `feat/b` stacked on `feat/a`, squashed into one commit with a new message and rebased onto `main`
+- **WHEN** both are landed and `feat/a` is held
+- **THEN** `feat/b` waits for it
+
+#### Scenario: A child moved onto another branch
+
+- **GIVEN** `feat/b` stacked on `feat/a`, and `git rebase --onto feat/x feat/a` run in it, where `feat/x` has a request of its own
+- **WHEN** `git paw land feat/b` runs
+- **THEN** its request goes into `feat/x`
+
+#### Scenario: A request somebody else sent elsewhere
+
+- **GIVEN** a clone that never landed `feat/a`, whose request somebody opened into `release`, which no branch type names
 - **WHEN** `git paw land feat/a` runs
-- **THEN** its request goes into `main`
+- **THEN** its request stays there, and `--into main` moves it
 
 #### Scenario: A clone behind the request's branch
 
