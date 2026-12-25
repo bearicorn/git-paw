@@ -10,7 +10,9 @@ use crate::adapters::REPO_VARS;
 use crate::adapters::clock_sys::awake_now;
 use crate::adapters::procs_unix::{Pump, Signals, drain};
 use crate::error::{PawError, Result};
-use crate::ports::{BranchInfo, Git, Lease, MergeTree, Move, RebaseOutcome, Sha, WorktreeEntry};
+use crate::ports::{
+    BranchInfo, Git, Lease, MergeTree, Move, Past, RebaseOutcome, Sha, WorktreeEntry,
+};
 
 /// Runs `git` in one repository.
 pub struct SystemGit {
@@ -341,9 +343,10 @@ fn parse_worktrees(text: &str) -> Vec<WorktreeEntry> {
     list
 }
 
-/// The tips in a branch's log, newest first, from before its last rebase.
-fn before(log: &[(&str, &str)]) -> Vec<Sha> {
-    let (mut found, mut rebased, mut i) = (Vec::new(), false, 0);
+/// What a branch's log, newest first, says a rebase or an amend replaced.
+fn before(log: &[(&str, &str)]) -> Past {
+    let (mut past, mut i) = (Past::default(), 0);
+    let (mut replaced, mut amended, mut onto) = (false, false, None);
     while let Some((sha, why)) = log.get(i) {
         i += 1;
         // Git's own words only: a commit's subject or a name may say "reset".
@@ -355,12 +358,24 @@ fn before(log: &[(&str, &str)]) -> Vec<Sha> {
             }
             continue;
         }
-        if rebased {
-            found.push((*sha).to_string());
+        let sha = (*sha).to_string();
+        if amended {
+            past.amended.insert(sha.clone());
         }
-        rebased |= matches!(moved(why), Move::Rebased(_));
+        if let Some(onto) = onto.take() {
+            past.rebased = Some((sha.clone(), onto));
+        }
+        if replaced {
+            past.tips.push(sha);
+        }
+        amended = why.starts_with("commit (amend):");
+        if let Move::Rebased(to) = moved(why) {
+            replaced = true;
+            onto = past.rebased.is_none().then_some(to);
+        }
+        replaced |= amended;
     }
-    found
+    past
 }
 
 /// What a line of a branch's log says moved it. A `git pull --rebase` ends in
@@ -371,6 +386,8 @@ fn moved(why: &str) -> Move {
         Move::Made
     } else if why.contains(" (finish): ") {
         Move::Rebased(why.rsplit_once(" onto ").map_or("", |(_, to)| to).into())
+    } else if let Some(from) = why.strip_prefix("branch: Created from ") {
+        Move::Started(from.into())
     } else {
         Move::Other
     }
@@ -656,19 +673,17 @@ impl Git for SystemGit {
             "--no-update-refs",
             "--reapply-cherry-picks",
         ]);
-        // What the target has stays out too, such as commits of it that were
-        // merged into the branch: one that was undone since would come back.
-        let known;
         match upstream {
-            Some(up) => {
-                let tree = format!("{onto}^{{tree}}");
-                let both = ["commit-tree", &tree, "-p", up, "-p", onto, "-m", "known"];
-                known = self.run_in(wt, &both)?;
-                args.extend(["--onto", onto, known.trim()]);
-            }
+            Some(up) => args.extend(["--onto", onto, up]),
             None => args.push(onto),
         }
         self.run_rebase(wt, &args, HOOK_LIMIT)
+    }
+
+    fn joined(&self, onto: &str, up: &str) -> Result<Sha> {
+        let tree = format!("{onto}^{{tree}}");
+        let both = ["commit-tree", &tree, "-p", up, "-p", onto, "-m", "known"];
+        Ok(self.run(&both)?.trim().to_string())
     }
 
     fn rebase_continue(&self, wt: &Path, paths: &[String]) -> Result<RebaseOutcome> {
@@ -867,7 +882,7 @@ impl Git for SystemGit {
         Ok(out.stdout.lines().filter_map(split).collect())
     }
 
-    fn rebased(&self) -> Result<BTreeMap<String, Vec<Sha>>> {
+    fn past(&self) -> Result<BTreeMap<String, Past>> {
         let out = self.raw(
             &self.dir,
             &["log", "-g", "--branches", "--format=%gD%x09%H%x09%gs"],
@@ -1099,12 +1114,25 @@ mod tests {
                 ("2", "commit: b"),
                 ("0", "branch: Created from main"),
             ])
+            .tips
         };
         let all = ["3", "2", "1", "2", "0"];
         for back in ["reset: moving to HEAD~1", "branch: Reset to HEAD~1"] {
             assert_eq!(log(back), ["3", "2", "0"], "{back}");
         }
         assert_eq!(log("commit: reset: moving"), all);
+    }
+
+    #[test]
+    fn the_last_rebase_is_the_one_that_tells_where_a_branch_was_taken_off() {
+        let past = before(&[
+            ("5", "commit: more"),
+            ("4", "rebase (finish): refs/heads/feat/b onto two"),
+            ("3", "commit: b"),
+            ("2", "rebase (finish): refs/heads/feat/b onto one"),
+            ("1", "commit: a"),
+        ]);
+        assert_eq!(past.rebased, Some(("3".into(), "two".into())));
     }
 
     #[test]
@@ -1150,6 +1178,15 @@ mod tests {
         assert_eq!(git.dropped("main", "feat/a", None).unwrap(), 2);
         assert_eq!(git.reverts("feat/a", "main").unwrap(), [one]);
         assert_eq!(git.lacking("main", "feat/a", None).unwrap(), 2);
+        // A signed merge of the target is seen through.
+        let at = r.tip("feat/a");
+        r.git(&["checkout", "-q", "main"]);
+        r.write("m.txt", "m\n");
+        r.commit_all("main moves");
+        r.git(&["checkout", "-q", "feat/a"]);
+        r.git(&["merge", "-q", "--no-edit", "-S", "main"]);
+        let known = [r.tip("main")];
+        assert_eq!(git.under_merges_of("feat/a", &known).unwrap(), at);
     }
 
     #[test]
@@ -1161,7 +1198,8 @@ mod tests {
         };
         r.branch("feat/up", "up.txt", "up\n");
         r.branch("feat/pick", "pick.txt", "pick\n");
-        assert_eq!(step(&["switch", "-qc", "feat/a"]), Move::Other);
+        let started = Move::Started("main".into());
+        assert_eq!(step(&["switch", "-qc", "feat/a", "main"]), started);
         r.write("a.txt", "a\n");
         r.git(&["add", "a.txt"]);
         assert_eq!(step(&["commit", "-qm", "a"]), Move::Made);

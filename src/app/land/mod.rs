@@ -6,7 +6,7 @@ pub mod host;
 mod local;
 pub mod plan;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -335,19 +335,40 @@ fn kept(env: &Env, now: &str, old: &str) -> Result<bool> {
     Ok(env.git.lacking(now, old, None)? == 0 || env.git.dropped(now, old, None)? == 0)
 }
 
-/// The newest tip `p` had before its last rebase that is in the history of
+/// The tips `b` had that a rebase or an amend replaced, newest first, and whose
+/// work it still has at `now`, but for what an amend changed.
+fn replaced(env: &Env, b: &str, now: &str, within: &BTreeSet<Sha>) -> Result<Vec<Sha>> {
+    let past = env.git.past()?.remove(b).unwrap_or_default();
+    let mut found = Vec::new();
+    for old in past.tips.iter().filter(|old| within.contains(*old)) {
+        let under = format!("{old}^");
+        if kept(env, now, old)? || past.amended.contains(old) && kept(env, now, &under)? {
+            found.push(old.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// What a landing of `b` at `tip` notes of its replaced tips.
+fn replaced_for(env: &Env, b: &str, tip: &str) -> Result<Vec<Sha>> {
+    let past = env.git.past()?.remove(b).unwrap_or_default();
+    // Of an older one the target may have undone a part since.
+    let mut gone = past.amended;
+    gone.extend(past.rebased.map(|(old, _)| old));
+    gone.retain(|old| !env.git.is_ancestor(old, tip).unwrap_or(false));
+    replaced(env, b, tip, &gone)
+}
+
+/// The newest tip `p` had before a rebase or an amend that is in the history of
 /// `tip` and whose work `p` still has: where a branch made on it then starts.
 fn tip_before(env: &Env, p: &str, tip: &str) -> Result<Option<Sha>> {
     let Some(now) = env.tip_of(p)? else {
         return Ok(None);
     };
     let has = env.git.commits(tip, std::slice::from_ref(&now))?;
-    for old in env.git.rebased()?.remove(p).unwrap_or_default() {
-        if has.contains(&old) && kept(env, &now, &old)? {
-            return Ok(Some(old));
-        }
-    }
-    Ok(None)
+    Ok(replaced(env, p, &now, &has.into_iter().collect())?
+        .into_iter()
+        .next())
 }
 
 /// The branch a branch lands on: the recorded one, or its type's.

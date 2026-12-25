@@ -6,13 +6,13 @@ use std::path::PathBuf;
 
 use super::attempt::{Journaled, Want, prepare, submodules};
 use super::plan::{Item, Plan};
-use super::{Outcome, Went, each, short, tip_before};
+use super::{Outcome, Went, each, replaced_for, short, tip_before};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec};
 use crate::app::worktree::{gone, stopped};
 use crate::args::LandArgs;
 use crate::core::land::Ending;
-use crate::error::{PawError, Result};
+use crate::error::Result;
 use crate::output::Output;
 use crate::ports::Sha;
 
@@ -124,12 +124,7 @@ fn one<'e>(
     };
     // The target may have every commit of it under other ids, such as through
     // a child that landed first.
-    let there = || {
-        let same = env.git.lacking(&target_tip, &old, None)? == 0;
-        let with = |x: &str| env.git.merge_tree(&target_tip, x).map(|m| m.tree);
-        Ok::<_, PawError>(same && with(&old)? == with(&target_tip)?)
-    };
-    if env.git.is_ancestor(&old, &target_tip)? || there()? {
+    if env.git.is_ancestor(&old, &target_tip)? || has_all(env, &target_tip, &old)? {
         record_landed(env, item, &old, None, "already in target")?;
         return Ok(Outcome::new(
             b,
@@ -220,24 +215,43 @@ pub(super) fn landed_under(
         .into_iter()
         .rev()
         .filter(|l| l.target == item.target)
-        .filter_map(|l| Some((l.from?, l.tip)))
         .take(50);
+    let own = env.git.commits(old, &[target.to_string()])?;
     let mut newest: Option<Sha> = None;
-    for (was, tip) in before {
-        let Some(at) = env.git.merge_base(&was, old)? else {
-            continue;
+    for l in before {
+        // A rebase of the target gives what landed there other ids.
+        let there = within(&l.tip, target);
+        let counts = if there {
+            !within(&l.tip, old)
+        } else {
+            own.contains(&l.tip) && has_all(env, target, &l.tip)?
         };
-        let counts = at == was || from.values().any(|f| *f == was);
-        let known = at == old || within(&at, target) || within(&tip, old);
-        if counts
-            && !known
-            && within(&tip, target)
-            && newest.as_ref().is_none_or(|n| within(n, &at))
+        if !counts {
+            continue;
+        }
+        let tips = l.replaced.into_iter().chain([l.tip]);
+        let mut starts: Vec<Sha> = tips.filter(|was| own.contains(was)).collect();
+        if let Some(was) = l.from
+            && let Some(at) = env.git.merge_base(&was, old)?
+            && (at == was || from.values().any(|f| *f == was))
+            && !within(&at, target)
         {
-            newest = Some(at);
+            starts.push(at);
+        }
+        for at in starts {
+            if at != old && newest.as_ref().is_none_or(|n| within(n, &at)) {
+                newest = Some(at);
+            }
         }
     }
     Ok(newest)
+}
+
+/// Whether a target has each commit up to `tip`, under any id, and all of that
+/// work still.
+fn has_all(env: &Env, target: &str, tip: &str) -> Result<bool> {
+    let with = |x: &str| env.git.merge_tree(target, x).map(|m| m.tree);
+    Ok(env.git.lacking(target, tip, None)? == 0 && with(tip)? == with(target)?)
 }
 
 fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str) -> Result<()> {
@@ -253,6 +267,7 @@ fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str
             branch: item.branch.clone(),
             tip: tip.to_string(),
             from,
+            replaced: replaced_for(env, &item.branch, tip)?,
             target: item.target.clone(),
             stacked: false,
             how: how.to_string(),

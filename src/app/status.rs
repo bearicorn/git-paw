@@ -204,9 +204,11 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
     // What happens to a branch depends on the ones it is stacked on.
     let mut known = BTreeMap::new();
     let mut parents_first = names;
+    // One may be deleted while the fetch runs.
+    parents_first.retain(|b| env.tip_of(b).is_ok_and(|t| t.is_some()));
     parents_first.sort_by_cached_key(|b| depth(&followed, b));
     let on = all_under(env, &parents_first)?;
-    let given_up = GivenUp::load(&*env.store).unwrap_or_default().tips;
+    let given_up = GivenUp::load(&*env.store)?.tips;
     for b in parents_first {
         let rec = BranchRec::load(&*env.store, &b)?;
         let tip = env.tip_of(&b)?.unwrap_or_default();
@@ -293,10 +295,15 @@ fn goes_to(
     {
         return Ok((p.clone(), Some(p)));
     }
+    let gone = |t: &str| Ok::<_, PawError>(env.git.tip(&target_ref(env, t))?.is_none());
+    let left = env.loaded.config.land.mode == Mode::Host && rec.parent.is_none() && !rec.landed;
     let target = match &rec.into {
         Some(t) if env.git.tip(&target_ref(env, t))?.is_some() => t.clone(),
         // What it got since goes where `land` takes it, not where it landed.
-        _ if rec.landed && !rec.landed_at(tip) && rec.parent.is_none() || moved_off(env, rec)? => {
+        _ if rec.landed && !rec.landed_at(tip) && rec.parent.is_none()
+            || moved_off(env, rec)?
+            || left && gone(&target_of(env, rec)?)? =>
+        {
             let kind = env.kind_of(&rec.branch)?.unwrap_or(None);
             own_target(env, rec, kind.as_deref(), &env.loaded.base_name()?)
         }
@@ -461,7 +468,9 @@ fn note_others(env: &Env, rows: &mut [Row], mut looks: Vec<Look>, on: &Names) ->
                 .iter()
                 .any(|l| l.branch == r.branch && l.parent.is_none())
             && !r.placed
-            && r.next.starts_with("git paw land ")
+            && ["git paw land ", "you gave it up"]
+                .iter()
+                .any(|s| r.next.starts_with(s))
         {
             r.next = format!("{}; it is built on {p}, which hasn\'t landed", r.next);
         }

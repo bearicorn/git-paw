@@ -5,7 +5,7 @@
 //! `adapters/` implements them, and `cli/` wires the adapters together, so a
 //! test can hand a use case fakes instead.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -81,8 +81,21 @@ pub enum Move {
     Made,
     /// A rebase of its commits onto this one.
     Rebased(Sha),
+    /// The branch was made there, from what this names.
+    Started(String),
     /// Anything else, to a commit that was there already.
     Other,
+}
+
+/// The tips a branch had that a rebase or an amend replaced since.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Past {
+    /// All of them and those before, newest first.
+    pub tips: Vec<Sha>,
+    /// The ones amended.
+    pub amended: BTreeSet<Sha>,
+    /// The tip before its last rebase, and the commit that put it on.
+    pub rebased: Option<(Sha, Sha)>,
 }
 
 /// The git port.
@@ -190,9 +203,12 @@ pub trait Git {
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
     /// A branch's log, newest first: each tip it had, and what moved it there.
     fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>>;
-    /// Per branch, the tips its own commits gave it before its last rebase, as
-    /// its log has them. One it was put back on counts from there.
-    fn rebased(&self) -> Result<BTreeMap<String, Vec<Sha>>>;
+    /// Per branch, the tips it had before a rebase or an amend, as its log has
+    /// them. One it was put back on counts from there.
+    fn past(&self) -> Result<BTreeMap<String, Past>>;
+    /// A commit with the files of `onto` on top of both: a rebase that starts
+    /// after it leaves out what either has.
+    fn joined(&self, onto: &str, up: &str) -> Result<Sha>;
     /// The newest tip the ref `of` had, as far as its log goes, in `rev`'s history.
     fn fork_point(&self, of: &str, rev: &str) -> Result<Option<Sha>>;
     /// The commits of `rev` that none of `not` has.

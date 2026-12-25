@@ -656,3 +656,16 @@ fn hooks_v023_left_are_named_with_the_command_that_removes_them() {
     let said = cap.stderr();
     assert!(said.contains("git paw doctor --fix"), "{said}");
 }
+
+#[test]
+fn a_fast_forward_git_refuses_is_told_in_its_words() {
+    let r = Repo::new();
+    r.config(GATED);
+    r.branch("feat/x", "x.txt", "x\n");
+    let f = Fakes::default();
+    std::fs::write(r.dir.join(".git/index.lock"), "").unwrap();
+    let (_, doc) = land(&r, &f, &args(&["feat/x"]));
+    let says = detail(&doc, 0);
+    assert!(says.contains("couldn't be fast-forwarded"), "{says}");
+    assert!(!says.contains("moved while"), "{says}");
+}

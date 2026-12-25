@@ -329,7 +329,7 @@ others SHALL still land.
 - **GIVEN** a branch that landed as it was, `git revert` of its commit on `main`, and a commit on the branch since
 - **WHEN** the plan for it is shown
 - **THEN** it says that the reverted commit stays out, and no longer once that revert is reverted
-- **AND** it says the same when `git revert -m 1` took back the merge that landed it, and nothing on a branch cut from `main` in between
+- **AND** it says the same when `git revert -m 1` took back the merge that landed it, and nothing on a branch cut from `main` in between, but the same on one built on the branch that landed
 
 #### Scenario: Somebody's merge in the target
 
@@ -557,6 +557,30 @@ after 10 minutes for a fetch or 60 for the rest.
 - **GIVEN** a clone that never landed `feat/a`, whose request somebody opened into `release`, which no branch type names
 - **WHEN** `git paw land feat/a` runs
 - **THEN** its request stays there, and `--into main` moves it
+
+#### Scenario: A request into a branch released before
+
+- **GIVEN** a clone that never landed `feat/a`, whose request goes into `epic`, which no branch type names, was merged into `main` once and got commits since
+- **WHEN** `git paw land feat/a` runs
+- **THEN** its request stays in `epic`
+
+#### Scenario: A child of an amended parent
+
+- **GIVEN** `feat/b` made from `feat/a`, whose commit was amended since to take out a file
+- **WHEN** both are landed, together or `feat/a` first
+- **THEN** that file isn't on the target
+
+#### Scenario: A conflict in a child of a squashed parent
+
+- **GIVEN** `feat/a` squash-merged, and `feat/b`, stacked on it, held on a conflict
+- **WHEN** its command is run, the conflict resolved and `feat/b` landed
+- **THEN** its request has only its own commits
+
+#### Scenario: A child moved down its stack
+
+- **GIVEN** `feat/c` on `feat/b` on `feat/a`, and `git rebase --onto feat/a feat/b` run in `feat/c`
+- **WHEN** `git paw land feat/c` runs
+- **THEN** its request goes into `feat/a`
 
 #### Scenario: A clone behind the request's branch
 

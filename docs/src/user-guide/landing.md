@@ -56,8 +56,8 @@ A bare land leaves out:
 - a branch that follows its own copy on the remote, when git-paw neither made it nor pushed it first:
   a colleague's branch you checked out, or one you pushed yourself with `git push -u`. The reason is
   `git-paw didn't make it or push origin/feat/theirs first; name it to land it`;
-- in local mode, a branch you gave up with `git paw clean <branch>`, until it gets another commit or a
-  worktree from `git paw provision`;
+- in local mode, a branch you gave up with `git paw clean`, until it gets another commit or a worktree
+  from `git paw provision`;
 - a branch whose request someone else opened: `octo opened its request; name it to land it`. git-paw
   learns your login from the first request it opens itself, so this starts after that one;
 - a branch whose target doesn't exist. The reason names the way out: the `git branch` command that
@@ -115,15 +115,15 @@ so they `merge cleanly`. `feat/search` and `fix/typo` both rewrite the first lin
 so the later of the two, `fix/typo`, will need its conflict resolved.
 
 When you name a branch built on another that hasn't landed, and leave that one out, the plan says so
-(in host mode not when the child's request goes into that one, or into one on top of it): `takes along the commits of
-feat/search, which it is built on and which haven't landed`. It says the same of a branch others
-land on, such as for a fix that lands on `release` but was made from `main`.
+(in host mode not when the child's request goes into that one, or into one on top of it): `takes
+along the commits of feat/search, which it is built on and which haven't landed`. It says the same
+of a branch others land on, such as for a fix that lands on `release` but was made from `main`.
 
 When a branch has commits that landed there before and were undone since, also by reverting their
-merge, the plan says `leaves out
-the commits of feat/search, which landed on main and were undone or changed there since`: if
-they were reverted, revert that to bring them back. git-paw knows a revert by the line `This reverts
-commit …` that git writes in its message.
+merge, the plan says `leaves out the commits of feat/search, which landed on main and were undone or
+changed there since`: if they were reverted, revert that to bring them back. It says so of a branch
+built on that one too, but not of one started from `main`. git-paw knows a revert by the line `This
+reverts commit …` that git writes in its message.
 
 A branch that changes git-paw's own config is marked `changes .git-paw/config.toml, which counts only
 once it has landed`: this landing still goes by the copy on the base branch, so a branch can't loosen
@@ -171,8 +171,12 @@ goes there. In host mode a stacked branch's request still targets its parent, ex
 with only the child named goes past a parent git-paw hasn't recorded for it yet. git-paw refuses
 when the `--into` branch doesn't exist, and names the `git branch` command to make it. A branch held
 on the way, or that a stopped run never reached, goes there too when you land it again without the
-flag; another `--into` moves it. In host mode, so does one that your clone never landed and whose
-request somebody opened into another branch than one your config names.
+flag; another `--into` moves it.
+
+In host mode a request somebody else opened for a branch your clone never landed stays where it goes,
+until `--into` moves it. Into the default branch, or one your config names, it moves to the branch's
+own target. When it goes into a branch with an open request, that one is its parent; one that was
+released before and got commits since isn't.
 
 ## Order and stacking
 
@@ -180,15 +184,16 @@ A branch is **stacked** on another when the other's tip is in its history and th
 the base lacks. A parent that got more commits since still counts, while the child holds commits
 that were made on it and that neither the base nor the branch either of them lands on has, also
 after `land` or you rebased the parent, but not for commits you moved out of it. A child you rebased
-off its parent, onto the branch it lands on, isn't stacked any more when it left the parent's commits
-behind, as `git rebase --onto main feat/parent` does. A plain `git rebase main` copies them, so it
-stays stacked, also when you squashed them into its own commits (in local mode only when you did
-that with `git rebase -i`). Its **parent** is the nearest such branch, or the one git-paw recorded,
-unless you put a branch in between or moved it onto another. A
-child always lands after its parent, and the child's rebase skips the parent's commits, so they land
-once. A branch built on several others, by merging them in, lands after all of them, and is held
-when one of them is. git-paw reads where a commit was made from the branch's own log in this clone,
-which git keeps unless `core.logAllRefUpdates` is off.
+off its parent, onto the branch it lands on, isn't stacked any more when it left the parent's
+commits behind, as `git rebase --onto main feat/parent` does. A plain `git rebase main` copies them,
+so it stays stacked, also when you squashed them into its own commits (in local mode only when you
+did that with `git rebase -i`). Its **parent** is the nearest such branch, or the one git-paw
+recorded, unless you put a branch in between or moved it onto another. A child you squashed, moved
+off its parent and changed where that one did can still count as stacked: it then waits rather than
+take the parent's work along. A child always lands after its parent, and the child's rebase skips
+the parent's commits, so they land once. A branch built on several others, by merging them in, lands
+after all of them, and is held when one of them is. git-paw reads where a commit was made from the
+branch's own log in this clone, which git keeps unless `core.logAllRefUpdates` is off.
 
 The order:
 
@@ -256,7 +261,7 @@ rebase moves a submodule to another commit, the hold names it: run `git submodul
 worktree, then land again.
 
 **Commits the target has already.** A commit whose change is on the target under another id drops
-out of the rebase, and so do the commits of a branch git-paw landed that this one was built on
+out of the rebase, unless a later commit there changed the same lines, which conflicts. So do the commits of a branch git-paw landed that this one was built on
 ([Local mode](#local-mode-fast-forward-only) has one exception). One
 of its own, or of a parent that had moved on by the time it landed, that the target took and
 reverted since is applied again, and one that differs, even only in its spacing, stops at a conflict
@@ -393,11 +398,11 @@ target. git-paw never makes a merge commit. A branch stacked on one that landed 
 rebased without that parent's commits, also when others changed the same lines since. When the
 parent got more commits after the child was made, that holds only when both land together. Later, a
 parent's commit the child has drops out while the target still has the same change; it conflicts
-when those lines changed since, and is applied again when it was reverted. When you rewrite a parent
-before it lands, such as to drop a commit, rebase its children yourself, each in its own worktree:
-`git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, nor does host
-mode for a child this clone never landed, and the old commits would land with the child. An amended
-commit that keeps its subject is recognised once the parent was rebased too.
+when those lines changed since, and is applied again when it was reverted. A commit you amended on the parent stays out as it was
+before. When you drop a commit from a parent before it lands, rebase its children yourself, each in
+its own worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that,
+nor does host mode for a child this clone never landed, and the old commits would land with the
+child.
 
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.

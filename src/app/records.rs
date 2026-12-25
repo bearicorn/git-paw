@@ -236,6 +236,9 @@ pub struct BranchRec {
     pub branch: String,
     /// Where it lands.
     pub target: Option<String>,
+    /// That is only where its request was found to go: that branch may turn out
+    /// to be a parent.
+    pub found: bool,
     /// Where `--into` sent it, until it lands or is pushed there.
     pub into: Option<String>,
     /// The branch it was stacked on.
@@ -419,6 +422,9 @@ pub struct LandedRec {
     /// Its tip before this landing rebased it: branches stacked on it still
     /// have those commits.
     pub from: Option<Sha>,
+    /// Tips it had that a rebase or an amend replaced before: a branch made on
+    /// one still has those commits.
+    pub replaced: Vec<Sha>,
     /// Where.
     pub target: String,
     /// That is the branch it was stacked on, not one others land on.

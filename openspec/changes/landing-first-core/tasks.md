@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,292, over by the fixes under 10.2 ah to
-      dw, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 14,475, over by the fixes under 10.2 ah to
+      ed, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -350,6 +350,20 @@
   - [x] dv. `status` says which branch was given up; the steps for a moved clone keep that too.
   - [x] dw. A target that moved during the gate says to land again, and a child another clone sent on says
         to pull.
+
+      From the fifteenth round, each with a test:
+  - [x] dx. A request into a branch released before stays there; one found to go into a branch that gets
+        a request of its own later has that one as its parent.
+  - [x] dy. What an amend took out of a parent doesn't land with its child.
+  - [x] dz. The command for a conflict leaves out the commits that aren't the branch's own.
+  - [x] ea. A child squashed with its parent's work and changes to it stays stacked; one moved down its
+        stack, or onto its own target, is off the parent it left.
+  - [x] eb. A branch another clone restacked is up to date once pulled, and a target rebased after a
+        landing doesn't make the next one conflict.
+  - [x] ec. The plan and `status` don't call landed work unlanded, and a branch built on reverted work is
+        told of it.
+  - [x] ed. `status` gives a deleted target no advice to push it, goes on when a branch is deleted
+        meanwhile, and says when `given-up.json` can't be read.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

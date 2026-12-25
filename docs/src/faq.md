@@ -27,7 +27,8 @@ names the version it found.
 
 ### I moved or renamed my clone. What happens to git-paw's records?
 
-git-paw keeps its records per folder, so a clone at a new path starts without them. When the folder
+git-paw keeps its records per folder, so a clone at a new path starts without them. Take them along
+before you land or clean anything there, since the copy replaces what is new. When the folder
 kept its name, `git paw doctor` finds the old ones and prints the steps to keep them. After a rename it
 can't tell, so do the same by hand: run `git worktree repair`, copy the `branches` folder, `landed.json`
 and `given-up.json`, those there are, from the old name's folder in `~/.local/state/git-paw/` into the new

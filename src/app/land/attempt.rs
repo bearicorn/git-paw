@@ -503,7 +503,9 @@ pub(super) fn prepare<'a, 'e>(
                 // A signal reaches the rebase too, and stops it halfway.
                 stop_on_signal(env)?;
                 let o = match stop {
-                    Stop::Conflict(files) => conflict_hold(item, files, a.own(), name),
+                    Stop::Conflict(files, start) => {
+                        conflict_hold(item, files, a.own(), name, start.as_deref())
+                    }
                     Stop::Git(why) => {
                         Outcome::held(b, format!("git couldn't rebase it onto {name}: {why}"))
                     }
@@ -728,8 +730,8 @@ fn own_merge(env: &Env, b: &str, tip: &str, not: &[Sha], onto: &str) -> Result<O
 
 /// Why a rebase didn't finish.
 enum Stop {
-    /// These files conflict.
-    Conflict(Vec<String>),
+    /// These files conflict, in a rebase from the commit after this one.
+    Conflict(Vec<String>, Option<Sha>),
     /// Anything else, in git's words.
     Git(String),
 }
@@ -743,7 +745,13 @@ fn rebase(
     upstream: Option<&str>,
 ) -> Result<std::result::Result<Sha, Stop>> {
     let globs = env.loaded.config.land.tick_globs();
-    let mut outcome = env.git.rebase(wt, onto, upstream)?;
+    // What the target has stays out too, such as commits of it that were
+    // merged into the branch: one that was undone since would come back.
+    let known = match upstream {
+        Some(up) => Some(env.git.joined(onto, up)?),
+        None => None,
+    };
+    let mut outcome = env.git.rebase(wt, onto, known.as_deref())?;
     loop {
         match outcome {
             RebaseOutcome::Done(sha) => return Ok(Ok(sha)),
@@ -769,7 +777,10 @@ fn rebase(
                 if !left.is_empty() || fixed.is_empty() {
                     env.git.rebase_abort(wt)?;
                     let files = if left.is_empty() { paths } else { left };
-                    return Ok(Err(Stop::Conflict(files)));
+                    // By hand too, what isn't its own work stays out.
+                    let own = |up| !env.git.is_ancestor(up, onto).unwrap_or(false);
+                    let start = known.filter(|_| upstream.is_some_and(own));
+                    return Ok(Err(Stop::Conflict(files, start)));
                 }
                 outcome = env.git.rebase_continue(wt, &fixed)?;
             }
@@ -864,20 +875,30 @@ fn gate_hold(
     o
 }
 
-/// The hold for a conflict.
-fn conflict_hold(item: &Item, files: Vec<String>, wt: Option<&Path>, onto: &str) -> Outcome {
+/// The hold for a conflict; `start` is the commit its own work starts after.
+fn conflict_hold(
+    item: &Item,
+    files: Vec<String>,
+    wt: Option<&Path>,
+    onto: &str,
+    start: Option<&str>,
+) -> Outcome {
     let b = &item.branch;
+    let how = match start {
+        Some(start) => format!("git rebase --onto {} {}", arg(onto), short(start)),
+        None => format!("git rebase {}", arg(onto)),
+    };
     let mut o = Outcome::held(b, format!("rebasing onto {onto} conflicts"));
     o.kind = HoldKind::Conflict;
     o.next = vec![
         format!(
-            "resolve by hand in {}: git rebase {}, fix the files, git add them, git rebase --continue",
+            "resolve by hand in {}: {how}, fix the files, git add them, git rebase --continue{}",
             wt.map_or_else(|| format!("a checkout of {b}"), |w| w.display().to_string()),
-            arg(onto)
+            start.map_or("", |_| " (it leaves out the commits that aren't its own)")
         ),
         format!("then: git paw land {}", arg(b)),
         format!(
-            "prompt for its agent: \"rebase {b} onto {onto} and resolve the conflicts in {}, keeping both sides' intent; run the quick checks and commit\"",
+            "prompt for its agent: \"rebase {b} onto {onto} with `{how}` and resolve the conflicts in {}, keeping both sides' intent; run the quick checks and commit\"",
             names(&files)
         ),
     ];

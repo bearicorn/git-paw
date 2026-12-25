@@ -311,7 +311,7 @@ Each row:
 | `landed`, `to_record` | Whether it landed, and whether its request merged and the next `land` still has to record that. |
 | `request`, `request_error` | Its request, in the form `[land] state` prints, or why git-paw can't tell: the host didn't answer, the recorded one is gone, several could be its own, it merged and nothing here tells which commits that took in, or it depends on a parent whose request was closed or can't be read. |
 | `no_target` | When the branch it lands on doesn't exist: what to do about it, in words. |
-| `next` | The next command and what it does, or in words what the branch waits for; the branch's parent counts, as in `land`, and a branch it is built on that hasn't landed is named. |
+| `next` | The next command and what it does, or in words what the branch waits for; the branch's parent counts, as in `land`, and a branch it is built on that hasn't landed is named. Of a branch you gave up it says that first. |
 
 | Exit | When |
 |---|---|

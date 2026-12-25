@@ -351,7 +351,7 @@ fn moved_clone(env: &Env, checks: &mut Checks) {
         }
         checks.warn("state",
             format!(
-                "{} holds git-paw's records for {}, which no longer exists. If that clone is this one now: run `git worktree repair`, copy that folder's `branches`, `landed.json` and `given-up.json`, those it has, into {}, and run `git paw provision <branch>` for each worktree, which adopts it; if it isn't, delete that folder",
+                "{} holds git-paw's records for {}, which no longer exists. If that clone is this one now, before you land or clean anything here: run `git worktree repair`, copy that folder's `branches`, `landed.json` and `given-up.json`, those it has, into {}, and run `git paw provision <branch>` for each worktree, which adopts it; if it isn't, delete that folder",
                 d.display(),
                 old.display(),
                 own.display()
@@ -573,6 +573,10 @@ mod tests {
         was(&r.tmp.path().join("before/repo"));
         let said = doctor(&r.env(&f), false);
         assert!(said.contains("git worktree repair"), "{said}");
+        assert!(
+            said.contains("landed.json") && said.contains("given-up.json"),
+            "{said}"
+        );
         // One whose worktrees another tool made has only branches to its name.
         std::fs::remove_file(old.join("worktrees.json")).unwrap();
         assert!(!doctor(&r.env(&f), false).contains("git worktree repair"));
