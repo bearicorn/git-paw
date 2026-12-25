@@ -43,7 +43,7 @@ With no names, git-paw takes the branches it follows:
 
 At a terminal, a bare `git paw land` shows the plan and asks `Land these N branches? [y/N]`. Off a
 terminal it refuses with exit 2, because nobody can answer. Pass `--all` to take the same set
-without the question:
+without that question:
 
 ```sh
 git paw land --all
@@ -67,6 +67,9 @@ A bare land leaves out:
   command or uncommitted changes, is tried again;
 - a branch built on one that is left out: `waits on feat/search, which it is built on and which is
   left out too`. Landing it would land that branch's commits as well;
+- in local mode and off a terminal, a branch that would take other work along, such as one you tried
+  on `staging`: `it would take the commits of staging to main too; name it to land all of that`. At a
+  terminal git-paw [asks instead](#what-a-landing-takes-along);
 - in host mode, a branch that landed and has nothing new: `already landed on main`, with the
   `git paw clean` command that removes what it left, or, when it landed only on another branch such as
   `staging`, the command that lands it on its own target;
@@ -147,6 +150,22 @@ has its commits`), then the other branches ahead of the base.
 With `--json`, the plan is the `plan` key of one document: see the
 [CLI reference](../cli-reference.md).
 
+### What a landing takes along
+
+A branch can hold work you didn't name: what `staging` had when you tried the branch there, an
+unlanded parent, a colleague's commits it was started from, or a commit its parent has given up. In
+local mode, git-paw asks at a terminal before it lands such a branch, also with `--all`:
+
+```text
+feat/search takes the commits of staging to main too. Land all of that? [y/N]
+```
+
+A no leaves out that branch and the ones built on it, and the others land. Nobody can answer off a
+terminal: there `--all` leaves such a branch out, and a branch you name lands with all of it, since
+the plan says what goes along. git-paw doesn't ask about the branch a type starts from, so a release
+made from `develop` lands as usual, nor about a long-lived branch itself. In host mode it doesn't
+ask either: the request shows every commit before anyone merges it.
+
 ### A plan every morning
 
 `--dry-run` asks nothing, so it can run on a schedule: cron, a CI job or your harness's own timer.
@@ -179,16 +198,18 @@ with only the child named goes past a parent git-paw hasn't recorded for it yet.
 when the `--into` branch doesn't exist, and names the `git branch` command to make it. A branch held
 on the way, or that a stopped run never reached, goes there too when you land it again without the
 flag; another `--into` moves it.
-A branch tried on `staging` first sits on top of everything `staging` has by then. Landing it on
-`main` next takes all of that along: the plan says `takes along the commits of staging`, so read it
-first. To land the branch alone, first run `git rebase --onto main <commit>` in its worktree, or in a
-checkout of it. `<commit>` is the one `git reflog <branch>` shows after `onto` in the branch's
-`git-paw rebase (finish)` line; without such a line, it is the commit of `staging` you made it from.
 
-A branch that landed only on `staging` still has to reach its own target: `status` names the command,
-`git paw land <branch> --into main`, and `git paw clean` without names keeps the branch until its own
-target or the default branch has the work. In local mode a `git paw land` without names takes it to its
-own target too. To have `clean` remove such branches at once, set `keep_until_target = false` under
+A branch tried on `staging` first sits on top of everything `staging` has by then. Landing it on
+`main` next takes all of that along, and git-paw [asks first](#what-a-landing-takes-along). To land
+the branch alone, first run `git rebase --onto main <commit>` in its worktree, or in a checkout of
+it. `<commit>` is the one `git reflog <branch>` shows after `onto` in the branch's `git-paw rebase
+(finish)` line; without such a line, it is the commit of `staging` you made it from.
+
+A branch that landed only on `staging` still has to reach its own target: `status` names the
+command, `git paw land <branch> --into main`, and `git paw clean` without names keeps the branch
+until its own target or the default branch has the work. In local mode a `git paw land` without
+names takes it to its own target too, but leaves it out or asks first when it would take more of
+`staging` along. To have `clean` remove such branches at once, set `keep_until_target = false` under
 `[land]`. That only decides what is cleaned up: until the branch is cleaned, `git paw land` without
 names still takes it on in local mode.
 

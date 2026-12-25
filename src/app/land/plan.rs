@@ -73,6 +73,10 @@ pub struct Item {
     /// Unlanded branches it is built on that this landing doesn't take: their
     /// commits go along with it.
     pub carries: Vec<String>,
+    /// What it takes along that nobody said to land, in words: in local mode
+    /// the person is asked first.
+    #[serde(skip)]
+    pub brings: Option<String>,
     /// The branches whose commits it has as they were before an amend or a reset
     /// there, each with the last of them: they land with it.
     pub outdated: Vec<(String, Sha)>,
@@ -139,6 +143,40 @@ pub struct Plan {
     pub command: String,
     /// No branch was named.
     pub bare: bool,
+}
+
+impl Plan {
+    /// Leaves out each branch that takes along what nobody said to land, when
+    /// `why` gives a reason, and the branches built on it.
+    pub fn leave_out(&mut self, why: impl Fn(&Item, &str) -> Option<String>) {
+        let mut gone: Vec<String> = Vec::new();
+        for i in std::mem::take(&mut self.items) {
+            let under = i.under.iter().chain(&i.parent).find(|p| gone.contains(p));
+            let reason = match (under, &i.brings) {
+                (Some(p), _) => Some(waits_on(p)),
+                (None, Some(what)) => why(&i, what),
+                (None, None) => None,
+            };
+            if let Some(reason) = reason {
+                gone.push(i.branch.clone());
+                self.left_out.push(Left::stuck(&i.branch, reason));
+            } else {
+                self.items.push(i);
+            }
+        }
+    }
+}
+
+/// Says which branches are left out, and why.
+pub fn say_left_out(left: &[Left], out: &mut Output) {
+    for l in left {
+        out.line(&format!("  left out: {} — {}", l.branch, l.reason));
+    }
+}
+
+/// Why a branch built on `p` is left out with it.
+fn waits_on(p: &str) -> String {
+    format!("waits on {p}, which it is built on and which is left out too")
 }
 
 /// The ref a branch's target is read from: the remote's copy in host mode.
@@ -565,6 +603,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             found: false,
             past: Vec::new(),
             carries,
+            brings: None,
             outdated: Vec::new(),
             carries_more: more,
             leaves_out: Vec::new(),
@@ -626,20 +665,34 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             }
         }
     }
-    let mut command = vec!["git paw land".to_string()];
-    command.extend(items.iter().map(|i| arg(&i.branch)));
-    if let Some(into) = &args.into {
-        command.extend(["--into".to_string(), arg(into)]);
-    }
-    Ok(Plan {
+    let mut plan = Plan {
         mode: if host { "host" } else { "local" },
         base,
         items,
         left_out,
         others,
-        command: command.join(" "),
+        command: String::new(),
         bare: is_bare,
-    })
+    };
+    let all = plan.items.clone();
+    for i in plan.items.iter_mut().filter(|_| !host) {
+        i.brings = brings(env, i, &all)?;
+    }
+    if is_bare && !env.ask.can_ask() {
+        plan.leave_out(|i, what| {
+            Some(format!(
+                "it would take {what} to {} too; name it to land all of that",
+                i.target
+            ))
+        });
+    }
+    let mut command = vec!["git paw land".to_string()];
+    command.extend(plan.items.iter().map(|i| arg(&i.branch)));
+    if let Some(into) = &args.into {
+        command.extend(["--into".to_string(), arg(into)]);
+    }
+    plan.command = command.join(" ");
+    Ok(plan)
 }
 
 /// How to take a branch that landed elsewhere to its own target.
@@ -877,6 +930,45 @@ fn strays(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<String>> {
         }
     }
     Ok(found)
+}
+
+/// What `item` takes along that nobody said to land, in words. What the branch
+/// its type starts from has is meant to go, and so is all that a branch others
+/// land on has. What one of `all` under it takes along is asked about there.
+fn brings(env: &Env, item: &Item, all: &[Item]) -> Result<Option<String>> {
+    if lasting(env, &item.branch)? {
+        return Ok(None);
+    }
+    let base = env.loaded.base_name()?;
+    let kind = item.branch_type.as_deref();
+    let start = target_ref(env, &env.loaded.config.start_point(kind, &base));
+    let under = |i: &&Item| {
+        item.under
+            .iter()
+            .chain(&item.parent)
+            .any(|p| *p == i.branch)
+    };
+    let under: Vec<&Item> = all.iter().filter(under).collect();
+    let mut foreign = Vec::new();
+    for x in &item.carries {
+        if under.iter().any(|i| i.carries.contains(x)) {
+            continue;
+        }
+        // One only the remote has isn't in there: the plan would name that one.
+        let at = env.git.tip(&format!("refs/heads/{x}"))?;
+        if !at.is_some_and(|at| env.git.is_ancestor(&at, &start).unwrap_or(false)) {
+            foreign.push(x.clone());
+        }
+    }
+    let mut what = Vec::new();
+    if !foreign.is_empty() {
+        what.push(format!("the commits of {}", listed(&foreign)));
+    }
+    let new = |old: &&(String, Sha)| !under.iter().any(|i| i.outdated.contains(old));
+    for (p, sha) in item.outdated.iter().filter(new) {
+        what.push(format!("{}, which {p} gave up,", super::short(sha)));
+    }
+    Ok((!what.is_empty()).then(|| what.join(" and ")))
 }
 
 /// Says which old commits of other branches go along, and that the remote's may
@@ -1298,10 +1390,7 @@ fn leave_out_stacked(cands: &mut Vec<Cand>, on: &Names, left_out: &mut Vec<Left>
         let Some(p) = on[&c.name].iter().find(|b| out.contains(*b)) else {
             return true;
         };
-        left_out.push(Left::new(
-            &c.name,
-            format!("waits on {p}, which it is built on and which is left out too"),
-        ));
+        left_out.push(Left::new(&c.name, waits_on(p)));
         false
     });
 }
@@ -1489,9 +1578,7 @@ pub fn print(env: &Env, plan: &Plan, out: &mut Output) {
             out.line(&format!("     needs a restack once {e} merges"));
         }
     }
-    for l in &plan.left_out {
-        out.line(&format!("  left out: {} — {}", l.branch, l.reason));
-    }
+    say_left_out(&plan.left_out, out);
     if !plan.others.is_empty() {
         let quoted: Vec<String> = plan.others.iter().map(|b| arg(b)).collect();
         out.line(&format!(

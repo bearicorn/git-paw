@@ -18,6 +18,18 @@ repository with no git-paw config, a real `land` that names no branch SHALL refu
 naming the branches ahead of the base, since nothing says which are the person's; a `--dry-run`
 SHALL show them all.
 
+In local mode a branch that would take along commits of a branch this landing doesn't take, or one its
+parent gave up, SHALL land only on a yes at a terminal; what the branch its type starts from has, and
+what a branch others land on holds itself, needs none. Off a terminal, a landing that names no branch
+SHALL leave it out, with the branches built on it and the reason, and a named one SHALL land with the
+plan saying what goes along.
+
+#### Scenario: A branch tried on `staging`
+
+- **GIVEN** `staging` with a commit `main` lacks, and `feat/a` landed there with `--into staging`
+- **WHEN** `git paw land --all` runs off a terminal, then `git paw land feat/a` at one, answered with no
+- **THEN** neither moves `main`, and both name `staging`
+
 #### Scenario: Bare land off a terminal
 
 - **WHEN** `git paw land` runs with stdin not a terminal

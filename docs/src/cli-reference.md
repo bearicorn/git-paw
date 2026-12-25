@@ -84,12 +84,19 @@ the plan:
 - a branch whose name matches two types;
 - in local mode, a branch you gave up with `git paw clean`, until it gets another commit or a
   worktree from `git paw provision`;
-- a branch with nothing to land, and a branch built on one left out.
+- a branch with nothing to land, and a branch built on one left out;
+- in local mode and off a terminal, a branch that would take other work along, such as what `staging`
+  had.
 
 Name a branch to land it although it is someone else's or held. After those, the plan lists the other
 branches ahead of the base with the command that names them. A bare `land`
 shows the plan and asks `Land these N branches? [y/N]` at a terminal; off one, it refuses and names
 the command to run.
+
+In local mode, any `land` at a terminal also asks about each branch that would take other work along,
+as the plan's `takes along` lines say: `feat/x takes the commits of staging to main too. Land all of
+that? [y/N]`. A no leaves out that branch and the ones built on it. See [what a landing takes
+along](user-guide/landing.md#what-a-landing-takes-along).
 
 **Refusals before anything changes** (exit 2):
 
@@ -153,7 +160,7 @@ local mode it is `null`.
 | 0 | Every branch landed, was pushed or is up to date, or only waits for a parent's request to merge. A dry run. |
 | 1 | An error, such as a failed git command or a config error, or a refusal after a branch was already landed or tried. |
 | 2 | Nothing attempted: a refusal above, a declined prompt, nothing to land on a real run, or a bare `land` that skipped every branch as in use. |
-| 3 | Ran but stopped short: a branch held, skipped as in use, or skipped at a no to rewriting its remote copy, or one you named left out because its target is missing or its name matches two types. |
+| 3 | Ran but stopped short: a branch held, skipped as in use, or skipped at a no to rewriting its remote copy, or one you named left out because its target is missing, its name matches two types, or you said no to what it takes along. |
 | 129, 130, 143 | Stopped by `SIGHUP`, Ctrl-C or `SIGTERM`, after putting back each branch it had rebased. The output still lists what landed before that. |
 
 ## `git paw verify`

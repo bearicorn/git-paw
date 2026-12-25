@@ -158,19 +158,19 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
             out.note(&format!("a land was killed: {said}"));
         }
     }
-    let plan = plan::build(env, args)?;
+    let mut plan = plan::build(env, args)?;
     plan::print(env, &plan, out);
     say_unmoved(args, &plan, out);
-    let doc = |outcomes: &[Outcome], stopped_by: Option<String>, out: &mut Output| {
+    let doc = |plan: &Plan, outcomes: &[Outcome], stopped_by: Option<String>, out: &mut Output| {
         out.doc(&Doc {
             dry_run: args.dry_run,
-            plan: &plan,
+            plan,
             outcomes,
             stopped_by,
         });
     };
     if args.dry_run || plan.items.is_empty() {
-        doc(&[], None, out);
+        doc(&plan, &[], None, out);
         return Ok(if plan.items.is_empty() && !args.dry_run {
             Exit::NotAttempted
         } else {
@@ -183,21 +183,9 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
             plan.command
         )));
     }
-    if plan.bare && !args.all {
-        if !env.ask.can_ask() {
-            return Err(PawError::refused(format!(
-                "a bare land asks first, and this is no terminal: name the branches ({}) or pass --all",
-                plan.command
-            )));
-        }
-        if !env
-            .ask
-            .yes_no(&format!("Land these {} branches?", plan.items.len()))
-        {
-            stop_on_signal(env)?;
-            doc(&[], None, out);
-            return Err(PawError::refused("nothing landed"));
-        }
+    if !agreed(env, args, &mut plan, out)? {
+        doc(&plan, &[], None, out);
+        return Err(PawError::refused("nothing landed"));
     }
     let went = if host {
         host::land(env, args, &plan, out)?
@@ -210,7 +198,7 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     remember_into(env, &plan, &went.outcomes)?;
     log_use(env, &plan, &went.outcomes)?;
     let stopped_by = went.stopped_by.as_ref().map(ToString::to_string);
-    doc(&went.outcomes, stopped_by, out);
+    doc(&plan, &went.outcomes, stopped_by, out);
     let endings: Vec<Ending> = went.outcomes.iter().filter_map(|o| o.ending).collect();
     if let Some(e) = went.stopped_by {
         let skipped = |e: &Ending| matches!(e, Ending::InUse | Ending::Declined);
@@ -222,6 +210,35 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     }
     let stuck = !plan.bare && plan.left_out.iter().any(|l| l.stuck);
     Ok(exit_for(&endings, plan.bare, stuck))
+}
+
+/// Whether something of the plan is to land: asks about each branch that would
+/// take along what nobody said to land, and about the whole plan of a bare landing. A
+/// branch the person says no to leaves the plan.
+fn agreed(env: &Env, args: &LandArgs, plan: &mut Plan, out: &mut Output) -> Result<bool> {
+    let bare = plan.bare && !args.all;
+    if !env.ask.can_ask() {
+        if bare {
+            return Err(PawError::refused(format!(
+                "a bare land asks first, and this is no terminal: name the branches ({}) or pass --all",
+                plan.command
+            )));
+        }
+        return Ok(true);
+    }
+    let known = plan.left_out.len();
+    plan.leave_out(|i, what| {
+        let ask = format!(
+            "{} takes {what} to {} too. Land all of that?",
+            i.branch, i.target
+        );
+        (!env.ask.yes_no(&ask)).then(|| format!("you said no to taking {what} to {} too", i.target))
+    });
+    plan::say_left_out(&plan.left_out[known..], out);
+    let n = plan.items.len();
+    let yes = n > 0 && (!bare || env.ask.yes_no(&format!("Land these {n} branches?")));
+    stop_on_signal(env)?;
+    Ok(yes)
 }
 
 /// Notes where `--into` sent the branches that didn't get there: tried again

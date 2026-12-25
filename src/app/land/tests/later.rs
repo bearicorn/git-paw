@@ -8990,3 +8990,168 @@ fn a_branch_that_landed_by_way_of_its_parent_stays_landed() {
         assert_eq!(row["landed"], how == "merged", "{how}: {row}");
     }
 }
+
+/// `feat/a`, with `feat/b` on it, tried on `staging`, which has a commit that
+/// `main` lacks; and `feat/c`, which has nothing of it.
+fn tried_on_staging(f: &Fakes) -> Repo {
+    let r = gated();
+    r.git(&["branch", "staging"]);
+    commit_on(&r, "staging", "unreleased.txt");
+    let a = provision(&r, f, "feat/a");
+    commit_in(&r, &a, "a.txt");
+    let mut into = args(&["feat/a"]);
+    into.into = Some("staging".into());
+    let (_, doc) = land(&r, f, &into);
+    assert_eq!(results(&doc), ["landed"], "{doc}");
+    let b = provision(&r, f, "feat/b");
+    r.git_in(&b, &["merge", "-q", "--ff-only", "feat/a"]);
+    commit_in(&r, &b, "b.txt");
+    let apart = provision(&r, f, "feat/c");
+    commit_in(&r, &apart, "c.txt");
+    r
+}
+
+#[test]
+fn a_landing_of_all_leaves_out_what_would_bring_stagings_work_along() {
+    let f = Fakes::default();
+    let r = tried_on_staging(&f);
+    let (exit, doc) = land(&r, &f, &every_branch());
+    assert_eq!(exit, Exit::Done, "{doc}");
+    assert_eq!(doc["outcomes"].as_array().unwrap().len(), 1, "{doc}");
+    assert_eq!(doc["outcomes"][0]["branch"], "feat/c", "{doc}");
+    let left = doc["plan"]["left_out"].to_string();
+    assert!(
+        left.contains("the commits of staging to main too"),
+        "{left}"
+    );
+    assert!(left.contains("waits on feat/a"), "{left}");
+    let on_main = r.git(&["ls-tree", "--name-only", "main"]);
+    assert!(!on_main.contains("unreleased.txt"), "{on_main}");
+    // Named, it is meant.
+    let (_, doc) = land(&r, &f, &args(&["feat/a"]));
+    assert_eq!(results(&doc), ["landed"], "{doc}");
+}
+
+#[test]
+fn at_a_terminal_it_asks_before_it_brings_stagings_work_along() {
+    for (yes, named) in [(true, true), (false, true), (true, false), (false, false)] {
+        let f = Fakes::default();
+        let r = tried_on_staging(&f);
+        f.ask.answering(&[if yes { "y" } else { "n" }]);
+        let which = args(&["feat/a", "feat/b", "feat/c"]);
+        let (exit, doc) = land(&r, &f, &if named { which } else { every_branch() });
+        let landed = doc["outcomes"].as_array().unwrap().len();
+        assert_eq!(landed, if yes { 3 } else { 1 }, "{doc}");
+        let short = named && !yes;
+        let want = if short {
+            Exit::StoppedShort
+        } else {
+            Exit::Done
+        };
+        assert_eq!(exit, want, "{doc}");
+        let on_main = r.git(&["ls-tree", "--name-only", "main"]);
+        assert_eq!(on_main.contains("unreleased.txt"), yes, "{on_main}");
+    }
+}
+
+#[test]
+fn a_release_takes_the_work_of_the_branch_its_type_starts_from_unasked() {
+    let r = gated();
+    let f = Fakes::default();
+    let config = std::fs::read_to_string(r.dir.join(".git-paw/config.toml")).unwrap();
+    let types =
+        "[branches.release]\nname = \"release/{name}\"\nbase = \"develop\"\nland = \"main\"\n";
+    r.config(&(config + types));
+    r.git(&["branch", "develop"]);
+    r.git(&["branch", "feat/a", "develop"]);
+    commit_on(&r, "feat/a", "a.txt");
+    r.git(&["checkout", "-q", "develop"]);
+    r.git(&["merge", "-q", "--no-ff", "feat/a"]);
+    r.git(&["checkout", "-q", "main"]);
+    commit_on(&r, "develop", "d.txt");
+    r.git(&["branch", "release/one", "develop"]);
+    commit_on(&r, "release/one", "notes.txt");
+    // Nor about a long-lived branch itself.
+    f.ask.answering(&["n"]);
+    let mut on = args(&["develop"]);
+    on.into = Some("staging".into());
+    r.git(&["branch", "staging"]);
+    let (_, doc) = land(&r, &f, &on);
+    assert_eq!(doc["plan"]["items"][0]["carries"][0], "feat/a", "{doc}");
+    assert_eq!(results(&doc), ["landed"], "{doc}");
+    let (_, doc) = land(&r, &f, &args(&["release/one"]));
+    let along = doc["plan"]["items"][0]["carries"].to_string();
+    assert!(
+        along.contains("feat/a") && along.contains("develop"),
+        "{doc}"
+    );
+    assert_eq!(results(&doc), ["landed"], "{doc}");
+}
+
+#[test]
+fn it_asks_too_before_a_given_up_commit_or_a_colleagues_work_goes_along() {
+    for what in ["given up", "colleague"] {
+        let f = Fakes::default();
+        let r = gated();
+        if what == "given up" {
+            let a = provision(&r, &f, "feat/a");
+            with_debug(&r, &a);
+            r.git(&["branch", "feat/b", "feat/a"]);
+            commit_on(&r, "feat/b", "b.txt");
+            r.git_in(&a, &["reset", "-q", "--hard", "HEAD~1"]);
+            commit_in(&r, &a, "another-way.txt");
+        } else {
+            fake_host(&r, &f);
+            r.git(&["push", "-q", "origin", "main"]);
+            push_elsewhere(&r, "main", "theirs.txt");
+            let other = elsewhere(&r);
+            r.git_in(
+                &other,
+                &["push", "-q", "-f", "origin", "main~1:refs/heads/main"],
+            );
+            r.git_in(
+                &other,
+                &["push", "-q", "origin", "main:refs/heads/team/next"],
+            );
+            r.git(&["fetch", "-q", "origin"]);
+            r.git(&["branch", "-q", "--no-track", "feat/b", "origin/team/next"]);
+            commit_on(&r, "feat/b", "b.txt");
+        }
+        let before = r.tip("main");
+        let (_, doc) = land(&r, &f, &every_branch());
+        let left = doc["plan"]["left_out"].to_string();
+        assert!(
+            left.contains("name it to land all of that"),
+            "{what}: {doc}"
+        );
+        f.ask.answering(&["n"]);
+        let one = args(&["feat/b"]);
+        assert!(run(&r.env(&f), &one, &mut text().0).is_err(), "{what}");
+        let on_main = r.git(&["ls-tree", "--name-only", "main"]);
+        assert!(!on_main.contains("b.txt"), "{what}: {on_main}");
+        assert_eq!(what == "colleague", r.tip("main") == before, "{what}");
+        // Asked once for a stack.
+        r.git(&["branch", "feat/c", "feat/b"]);
+        commit_on(&r, "feat/c", "c.txt");
+        f.ask.answering(&["y"]);
+        let (_, doc) = land(&r, &f, &args(&["feat/b", "feat/c"]));
+        assert_eq!(results(&doc), ["landed"; 2], "{what}: {doc}");
+    }
+}
+
+#[test]
+fn on_a_host_a_landing_of_all_opens_the_request_that_shows_what_goes_along() {
+    let f = Fakes::default();
+    let (r, _reqs) = host_repo(&f);
+    to_develop(&r, true);
+    commit_on(&r, "develop", "d.txt");
+    r.git(&["push", "-q", "origin", "develop"]);
+    r.git(&["branch", "fix/x", "develop"]);
+    commit_on(&r, "fix/x", "x.txt");
+    let (_, doc) = land(&r, &f, &args(&["fix/x"]));
+    assert_eq!(results(&doc), ["requested"], "{doc}");
+    commit_on(&r, "fix/x", "more.txt");
+    let (_, doc) = land(&r, &f, &every_branch());
+    assert_eq!(doc["plan"]["items"][0]["carries"][0], "develop", "{doc}");
+    assert_eq!(results(&doc), ["pushed"], "{doc}");
+}
