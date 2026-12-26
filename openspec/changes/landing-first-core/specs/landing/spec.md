@@ -18,33 +18,6 @@ repository with no git-paw config, a real `land` that names no branch SHALL refu
 naming the branches ahead of the base, since nothing says which are the person's; a `--dry-run`
 SHALL show them all.
 
-In local mode a branch that would take along commits of a branch this landing doesn't take, or one its
-parent gave up, SHALL land only on a yes at a terminal; what the branch its type starts from has, and
-what a branch others land on holds itself, needs none. A copy of such a commit that a rebase in the
-branch made SHALL count as that commit, and what only the remote's copy of a branch others land on has
-SHALL count as that branch's. Off a terminal, a landing that names no branch
-SHALL leave it out, with the branches built on it and the reason, and a named one SHALL land with the
-plan saying what goes along.
-
-#### Scenario: A branch tried on `staging`
-
-- **GIVEN** `staging` with a commit `main` lacks, and `feat/a` landed there with `--into staging`
-- **WHEN** `git paw land --all` runs off a terminal, then `git paw land feat/a` at one, answered with no
-- **THEN** neither moves `main`, and both name `staging`
-
-#### Scenario: The same after a plain rebase
-
-- **GIVEN** that `feat/a`, after `git rebase main` in it once `main` had another commit
-- **WHEN** `git paw land --all` runs off a terminal, then `git paw land feat/a` at one, answered with no
-- **THEN** neither moves `main`, and both name `staging`
-
-#### Scenario: Work only the remote's `develop` has
-
-- **GIVEN** `develop`, which other branches land on, behind the remote's, and `feat/a` made from the
-  remote's
-- **WHEN** `git paw land --all` runs off a terminal
-- **THEN** `feat/a` is left out, and the reason names `develop`
-
 #### Scenario: Bare land off a terminal
 
 - **WHEN** `git paw land` runs with stdin not a terminal
@@ -58,9 +31,79 @@ plan saying what goes along.
 
 #### Scenario: Whose commits go along
 
-- **GIVEN** `feat/child` built on `feat/parent`, which hasn't landed
-- **WHEN** `git paw land feat/child` runs
+- **GIVEN** `feat/child` made by hand from `feat/parent`, which hasn't landed
+- **WHEN** `git paw land feat/child --base main` runs
 - **THEN** the plan says that `feat/parent`'s commits go along
+
+### Requirement: Whose commits land
+
+The plan SHALL list, for each branch, the commits that land and those that stay out. A branch SHALL
+land without a question when git-paw knows where it started (it was made from its target or from the
+branch its type starts from, or `git paw provision` noted the commit and the branch it started from),
+git's own log of the branch shows that every commit was made on it, and nothing else came in but the
+target. An amend, a squash of its own commits and a rebase onto the target SHALL NOT change that. A
+branch others land on SHALL need no question for what it holds.
+
+A child git-paw made SHALL land only its own commits, as long as its parent or the target has the ones
+it was built on, and so SHALL a branch git-paw itself put on another target first. One with no commit
+of its own SHALL NOT count as landed. A yes and `--base` SHALL be remembered until something else comes
+into the branch.
+
+Of any other branch, local mode SHALL list the commits, say what came in, and ask once at a terminal,
+also with `--all`. On a no, and off a terminal, it SHALL leave out that branch and the ones built on it;
+off a terminal the reason SHALL name the command that lands all of it and the one that lands a part.
+`--base <commit>` SHALL land what the one named branch has after that commit, `--base <target>` all of
+it, and SHALL refuse, exiting 2, a commit that isn't there, has nothing in common with the branch, or
+leaves nothing of it. Host mode SHALL show the reasons in the plan and SHALL NOT ask. git-paw SHALL NOT
+guess whose a commit is from its content.
+
+#### Scenario: Made on the branch
+
+- **GIVEN** `feat/a` made from `main`, with two commits squashed into one, then rebased on a newer `main`
+- **WHEN** `git paw land feat/a` runs off a terminal
+- **THEN** it lands
+
+#### Scenario: Another branch merged in
+
+- **GIVEN** `feat/a` that merged `staging`, which has a commit `main` lacks
+- **WHEN** `git paw land --all` runs off a terminal, then `git paw land feat/a` at one, answered with no
+- **THEN** neither moves `main`, both list the commits, and the reason says that it merged `staging`
+
+#### Scenario: A yes is remembered
+
+- **GIVEN** that `feat/a`, held by its gate after a yes
+- **WHEN** it gets a commit that fixes the gate and lands again, off a terminal
+- **THEN** it lands without a question
+
+#### Scenario: A part of a branch
+
+- **GIVEN** `feat/b` made by hand from `feat/a`, which hasn't landed
+- **WHEN** `git paw land feat/b --base feat/a` runs
+- **THEN** `main` has the commits of `feat/b` and none of `feat/a`
+
+#### Scenario: A child git-paw made
+
+- **GIVEN** `feat/b` made with `git paw provision feat/b --from feat/a`
+- **WHEN** only `feat/b` is landed
+- **THEN** it lands without a question, and the plan lists the commits of `feat/a` as staying out
+
+#### Scenario: A child nobody has worked on
+
+- **GIVEN** that `feat/b`, with no commit of its own yet
+- **WHEN** `git paw land feat/b` runs, then `git paw clean`
+- **THEN** it is left out as having nothing to land, in host mode it gets no request, and `clean` keeps it
+
+#### Scenario: A branch landed on `staging` first
+
+- **GIVEN** `staging` with a commit `main` lacks, and `feat/a` landed there with `--into staging`
+- **WHEN** `git paw land feat/a` runs off a terminal
+- **THEN** `main` has the commit of `feat/a` and not the one of `staging`
+
+#### Scenario: Made from the branch its type starts from
+
+- **GIVEN** a type that starts from `develop` and lands on `main`, and `release/1` made from `develop`
+- **WHEN** it is landed
+- **THEN** it lands on `main` with what `develop` had, without a question
 
 ### Requirement: What is left out
 
@@ -201,9 +244,9 @@ retarget and merge to record, and mark a force-push that rewrites an approved re
 Branches SHALL land in the order named, or else ordered so that branches without conflicts go
 first; a branch built on another branch in the set (its parent) SHALL land after it and SHALL NOT
 replay the parent's commits. A branch built on several SHALL land after all of them, and wait when one
-of them doesn't land. A child landed in a later run than its parent SHALL NOT replay the parent's
-commits either, unless the parent got more commits after the child was made and left those of the
-child as they were. The parent is the
+of them doesn't land. A child git-paw made and lands in a later run than its parent SHALL NOT replay
+the parent's commits either. A branch is built on another when that one's tip is in its history, or when
+it was made from that one or rebased onto it and that one still has the commits; the parent is the
 nearest such branch: never one that another of them is built on.
 
 #### Scenario: The bottom of a stack that went on
@@ -220,7 +263,7 @@ nearest such branch: never one that another of them is built on.
 
 #### Scenario: A child some days later
 
-- **GIVEN** a parent that was rebased as it landed, a later change on `main` to the same lines, and a child built on the parent's old tip
+- **GIVEN** a parent that was rebased as it landed, a later change on `main` to the same lines, and a child git-paw made from the parent's old tip
 - **WHEN** `git paw land <child>` runs
 - **THEN** it lands with only its own commit
 
@@ -332,8 +375,8 @@ others SHALL still land.
 #### Scenario: A parent rebased since
 
 - **GIVEN** a child made from its parent, which `land` or the person rebased since and which is held
-- **WHEN** both are landed, or only the child
-- **THEN** both together are held; the child alone goes into the parent's request, or the plan names the parent's commits
+- **WHEN** both are landed
+- **THEN** both are held, and nothing of the parent reaches the target
 
 #### Scenario: A parent that landed and went on
 
@@ -349,7 +392,7 @@ others SHALL still land.
 
 #### Scenario: Work landed again after a revert
 
-- **GIVEN** a branch that was rebased as it landed or squash-merged, reverted on `main`, and a new branch made from its old tip with a commit of its own
+- **GIVEN** a branch that was rebased as it landed, reverted on `main`, and a new branch made from its old tip with a commit of its own
 - **WHEN** the plan for the new branch is shown
 - **THEN** it says that the reverted commits stay out
 
@@ -575,7 +618,7 @@ after 10 minutes for a fetch or 60 for the rest.
 
 - **GIVEN** `feat/b` stacked on `feat/a`, which hasn't landed, and `git rebase main` run in `feat/b`
 - **WHEN** `feat/b` is landed
-- **THEN** it is still stacked on `feat/a`: in host mode its request stays there, and in local mode it waits while `feat/a` is held
+- **THEN** in host mode its request stays on `feat/a`, and in local mode git-paw lists the commits and asks
 
 #### Scenario: A child squashed with its parent's commits
 
@@ -605,20 +648,19 @@ after 10 minutes for a fetch or 60 for the rest.
 
 - **GIVEN** `feat/b` made from `feat/a`, whose commit was amended since to take out a file
 - **WHEN** both are landed, together or `feat/a` first
-- **THEN** that file isn't on the target, and the plan names the commit it was in
-
-#### Scenario: An amended parent that changed again
-
-- **GIVEN** `feat/b` made from `feat/a`, whose commit was amended to take out a file, then rebased and
-  changed again under another message
-- **WHEN** both are landed, together or `feat/a` first
-- **THEN** that file is not on `main`, and the plan names the commit that is left out
-
-#### Scenario: A parent rewritten from its child
-
-- **GIVEN** `feat/b` and `feat/c` made from `feat/a`, and a `git rebase -i --update-refs` in `feat/c` that takes a file out of the commit of `feat/a`
-- **WHEN** all three are landed
 - **THEN** that file isn't on the target
+
+#### Scenario: A child put by hand on a parent that was amended since
+
+- **GIVEN** `feat/b`, put on `feat/a` with `git rebase feat/a`, and `feat/a` amended since to take out a file
+- **WHEN** both are landed off a terminal
+- **THEN** `feat/a` lands, `feat/b` is left out with the old commit listed, and `--base` with that commit lands `feat/b` without the file
+
+#### Scenario: An amend the parent gave up
+
+- **GIVEN** host mode, `feat/b` made from `feat/a` after an amend that added a file, and `feat/a` reset since to what it was before that
+- **WHEN** `feat/b` is landed
+- **THEN** its request holds that file
 
 #### Scenario: A landed branch after a pull
 
@@ -626,17 +668,11 @@ after 10 minutes for a fetch or 60 for the rest.
 - **WHEN** `git paw land --all` runs
 - **THEN** `feat/a` is left out as having nothing to land, and the file stays out
 
-#### Scenario: A child landed without its amended parent
-
-- **GIVEN** `feat/b` made from `feat/a`, whose commit was amended since, or changed or dropped by a rebase, to take out a file
-- **WHEN** only `feat/b` is landed
-- **THEN** the old commit goes along, and the plan names it with the `git rebase --onto` that leaves it out
-
 #### Scenario: Work given up by its parent
 
-- **GIVEN** `feat/b` made from `feat/a`, which was reset to a colleague's push that never had its last commit, amended before or not
-- **WHEN** both are landed
-- **THEN** that commit lands with `feat/b`
+- **GIVEN** `feat/b` that git-paw made from `feat/a`, whose last commit was dropped by a `git reset` since
+- **WHEN** both are landed in local mode off a terminal
+- **THEN** `feat/b` is left out, and the reason says that `feat/a` doesn't have that commit any more
 
 #### Scenario: A branch whose amended copy landed first
 

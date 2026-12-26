@@ -38,18 +38,6 @@ impl Exit {
             Exit::StoppedShort => code::STOPPED_SHORT,
         }
     }
-
-    /// The worse of two outcomes, for a command made of several steps.
-    #[must_use]
-    pub fn worst(self, other: Exit) -> Exit {
-        if self == Exit::StoppedShort || other == Exit::StoppedShort {
-            Exit::StoppedShort
-        } else if self == Exit::NotAttempted || other == Exit::NotAttempted {
-            Exit::NotAttempted
-        } else {
-            Exit::Done
-        }
-    }
 }
 
 /// Why a command failed or refused. Every message says what to do next.
@@ -120,16 +108,5 @@ mod tests {
         assert_eq!(PawError::Interrupted(2).code(), 130);
         assert_eq!(PawError::Interrupted(15).code(), 143);
         assert_eq!(PawError::Interrupted(1).code(), 129);
-    }
-
-    #[test]
-    fn worst_prefers_stopped_short_then_not_attempted() {
-        assert_eq!(Exit::Done.worst(Exit::StoppedShort), Exit::StoppedShort);
-        assert_eq!(Exit::NotAttempted.worst(Exit::Done), Exit::NotAttempted);
-        assert_eq!(
-            Exit::NotAttempted.worst(Exit::StoppedShort),
-            Exit::StoppedShort
-        );
-        assert_eq!(Exit::Done.worst(Exit::Done), Exit::Done);
     }
 }

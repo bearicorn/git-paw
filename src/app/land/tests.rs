@@ -11,6 +11,7 @@ mod killed;
 mod later;
 mod odd;
 mod safety;
+mod whose;
 
 use super::run;
 use crate::args::LandArgs;
@@ -853,10 +854,21 @@ fn a_named_branch_says_whose_commits_it_takes_along() {
     r.config(GATED);
     stacked(&r);
     let f = Fakes::default();
-    let dry = LandArgs {
+    let mut dry = LandArgs {
         dry_run: true,
         ..args(&["feat/child"])
     };
+    let (exit, doc) = land(&r, &f, &dry);
+    let left = &doc["plan"]["left_out"][0];
+    let why = left["reason"].as_str().unwrap();
+    assert_eq!(exit, Exit::Done, "{doc}");
+    assert!(why.contains("made from feat/parent"), "{why}");
+    assert!(
+        why.contains("git paw land feat/child --base main;"),
+        "{why}"
+    );
+    assert_eq!(left["commits"][0]["subject"], "feat/parent", "{doc}");
+    dry.base = Some("main".into());
     let (_, doc) = land(&r, &f, &dry);
     assert_eq!(doc["plan"]["items"][0]["carries"][0], "feat/parent");
 }

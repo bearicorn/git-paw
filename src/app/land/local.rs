@@ -1,12 +1,11 @@
 //! Local mode: rebase where the branch is, gate the rebased commit, and move
 //! the target only by fast-forward.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::attempt::{Journaled, Want, prepare, stop_on_signal, submodules};
 use super::plan::{Item, Plan};
-use super::{Outcome, Went, each, on_merged, replaced_for, short, tip_before};
+use super::{Outcome, Went, each, short};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec};
 use crate::app::worktree::{gone, stopped};
@@ -23,7 +22,7 @@ pub(super) fn land(env: &Env, args: &LandArgs, plan: &Plan, out: &mut Output) ->
     each(
         env,
         plan,
-        &mut |item, j, from, out| one(env, args, item, j, from, out),
+        &mut |item, j, _, out| one(env, args, item, j, out),
         out,
     )
 }
@@ -109,12 +108,16 @@ fn one<'e>(
     args: &LandArgs,
     item: &Item,
     j: &mut Journaled<'e>,
-    from: &BTreeMap<String, Sha>,
     out: &mut Output,
 ) -> Result<Outcome> {
     let cfg = env.loaded.require()?;
     let b = item.branch.as_str();
     let old = env.tip_of(b)?.unwrap_or_default();
+    if old != item.tip {
+        // The plan, and an answer to it, are about the commits it had then.
+        let why = "it got other commits since the plan was made; land again";
+        return Ok(Outcome::held(b, why));
+    }
     let target_ref = format!("refs/heads/{}", item.target);
     let Some(target_tip) = env.git.tip(&target_ref)? else {
         return Ok(Outcome::held(
@@ -125,8 +128,7 @@ fn one<'e>(
     // The target may have every commit of it under other ids, such as through
     // a child that landed first.
     if env.git.is_ancestor(&old, &target_tip)? || has_all(env, &target_tip, &old)? {
-        let replaced = replaced_for(env, b, &old)?;
-        record_landed(env, item, &old, (None, replaced), "already in target")?;
+        record_landed(env, item, &old, None, "already in target")?;
         return Ok(Outcome::new(
             b,
             "landed",
@@ -139,24 +141,15 @@ fn one<'e>(
     if let Err(o) = in_the_way(env, item, base.as_deref().unwrap_or(&old), &old)? {
         return super::hold_as_is(env, o, &old);
     }
-    // Rebase onto the target unless the branch already sits on it; a stacked
-    // branch whose parent was rebased here skips the parent's old commits.
-    let mut parent_old = None;
-    if let Some(p) = &item.parent {
-        parent_old = match from.get(p) {
-            Some(was) if env.git.is_ancestor(was, &old)? => Some(was.clone()),
-            // It went on since, or was rebased by hand.
-            _ => tip_before(env, p, b, &old)?,
-        };
-    }
-    if parent_old.is_none() {
-        parent_old = landed_under(env, item, from, &old, &target_tip)?;
-    }
-    let rebase = parent_old.is_some() || !env.git.is_ancestor(&target_tip, &old)?;
+    // Rebase onto the target unless the branch already sits on it; what it was
+    // only built on stays out.
+    let upstream = item.base.as_deref();
+    let upstream = upstream.filter(|at| !env.git.is_ancestor(at, &target_tip).unwrap_or(false));
+    let rebase = upstream.is_some() || !env.git.is_ancestor(&target_tip, &old)?;
     let want = Want {
         old: &old,
         onto: rebase.then_some((target_tip.as_str(), item.target.as_str())),
-        upstream: parent_old.as_deref(),
+        upstream,
         checks: cfg.gate_for(item.branch_type.as_deref()),
         no_gate: NO_GATE,
         force: args.force,
@@ -166,8 +159,6 @@ fn one<'e>(
         Err(o) => return Ok(o),
     };
     let tip = a.tip.clone();
-    // Slow after many amends: once the target moved, a stop would lose it.
-    let replaced = replaced_for(env, b, &tip)?;
     stop_on_signal(env)?;
     let moved = forward(env, item, &target_tip, &tip)?;
     if let Err(mut o) = moved {
@@ -177,7 +168,7 @@ fn one<'e>(
     }
     a.landed(out)?;
     let before = (tip != old).then(|| old.clone());
-    record_landed(env, item, &tip, (before, replaced), "fast-forward")?;
+    record_landed(env, item, &tip, before, "fast-forward")?;
     let mut o = Outcome::new(
         b,
         "landed",
@@ -202,68 +193,6 @@ fn one<'e>(
     Ok(o)
 }
 
-/// The newest commit under a branch that is in one `land` rebased and landed: up
-/// to there its commits are that branch's, which the target has already. Of a
-/// branch that had more commits by then, that goes for this run only (`from`
-/// has the tips it rebased): later, the target may have undone them.
-pub(super) fn landed_under(
-    env: &Env,
-    item: &Item,
-    from: &BTreeMap<String, Sha>,
-    old: &str,
-    target: &str,
-) -> Result<Option<Sha>> {
-    let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
-    let all = Landed::load(&*env.store)?.list;
-    let before = all
-        .into_iter()
-        .rev()
-        .filter(|l| l.target == item.target)
-        .take(50);
-    let own = env.git.commits(old, &[target.to_string()])?;
-    let its = env
-        .git
-        .past()?
-        .remove(&item.branch)
-        .unwrap_or_default()
-        .made;
-    let mut found: Vec<Sha> = Vec::new();
-    for l in before {
-        // A rebase of the target gives what landed there other ids.
-        let there = within(&l.tip, target);
-        let counts = if there {
-            !within(&l.tip, old)
-        } else {
-            // Of a squash no commit tells whether the target took it back.
-            own.contains(&l.tip)
-                && (l.how == "squashed" || env.git.lacking(target, &l.tip, None)? == 0)
-        };
-        if !counts {
-            continue;
-        }
-        // What this one made itself stays, whoever amended it since.
-        let was = l.replaced.into_iter().filter(|sha| !its.contains(sha));
-        let tips = was.chain([l.tip]);
-        let mut starts: Vec<Sha> = tips.filter(|was| own.contains(was)).collect();
-        if let Some(was) = l.from
-            && let Some(at) = env.git.merge_base(&was, old)?
-            && (at == was || from.values().any(|f| *f == was))
-            && !within(&at, target)
-        {
-            starts.push(at);
-        }
-        found.extend(starts);
-    }
-    found.extend(on_merged(env, &item.branch, old, (&item.target, target))?);
-    let mut newest: Option<Sha> = None;
-    for at in found.into_iter().filter(|at| at != old) {
-        if newest.as_ref().is_none_or(|n| within(n, &at)) {
-            newest = Some(at);
-        }
-    }
-    Ok(newest)
-}
-
 /// Whether a target has each commit up to `tip`, under any id, and all of that
 /// work still.
 fn has_all(env: &Env, target: &str, tip: &str) -> Result<bool> {
@@ -271,15 +200,8 @@ fn has_all(env: &Env, target: &str, tip: &str) -> Result<bool> {
     Ok(env.git.lacking(target, tip, None)? == 0 && with(tip)? == with(target)?)
 }
 
-/// Records a landing at `tip`, with the tip before its rebase and those
-/// replaced earlier.
-fn record_landed(
-    env: &Env,
-    item: &Item,
-    tip: &str,
-    (from, (replaced, given_up)): (Option<Sha>, (Vec<Sha>, Vec<Sha>)),
-    how: &str,
-) -> Result<()> {
+/// Records a landing at `tip`, with the tip before its rebase.
+fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str) -> Result<()> {
     let mut rec = BranchRec::load(&*env.store, &item.branch)?;
     (rec.landed, rec.cleaned) = (true, false);
     rec.landed_tip = Some(tip.to_string());
@@ -291,9 +213,8 @@ fn record_landed(
         LandedRec {
             branch: item.branch.clone(),
             tip: tip.to_string(),
+            base: item.base.clone().filter(|_| from.is_some()),
             from,
-            replaced,
-            given_up,
             target: item.target.clone(),
             stacked: false,
             how: how.to_string(),

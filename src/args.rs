@@ -18,6 +18,11 @@ pub struct LandArgs {
     /// every branch whose type has no `land` of its own.
     #[arg(long, value_name = "BRANCH")]
     pub into: Option<String>,
+    /// Land only what the one named branch has after this commit, such as the
+    /// last one of the branch it was made from; its target's name lands all of
+    /// it. git-paw remembers it for that branch.
+    #[arg(long, value_name = "COMMIT")]
+    pub base: Option<String>,
     /// Land a named branch despite untracked files in its worktree. They stay
     /// there and don't land; the checks may have used them.
     #[arg(long)]
@@ -55,6 +60,10 @@ pub struct ProvisionArgs {
     /// Make the branch from a type's template: the `{name}` part.
     #[arg(long, value_name = "SLUG", requires = "kind")]
     pub name: Option<String>,
+    /// Make a new branch from this one, instead of from its type's `base`. It
+    /// lands after that one, and only with its own commits.
+    #[arg(long, value_name = "BRANCH", conflicts_with = "remove")]
+    pub from: Option<String>,
     /// The branch type for `--name`.
     #[arg(long = "type", value_name = "TYPE", requires = "name")]
     pub kind: Option<String>,

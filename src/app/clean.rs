@@ -32,6 +32,8 @@ struct Done {
     worktree: Option<String>,
     removed_worktree: bool,
     deleted_branch: bool,
+    /// How to bring the deleted branch back.
+    bring_back: Option<String>,
     deleted_remote: bool,
     /// The branch was gone already, so only git-paw's record of it went.
     forgotten: bool,
@@ -65,6 +67,7 @@ impl Done {
             .filter(|(on, _)| *on)
             .map(|(_, w)| (*w).to_string())
             .collect();
+        what.extend(self.bring_back.clone());
         what.extend(self.kept.as_ref().map(|k| format!("kept: {k}")));
         format!("{}: {}", self.branch, what.join("; "))
     }
@@ -79,7 +82,32 @@ enum Step {
     /// Something stays that a later `clean` should take.
     Short(Done),
     /// Its worktree has these uncommitted changes: ask first.
-    Dirty(Vec<String>),
+    Dirty(Changes),
+}
+
+/// The uncommitted changes in a worktree, and when the last one was made.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Changes(Vec<String>, Option<u64>);
+
+/// What uncommitted changes may be lost.
+#[derive(Debug, Clone, Copy)]
+enum Lose<'a> {
+    /// None; the worktree stays with any.
+    None,
+    /// These, which the person saw.
+    Seen(&'a Changes),
+    /// All of them.
+    Any,
+}
+
+impl<'a> Lose<'a> {
+    fn list(self) -> Option<&'a [String]> {
+        match self {
+            Lose::None => Some(&[]),
+            Lose::Seen(c) => Some(&c.0),
+            Lose::Any => None,
+        }
+    }
 }
 
 /// Runs `clean`.
@@ -87,9 +115,10 @@ pub fn run(env: &Env, args: &CleanArgs, out: &mut Output) -> Result<Exit> {
     env.print_notes(out);
     env.loaded.require()?;
     let mut steps = Vec::new();
-    let mut dirty: Vec<(String, Vec<String>)> = Vec::new();
+    let mut dirty: Vec<(String, Changes)> = Vec::new();
+    let lose = if args.force { Lose::Any } else { Lose::None };
     for b in branches(env, args)? {
-        match tried(env, args, &b, args.force)? {
+        match tried(env, args, &b, lose)? {
             Step::Dirty(files) => dirty.push((b, files)),
             step => steps.push(step),
         }
@@ -97,16 +126,16 @@ pub fn run(env: &Env, args: &CleanArgs, out: &mut Output) -> Result<Exit> {
     if !dirty.is_empty() {
         out.line("worktrees with uncommitted changes:");
         for (b, files) in &dirty {
-            out.line(&format!("  {b}: {}", listed(files)));
+            out.line(&format!("  {b}: {}", listed(&files.0)));
         }
     }
     let yes = !dirty.is_empty()
         && env.ask.can_ask()
         && env.ask.yes_no("Remove them anyway, losing those changes?");
-    for (b, _) in &dirty {
+    for (b, files) in &dirty {
         // Asking may have taken a while: everything is looked at again.
         steps.push(if yes {
-            tried(env, args, b, true)?
+            tried(env, args, b, Lose::Seen(files))?
         } else {
             let wt = Worktrees::load(&*env.store)?.for_branch(b).cloned();
             let mut d = Done::new(b, wt.as_ref());
@@ -131,10 +160,17 @@ pub fn run(env: &Env, args: &CleanArgs, out: &mut Output) -> Result<Exit> {
             "deleted the check output of {old} commit(s), more than 30 days old"
         ));
     }
-    if done.is_empty() && old == 0 {
+    let let_go = super::deleted::drop_old(env)?;
+    if let_go > 0 {
+        let days = env.loaded.config.land.keep_deleted_days;
+        out.line(&format!(
+            "let go of the last commit of {let_go} branch(es) deleted more than {days} days ago"
+        ));
+    }
+    if done.is_empty() && old == 0 && let_go == 0 {
         out.line("nothing to clean: no landed branch has a worktree or record left");
     }
-    out.doc(&serde_json::json!({ "cleaned": done, "old_check_output": old }));
+    out.doc(&serde_json::json!({ "cleaned": done, "old_check_output": old, "let_go": let_go }));
     Ok(if stopped_short {
         Exit::StoppedShort
     } else {
@@ -173,8 +209,8 @@ fn branches(env: &Env, args: &CleanArgs) -> Result<Vec<String>> {
 /// Cleans one branch. When it fails, such as at its `on_remove` hook, the
 /// other branches still get their turn and the failure is reported. A signal
 /// ends the whole run.
-fn tried(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
-    match one(env, args, b, force) {
+fn tried(env: &Env, args: &CleanArgs, b: &str, lose: Lose<'_>) -> Result<Step> {
+    match one(env, args, b, lose) {
         Err(e) if env.procs.interrupted().is_none() => {
             let mut d = Done::new(b, None);
             d.keep(&format!(
@@ -187,7 +223,7 @@ fn tried(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
 }
 
 /// Cleans one branch, or says why it stays.
-fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
+fn one(env: &Env, args: &CleanArgs, b: &str, lose: Lose<'_>) -> Result<Step> {
     let named = args.branches.iter().any(|x| x == b);
     let wt = Worktrees::load(&*env.store)?.for_branch(b).cloned();
     let rec = BranchRec::load(&*env.store, b)?;
@@ -259,7 +295,7 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
         return Ok(Step::Short(stays));
     };
     if let Some(w) = wt.as_ref().filter(|w| there(w))
-        && let Some(step) = in_the_way(env, w, &mut stays, force)?
+        && let Some(step) = in_the_way(env, w, &mut stays, lose)?
     {
         return Ok(step);
     }
@@ -271,11 +307,16 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
     if let (Some(on), Some(tip)) = (on, &seen) {
         note_landed(env, &rec, tip, on)?;
     }
-    clean_one(env, rec, wt.as_ref(), (landed, seen), force)
+    clean_one(env, rec, wt.as_ref(), (landed, seen), lose)
 }
 
 /// What keeps a worktree for now, if anything does.
-fn in_the_way(env: &Env, w: &WorktreeRec, stays: &mut Done, force: bool) -> Result<Option<Step>> {
+fn in_the_way(
+    env: &Env,
+    w: &WorktreeRec,
+    stays: &mut Done,
+    lose: Lose<'_>,
+) -> Result<Option<Step>> {
     let path = Path::new(&w.path);
     let why = if let Place::Stopped(at) = place(env, &w.branch)? {
         stopped(&at)
@@ -289,12 +330,15 @@ fn in_the_way(env: &Env, w: &WorktreeRec, stays: &mut Done, force: bool) -> Resu
     } else if let Some(why) = at_risk(env, w)? {
         why
     } else {
-        let dirty = if force {
-            Vec::new()
-        } else {
-            env.git.all_changes(path)?
-        };
-        return Ok((!dirty.is_empty()).then_some(Step::Dirty(dirty)));
+        let now = Changes(env.git.all_changes(path)?, env.git.newest_change(path)?);
+        match lose {
+            Lose::Seen(seen) if now != *seen && !now.0.is_empty() => {
+                "its worktree, which changed after git-paw listed what would go; clean it again"
+                    .into()
+            }
+            Lose::None if !now.0.is_empty() => return Ok(Some(Step::Dirty(now))),
+            _ => return Ok(None),
+        }
     };
     stays.keep(&why);
     Ok(Some(Step::Short(stays.clone())))
@@ -302,7 +346,7 @@ fn in_the_way(env: &Env, w: &WorktreeRec, stays: &mut Done, force: bool) -> Resu
 
 /// Undoes what is left of the setup of a worktree whose folder is gone.
 fn finish(env: &Env, b: &str, w: &WorktreeRec, stays: Option<String>) -> Result<Done> {
-    tear_down(env, w, false, false)?;
+    tear_down(env, w, false, None)?;
     let mut d = Done::new(b, Some(w));
     let left = "its worktree was already gone, so only what was left of its setup went";
     d.keep(&match (stays, env.tip_of(b)?) {
@@ -432,13 +476,13 @@ fn clean_one(
     rec: BranchRec,
     wt: Option<&WorktreeRec>,
     (landed, seen): (bool, Option<Sha>),
-    force: bool,
+    lose: Lose<'_>,
 ) -> Result<Step> {
     let b = rec.branch.clone();
     let q = arg(&b);
     let mut d = Done::new(&b, wt);
     if let Some(w) = wt {
-        tear_down(env, w, w.made_worktree, force)?;
+        tear_down(env, w, w.made_worktree, lose.list())?;
         d.removed_worktree = w.made_worktree;
         if !w.made_worktree {
             d.keep("its worktree, which another tool made (its setup is undone)");
@@ -470,7 +514,8 @@ fn clean_one(
                 // The host took its time over the remote copy.
                 d.keep(MEANWHILE);
             } else {
-                env.git.delete_branch(&b)?;
+                let at = tip.as_deref().unwrap_or_default();
+                d.bring_back = super::deleted::delete(env, &b, at)?;
                 d.deleted_branch = true;
             }
         } else if tip.is_some() {
@@ -1111,5 +1156,97 @@ mod tests {
         let (_, doc) = clean(&r, &f, &CleanArgs::default());
         assert_eq!(doc["old_check_output"], 1, "{doc}");
         assert!(env.store.list("verify").unwrap().is_empty());
+    }
+    /// Runs `clean` with an uncommitted file in the worktree; the person says yes.
+    fn yes_to_losing(r: &Repo, f: &Fakes, wt: &std::path::Path) -> (Exit, String) {
+        std::fs::write(wt.join("scratch.txt"), "mine\n").unwrap();
+        f.ask.answering(&["y"]);
+        let (mut out, cap) = text();
+        let exit = run(&r.env(f), &CleanArgs::default(), &mut out).unwrap();
+        (exit, cap.stdout())
+    }
+
+    #[test]
+    fn a_file_written_while_it_asks_or_while_the_hook_runs_keeps_the_worktree() {
+        for how in ["nothing", "asks", "hook"] {
+            let r = Repo::new();
+            r.config(&format!(
+                "{GATED}[worktree.hooks]\non_remove = [\"undo-setup\"]\n"
+            ));
+            let f = Fakes::default();
+            let wt = provisioned(&r, &f);
+            land(&r, &f);
+            let to = wt.join("later.txt");
+            let write = move || std::fs::write(&to, "theirs\n").unwrap();
+            match how {
+                "asks" => f.ask.0.borrow_mut().meanwhile = Some(std::rc::Rc::new(write)),
+                "hook" => f.procs.on(&["undo-setup"], move |_, _| {
+                    write();
+                    crate::testing::exits(0, "")
+                }),
+                _ => {}
+            }
+            let (exit, said) = yes_to_losing(&r, &f, &wt);
+            if how == "nothing" {
+                assert_eq!(exit, Exit::Done, "{said}");
+                assert!(!wt.exists(), "{said}");
+                continue;
+            }
+            assert_eq!(exit, Exit::StoppedShort, "{how}: {said}");
+            assert!(wt.join("later.txt").exists(), "{how}: {said}");
+            assert!(said.contains("later.txt") || how == "asks", "{said}");
+            assert!(!r.git(&["branch", "--list", "feat/x"]).is_empty());
+        }
+    }
+
+    /// Cleans the landed `feat/x`; the branch's last commit and what was said.
+    fn cleaned(r: &Repo, f: &Fakes) -> (String, String) {
+        provisioned(r, f);
+        land(r, f);
+        let tip = r.tip("feat/x").trim().to_string();
+        let (mut out, cap) = text();
+        run(&r.env(f), &CleanArgs::default(), &mut out).unwrap();
+        assert!(r.git(&["branch", "--list", "feat/x"]).is_empty());
+        (tip, cap.stdout())
+    }
+
+    const KEPT: &[&str] = &["for-each-ref", "--format=%(objectname)", "refs/paw/deleted"];
+
+    #[test]
+    fn a_deleted_branch_can_be_brought_back_for_a_month() {
+        let r = Repo::new();
+        r.config(GATED);
+        let f = Fakes::default();
+        let (tip, said) = cleaned(&r, &f);
+        let step = format!("`git branch feat/x {}` brings it back", &tip[..10]);
+        assert!(said.contains(&step), "{said}");
+        // Undone on `main`, only that note holds it.
+        r.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        r.git(&["reflog", "expire", "--expire=now", "--all"]);
+        r.git(&["gc", "-q", "--prune=now"]);
+        r.git(&["branch", "feat/x", &tip[..10]]);
+        assert_eq!(r.tip("feat/x").trim(), tip);
+        for (days, kept) in [(29, true), (2, false)] {
+            f.clock.0.set(f.clock.0.get() + days * 86_400);
+            let (mut out, cap) = text();
+            run(&r.env(&f), &CleanArgs::default(), &mut out).unwrap();
+            assert_eq!(!r.git(KEPT).is_empty(), kept, "{days}");
+            let said = cap.stdout();
+            assert_eq!(
+                said.contains("let go of the last commit of 1"),
+                !kept,
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deleted_branch_is_gone_at_once_when_the_config_says_so() {
+        let r = Repo::new();
+        r.config(&format!("{GATED}[land]\nkeep_deleted_days = 0\n"));
+        let f = Fakes::default();
+        let (_, said) = cleaned(&r, &f);
+        assert!(r.git(KEPT).is_empty());
+        assert!(!said.contains("brings it back"), "{said}");
     }
 }

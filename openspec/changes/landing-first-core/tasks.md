@@ -471,3 +471,19 @@
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.
+
+## 11. Ask instead of guessing whose commits a branch holds
+
+Replaces what 10.2 lists about old versions of commits, copies and warnings (among them cx, dy, ef, em, en,
+ew, fk, fo, fs, ft, fu, fy, gb to gd, gg, gh, gj, gp and gq): where git's log and git-paw's notes don't show that
+a commit was made on the branch, the person says.
+
+- [x] 11.1 `core/own.rs`: what a branch would land, and why it asks, from the branch's log and git-paw's note.
+- [x] 11.2 The plan lists the commits that land and those that stay out; local mode asks once, `--base` answers
+      ahead, and `starts.json` remembers it. Off a terminal the branch waits, with both commands.
+- [x] 11.3 `provision` notes where a new branch starts; `--from` starts it from another one.
+- [x] 11.4 The old guessing is gone, with `landed.json`'s fields for it.
+- [x] 11.5 `clean` looks again after a yes and after `on_remove`; a deleted branch's last commit stays for
+      `[land] keep_deleted_days`.
+- [ ] 11.6 The 333 histories run against the finished program; a random test where every line has an owner;
+      new cases by somebody who hasn't seen the code.

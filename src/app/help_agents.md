@@ -17,6 +17,11 @@ and restacks what depends on them.
 - Run the quick checks before you stop (`[verify] quick` in
   `.git-paw/config.toml`; `git paw verify --check <name>` runs one).
 - Leave rebasing, pushing and opening requests to git-paw. Don't push.
+- Bring in no other branch's work: no `git merge`, `git cherry-pick` or `git pull` of another branch, and no
+  files copied from one. git-paw then can't tell whose it is, and a person has to say. Need another branch's
+  work? Say so when you stop.
+- Don't use a bare `git stash`: all worktrees share one list of stashes, so you may get another agent's
+  work back. Make a commit instead.
 - Don't run `git paw land` from your own worktree: git-paw refuses, so an
   agent never lands its own branch.
 
@@ -40,9 +45,15 @@ Read results with `--json`; never parse the text.
   off one it needs branch names or `--all`; with no git-paw config, only names. In host mode those take only
   branches git-paw pushed before, so name a branch the first time.
 - A `land` without names leaves out a branch or request somebody else pushed or
-  opened, and in local mode one that would take other work along, such as what
-  `staging` had. It lists each under `plan.left_out` with the reason. Name one
-  only when the person says so, also when the reason says to name it.
+  opened. It lists each under `plan.left_out` with the reason. Name one only
+  when the person says so, also when the reason says to name it.
+- In local mode `land` also leaves out a branch, named or not, when it can't
+  tell that all of it was made there, such as after a merge of `staging`.
+  `plan.left_out` has the reason, the branch's `commits` and the two commands
+  to choose from. Show the person those commits and let them choose; don't
+  pass `--base` on your own.
+- For a branch on top of another one, use `git paw provision <branch> --from
+  <branch>`: it then lands with only its own commits.
 - Name a branch only once its agent is done: a named one lands although a
   process still works in its worktree.
 - A hold says why and what to do next: the conflicted files or failed checks,

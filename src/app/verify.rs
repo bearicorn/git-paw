@@ -97,7 +97,7 @@ pub fn run(env: &Env, args: &VerifyArgs, out: &mut Output) -> Result<Exit> {
         };
         let result = run_gate(env, &input, out);
         if let Some(rec) = &scratch_rec {
-            tear_down(env, rec, true, true)?;
+            tear_down(env, rec, true, None)?;
         }
         let run = result?;
         let broken = if run.passed() || run.setup_failed.is_some() {
@@ -202,7 +202,7 @@ fn on_base(
             };
             run_gate(env, &input, out)
         });
-        tear_down(env, &rec, true, true)?;
+        tear_down(env, &rec, true, None)?;
         setup_passed = result?.setup_failed.is_none();
     }
     let have = kept(env, &tip)?;

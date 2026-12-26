@@ -104,6 +104,17 @@ pub fn format_duration(d: Duration) -> String {
     }
 }
 
+/// Formats how long ago something was, as `3 days ago`.
+pub fn format_ago(secs: u64) -> String {
+    let (n, unit) = match secs {
+        0..60 => return "just now".into(),
+        60..3600 => (secs / 60, "minute"),
+        3600..86400 => (secs / 3600, "hour"),
+        _ => (secs / 86400, "day"),
+    };
+    format!("{n} {unit}{} ago", ["s", ""][usize::from(n == 1)])
+}
+
 /// A worktree id from a branch name: letters, digits, `.`, `_` and `-` only.
 pub fn slug(name: &str) -> String {
     let s: String = name
@@ -167,18 +178,6 @@ fn part_match(p: &[u8], s: &[u8]) -> bool {
         (Some(a), Some(b)) if a == b => part_match(&p[1..], &s[1..]),
         _ => false,
     }
-}
-
-/// Whether colour and escape sequences may be printed on stdout: a terminal,
-/// and `NO_COLOR` unset.
-pub fn color_allowed() -> bool {
-    std::env::var_os("NO_COLOR").is_none() && stdout_is_terminal()
-}
-
-/// Whether stdout is a terminal.
-pub fn stdout_is_terminal() -> bool {
-    use std::io::IsTerminal;
-    std::io::stdout().is_terminal()
 }
 
 #[cfg(test)]

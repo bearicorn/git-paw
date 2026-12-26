@@ -259,8 +259,8 @@ legend says.
 | Compiled presets | TOML compiled into the binary: host presets and per-OS defaults, then agent and task presets | v0.24.0, v0.25.0 |
 | Worktrees | Linked git worktrees, one per branch or task, plus scratch ones | v0.24.0 |
 
-In the git folder git-paw writes only exclude entries, `refs/paw/held/` refs for failed gates
-and, with `[guards] provisioned`, per-worktree config; that needs `extensions.worktreeConfig`
+In the git folder git-paw writes only exclude entries, `refs/paw/held/` refs for failed gates,
+`refs/paw/deleted/` refs for the last commits of branches it deleted and, with `[guards] provisioned`, per-worktree config; that needs `extensions.worktreeConfig`
 set in the repository's own config, which guards turn on.
 
 ## Components
@@ -878,12 +878,13 @@ symlink. Rules for every file:
 | `branches/<id>.json` | `land`, `clean`, `doctor --fix` | target, whether only its request told so, where `--into` sent it until it gets there, parent and parent tip, every branch it was stacked on, the tips git-paw pushed (the last 20), the one whose push nobody saw arrive, and whether the branch followed no remote copy before git-paw pushed it, the request (id, link, head, target, author, whether git-paw opened it), the last gate, a hold with its kind (`gate`, `conflict`, `other`), files, failed checks and next steps, the tip that landed and its request's head at that merge, the ids of merged requests, the remote tips git-paw force-pushed over, and when git-paw last changed its worktree. `clean` removes it, but keeps a landed branch's while the branch is there, an unlanded one is stacked on it or its remote copy is still to delete. `land` also makes one for a parent only another clone has, so `clean` can give it up |
 | `land/<target>.journal.json` | `land`, before its first rebase | per branch: worktree, old tip, rebased tip and phase, so the next `land` or `doctor --fix` puts back what a killed one left. A branch with commits, edits or a rebase of your own since is never reset: git-paw marks its rebases in git's reflog as `git-paw rebase`, and undoes no other. The target's lock says whether that `land` still runs |
 | `verify/<commit>.json`, `verify/<commit>/<check>.log` | `verify`, `land` | when the first command started, each check's result (pass, fail or timeout), time taken, the argument lists it ran with, and its output. `clean` drops those over 30 days old, except a followed branch's last gate |
-| `landed.json` | `land`, and `clean` or `provision --remove --delete` for a merge they are the first to see; from v0.25.0 the loop | branch, task, tip, the tip before its rebase, the ones that earlier rebases and amends replaced, the ones whose work it gave up, target, whether that was its parent, how it landed and when. A child landed later is rebased without the commits up to the newest of those it has |
+| `landed.json` | `land`, and `clean` or `provision --remove --delete` for a merge they are the first to see; from v0.25.0 the loop | branch, task, tip, the tip before its rebase and the commit that rebase started after, target, whether that was its parent, how it landed and when. A child landed later is rebased without the ones of those it has |
+| `starts.json` | `provision`, and `land` after a yes to its question or with `--base` | per branch: the commit its own work starts after, the branch it was made from, and the tip that was true for. A note whose branch is gone goes with the next write |
 | `given-up.json` | `clean` | each branch you gave up before it landed, with its tip then: a bare `land` in local mode leaves it out while it is there |
 | `usage.jsonl` | `land`, one line per run that landed, opened or updated something | time, mode, branches landed, requests opened and updated |
 | `notices.json` | any command | when each once-a-day warning was last shown |
 | `v023-sessions.json` | `doctor --fix` | each v0.23.0 worktree's branch, path, CLI and session id |
-| `locks/` | | `state.lock` for single writes, `target-<id>.lock` for a whole landing, one each for `worktrees.json`, `landed.json`, `given-up.json` and git's exclude file while it is changed, `run.lock` (v0.25.0). A command waits up to a minute for a lock held for one write, and two seconds for a landing's |
+| `locks/` | | `state.lock` for single writes, `target-<id>.lock` for a whole landing, one each for `worktrees.json`, `landed.json`, `given-up.json`, `starts.json` and git's exclude file while it is changed, `run.lock` (v0.25.0). A command waits up to a minute for a lock held for one write, and two seconds for a landing's |
 
 **For each run, `<repo>/runs/<run>/` (v0.25.0)**
 

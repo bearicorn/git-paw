@@ -1,6 +1,5 @@
 //! The [`Git`] port over the system's `git` command.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -11,7 +10,7 @@ use crate::adapters::clock_sys::awake_now;
 use crate::adapters::procs_unix::{Pump, Signals, drain};
 use crate::error::{PawError, Result};
 use crate::ports::{
-    Authored, BranchInfo, Git, Lease, MergeTree, Move, Past, RebaseOutcome, Sha, WorktreeEntry,
+    BranchInfo, Commit, Git, Lease, MergeTree, RebaseOutcome, Sha, Step, WorktreeEntry,
 };
 
 /// Runs `git` in one repository.
@@ -48,6 +47,36 @@ impl SystemGit {
             env: Vec::new(),
             signals: Signals::default(),
         }
+    }
+
+    /// The commits `git log` gives for these tips and arguments.
+    fn log_commits(&self, tips: &[Sha], more: &[&str]) -> Result<Vec<Commit>> {
+        if tips.is_empty() {
+            return Ok(Vec::new());
+        }
+        let format = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ct%x1f%s";
+        let mut args = vec!["log", "--ignore-missing", format];
+        let tips: std::collections::BTreeSet<&str> = tips.iter().map(String::as_str).collect();
+        args.extend(tips);
+        args.extend(more);
+        args.push("--");
+        let commit = |l: &str| {
+            let mut parts = l.splitn(7, '\u{1f}').map(str::to_string);
+            let mut next = || parts.next();
+            let (sha, under, author) = (next()?, next()?, next()?);
+            let (email, at, written, subject) = (next()?, next()?, next()?, next()?);
+            Some(Commit {
+                sha,
+                under: under.split_whitespace().map(Into::into).collect(),
+                by: format!("{author} <{email}> {at}"),
+                author,
+                email,
+                at: at.parse().unwrap_or_default(),
+                written: written.parse().unwrap_or_default(),
+                subject,
+            })
+        };
+        Ok(self.run(&args)?.lines().filter_map(commit).collect())
     }
 
     fn command(&self, cwd: &Path, args: &[&str]) -> Command {
@@ -356,170 +385,8 @@ fn parse_worktrees(text: &str) -> Vec<WorktreeEntry> {
     list
 }
 
-/// What the log of `branch`, newest first, says a rebase or an amend replaced.
-/// `copy` has the tips its remote copy had, each with whether a fetch brought it.
-fn before(
-    branch: &str,
-    log: &[(&str, &str)],
-    copy: &BTreeMap<&str, bool>,
-    remotes: &[&str],
-) -> Past {
-    let (mut past, mut i, mut name) = (Past::default(), 0, branch);
-    let (mut replaced, mut amended, mut onto) = (false, None, None);
-    let (mut reset, mut anew) = (false, false);
-    let fetched = |sha: &str| copy.get(sha) == Some(&true);
-    // Whether a line says that the branch was put on its remote copy.
-    let copied = |why: &str, name: &str| match moved(why) {
-        Move::Started(from) => is_copy(&from, name, remotes),
-        Move::Other => {
-            let from = why.strip_prefix("merge ").and_then(|w| w.split(':').next());
-            from.is_some_and(|f| is_copy(f, name, remotes))
-        }
-        _ => false,
-    };
-    while let Some((sha, why)) = log.get(i) {
-        i += 1;
-        // Nothing was there before the first line to be rewritten.
-        let how = Some(moved(why)).filter(|how| i < log.len() || *how != Move::Rewritten);
-        let how = how.unwrap_or(Move::Other);
-        if let Some(names) = why.strip_prefix("Branch: renamed refs/heads/") {
-            // The line under it says how the branch got there.
-            name = names.split(" to ").next().unwrap_or(name);
-            continue;
-        }
-        let mut taken = false;
-        // Git's own words only: a commit's subject or a name may say "reset".
-        if why.starts_with("reset:") || why.starts_with("branch: Reset to") {
-            // What it had between is undone.
-            let same = log[i..].iter().position(|(s, _)| s == sha);
-            if let Some(n) = same {
-                past.undone.extend(made(&log[i..i + n]));
-                i += n;
-                continue;
-            }
-            // New to the branch, all else is gone; from its remote copy, that is
-            // how someone else's amend or rebase arrives. They had only what was
-            // on the remote: the rest was given up here, or moved elsewhere.
-            taken = fetched(sha);
-            let shared = |(sha, why): &(&str, &str)| copy.contains_key(sha) || copied(why, name);
-            let next = log[i..].iter().position(shared).filter(|_| taken);
-            let n = next.map_or(log.len(), |n| i + n);
-            past.undone.extend(made(&log[i..n]));
-            i = n;
-        }
-        // What it was made on, or only moved to, is another branch's.
-        let own = match &how {
-            Move::Made | Move::Rewritten => true,
-            Move::Rebased(to) => to != sha,
-            Move::Started(_) => copied(why, name),
-            Move::Other => fetched(sha) || copied(why, name),
-        };
-        // A forced fetch brings what someone else wrote.
-        let here = !made(&[(sha, why)]).is_empty()
-            && (how != Move::Rewritten || !fetched(sha))
-            && how != Move::Other;
-        let sha = (*sha).to_string();
-        if here {
-            past.made.insert(sha.clone());
-        }
-        if own {
-            past.own.insert(sha.clone());
-        }
-        if let Some(new) = amended.take().filter(|new| *new != sha) {
-            if own {
-                past.amended.entry(sha.clone()).or_insert(new);
-            } else {
-                past.undone.insert(sha.clone());
-            }
-        }
-        if (reset || anew) && own {
-            past.moved.insert(sha.clone());
-        }
-        if let Some(onto) = onto.take() {
-            if own {
-                past.moved.insert(sha.clone());
-            }
-            past.rebased.get_or_insert((sha.clone(), onto));
-        }
-        if replaced {
-            past.tips.push(sha.clone());
-        }
-        amended = why.starts_with("commit (amend):").then_some(sha);
-        anew = how == Move::Rewritten;
-        if let Move::Rebased(to) = how {
-            replaced = true;
-            onto = Some(to);
-        }
-        reset = taken;
-        replaced |= amended.is_some() || reset || anew;
-    }
-    past
-}
-
-/// The tips that these lines of a branch's log say were made on it.
-fn made(log: &[(&str, &str)]) -> Vec<Sha> {
-    let here = |(sha, why): &&(&str, &str)| match moved(why) {
-        Move::Made | Move::Rewritten => true,
-        Move::Rebased(to) => to != *sha,
-        _ => false,
-    };
-    log.iter().filter(here).map(|(s, _)| (*s).into()).collect()
-}
-
-/// Whether `from`, as a log names it, is the remote copy of `branch`.
-fn is_copy(from: &str, branch: &str, remotes: &[&str]) -> bool {
-    let from = from.strip_prefix("refs/remotes/").unwrap_or(from);
-    let remote = from.strip_suffix(branch).and_then(|r| r.strip_suffix('/'));
-    remote.is_some_and(|r| remotes.contains(&r))
-}
-
-/// A log up to where `git branch -c` made the branch: the rest is that of the
-/// one it was copied from.
-fn since_copied<'a>(mut log: Vec<(&'a str, &'a str)>) -> Vec<(&'a str, &'a str)> {
-    let copied = log.iter().position(|(_, why)| why.starts_with(COPIED));
-    log.truncate(copied.map_or(log.len(), |n| n + 1));
-    log
-}
-
-const COPIED: &str = "Branch: copied ";
-
-/// How a line starts for a move to a commit that was there already.
-const MOVED: [&str; 7] = [
-    "reset:",
-    "branch: Reset to",
-    "am --abort",
-    "Branch: renamed ",
-    COPIED,
-    "clone: ",
-    BY_LAND,
-];
-
 /// What `land` writes when it moves a branch.
 const BY_LAND: &str = "git-paw: moved";
-
-/// What a line of a branch's log says moved it. A `git pull --rebase` ends in
-/// `(finish)` too, after its own words. Anything git doesn't write when it only
-/// moves a branch counts as a rewrite: other tools have words of their own, a
-/// plain `git update-ref` has none, and to miss one brings back what it took out.
-fn moved(why: &str) -> Move {
-    let made = ["commit", "cherry-pick", "revert", "am:"];
-    if made.iter().any(|p| why.starts_with(p)) || why.contains(": Merge made by") {
-        Move::Made
-    } else if why.contains(" (finish): ") {
-        Move::Rebased(why.rsplit_once(" onto ").map_or("", |(_, to)| to).into())
-    } else if let Some(from) = why.strip_prefix("branch: Created from ") {
-        Move::Started(from.into())
-    } else if MOVED.iter().any(|p| why.starts_with(p))
-        // With `-m`, git says after it that it made no commit.
-        || [": Fast-forward", ": fast-forward"]
-            .iter()
-            .any(|said| why.contains(said))
-    {
-        Move::Other
-    } else {
-        Move::Rewritten
-    }
-}
 
 impl Git for SystemGit {
     fn version(&self) -> Result<(u32, u32, u32)> {
@@ -668,11 +535,6 @@ impl Git for SystemGit {
         Ok(names(&self.run(&args)?))
     }
 
-    fn line_counts(&self, a: &str, b: &str) -> Result<Vec<String>> {
-        let args = ["diff", "--numstat", "--no-renames", "-z", a, b];
-        Ok(names(&self.run(&args)?))
-    }
-
     fn deleted_paths(&self, a: &str, b: &str) -> Result<Vec<String>> {
         let only = "--diff-filter=D";
         let args = ["diff", "--name-only", "--no-renames", only, "-z", a, b];
@@ -770,7 +632,10 @@ impl Git for SystemGit {
 
     fn worktree_add(&self, path: &Path, branch: Option<&str>, start: Option<&str>) -> Result<()> {
         let p = path.to_string_lossy().to_string();
-        let mut args = vec!["worktree", "add", "--quiet"];
+        // A bare repository keeps no log of a branch made in it by itself, and
+        // the log tells what was made on it.
+        let mut args = vec!["-c", "core.logAllRefUpdates=true"];
+        args.extend(["worktree", "add", "--quiet"]);
         match (branch, start) {
             (Some(b), Some(s)) => args.extend(["-b", b, &p, s]),
             (Some(b), None) => args.extend([&p, b]),
@@ -788,10 +653,6 @@ impl Git for SystemGit {
         }
         args.push(&p);
         self.run(&args).map(|_| ())
-    }
-
-    fn worktree_prune(&self) -> Result<()> {
-        self.run(&["worktree", "prune"]).map(|_| ())
     }
 
     fn dirty_paths(&self, wt: &Path, untracked: bool) -> Result<Vec<String>> {
@@ -886,54 +747,6 @@ impl Git for SystemGit {
             same.map(|i| ours.swap_remove(i)).is_none()
         });
         Ok(theirs.len())
-    }
-
-    fn copies(&self, rev: &str, not: &[String], of: &[Sha]) -> Result<Vec<(Sha, Sha)>> {
-        if of.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut args = vec!["--no-walk"];
-        args.extend(of.iter().map(String::as_str));
-        let of = self.patch_log(&args)?;
-        let mut args = vec![rev, "--not"];
-        args.extend(not.iter().map(String::as_str));
-        let mut found = Vec::new();
-        for (sha, patch) in self.patch_log(&args)? {
-            let does = patch.as_ref().is_some_and(|p| !p.is_empty());
-            let same = of.iter().find(|(o, p)| does && *o != sha && *p == patch);
-            found.extend(same.map(|(o, _)| (sha, o.clone())));
-        }
-        Ok(found)
-    }
-
-    fn authored(&self, rev: &str, not: &[String]) -> Result<Vec<Authored>> {
-        let mut args = vec!["log", "--format=%H %P%x00%an <%ae> %at %s", rev, "--not"];
-        args.extend(not.iter().map(String::as_str));
-        args.push("--");
-        let out = self.run(&args)?;
-        let read = |l: &str| {
-            let (ids, by) = l.split_once('\0')?;
-            let mut ids = ids.split_whitespace();
-            Some(Authored {
-                sha: ids.next()?.into(),
-                by: by.into(),
-                merge: ids.count() > 1,
-            })
-        };
-        Ok(out.lines().filter_map(read).collect())
-    }
-
-    fn dropped(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize> {
-        let made = |from: &str, to: &str| {
-            let from = [from].into_iter().chain(not).map(String::from);
-            self.authored(to, &from.collect::<Vec<_>>())
-        };
-        let (mut ours, theirs) = (made(other, have)?, made(have, other)?);
-        let gone = theirs.iter().filter(|t| {
-            let same = ours.iter().position(|o| o.by == t.by);
-            same.map(|i| ours.swap_remove(i)).is_none()
-        });
-        Ok(gone.count())
     }
 
     fn reverts(&self, rev: &str, not: &str) -> Result<Vec<Sha>> {
@@ -1046,80 +859,26 @@ impl Git for SystemGit {
         Ok(out.lines().map(str::to_string).collect())
     }
 
-    fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>> {
-        let name = format!("refs/heads/{branch}");
-        let out = self.raw(&self.dir, &["log", "-g", "--format=%H %gs", &name, "--"])?;
-        let split = |l: &str| l.split_once(' ').map(|(sha, why)| (sha.into(), moved(why)));
-        let mut all: Vec<(Sha, Move)> = out.stdout.lines().filter_map(split).collect();
-        if let Some((_, how @ Move::Rewritten)) = all.last_mut() {
-            *how = Move::Other;
-        }
-        Ok(all)
+    fn log_of(&self, name: &str) -> Result<Vec<Step>> {
+        let out = self.raw(&self.dir, &["log", "-g", "--format=%H %gs", name, "--"])?;
+        let line = |l: &str| {
+            let (at, why) = l.split_once(' ')?;
+            let (at, why) = (at.into(), why.into());
+            Some(Step { at, why })
+        };
+        let mut log: Vec<Step> = out.stdout.lines().filter_map(line).collect();
+        log.reverse();
+        Ok(log)
     }
 
-    fn copies_within(&self, remote: &str, rev: &str, not: &[String]) -> Result<Vec<(String, Sha)>> {
-        let merged = format!("--merged={rev}");
-        let not: Vec<String> = not.iter().map(|n| format!("--no-merged={n}")).collect();
-        let all = format!("refs/remotes/{remote}/");
-        let format = "--format=%(objectname) %(refname)";
-        let mut args = vec!["for-each-ref", "--sort=-committerdate", format, &merged];
-        args.extend(not.iter().map(String::as_str));
-        args.push(&all);
-        let out = self.run(&args)?;
-        let split = |l: &str| {
-            let (sha, name) = l.split_once(' ')?;
-            Some((name.strip_prefix(&all)?.into(), sha.into()))
-        };
-        let one = |(b, _): &(String, Sha)| b != "HEAD";
-        Ok(out.lines().filter_map(split).filter(one).collect())
+    fn history(&self, tips: &[Sha], not: &[String]) -> Result<Vec<Commit>> {
+        let mut more = vec!["--topo-order", "--reverse", "--not"];
+        more.extend(not.iter().map(String::as_str));
+        self.log_commits(tips, &more)
     }
 
-    fn past(&self) -> Result<BTreeMap<String, Past>> {
-        let remotes = self.run(&["remote"])?;
-        let remotes: Vec<&str> = remotes.lines().collect();
-        // A team's remote has many branches: only copies of those here count.
-        let mut args = vec!["log".to_string(), "-g".into(), "--branches".into()];
-        let here = self.run(&["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"])?;
-        args.extend(here.lines().map(|b| format!("--remotes=*/{b}")));
-        args.push("--format=%gD%x09%H%x09%gs".into());
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = self.raw(&self.dir, &args)?;
-        // Taken for a branch without a log, one git-paw or a Ctrl-C cut short
-        // would bring back what an amend took out.
-        if out.code != 0 {
-            return Err(PawError::failed(format!(
-                "git couldn't read the branches' logs: {}",
-                out.stderr.trim()
-            )));
-        }
-        let mut logs: BTreeMap<String, Vec<(&str, &str)>> = BTreeMap::new();
-        let mut copies: BTreeMap<&str, BTreeMap<&str, bool>> = BTreeMap::new();
-        for l in out.stdout.lines() {
-            let mut parts = l.splitn(3, '\t');
-            if let (Some(name), Some(sha), Some(why)) = (parts.next(), parts.next(), parts.next()) {
-                let name = name.split("@{").next().unwrap_or(name);
-                if let Some(copy) = name.strip_prefix("refs/remotes/") {
-                    // What was pushed from here may be another branch's.
-                    let tips = copies.entry(copy).or_default();
-                    *tips.entry(sha).or_default() |= why != "update by push";
-                    continue;
-                }
-                let name = name.strip_prefix("refs/heads/").unwrap_or(name);
-                logs.entry(name.into()).or_default().push((sha, why));
-            }
-        }
-        let past = |(b, log): (String, Vec<(&str, &str)>)| {
-            let own = copies
-                .iter()
-                .filter(|(copy, _)| is_copy(copy, &b, &remotes));
-            let mut copy: BTreeMap<&str, bool> = BTreeMap::new();
-            for (sha, fetched) in own.flat_map(|(_, tips)| tips) {
-                *copy.entry(sha).or_default() |= fetched;
-            }
-            let past = before(&b, &since_copied(log), &copy, &remotes);
-            (b, past)
-        };
-        Ok(logs.into_iter().map(past).collect())
+    fn each(&self, commits: &[Sha]) -> Result<Vec<Commit>> {
+        self.log_commits(commits, &["--no-walk"])
     }
 
     fn fork_point(&self, of: &str, rev: &str) -> Result<Option<Sha>> {
@@ -1132,28 +891,6 @@ impl Git for SystemGit {
         args.extend(not.iter().map(String::as_str));
         args.push("--");
         Ok(self.run(&args)?.lines().map(Into::into).collect())
-    }
-
-    fn sharing(&self, rev: &str, not: &[String]) -> Result<Vec<String>> {
-        let mut args = vec!["rev-list", "--parents", rev, "--not"];
-        args.extend(not.iter().map(String::as_str));
-        args.push("--");
-        let out = self.run(&args)?;
-        let lines: Vec<Vec<&str>> = out.lines().map(|l| l.split(' ').collect()).collect();
-        let all: BTreeSet<&str> = lines.iter().map(|l| l[0]).collect();
-        // A branch with any of them has one of the first ones.
-        let first = lines
-            .iter()
-            .filter(|l| !l[1..].iter().any(|p| all.contains(p)));
-        let mut args = vec!["for-each-ref", "--format=%(refname:lstrip=2)"];
-        for l in first {
-            args.extend(["--contains", l[0]]);
-        }
-        if args.len() == 2 {
-            return Ok(Vec::new());
-        }
-        args.push("refs/heads");
-        Ok(self.run(&args)?.lines().map(str::to_string).collect())
     }
 
     fn merge_ff(&self, wt: &Path, rev: &str) -> Result<()> {
@@ -1179,8 +916,9 @@ impl Git for SystemGit {
         self.run(&["update-ref", "-d", name]).map(|_| ())
     }
 
-    fn create_branch(&self, name: &str, start: &str) -> Result<()> {
-        self.run(&["branch", "--quiet", name, start]).map(|_| ())
+    fn refs(&self, under: &str) -> Result<Vec<String>> {
+        let out = self.run(&["for-each-ref", "--format=%(refname)", under])?;
+        Ok(out.lines().map(str::to_string).collect())
     }
 
     fn delete_branch(&self, name: &str) -> Result<()> {
@@ -1325,221 +1063,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_newest_of_the_remotes_branches_come_first() {
-        let r = crate::testing::Repo::new();
-        for (name, day) in [("b", 2), ("c", 3), ("a", 1)] {
-            let at = format!("2026-01-0{day}T12:00:00Z");
-            let tree = r.git(&["rev-parse", "main^{tree}"]);
-            let made = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-                .args(["commit-tree", tree.trim(), "-p", "main", "-m", name])
-                .env("GIT_COMMITTER_DATE", at)
-                .current_dir(&r.dir)
-                .output()
-                .unwrap();
-            let sha = String::from_utf8(made.stdout).unwrap();
-            let to = format!("refs/remotes/origin/{name}");
-            r.git(&["update-ref", &to, sha.trim()]);
-        }
-        let all = "refs/remotes/origin/";
-        r.git(&[
-            "merge",
-            "-q",
-            &format!("{all}a"),
-            &format!("{all}b"),
-            &format!("{all}c"),
-        ]);
-        let env = r.env(&crate::testing::Fakes::default());
-        let found = env.git.copies_within("origin", "main", &[]).unwrap();
-        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["c", "b", "a"]);
-    }
-
-    #[test]
-    fn a_reset_undoes_what_a_branch_had_and_the_word_in_a_message_does_not() {
-        let rebase = "rebase (finish): refs/heads/feat/reset onto abc";
-        let log = |back: &'static str| {
-            before(
-                "feat/reset",
-                &[
-                    ("5", "commit: reset: the form"),
-                    ("4", rebase),
-                    ("3", "commit: a"),
-                    ("2", back),
-                    ("1", "commit: undone"),
-                    ("2", "commit: b"),
-                    ("0", "branch: Created from main"),
-                ],
-                &BTreeMap::new(),
-                &[],
-            )
-            .tips
-        };
-        let all = ["3", "2", "1", "2", "0"];
-        for back in ["reset: moving to HEAD~1", "branch: Reset to HEAD~1"] {
-            assert_eq!(log(back), ["3", "2", "0"], "{back}");
-        }
-        assert_eq!(log("commit: reset: moving"), all);
-    }
-
-    #[test]
-    fn a_reset_to_what_a_fetch_brought_leaves_what_was_pushed_before_as_replaced() {
-        let tips = |fetched: bool| {
-            let log = [
-                ("4", "reset: moving to origin/feat/a"),
-                ("3", "commit: never pushed"),
-                ("2", "commit: pushed"),
-                ("0", "branch: Created from main"),
-            ];
-            let copy = BTreeMap::from([("4", fetched), ("2", false)]);
-            let past = before("feat/a", &log, &copy, &["origin"]);
-            assert!(past.undone.contains("3"));
-            assert_eq!(past.undone.contains("2"), !fetched);
-            (past.tips, past.moved)
-        };
-        let moved = BTreeSet::from(["2".to_string()]);
-        assert_eq!(tips(true), (vec!["2".into(), "0".into()], moved));
-        assert_eq!(tips(false), (vec![], BTreeSet::new()), "from elsewhere");
-    }
-
-    #[test]
-    fn a_move_git_paw_doesnt_know_counts_as_a_rewrite_unless_it_made_the_branch() {
-        let r = crate::testing::Repo::new();
-        let git = SystemGit::new(&r.dir);
-        let was = |b: &str| git.moves(b).unwrap().remove(0).1;
-        r.branch("feat/a", "a.txt", "a\n");
-        r.branch("feat/b", "b.txt", "b\n");
-        // Made by another tool, on what is another branch's.
-        r.git(&["update-ref", "refs/heads/feat/new", "feat/a"]);
-        assert_eq!(was("feat/new"), Move::Other);
-        let new = git.past().unwrap().remove("feat/new").unwrap();
-        assert!(new.own.is_empty() && new.made.is_empty(), "{new:?}");
-        for how in [
-            &["update-ref", "refs/heads/feat/new", "feat/b"][..],
-            &[
-                "update-ref",
-                "-m",
-                "export from jj",
-                "refs/heads/feat/new",
-                "feat/a",
-            ],
-            &["fetch", "-q", ".", "+feat/b:feat/new"],
-        ] {
-            r.git(how);
-            assert_eq!(was("feat/new"), Move::Rewritten, "{how:?}");
-        }
-        let a = r.tip("feat/a").trim().to_string();
-        assert!(git.past().unwrap()["feat/new"].tips.contains(&a));
-        // Git's own words for a plain move.
-        for how in [
-            &["branch", "-q", "-f", "feat/new", "main"][..],
-            &["fetch", "-q", ".", "feat/a:feat/new"],
-        ] {
-            r.git(how);
-            assert_eq!(was("feat/new"), Move::Other, "{how:?}");
-        }
-        git.update_ref("refs/heads/feat/new", "feat/b", None)
-            .unwrap();
-        assert_eq!(was("feat/new"), Move::Other, "by git-paw");
-        let b = r.tip("feat/b").trim().to_string();
-        git.update_ref("refs/heads/feat/new", "main", Some(&b))
-            .unwrap();
-        assert_eq!(was("feat/new"), Move::Other, "by git-paw, from what it was");
-        r.git(&["checkout", "-q", "-B", "feat/new", "main"]);
-        r.git(&["merge", "-q", "--ff-only", "feat/a"]);
-        assert_eq!(was("feat/new"), Move::Other);
-    }
-
-    #[test]
-    fn a_forced_fetch_replaces_the_tip_with_what_someone_else_wrote() {
-        let log = [
-            ("2", "fetch -q origin +feat/a:feat/a: forced-update"),
-            ("1", "commit: a"),
-            ("0", "branch: Created from main"),
-        ];
-        for fetched in [true, false] {
-            let copy = BTreeMap::from([("2", fetched)]);
-            let past = before("feat/a", &log, &copy, &["origin"]);
-            assert_eq!(past.made.contains("2"), !fetched);
-            assert!(past.own.contains("2") && past.moved.contains("1"));
-            assert_eq!(past.tips, ["1", "0"]);
-        }
-    }
-
-    #[test]
-    fn the_last_rebase_is_the_one_that_tells_where_a_branch_was_taken_off() {
-        let past = before(
-            "feat/b",
-            &[
-                ("5", "commit: more"),
-                ("4", "rebase (finish): refs/heads/feat/b onto two"),
-                ("3", "commit: b"),
-                ("2", "rebase (finish): refs/heads/feat/b onto one"),
-                ("1", "commit: a"),
-            ],
-            &BTreeMap::new(),
-            &[],
-        );
-        assert_eq!(past.rebased, Some(("3".into(), "two".into())));
-    }
-
-    #[test]
-    fn a_branch_owns_what_it_made_or_fetched_and_not_what_it_was_made_on() {
-        let r = crate::testing::Repo::new();
-        let there = r.tmp.path().join("there.git");
-        let there = there.to_str().unwrap();
-        r.git(&["init", "-q", "--bare", there]);
-        r.git(&["remote", "add", "origin", there]);
-        r.branch("feat/whole", "a.txt", "a\n");
-        let sha = r.tip("feat/whole").trim().to_string();
-        let owns = |b: &str| {
-            let past = SystemGit::new(&r.dir).past().unwrap();
-            past[b].own.contains(&sha)
-        };
-        assert!(owns("feat/whole"));
-        r.git(&["checkout", "-q", "-b", "feat/part", "main"]);
-        r.git(&["merge", "-q", "--ff-only", "feat/whole"]);
-        r.git(&["checkout", "-q", "main"]);
-        r.git(&["push", "-q", "origin", "feat/part"]);
-        assert!(!owns("feat/part"), "pushed from here");
-        r.git(&["branch", "-c", "feat/whole", "feat/copy"]);
-        assert!(!owns("feat/copy"), "in the log it was copied with");
-        r.git(&["push", "-q", "origin", "feat/whole:refs/heads/feat/old"]);
-        r.git(&["branch", "-q", "feat/old", "origin/feat/old"]);
-        assert!(owns("feat/old"), "from its own remote copy");
-        r.git(&["branch", "-m", "feat/old", "feat/new"]);
-        assert!(owns("feat/new"), "from that of its old name");
-        r.git(&["branch", "whole", "feat/whole"]);
-        assert!(!owns("whole"), "feat isn't a remote");
-        let git = SystemGit::new(&r.dir);
-        assert!(!git.past().unwrap()["feat/new"].made.contains(&sha));
-        assert!(git.past().unwrap()["feat/whole"].made.contains(&sha));
-        // One of a branch that isn't here is not even read.
-        let broken = r.dir.join(".git/refs/remotes/origin/theirs");
-        std::fs::write(broken, format!("{}\n", "7".repeat(40))).unwrap();
-        assert!(git.past().is_ok());
-    }
-
-    #[test]
-    fn two_commits_alike_stand_for_two_that_were_dropped() {
-        let r = crate::testing::Repo::new();
-        let twin = |branch: &str, files: &[&str]| {
-            r.git(&["checkout", "-q", "-B", branch, "main"]);
-            for f in files {
-                r.write(f, branch);
-                r.git(&["add", f]);
-                let at = "--date=2026-01-01T00:00:00Z";
-                r.git(&["commit", "-q", "-m", "wip", at]);
-            }
-        };
-        twin("one", &["a.txt"]);
-        twin("two", &["a.txt", "b.txt"]);
-        let git = SystemGit::new(&r.dir);
-        assert_eq!(git.dropped("one", "two", None).unwrap(), 1);
-        assert_eq!(git.dropped("two", "one", None).unwrap(), 0);
-    }
-
-    #[test]
     fn signatures_shown_in_logs_change_nothing() {
         use std::os::unix::fs::PermissionsExt;
         let r = crate::testing::Repo::new();
@@ -1558,9 +1081,12 @@ mod tests {
         r.git(&["revert", "--no-edit", "-S", "HEAD"]);
         assert!(r.git(&["log", "-1"]).contains("gpg: Good signature"));
         let git = SystemGit::new(&r.dir);
-        let made = [(r.tip("feat/a"), Move::Made), (one.clone(), Move::Made)];
-        assert_eq!(git.moves("feat/a").unwrap()[..2], made);
-        assert_eq!(git.dropped("main", "feat/a", None).unwrap(), 2);
+        let log = git.log_of("refs/heads/feat/a").unwrap();
+        let at: Vec<&str> = log[1..].iter().map(|s| s.at.as_str()).collect();
+        assert_eq!(at, [&one, &r.tip("feat/a")]);
+        let made = git.history(&["feat/a".into()], &["main".into()]).unwrap();
+        let subjects: Vec<&str> = made.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["one", "Revert \"one\""]);
         assert_eq!(git.reverts("feat/a", "main").unwrap(), [one]);
         assert_eq!(git.lacking("main", "feat/a", None).unwrap(), 2);
         // A signed merge of the target is seen through.
@@ -1572,39 +1098,6 @@ mod tests {
         r.git(&["merge", "-q", "--no-edit", "-S", "main"]);
         let known = [r.tip("main")];
         assert_eq!(git.under_merges_of("feat/a", &known).unwrap(), at);
-    }
-
-    #[test]
-    fn a_branchs_log_tells_commits_and_rebases_from_mere_moves() {
-        let r = crate::testing::Repo::new();
-        let step = |args: &[&str]| {
-            r.git(args);
-            SystemGit::new(&r.dir).moves("feat/a").unwrap().remove(0).1
-        };
-        r.branch("feat/up", "up.txt", "up\n");
-        r.branch("feat/pick", "pick.txt", "pick\n");
-        let started = Move::Started("main".into());
-        assert_eq!(step(&["switch", "-qc", "feat/a", "main"]), started);
-        r.write("a.txt", "a\n");
-        r.git(&["add", "a.txt"]);
-        assert_eq!(step(&["commit", "-qm", "a"]), Move::Made);
-        assert_eq!(step(&["commit", "-q", "--amend", "-m", "b"]), Move::Made);
-        assert_eq!(
-            step(&["rebase", "-q", "feat/up"]),
-            Move::Rebased(r.tip("feat/up"))
-        );
-        assert_eq!(step(&["cherry-pick", "feat/pick"]), Move::Made);
-        assert_eq!(step(&["revert", "--no-edit", "HEAD"]), Move::Made);
-        assert_eq!(step(&["reset", "-q", "--hard", "HEAD~2"]), Move::Other);
-        r.git(&["switch", "-q", "feat/pick"]);
-        r.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
-        r.git(&["switch", "-q", "feat/a"]);
-        let pull = ["pull", "-q", "--rebase", ".", "feat/pick"];
-        assert_eq!(step(&pull), Move::Rebased(r.tip("feat/pick")));
-        let merge = ["merge", "-q", "--no-edit", "feat/up"];
-        r.git(&["reset", "-q", "--hard", "feat/pick"]);
-        r.git(&["commit", "-q", "--allow-empty", "-m", "own"]);
-        assert_eq!(step(&merge), Move::Made);
     }
 
     #[test]

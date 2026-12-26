@@ -12,7 +12,9 @@ keep an agent in it from pushing or committing elsewhere.
 out in, creating the branch when it doesn't exist, from the remote's copy, saying so, which stays someone
 else's branch, or else from its type's base; `--name <name> --type
 <type>` SHALL build the branch name from the type's `name` template with the name made lower-case
-and slugged, and SHALL refuse one the remote has a branch of. The worktree's path SHALL be the last line printed. When the branch's worktree is
+and slugged, and SHALL refuse one the remote has a branch of. `--from <branch>` SHALL start a new branch
+from that one, and SHALL refuse, exiting 2, when the new branch exists or that one doesn't. git-paw SHALL
+note the commit and the branch a new branch starts from, for its landing. The worktree's path SHALL be the last line printed. When the branch's worktree is
 recorded and its folder is gone, git-paw SHALL undo what is left of it, with its `on_remove`, and
 make it again; it SHALL refuse when git keeps the missing worktree, because it is locked or its disk
 isn't there, and when a rebase or bisect stopped halfway in the worktree.
@@ -22,6 +24,12 @@ isn't there, and when a rebase or bisect stopped halfway in the worktree.
 - **GIVEN** `[branches.feature] name = "feat/{name}"`
 - **WHEN** `git paw provision --name "Login Page" --type feature` runs
 - **THEN** branch `feat/login-page` exists, checked out in `.git-paw/worktrees/feat-login-page`, and that path is the last line on stdout
+
+#### Scenario: A branch from another one
+
+- **GIVEN** `feat/a` with a commit
+- **WHEN** `git paw provision feat/b --from feat/a` runs, then the same again
+- **THEN** `feat/b` starts at the tip of `feat/a`, and the second exits 2
 
 #### Scenario: A base only the remote has
 

@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::app::Env;
+use crate::app::land::own::fresh;
 use crate::app::land::plan::lasting;
-use crate::app::records::{BranchRec, WorktreeRec, Worktrees};
+use crate::app::records::{BranchRec, Starts, WorktreeRec, Worktrees};
 use crate::app::worktree::{SetUp, at_risk, new_location, set_up, stopped, tear_down};
 use crate::args::ProvisionArgs;
 use crate::config::TypeMatch;
+use crate::core::own::Known;
 use crate::error::{Exit, PawError, Result};
 use crate::output::Output;
 
@@ -63,7 +65,7 @@ pub fn run(env: &Env, args: &ProvisionArgs, out: &mut Output) -> Result<Exit> {
         }
         out.note(&format!("{branch} starts from {from}, the remote's copy"));
     }
-    let (rec, done) = provision_branch(env, &branch, kind)?;
+    let (rec, done) = provision_branch(env, &branch, kind, args.from.as_deref())?;
     report(&rec, &done, false, out);
     Ok(Exit::Done)
 }
@@ -105,14 +107,71 @@ fn remote_copy(env: &Env, branch: &str) -> Result<Option<String>> {
     Ok(only.then_some(copy))
 }
 
+/// Where a new branch starts, and what to note of that.
+fn new_start(env: &Env, kind: Option<&str>, from: Option<&str>) -> Result<(String, Option<Known>)> {
+    // Given the name of a branch only the remote has, git would make that one
+    // here and check it out instead.
+    let base = env
+        .loaded
+        .config
+        .start_point(kind, &env.loaded.base_name()?);
+    let base = from.map_or(base, str::to_string);
+    let at = match env.tip_of(&base)? {
+        Some(at) => Some(at),
+        None => remote_copy(env, &base)?.map_or(Ok(None), |c| env.git.tip(&c))?,
+    };
+    if from.is_some() && at.is_none() {
+        let why = format!("no branch `{base}` to start from");
+        return Err(PawError::refused(why));
+    }
+    let known = at.clone().map(|at| Known {
+        base: Some(at.clone()),
+        from: Some(base.clone()),
+        tip: at,
+    });
+    Ok((at.unwrap_or(base), known))
+}
+
+/// The record of a worktree that somebody else made.
+fn adopted(
+    env: &Env,
+    branch: &str,
+    kind: Option<String>,
+    path: String,
+    all: &[WorktreeRec],
+) -> WorktreeRec {
+    let ids: Vec<_> = all.iter().map(|r| r.id.clone()).collect();
+    WorktreeRec {
+        id: crate::core::provision::unique_id(branch, &ids),
+        path,
+        branch: branch.to_string(),
+        kind,
+        purpose: "adopted".into(),
+        made_worktree: false,
+        made_branch: false,
+        slot: None,
+        setup: None,
+        at: env.clock.now(),
+        start: env.tip_of(branch).ok().flatten(),
+        pid: None,
+    }
+}
+
 /// Sets up the worktree for `branch`, making the worktree (and the branch)
 /// when there is none.
 pub fn provision_branch(
     env: &Env,
     branch: &str,
     kind: Option<String>,
+    from: Option<&str>,
 ) -> Result<(WorktreeRec, SetUp)> {
     let cfg = &env.loaded.config;
+    let old = env.tip_of(branch)?.is_some() || remote_copy(env, branch)?.is_some();
+    if from.is_some() && old {
+        return Err(PawError::refused(format!(
+            "{branch} is there already: `--from` says where a new branch starts"
+        )));
+    }
     let kind = kind.or_else(|| match cfg.type_of(branch) {
         TypeMatch::One(t, _) => Some(t),
         _ => None,
@@ -139,11 +198,13 @@ pub fn provision_branch(
         let path = w.path.display().to_string();
         before = all.list.iter().find(|r| r.path == path).cloned();
         match &before {
-            Some(r) => tear_down(env, r, false, false)?,
+            Some(r) => tear_down(env, r, false, None)?,
             None => env.git.worktree_remove(&w.path, true)?,
         }
         all = Worktrees::load(&*env.store)?;
     }
+    // Where it starts, before any work is done on it.
+    let mut noted = fresh(env, branch)?;
     let rec = if let Some(w) = existing {
         if w.main {
             return Err(PawError::refused(format!(
@@ -155,23 +216,7 @@ pub fn provision_branch(
             .iter()
             .find(|r| r.path == path)
             .cloned()
-            .unwrap_or_else(|| WorktreeRec {
-                id: crate::core::provision::unique_id(
-                    branch,
-                    &all.list.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
-                ),
-                path,
-                branch: branch.to_string(),
-                kind: kind.clone(),
-                purpose: "adopted".into(),
-                made_worktree: false,
-                made_branch: false,
-                slot: None,
-                setup: None,
-                at: env.clock.now(),
-                start: env.tip_of(branch).ok().flatten(),
-                pid: None,
-            })
+            .unwrap_or_else(|| adopted(env, branch, kind.clone(), path, &all.list))
     } else {
         let (id, path) = new_location(env, branch, "")?;
         let exists = env.tip_of(branch)?.is_some();
@@ -181,15 +226,9 @@ pub fn provision_branch(
         let start = if exists || theirs {
             copy
         } else {
-            // Given the name of a branch only the remote has, git would make
-            // that one here and check it out instead.
-            let from = cfg.start_point(kind.as_deref(), &env.loaded.base_name()?);
-            Some(match env.tip_of(&from)? {
-                Some(at) => at,
-                None => remote_copy(env, &from)?
-                    .map_or(Ok(None), |c| env.git.tip(&c))?
-                    .unwrap_or(from),
-            })
+            let (at, known) = new_start(env, kind.as_deref(), from)?;
+            noted = known;
+            Some(at)
         };
         env.git
             .worktree_add(&path, Some(branch), start.as_deref())?;
@@ -216,6 +255,9 @@ pub fn provision_branch(
         kind: kind.or(rec.kind.clone()),
         ..rec
     };
+    if let Some(known) = noted {
+        Starts::note(env, branch, known)?;
+    }
     set_up(env, rec)
 }
 
@@ -263,8 +305,8 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
     let seen = env.tip_of(&rec.branch)?;
     let landed = super::clean::is_landed(env, &rec.branch, Some(&rec), false)?;
     let landed = landed.ok().flatten();
-    tear_down(env, &rec, delete, false)?;
-    let mut deleted_branch = false;
+    tear_down(env, &rec, delete, Some(&[]))?;
+    let mut deleted_branch = None;
     if delete {
         let tip = env.tip_of(&rec.branch)?;
         let followed = BranchRec::load(&*env.store, &rec.branch)?;
@@ -279,9 +321,8 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
             && done()?
         {
             super::land::note_landed(env, &followed, at, on)?;
-            env.git.delete_branch(&rec.branch)?;
+            deleted_branch = Some(super::deleted::delete(env, &rec.branch, at)?);
             super::clean::drop_record(env, followed, true, tip, false)?;
-            deleted_branch = true;
         }
     }
     out.line(&format!(
@@ -289,10 +330,12 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
         rec.path, rec.branch
     ));
     if delete {
-        out.line(if deleted_branch {
-            "deleted the worktree and its branch, which had landed"
-        } else {
-            "deleted the worktree; kept the branch (not landed on its own target, not made by git-paw, or others land on it)"
+        out.line(&match deleted_branch {
+            Some(back) => {
+                let back = back.map(|b| format!("; {b}")).unwrap_or_default();
+                format!("deleted the worktree and its branch, which had landed{back}")
+            }
+            None => "deleted the worktree; kept the branch (not landed on its own target, not made by git-paw, or others land on it)".into(),
         });
     }
     report(&rec, &SetUp::default(), true, out);

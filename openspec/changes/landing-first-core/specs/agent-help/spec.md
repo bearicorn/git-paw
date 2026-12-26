@@ -8,7 +8,8 @@ machine-readable output it can rely on, and clear answers when it reaches for a 
 ### Requirement: Help for agents
 
 `git paw help agents` SHALL print a page for agent sessions: what to do when git-paw lands their
-branch, the commands to drive it with `--json`, the exit codes and the JSON contract.
+branch, the commands to drive it with `--json`, the exit codes and the JSON contract. It SHALL say how to
+work so that a branch lands without a question, and SHALL need nothing only one agent or harness has.
 
 #### Scenario: Reading the page
 

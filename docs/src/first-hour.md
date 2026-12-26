@@ -131,7 +131,11 @@ git paw land --dry-run
 ```text
 land plan, local mode:
   1. feat/login-page at 5d0f1c8a37 -> main (type feature): gate: lint, test, fast-forward
+     lands:
+       5d0f1c8a37  Add the login page  (you, 5 minutes ago)
   2. feat/search at 8be24a9c60 -> main (type feature): gate: lint, test, fast-forward
+     lands:
+       8be24a9c60  Search by title  (you, 3 minutes ago)
 to land exactly this set: git paw land feat/login-page feat/search
 ```
 
@@ -198,8 +202,8 @@ git paw clean
 ```
 
 ```text
-feat/login-page: removed its worktree; deleted the branch
-feat/search: removed its worktree; deleted the branch
+feat/login-page: removed its worktree; deleted the branch; for 30 days `git branch feat/login-page 962606587f` brings it back
+feat/search: removed its worktree; deleted the branch; for 30 days `git branch feat/search 38d7cf5025` brings it back
 ```
 
 It removes the worktrees of landed branches, and the branches git-paw created for them. It never

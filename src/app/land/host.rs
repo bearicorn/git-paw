@@ -7,12 +7,10 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::attempt::{Journaled, Want, prepare, stop_on_signal};
-use super::plan::{Item, Plan, lasting, lost, on_record, target_ref, targets, undone};
+use super::own::{left_at, whose};
+use super::plan::{Item, Plan, add_undone, lasting, on_record, only_tried, target_ref, targets};
 use super::type_target;
-use super::{
-    Outcome, Went, each, has_work, hold, hold_as_is, kept, on_merged, replaced_for, short,
-    tip_before,
-};
+use super::{Outcome, Went, each, has_work, hold, hold_as_is, short};
 use crate::app::Env;
 use crate::app::records::{BranchRec, Landed, LandedRec, ReqRec, know_login, logins};
 use crate::app::worktree::{Place, gone, in_use, place, stopped, touched};
@@ -679,11 +677,11 @@ fn below(
     if on.parent.is_none() {
         (on.parent, on.wait) = merged_under(env, item, local)?;
     }
-    let mut bases: Vec<Option<Sha>> = vec![rec.parent_tip.clone()];
+    let mut bases = vec![rec.parent_tip.clone()];
     // A parent that merged into a branch under it leaves this one on that.
     while let Some(p) = on.parent.clone().filter(|p| !on.under.contains(p)) {
         on.under.push(p.clone());
-        bases.push(tip_before(env, &p, &item.branch, local)?);
+        bases.extend(left_at(env, &p, local)?.into_iter().map(Some));
         let mut prec = BranchRec::load(&*env.store, &p)?;
         let mut found = None;
         if !prec.landed && !known.contains_key(&p) {
@@ -721,41 +719,18 @@ fn below(
         on.parent_moved = known.get(&p) == Some(&Parent::Moves)
             || (rec.parent_tip.is_some() && at != rec.parent_tip && under != rec.parent_tip);
         bases.extend([from.get(&p).cloned(), env.tip_of(&p)?]);
-        if let Some(now) = &at {
-            // Another clone may have rewritten it since this one fetched it.
-            let copy = format!("refs/remotes/{}/{p}", env.loaded.config.land.remote);
-            let old = env.git.fork_point(&copy, local)?;
-            bases.push(match old {
-                Some(old) if kept(env, now, &old)? => Some(old),
-                _ => None,
-            });
-        }
         on.target = p;
         break;
     }
     let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
     // One it was never on record for may have landed there before it.
     let onto = target_ref(env, &on.target);
-    if env.git.tip(&onto)?.is_some() {
-        let own = env.git.commits(local, std::slice::from_ref(&onto))?;
-        let before = Landed::load(&*env.store)?.list.into_iter().rev();
-        let before = before.filter(|l| l.target == on.target);
-        // What this one made itself stays, whoever amended it since.
-        let its = env
-            .git
-            .past()?
-            .remove(&item.branch)
-            .unwrap_or_default()
-            .made;
-        let tips = before.flat_map(|mut l| {
-            l.replaced.retain(|sha| !its.contains(sha));
-            l.replaced.into_iter().chain([l.tip])
-        });
-        bases.extend(tips.filter(|t| own.contains(t)).take(50).map(Some));
-        let merged = on_merged(env, &item.branch, local, (&on.target, &onto))?;
-        bases.extend(merged.into_iter().map(Some));
-    }
     bases.push(landed_there(env, rec, &on.target, local)?);
+    if env.git.tip(&onto)?.is_some() {
+        let (tip, kind) = (local.to_string(), item.branch_type.as_deref());
+        let (to, said) = ((on.target.as_str(), kind), item.said.clone());
+        bases.push(whose(env, (&item.branch, &tip), to, (&[], &[]), said)?.base);
+    }
     for sha in bases.into_iter().flatten() {
         // A parent that went on since is in it only up to where they part.
         let Some(sha) = env.git.merge_base(&sha, local).unwrap_or(None) else {
@@ -1093,6 +1068,8 @@ fn look(
             (Some(start), Some(t)) => within(start, t),
             (start, _) => start.is_none() && !sent,
         };
+    // On its target already, but with work under its own that isn't there.
+    let extra = has_target && !sent && on.upstream.is_some() && target_tip.is_some();
     let action = host_action(&HostFacts {
         pick: Some(picked),
         pushed: rec.pushed.clone(),
@@ -1107,7 +1084,7 @@ fn look(
         taken_out,
         has_target,
         local: local.clone(),
-        parent_merged: on.parent_merged && !done,
+        parent_merged: (on.parent_merged || extra || args.base.is_some()) && !done,
         parent_moved: on.parent_moved && (sent || !done),
         since_merge,
         named: item.named,
@@ -1216,24 +1193,35 @@ pub struct HostStep {
     pub rewrites_approved: bool,
 }
 
-/// Notes on `item` what stays out of its landing.
-fn note_left_out(
-    env: &Env,
-    item: &mut Item,
-    l: &Look,
-    known: &BTreeMap<String, Parent>,
-) -> Result<()> {
-    if let (HostAction::Push { rebase, .. }, Some(start)) = (&l.action, &l.upstream) {
-        if *rebase {
-            item.leaves_out = undone(env, &l.target, start)?;
-        }
-        // A parent pushed anew in this run takes the child along.
-        if *rebase || l.parent.as_ref().is_some_and(|p| known.contains_key(p)) {
-            item.starts_at(env, start);
-            item.drops = lost(env, item, l.parent.as_deref(), &l.target, start)?;
+/// Notes on `item` which commits its request will show, and which stay out.
+fn note_commits(env: &Env, item: &mut Item, l: &Look) -> Result<()> {
+    let HostAction::Push { rebase, .. } = &l.action else {
+        return Ok(());
+    };
+    // A parent this landing is about to push has no remote copy yet.
+    let mut not = Vec::new();
+    for at in [target_ref(env, &l.target), super::own::head(&l.target)] {
+        if not.is_empty() && env.git.tip(&at)?.is_some() {
+            not.push(at);
         }
     }
-    Ok(())
+    item.base = l.upstream.clone().filter(|_| *rebase);
+    if let Some(start) = &item.base {
+        item.leaves_out = env.git.history(std::slice::from_ref(start), &not)?;
+        item.leaves_out.retain(|c| !c.merge());
+    }
+    not.extend(item.base.clone());
+    item.commits = env.git.history(std::slice::from_ref(&l.local), &not)?;
+    item.commits.retain(|c| !c.merge());
+    let kind = item.branch_type.as_deref();
+    let (to, said) = ((l.target.as_str(), kind), item.said.clone());
+    let w = whose(env, (&item.branch, &l.local), to, (&[], &[]), said)?;
+    item.empty = w.nothing && item.base.is_none() && l.rec.pushed.is_empty();
+    add_undone(item, w.undone);
+    if item.base.is_none() && !targets(env).contains(&item.branch) {
+        item.asks = w.asks;
+    }
+    only_tried(env, item)
 }
 
 /// What a step means for the branches stacked on this one.
@@ -1297,7 +1285,7 @@ pub(super) fn plan_step(
         item.found = sent && l.rec.found;
     }
     (item.past, item.carries) = (item.carries.drain(..)).partition(|c| l.past.contains(c));
-    note_left_out(env, item, &l, known)?;
+    note_commits(env, item, &l)?;
     let (mut parts, mut rewrites) = (Vec::<String>::new(), false);
     match &l.action {
         HostAction::Landed { since, .. } => {
@@ -1610,7 +1598,6 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
     }
     let mut rec = l.rec.clone();
     let stacked = is_parent(env, &rec, &into)?.unwrap_or(true);
-    let (replaced, given_up) = replaced_for(env, b, &l.merged_tip)?;
     stop_on_signal(env)?;
     if stacked {
         rec.on(&into);
@@ -1629,8 +1616,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
             branch: b.to_string(),
             tip: l.merged_tip.clone(),
             from: None,
-            replaced,
-            given_up,
+            base: None,
             target: into.clone(),
             stacked,
             how: "request merged".into(),

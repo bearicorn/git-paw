@@ -5,9 +5,11 @@
 //! `adapters/` implements them, and `cli/` wires the adapters together, so a
 //! test can hand a use case fakes instead.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use serde::Serialize;
 
 use crate::error::Result;
 
@@ -74,63 +76,53 @@ pub enum Lease {
     Expect(Option<Sha>),
 }
 
-/// What moved a branch to a tip.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Move {
-    /// A commit made on it.
-    Made,
-    /// A rebase of its commits onto this one.
-    Rebased(Sha),
-    /// Its commits were written anew, onto what the log doesn't say, such as by
-    /// the `--update-refs` of a rebase of another branch, or by another tool.
-    Rewritten,
-    /// The branch was made there, from what this names.
-    Started(String),
-    /// Anything else, to a commit that was there already.
-    Other,
-}
-
-/// The tips a branch had that a rebase or an amend replaced since.
+/// One line of a branch's log.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Past {
-    /// All of them and those before, newest first.
-    pub tips: Vec<Sha>,
-    /// The ones of its own that were amended, each with what it became.
-    pub amended: BTreeMap<Sha, Sha>,
-    /// The ones made here that a reset took off it since, and the one it was
-    /// only started at when that was amended.
-    pub undone: BTreeSet<Sha>,
-    /// Every tip that was the branch's own work: committed or rebased there, or
-    /// fetched as its remote copy.
-    pub own: BTreeSet<Sha>,
-    /// Those of them committed or rebased here: a tip it started from or fetched
-    /// may be the work of the branch it was made on elsewhere.
-    pub made: BTreeSet<Sha>,
-    /// The tip before its last rebase, and the commit that put it on.
-    pub rebased: Option<(Sha, Sha)>,
-    /// The tips of its own before each of its rebases, and before a reset to a
-    /// newer remote copy of it.
-    pub moved: BTreeSet<Sha>,
-}
-
-impl Past {
-    /// Whether a branch with the past `other` that has `sha` has it from this
-    /// one: it was this one's own work, and that one didn't make it itself.
-    #[must_use]
-    pub fn lent(&self, sha: &str, other: Option<&Past>) -> bool {
-        self.own.contains(sha) && !other.is_some_and(|o| o.made.contains(sha))
-    }
+pub struct Step {
+    /// The tip it moved the branch to.
+    pub at: Sha,
+    /// What did, in git's words.
+    pub why: String,
 }
 
 /// A commit and who made it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Authored {
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Commit {
     /// Its id.
     pub sha: Sha,
-    /// Who made it, when and its subject: an amended or rebased one keeps those.
+    /// The commits it was made on.
+    #[serde(skip)]
+    pub under: Vec<Sha>,
+    /// Who made it and when: an amended or rebased one keeps that.
+    #[serde(skip)]
     pub by: String,
-    /// Whether it is a merge commit.
-    pub merge: bool,
+    /// Its author's name.
+    pub author: String,
+    /// Their email.
+    #[serde(skip)]
+    pub email: String,
+    /// When they made it, in seconds since the epoch.
+    pub at: u64,
+    /// When it was written like this: a rebase or an amend makes that later.
+    #[serde(skip)]
+    pub written: u64,
+    /// Its first line.
+    pub subject: String,
+}
+
+impl Commit {
+    /// Whether it only joins others.
+    #[must_use]
+    pub fn merge(&self) -> bool {
+        self.under.len() > 1
+    }
+
+    /// What tells it from any other commit, and a rebase keeps: two made within
+    /// a second differ in what they say.
+    #[must_use]
+    pub fn key(&self) -> (&str, &str) {
+        (&self.by, &self.subject)
+    }
 }
 
 /// The git port.
@@ -160,8 +152,6 @@ pub trait Git {
     fn show_file(&self, rev: &str, path: &str) -> Result<Option<String>>;
     /// Paths that differ between two revisions.
     fn changed_paths(&self, a: &str, b: &str) -> Result<Vec<String>>;
-    /// Each path that differs, after how many lines it gains and loses.
-    fn line_counts(&self, a: &str, b: &str) -> Result<Vec<String>>;
     /// Paths in one commit that another lacks, renamed ones included.
     fn deleted_paths(&self, a: &str, b: &str) -> Result<Vec<String>>;
     /// Local branches.
@@ -180,8 +170,6 @@ pub trait Git {
     fn worktree_add(&self, path: &Path, branch: Option<&str>, start: Option<&str>) -> Result<()>;
     /// Removes a worktree.
     fn worktree_remove(&self, path: &Path, force: bool) -> Result<()>;
-    /// Prunes entries whose folders are gone.
-    fn worktree_prune(&self) -> Result<()>;
     /// `git status --porcelain` paths in a worktree, ignored files left out,
     /// untracked ones only when asked.
     fn dirty_paths(&self, wt: &Path, untracked: bool) -> Result<Vec<String>>;
@@ -211,21 +199,13 @@ pub trait Git {
     fn update_ref(&self, name: &str, new: &str, expect: Option<&str>) -> Result<()>;
     /// Deletes a ref.
     fn delete_ref(&self, name: &str) -> Result<()>;
-    /// Creates a branch at `start`.
-    fn create_branch(&self, name: &str, start: &str) -> Result<()>;
+    /// The full names of the refs under a prefix.
+    fn refs(&self, under: &str) -> Result<Vec<String>>;
     /// Deletes a local branch.
     fn delete_branch(&self, name: &str) -> Result<()>;
     /// How many commits `other` has that `have` lacks, as such or as the very
     /// same change under another id, one for one, leaving out those in `not`.
     fn lacking(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
-    /// The commits of `rev` that none of `not` has and that make the very same
-    /// change as one of `of`, each with that one, newest first.
-    fn copies(&self, rev: &str, not: &[String], of: &[Sha]) -> Result<Vec<(Sha, Sha)>>;
-    /// The commits of `rev` that none of `not` has, newest first.
-    fn authored(&self, rev: &str, not: &[String]) -> Result<Vec<Authored>>;
-    /// As [`Git::lacking`], but going by who made each commit, when and with
-    /// what subject.
-    fn dropped(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
     /// The commits that `git revert` undid in what `rev` has and `not` lacks, by
     /// what those commits say, unless that was reverted in turn.
     fn reverts(&self, rev: &str, not: &str) -> Result<Vec<Sha>>;
@@ -243,14 +223,13 @@ pub trait Git {
     fn own_merges(&self, rev: &str, not: &[String]) -> Result<Vec<(Sha, Vec<String>)>>;
     /// Local branches whose tip is in `rev`'s history.
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;
-    /// The branches of `remote`, each with its tip, whose tip is in `rev`'s
-    /// history and in that of none of `not`; those with the newest one first.
-    fn copies_within(&self, remote: &str, rev: &str, not: &[String]) -> Result<Vec<(String, Sha)>>;
-    /// A branch's log, newest first: each tip it had, and what moved it there.
-    fn moves(&self, branch: &str) -> Result<Vec<(Sha, Move)>>;
-    /// Per branch, the tips it had before a rebase or an amend, as its log has
-    /// them. One it was put back on counts from there.
-    fn past(&self) -> Result<BTreeMap<String, Past>>;
+    /// The log of a ref by its full name, oldest line first; empty without one.
+    fn log_of(&self, name: &str) -> Result<Vec<Step>>;
+    /// The commits these hold that none of `not` has, oldest first. A commit git
+    /// deleted since counts as holding nothing.
+    fn history(&self, tips: &[Sha], not: &[String]) -> Result<Vec<Commit>>;
+    /// Just these commits, without the ones git deleted since.
+    fn each(&self, commits: &[Sha]) -> Result<Vec<Commit>>;
     /// A commit with the files of `onto` on top of both: a rebase that starts
     /// after it leaves out what either has.
     fn joined(&self, onto: &str, up: &str) -> Result<Sha>;
@@ -258,8 +237,6 @@ pub trait Git {
     fn fork_point(&self, of: &str, rev: &str) -> Result<Option<Sha>>;
     /// The commits of `rev` that none of `not` has.
     fn commits(&self, rev: &str, not: &[String]) -> Result<Vec<Sha>>;
-    /// Local branches that hold any commit of `rev` that none of `not` has.
-    fn sharing(&self, rev: &str, not: &[String]) -> Result<Vec<String>>;
     /// Pushes `sha` to `branch` on `remote`, and sets the branch's upstream.
     fn push(&self, remote: &str, branch: &str, sha: &str, lease: &Lease) -> Result<()>;
     /// Deletes a branch on a remote, only while it is at `expect`.

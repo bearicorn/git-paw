@@ -240,7 +240,7 @@ fn drop_scratch(env: &Env, path: &str, out: &mut Output) -> Result<()> {
         .into_iter()
         .find(|w| w.path == path && w.purpose == "scratch");
     if let Some(r) = rec
-        && let Err(e) = tear_down(env, &r, true, true)
+        && let Err(e) = tear_down(env, &r, true, None)
     {
         out.note(&format!(
             "the scratch worktree {path} is still there ({e}); `git paw doctor --fix` removes it"
@@ -686,10 +686,10 @@ fn not_rebased(env: &Env, item: &Item, want: &Want<'_>) -> Result<Option<Outcome
         .chain([sha])
         .map(Into::into)
         .collect();
-    let Some((merge, mut o)) = own_merge(env, b, want.old, &not, name)? else {
+    let Some(mut o) = own_merge(env, b, want.old, &not, name)? else {
         return Ok(None);
     };
-    o.next.extend(fold(env, item, want, (sha, name), &merge)?);
+    o.next.extend(fold(env, item, want, (sha, name))?);
     let on_it: Vec<String> = (env.git.branches()?.into_iter())
         .filter(|x| x.name != b && !lasting(env, &x.name).unwrap_or(true))
         .filter(|x| env.git.is_ancestor(want.old, &x.tip).unwrap_or(false))
@@ -707,16 +707,10 @@ fn not_rebased(env: &Env, item: &Item, want: &Want<'_>) -> Result<Option<Outcome
     Ok(Some(o))
 }
 
-/// The steps that make a branch one commit to keep what its `merge` holds. What
+/// The steps that make a branch one commit to keep what a merge in it holds. What
 /// it was built on stays out of that commit: the target may have it by other
 /// ids, and what was taken out of it since would come back.
-fn fold(
-    env: &Env,
-    item: &Item,
-    want: &Want<'_>,
-    (sha, name): (&str, &str),
-    merge: &str,
-) -> Result<Vec<String>> {
+fn fold(env: &Env, item: &Item, want: &Want<'_>, (sha, name): (&str, &str)) -> Result<Vec<String>> {
     let b = &item.branch;
     let base = env.git.merge_base(sha, want.old)?;
     let own = |at: &str| {
@@ -737,29 +731,13 @@ fn fold(
         return Ok(vec![from(at)]);
     }
     let all = format!("{keep} git reset --soft $(git merge-base {name} HEAD), then git commit");
-    let Some((p, at)) = item.outdated.iter().find(|(_, at)| own(at)) else {
-        return Ok(vec![all]);
-    };
-    let off = format!("git rebase --onto {name} {}", short(at));
-    if !env.git.is_ancestor(merge, at)? {
-        return Ok(vec![format!("{}, then {off}", from(at))]);
-    }
-    let gone = format!(
-        "{p} had that merge and has changed or given it up since; to leave it out, where {b} is checked out: {off}"
-    );
-    Ok(vec![gone, all])
+    Ok(vec![all])
 }
 
 /// The merge commit of a branch that holds changes of its own, and the hold:
 /// the rebase leaves merge commits out, and those changes with them. A merge
 /// that only put checkbox ticks together loses nothing.
-fn own_merge(
-    env: &Env,
-    b: &str,
-    tip: &str,
-    not: &[Sha],
-    onto: &str,
-) -> Result<Option<(Sha, Outcome)>> {
+fn own_merge(env: &Env, b: &str, tip: &str, not: &[Sha], onto: &str) -> Result<Option<Outcome>> {
     let globs = env.loaded.config.land.tick_globs();
     let only_ticks = |merge: &str, path: &str| -> Result<bool> {
         let (one, two) = (format!("{merge}^1"), format!("{merge}^2"));
@@ -794,7 +772,7 @@ fn own_merge(
         o.kind = HoldKind::Conflict;
         o.files = files;
         o.next = vec![format!("see them: git show --remerge-diff {merge}")];
-        return Ok(Some((merge, o)));
+        return Ok(Some(o));
     }
     Ok(None)
 }

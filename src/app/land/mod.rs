@@ -4,23 +4,27 @@
 mod attempt;
 pub mod host;
 mod local;
+pub mod own;
 pub mod plan;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::app::Env;
-use crate::app::records::{BranchRec, HoldKind, HoldRec, Landed, LandedRec, Worktrees, branch_key};
+use crate::app::records::{
+    BranchRec, HoldKind, HoldRec, Landed, LandedRec, Starts, Worktrees, branch_key,
+};
 use crate::args::LandArgs;
 use crate::config::Mode;
 use crate::core::land::{self as core, Ending, LandedFacts, exit_for};
+use crate::core::own::{Known, worked};
 use crate::core::requests::{Request, State};
 use crate::error::{Exit, PawError, Result};
 use crate::output::Output;
-use crate::ports::{Move, Past, Sha};
+use crate::ports::Sha;
 use crate::util::{arg, names};
 use attempt::{Journaled, stop_on_signal};
 pub use attempt::{dead_scratch, restore_killed};
@@ -159,7 +163,8 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
         }
     }
     let mut plan = plan::build(env, args)?;
-    plan::print(env, &plan, out);
+    let asking = !args.dry_run && env.ask.can_ask();
+    plan::print(env, &plan, asking, out);
     say_unmoved(args, &plan, out);
     let doc = |plan: &Plan, outcomes: &[Outcome], stopped_by: Option<String>, out: &mut Output| {
         out.doc(&Doc {
@@ -212,33 +217,62 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     Ok(exit_for(&endings, plan.bare, stuck))
 }
 
-/// Whether something of the plan is to land: asks about each branch that would
-/// take along what nobody said to land, and about the whole plan of a bare landing. A
-/// branch the person says no to leaves the plan.
+/// Whether something of the plan is to land: asks about each branch whose commits
+/// may not all have been made on it, and about the whole plan of a bare landing.
+/// A branch the person says no to leaves the plan.
 fn agreed(env: &Env, args: &LandArgs, plan: &mut Plan, out: &mut Output) -> Result<bool> {
     let bare = plan.bare && !args.all;
-    if !env.ask.can_ask() {
-        if bare {
-            return Err(PawError::refused(format!(
-                "a bare land asks first, and this is no terminal: name the branches ({}) or pass --all",
-                plan.command
-            )));
-        }
-        return Ok(true);
+    if bare && !env.ask.can_ask() {
+        return Err(PawError::refused(format!(
+            "a bare land asks first, and this is no terminal: name the branches ({}) or pass --all",
+            plan.command
+        )));
     }
     let known = plan.left_out.len();
-    plan.leave_out(|i, what| {
-        let ask = format!(
-            "{} takes {what} to {} too. Land all of that?",
-            i.branch, i.target
-        );
-        let yes = env.procs.interrupted().is_none() && env.ask.yes_no(&ask);
-        (!yes).then(|| format!("you said no to taking {what} to {} too", i.target))
+    let host = env.loaded.config.land.mode == Mode::Host;
+    plan.leave_out(&mut |i| {
+        if host || i.asks.is_empty() {
+            return None;
+        }
+        out.note(&format!("{}. It would put these on {}:", i.why_ask(), i.target));
+        for c in plan::listing(env, &i.commits) {
+            out.note(&format!("  {c}"));
+        }
+        let ask = match i.commits.len() {
+            1 => format!("Land this commit of {}?", i.branch),
+            n => format!("Land all {n} commits of {}?", i.branch),
+        };
+        if env.procs.interrupted().is_none() && env.ask.yes_no(&ask) {
+            i.asks.clear();
+            i.leaves_out.clear();
+            i.base = None;
+            i.said = Some(Known {
+                tip: i.tip.clone(),
+                ..Known::default()
+            });
+            return None;
+        }
+        Some(format!(
+            "you said no to landing all of it; to land only what comes after one of its commits: git paw land {} --base <commit>",
+            arg(&i.branch)
+        ))
     });
     stop_on_signal(env)?;
-    plan::say_left_out(&plan.left_out[known..], out);
+    // Their commits were listed with the question.
+    for l in &plan.left_out[known..] {
+        out.line(&format!("  left out: {} — {}", l.branch, l.reason));
+    }
+    for i in &plan.items {
+        if let Some(said) = &i.said {
+            Starts::note(env, &i.branch, said.clone())?;
+        }
+    }
     let n = plan.items.len();
-    let yes = n > 0 && (!bare || env.ask.yes_no(&format!("Land these {n} branches?")));
+    let ask = match n {
+        1 => "Land this branch?".into(),
+        n => format!("Land these {n} branches?"),
+    };
+    let yes = n > 0 && (!bare || env.ask.yes_no(&ask));
     stop_on_signal(env)?;
     Ok(yes)
 }
@@ -362,99 +396,6 @@ fn fetch(env: &Env, args: &LandArgs) -> Result<()> {
     env.git.fetch(&cfg.land.remote, &refs)
 }
 
-/// Whether a branch that was at `old` still has all of that now, amended or not.
-fn kept(env: &Env, now: &str, old: &str) -> Result<bool> {
-    Ok(env.git.dropped(now, old, None)? == 0 || env.git.lacking(now, old, None)? == 0)
-}
-
-/// Whether a branch now at `now` still has some of what its tip `old` was
-/// amended into: that may have been undone or dropped since. `known` has the
-/// answers so far, as each version leads to the ones after it.
-fn has_amended(
-    env: &Env,
-    past: &Past,
-    now: &str,
-    old: &str,
-    known: &mut BTreeMap<Sha, bool>,
-) -> Result<bool> {
-    let Some(new) = past.amended.get(old) else {
-        return Ok(false);
-    };
-    if let Some(has) = known.get(old) {
-        return Ok(*has);
-    }
-    known.insert(old.into(), false);
-    // It may have been amended several times.
-    let has = env.git.tip(new)?.is_some() && plan::some_left(env, now, new)?
-        || has_amended(env, past, now, new, known)?;
-    known.insert(old.into(), has);
-    Ok(has)
-}
-
-/// Whether a branch now at `now` still has some of each commit under `old`:
-/// what an amended one was made on may have been given up as well. `known` has
-/// the answers so far by that commit, which an amend keeps.
-fn has_under(env: &Env, now: &str, old: &str, known: &mut BTreeMap<Sha, bool>) -> Result<bool> {
-    let Some(under) = env.git.tip(&format!("{old}^"))? else {
-        return Ok(true);
-    };
-    if let Some(has) = known.get(&under) {
-        return Ok(*has);
-    }
-    let mut has = true;
-    for sha in env.git.commits(&under, &[now.to_string()])? {
-        has = has && plan::some_left(env, now, &sha)?;
-    }
-    known.insert(under, has);
-    Ok(has)
-}
-
-/// The tips `b` had that a rebase or an amend replaced, newest first, and whose
-/// work it still has at `now`, but for what an amend changed.
-fn replaced(env: &Env, b: &str, now: &str, within: &BTreeSet<Sha>) -> Result<Vec<Sha>> {
-    let past = env.git.past()?.remove(b).unwrap_or_default();
-    let (mut amended, mut under) = (BTreeMap::new(), BTreeMap::new());
-    let mut found = Vec::new();
-    for old in past.tips.iter().filter(|old| within.contains(*old)) {
-        if kept(env, now, old)?
-            || has_amended(env, &past, now, old, &mut amended)?
-                && has_under(env, now, old, &mut under)?
-        {
-            found.push(old.clone());
-        }
-    }
-    Ok(found)
-}
-
-/// What a landing of `b` at `tip` notes of its replaced tips, and of the ones
-/// whose work it gave up: once the branch is gone its log can't tell.
-fn replaced_for(env: &Env, b: &str, tip: &str) -> Result<(Vec<Sha>, Vec<Sha>)> {
-    let past = env.git.past()?.remove(b).unwrap_or_default();
-    let mut gone = past.moved;
-    gone.extend(past.amended.into_keys());
-    let mut given_up = past.undone;
-    let redone = given_up.clone();
-    given_up.extend(gone.iter().cloned());
-    // Of one it only grew from, the target may have undone a part since: that
-    // counts when the branch changed the work itself, as a fixup does.
-    let has: BTreeSet<Sha> = env.git.commits(tip, &[])?.into_iter().collect();
-    let mut left = past.tips.clone();
-    left.retain(|old| !gone.contains(old) && !has.contains(old));
-    let same = |old: &Sha| Ok(env.git.lacking(tip, old, None)? == 0);
-    gone.extend(sift(env, tip, left, same)?.1);
-    gone.retain(|old| !has.contains(old));
-    let mut replaced = replaced(env, b, tip, &gone)?;
-    // One redone by hand that a branch was made on counts as well, when all it
-    // had is there.
-    let mut left = past.tips;
-    left.extend(redone.iter().cloned());
-    left.retain(|old| redone.contains(old) && !gone.contains(old));
-    left.retain(|old| env.git.on_a_ref(old).unwrap_or(true));
-    let there = |old: &Sha| Ok(env.git.tip(old)?.is_some() && has_work(env, tip, old)?);
-    replaced.extend(sift(env, tip, left, there)?.0);
-    Ok((replaced, given_up.into_iter().collect()))
-}
-
 /// Notes that a branch at `tip` landed on `on`, and on its own target or the
 /// default branch when that has its work, where no landing noted it, such as
 /// after a merge that `clean` is the first to see: with the branch its log goes,
@@ -471,7 +412,6 @@ pub fn note_landed(env: &Env, rec: &BranchRec, tip: &str, on: String) -> Result<
         if before.any(|l| l.branch == rec.branch && l.tip == tip && l.target == target) {
             continue;
         }
-        let (replaced, given_up) = replaced_for(env, &rec.branch, tip)?;
         let within = |at: Sha| env.git.is_ancestor(tip, &at).unwrap_or(false);
         let how = plan::target_tip(env, &target)?.is_some_and(within);
         Landed::add(
@@ -479,8 +419,6 @@ pub fn note_landed(env: &Env, rec: &BranchRec, tip: &str, on: String) -> Result<
             LandedRec {
                 branch: rec.branch.clone(),
                 tip: tip.into(),
-                replaced,
-                given_up,
                 stacked: host::is_parent(env, rec, &target)?.unwrap_or(true),
                 target,
                 how: ["squashed", "merged"][usize::from(how)].into(),
@@ -492,79 +430,18 @@ pub fn note_landed(env: &Env, rec: &BranchRec, tip: &str, on: String) -> Result<
     Ok(())
 }
 
-/// Sorts `left`, older tips of a branch now at `tip`, newest first, into those
-/// that `is` holds for and the others. That is slow, so few are asked about:
-/// what holds for one does for each under it, and what doesn't for none on it.
-fn sift(
-    env: &Env,
-    tip: &str,
-    mut left: Vec<Sha>,
-    is: impl Fn(&Sha) -> Result<bool>,
-) -> Result<(Vec<Sha>, Vec<Sha>)> {
-    let (mut with, mut without, mut next) = (Vec::new(), Vec::new(), 0);
-    while next < left.len() {
-        let old = left.remove(next);
-        if is(&old)? {
-            let under = env.git.commits(&old, &[tip.to_string()])?;
-            with.extend(left.extract_if(.., |x| under.contains(x)));
-            with.push(old);
-        } else {
-            let on_top = |x: &Sha| env.git.is_ancestor(&old, x).unwrap_or(false);
-            without.extend(left.extract_if(.., |x| on_top(x)));
-            without.push(old);
-        }
-        next = left.len() / 2;
-    }
-    Ok((with, without))
-}
-
-/// The newest tip `p` had before a rebase or an amend that is in the history of
-/// `b`, at `tip`, and whose work `p` still has: where `b`, made on it, then
-/// starts. What `p` was only started from isn't `p`'s, such as when it was made
-/// from `b`.
-fn tip_before(env: &Env, p: &str, b: &str, tip: &str) -> Result<Option<Sha>> {
-    let Some(now) = env.tip_of(p)? else {
-        return Ok(None);
-    };
-    let mut past = env.git.past()?;
-    let (its, theirs) = (past.remove(b), past.remove(p).unwrap_or_default());
-    let has = env.git.commits(tip, std::slice::from_ref(&now))?;
-    let has = has.into_iter();
-    let has = has.filter(|sha| theirs.lent(sha, its.as_ref())).collect();
-    Ok(replaced(env, p, &now, &has)?.into_iter().next())
-}
-
-/// Where `b`, at `tip`, starts by the branches it was made on that `target` has
-/// without a landing of their own there: merged by hand, taken along by another,
-/// or come by way of a branch such as `staging`. `at` is the commit it is at.
-fn on_merged(env: &Env, b: &str, tip: &str, (target, at): (&str, &str)) -> Result<Vec<Sha>> {
-    let new = env.git.commits(tip, &[at.to_string()])?;
-    let new: BTreeSet<Sha> = new.into_iter().collect();
-    let landed = Landed::load(&*env.store)?.list;
-    let mut found = Vec::new();
-    for (p, past) in env.git.past()? {
-        if p == b || !past.tips.iter().any(|sha| new.contains(sha)) {
-            continue;
-        }
-        let here = |l: &LandedRec, now: &Sha| l.branch == p && l.tip == *now && l.target == target;
-        if let Some(now) = env.tip_of(&p)?
-            && !landed.iter().any(|l| here(l, &now))
-            && has_work(env, at, &now)?
-        {
-            let start = tip_before(env, &p, b, tip)?;
-            found.extend(start.filter(|sha| new.contains(sha)));
-        }
-    }
-    Ok(found)
-}
-
 /// Whether the commit `on` has all the work up to `tip`: a squash has it under
 /// no commit of its own.
 pub fn has_work(env: &Env, on: &str, tip: &str) -> Result<bool> {
     // The quicker of the two first.
+    Ok(has_still(env, on, tip)? || env.git.lacking(on, tip, None)? == 0)
+}
+
+/// Whether the commit `on` has the work up to `tip` as it was: nothing there undid
+/// or changed it since.
+pub fn has_still(env: &Env, on: &str, tip: &str) -> Result<bool> {
     let with = env.git.merge_tree(on, tip)?.tree;
-    Ok(with.is_some() && with == env.git.merge_tree(on, on)?.tree
-        || env.git.lacking(on, tip, None)? == 0)
+    Ok(with.is_some() && with == env.git.merge_tree(on, on)?.tree)
 }
 
 /// The branch's own target, for one that landed on another, such as `staging`,
@@ -579,11 +456,10 @@ pub fn yet_to_reach(env: &Env, rec: &BranchRec, tip: &str) -> Result<Option<Stri
         return Ok(None);
     }
     let landed = Landed::load(&*env.store)?.list;
-    // What its last rebase put it on isn't its own work.
-    let past = env.git.past()?.remove(&rec.branch).unwrap_or_default();
-    let not = past.rebased.map(|(_, onto)| onto);
-    // Only moved forward by it, all of it is in there.
-    let not = not.filter(|onto| !env.git.is_ancestor(tip, onto).unwrap_or(false));
+    // What its last rebase put it on isn't its own work, unless that only moved
+    // it forward.
+    let log = env.git.log_of(&own::head(&rec.branch))?;
+    let not = own::put_on(&log).filter(|o| !env.git.is_ancestor(tip, o).unwrap_or(false));
     for t in [&home, &env.loaded.base_name()?] {
         let Some(at) = env.git.tip(&plan::target_ref(env, t))? else {
             continue;
@@ -598,7 +474,7 @@ pub fn yet_to_reach(env: &Env, rec: &BranchRec, tip: &str) -> Result<Option<Stri
             // Git may have thrown away the commit it landed as.
             if env.git.tip(&l.tip)?.is_some()
                 && (l.how != "fast-forward" || env.git.is_ancestor(&l.tip, &at)?)
-                && env.git.dropped(&l.tip, tip, not.as_deref())? == 0
+                && (own::only_rebased(&log, &l.tip) || own::keeps(env, &l.tip, tip, not)?)
             {
                 return Ok(None);
             }
@@ -729,11 +605,7 @@ pub fn has_landed(
         request: merged.map(|m| m && safe),
         in_target,
         worked_on: start != Some(tip)
-            && env
-                .git
-                .moves(&rec.branch)?
-                .iter()
-                .any(|(_, how)| *how == Move::Made),
+            && (env.git.log_of(&own::head(&rec.branch))?.iter()).any(|s| worked(&s.why)),
     }))
 }
 
@@ -793,6 +665,15 @@ fn signal_or(env: &Env, e: PawError) -> PawError {
     (env.procs.interrupted()).map_or(e, PawError::Interrupted)
 }
 
+/// Why a branch doesn't land when its tip isn't what the plan, and the person's
+/// yes, were about.
+fn changed(now: Option<&Sha>, then: Option<&Sha>) -> Option<&'static str> {
+    (now != then).then_some(match now {
+        Some(_) => "it changed after this plan was made; land again once its work is done",
+        None => "it is gone since this plan was made",
+    })
+}
+
 /// Takes each branch in the plan's order through `step`, holding its target's
 /// lock. A branch waits when one it is built on didn't land, or it would carry
 /// that one's commits along. An error or a signal puts back what is open and
@@ -817,7 +698,6 @@ fn each<'e>(env: &'e Env, plan: &Plan, step: &mut Step<'e, '_>, out: &mut Output
             stopped.insert(b.clone(), e);
             continue;
         }
-        // The plan, and the person's yes, were about the commits it had then.
         let now = match env.tip_of(b) {
             Ok(now) => now,
             Err(e) => {
@@ -825,15 +705,15 @@ fn each<'e>(env: &'e Env, plan: &Plan, step: &mut Step<'e, '_>, out: &mut Output
                 break;
             }
         };
-        if now.as_ref() != tips.get(b) {
-            let why = match now {
-                Some(_) => "it changed after this plan was made; land again once its work is done",
-                None => "it is gone since this plan was made",
-            };
+        if let Some(why) = changed(now.as_ref(), tips.get(b)) {
             went.outcomes.push(Outcome::in_use(b, why));
             stopped.insert(b.clone(), Ending::InUse);
             continue;
         }
+        let item = &Item {
+            tip: now.unwrap_or_default(),
+            ..item.clone()
+        };
         if !journals.contains_key(&item.target) {
             match env.store.lock(
                 &format!("target-{}", branch_key(&item.target)),

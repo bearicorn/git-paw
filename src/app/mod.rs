@@ -7,6 +7,7 @@
 pub mod checks;
 pub mod clean;
 pub mod config_check;
+pub mod deleted;
 pub mod doctor;
 pub mod guards;
 pub mod help;

@@ -23,7 +23,7 @@ the main checkout, and its port slot freed, and its branch SHALL stay unless it 
 whose target a running `land` holds SHALL be kept, exiting 3 when it would have been cleaned. The
 record of a landed branch SHALL stay while a branch stacked on it hasn't landed, since moving that
 one needs it, however it is removed. A merge that `clean` or `provision --remove --delete` is the first to
-see SHALL be noted as a landing before the branch goes, with what the branch gave up, for the branches
+see SHALL be noted as a landing before the branch goes, for the branches
 made on it: on the branch it merged into, and on its own target and the default branch when they have
 its work. A branch that gets a commit while `clean` or `provision --remove --delete` runs SHALL stay,
 with `clean` exiting 3. When a branch's request can't be read, all of that branch SHALL
@@ -43,9 +43,9 @@ folder of such a branch's worktree is gone, the rest of its setup SHALL still be
 
 #### Scenario: A merge that clean is the first to see
 
-- **GIVEN** `feat/b` made on a commit that `feat/a` gave up since, and `feat/a` merged on the host
-- **WHEN** `git paw clean` removes `feat/a`, and `git paw land feat/b --dry-run` runs
-- **THEN** the plan names that commit as one `feat/b` takes along
+- **GIVEN** `feat/b` that git-paw made from `feat/a`, and `feat/a` merged on the host
+- **WHEN** `git paw clean` removes `feat/a`, and `git paw land feat/b` runs
+- **THEN** the request of `feat/b` holds only its own commit
 
 #### Scenario: A commit made while clean runs
 
@@ -160,7 +160,8 @@ folder of such a branch's worktree is gone, the rest of its setup SHALL still be
 `git paw clean <branch>...` SHALL also clean named branches that haven't landed, keeping their
 branches and following them no longer, also when others are stacked on them; `--all` SHALL clean every
 branch git-paw follows. A worktree with uncommitted changes
-SHALL be kept, exiting 3, unless the person says yes at a terminal or passes `--force`; a worktree
+SHALL be kept, exiting 3, unless the person says yes at a terminal or passes `--force`; after a yes, and
+after the `on_remove` hook, git-paw SHALL look again and keep one with changes it didn't list; a worktree
 with a process working in it, or a rebase or bisect stopped halfway, SHALL be kept, even with `--all
 --force`; so SHALL one that has another branch checked out, a commit that no branch, tag or remote copy
 holds, or submodule commits, a stash among them, that none of its remotes has, also in a submodule the
@@ -171,6 +172,12 @@ branch dropped. Edits in a submodule SHALL count as uncommitted changes whatever
 - **GIVEN** a provisioned, unlanded branch with an uncommitted file
 - **WHEN** `git paw clean <branch>` runs off a terminal, then with `--force`
 - **THEN** the first exits 3 keeping the worktree; the second removes it and keeps the branch
+
+#### Scenario: A file written while it asks
+
+- **GIVEN** a landed branch with an uncommitted file, and an agent that writes another one while `git paw clean` waits for an answer
+- **WHEN** the person says yes
+- **THEN** the worktree stays, and it exits 3
 
 #### Scenario: A commit on no branch
 
@@ -234,6 +241,24 @@ and on the remote when it lands itself. A remote copy that couldn't be deleted S
 - **GIVEN** a merged branch whose remote copy gained a commit git-paw didn't push
 - **WHEN** `git paw clean` runs
 - **THEN** the remote copy stays, and the reason names those commits
+
+### Requirement: Deleted branches
+
+When git-paw deletes a branch it SHALL keep the branch's last commit under `refs/paw/deleted/` for `[land]
+keep_deleted_days` days (default 30, `0` for not at all) and SHALL print the command that brings the
+branch back. `clean` SHALL let go of older ones and say of how many.
+
+#### Scenario: Brought back
+
+- **GIVEN** a landed branch that `git paw clean` deleted
+- **WHEN** the command it printed runs, after a `git gc`
+- **THEN** the branch is back at its last commit
+
+#### Scenario: After a month
+
+- **GIVEN** a branch deleted 31 days ago
+- **WHEN** `git paw clean` runs
+- **THEN** its last commit is no longer kept
 
 ### Requirement: Old check output
 

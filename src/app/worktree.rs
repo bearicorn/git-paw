@@ -287,7 +287,7 @@ pub fn scratch(env: &Env, branch: &str) -> Result<WorktreeRec> {
     match set_up(env, rec.clone()) {
         Ok((rec, _)) => Ok(rec),
         Err(e) => {
-            let _ = tear_down(env, &rec, true, true);
+            let _ = tear_down(env, &rec, true, None);
             Err(e)
         }
     }
@@ -334,7 +334,15 @@ fn has_submodules(env: &Env, wt: &Path) -> Result<bool> {
 /// Removes a worktree git-paw set up: `on_remove`, shared links unlinked,
 /// the worktree removed, the record dropped. For one already gone, the hook
 /// still runs, so what `on_create` made elsewhere goes too.
-pub fn tear_down(env: &Env, rec: &WorktreeRec, remove_worktree: bool, force: bool) -> Result<()> {
+///
+/// `lose` has the uncommitted changes that may go with it, or is none when all
+/// of them may.
+pub fn tear_down(
+    env: &Env,
+    rec: &WorktreeRec,
+    remove_worktree: bool,
+    lose: Option<&[String]>,
+) -> Result<()> {
     let cfg = &env.loaded.config;
     let wt = Path::new(&rec.path);
     if let Some(hook) = &cfg.worktree.hooks.on_remove {
@@ -345,8 +353,20 @@ pub fn tear_down(env: &Env, rec: &WorktreeRec, remove_worktree: bool, force: boo
             env.files.unlink_shared(wt, s)?;
         }
         if remove_worktree {
-            env.git
-                .worktree_remove(wt, force || has_submodules(env, wt)?)?;
+            // The hook ran for a while, and git doesn't look into submodules.
+            if let Some(lose) = lose {
+                let mut now = env.git.all_changes(wt)?;
+                now.retain(|f| !lose.contains(f));
+                if !now.is_empty() {
+                    return Err(PawError::refused(format!(
+                        "{} got uncommitted changes meanwhile ({}); commit or discard them, then try again",
+                        rec.path,
+                        crate::util::names(&now)
+                    )));
+                }
+            }
+            let force = lose.is_none_or(|l| !l.is_empty()) || has_submodules(env, wt)?;
+            env.git.worktree_remove(wt, force)?;
         }
     } else if env.git.worktrees()?.iter().any(|w| w.path == wt) {
         env.git.worktree_remove(wt, true)?;

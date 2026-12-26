@@ -193,6 +193,9 @@ pub struct LandCfg {
     /// Whether a bare `clean` keeps a branch that landed only on another branch
     /// than its own target, such as `staging`, until its work is there too.
     pub keep_until_target: bool,
+    /// For how many days the last commit of a branch git-paw deleted is kept;
+    /// 0 keeps none.
+    pub keep_deleted_days: u32,
 }
 
 impl Default for LandCfg {
@@ -210,6 +213,7 @@ impl Default for LandCfg {
             checks: HostChecks::Gate,
             delete_remote: true,
             keep_until_target: true,
+            keep_deleted_days: 30,
         }
     }
 }

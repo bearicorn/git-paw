@@ -41,10 +41,16 @@ agent can drive it.
 $ git paw land --all
 land plan, local mode:
   1. feat/login at 0a0472fb36 -> main (type feature): rebase onto main (1 behind), gate: test, fast-forward
+     lands:
+       0a0472fb36  Add the login form  (Kim, 2 hours ago)
      collides with fix/typo
   2. feat/profile at c73c1f2e83 -> main (stacked on feat/login, which lands first): rebase onto main once feat/login lands, gate: test, fast-forward
+     lands:
+       c73c1f2e83  Show the profile page  (Kim, 1 hour ago)
      collides with fix/typo
   3. fix/typo at 71ae4bd4cb -> main (type fix): rebase onto main (1 behind), gate: test, fast-forward
+     lands:
+       71ae4bd4cb  Fix a typo in the README  (you, 5 minutes ago)
      collides with feat/login, feat/profile
      needs a restack once feat/login merges
 ...

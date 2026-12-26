@@ -226,7 +226,7 @@ fn git_that(r: &Repo, when: &str, how: &str) -> String {
     format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
 }
 
-/// Once the gate has run, reading the branches' logs is interrupted or fails.
+/// Once the gate has run, reading the branches is interrupted or fails.
 #[test]
 fn a_stop_between_the_gate_and_the_landing_lands_nothing() {
     for (how, code) in [("kill -INT $PPID", 130), ("exit 1", 1)] {
@@ -234,20 +234,15 @@ fn a_stop_between_the_gate_and_the_landing_lands_nothing() {
         let flag = r.tmp.path().join("gated");
         r.config(&GATED.replace("test ! -f broken", &format!("touch '{}'", flag.display())));
         r.branch("feat/a", "a.txt", "a\n");
-        r.git(&["branch", "feat/b", "feat/a"]);
-        r.git(&["checkout", "-q", "feat/a"]);
-        r.git(&["commit", "-q", "--amend", "-m", "again"]);
-        r.git(&["checkout", "-q", "main"]);
-        let logs = "case \" $* \" in *' --branches '*) true ;; *) false ;; esac";
-        let path = git_that(&r, &format!("[ -f '{}' ] && {logs}", flag.display()), how);
+        let when = format!("[ -f '{}' ] && [ \"$1\" = for-each-ref ]", flag.display());
+        let path = git_that(&r, &when, how);
         let main = r.tip("main");
         r.paw_with(("PATH", &path), &["land", "feat/a"])
             .expect(code);
         assert!(flag.exists(), "{how}: the gate ran");
         assert_eq!(r.tip("main"), main, "{how}");
         r.paw(&["land", "feat/a"]).expect(0);
-        let landed = std::fs::read_to_string(r.state().join("landed.json")).unwrap();
-        assert!(landed.contains(&r.tip("feat/b")), "{how}: {landed}");
+        assert_eq!(r.tip("main"), r.tip("feat/a"), "{how}");
     }
 }
 

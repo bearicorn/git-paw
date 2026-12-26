@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tempfile::TempDir;
@@ -265,10 +266,14 @@ impl Repo {
 
     /// Runs git in a folder; panics on failure.
     pub fn git_in(&self, dir: &Path, args: &[&str]) -> String {
+        // No two commits are made in the same second, as by people.
+        static MADE: AtomicU64 = AtomicU64::new(1_700_000_000);
+        let at = MADE.fetch_add(60, Ordering::Relaxed);
         let out = std::process::Command::new("git")
             .args(args)
             .current_dir(dir)
             .envs(sealed())
+            .env("GIT_AUTHOR_DATE", format!("@{at} +0000"))
             .output()
             .unwrap();
         assert!(

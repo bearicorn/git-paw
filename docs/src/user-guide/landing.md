@@ -52,7 +52,8 @@ git paw land --all
 A bare land leaves out:
 
 - the default branch, and the branches your types land on;
-- a branch with nothing to land: `nothing to land: main already has its commits`;
+- a branch with nothing to land: `nothing to land: main already has its commits`, or for a child that
+  nobody has worked on yet, `nothing to land: all it has that main lacks is what it was built on`;
 - a branch that follows its own copy on the remote, when git-paw neither made it nor pushed it first:
   a colleague's branch you checked out, or one you pushed yourself with `git push -u`. The reason is
   `git-paw didn't make it or push origin/feat/theirs first; name it to land it`. One whose request you
@@ -68,9 +69,9 @@ A bare land leaves out:
   command or uncommitted changes, is tried again;
 - a branch built on one that is left out: `waits on feat/search, which it is built on and which is
   left out too`. Landing it would land that branch's commits as well;
-- in local mode and off a terminal, a branch that would take other work along, such as one you tried
-  on `staging`: `it would take the commits of staging to main too; name it to land all of that`. At a
-  terminal git-paw [asks instead](#what-a-landing-takes-along);
+- in local mode and off a terminal, a branch that git-paw can't say was all made on it: the reason
+  says what came in, with its commits and the two commands to choose from. At a terminal git-paw
+  [asks instead](#whose-commits-land);
 - in host mode, a branch that landed and has nothing new: `already landed on main`, with the
   `git paw clean` command that removes what it left, or, when it landed only on another branch such as
   `staging`, the command that lands it on its own target;
@@ -96,14 +97,22 @@ In host mode it isn't free of side effects in a repository you don't trust: `--d
 $ git paw land --dry-run
 land plan, local mode:
   1. feat/login at 0a0472fb36 -> main (type feature): gate: lint, test, fast-forward
+     lands:
+       0a0472fb36  Add the login form  (you, 2 hours ago)
      changes files feat/search, feat/search-ui also changes; they merge cleanly
   2. feat/search at d18d5c7d8e -> main (type feature): gate: lint, test, fast-forward
+     lands:
+       d18d5c7d8e  Search by title  (you, 1 hour ago)
      collides with fix/typo
      changes files feat/login also changes; they merge cleanly
   3. feat/search-ui at c73c1f2e83 -> main (stacked on feat/search, which lands first): rebase onto main once feat/search lands, gate: lint, test, fast-forward
+     lands:
+       c73c1f2e83  Show the results in a list  (you, 40 minutes ago)
      collides with fix/typo
      changes files feat/login also changes; they merge cleanly
   4. fix/typo at 71ae4bd4cb -> main (type fix): gate: lint, test, fast-forward
+     lands:
+       71ae4bd4cb  Fix a typo in the README  (you, 5 minutes ago)
      collides with feat/search, feat/search-ui
      needs a restack once feat/search merges
 to land exactly this set: git paw land feat/login feat/search feat/search-ui fix/typo
@@ -119,22 +128,17 @@ Here `feat/login` and `feat/search` each tick a different box in `tasks.md`; git
 so they `merge cleanly`. `feat/search` and `fix/typo` both rewrite the first line of `README.md`,
 so the later of the two, `fix/typo`, will need its conflict resolved.
 
-When you name a branch built on another that hasn't landed, and leave that one out, the plan says so
-(in host mode not when the child's request goes into that one, or into one on top of it): `takes
-along the commits of feat/search, which it is built on and which haven't landed`. It says the same
-of a branch others land on, such as for a fix that lands on `release` but was made from `main`.
+Under each line the plan lists the commits that land (`lands:`), and those that stay out:
 
-When a branch has commits that landed there before and were undone since, also by reverting their
-merge, the plan says `leaves out the commits of feat/search, which landed on main and were undone or
-changed there since`: if they were reverted, revert that to bring them back. It says so of a branch
-built on that one too, but not of one started from `main`. git-paw knows a revert by the line `This
-reverts commit …` that git writes in its message.
+- `leaves out, as it was only built on them`: its parent's commits, for a child git-paw made, or what
+  `staging` had when git-paw put the branch there.
+- `leaves out, as they landed on main and were undone or changed there since`: if they were reverted,
+  revert that to bring them back. git-paw knows a revert by the line `This reverts commit …` that git
+  writes in its message.
 
-When a branch was built on a commit that its parent has amended since, and that commit had something
-the parent doesn't have any more, the plan says `leaves out 1a2b3c4d5e, an earlier version of what this
-one was built on`. `git show 1a2b3c4d5e` shows what that was. Landed without that parent, the branch
-takes the old commit along instead, and the plan warns of it, as [Local mode](#local-mode-fast-forward-only)
-explains; host mode does the same.
+When a branch holds the commits of another branch that hasn't landed, and this landing doesn't take
+that one, the plan names it: `takes along the commits of feat/search, which it is built on and which
+haven't landed`.
 
 A branch that changes git-paw's own config is marked `changes .git-paw/config.toml, which counts only
 once it has landed`: this landing still goes by the copy on the base branch, so a branch can't loosen
@@ -151,29 +155,49 @@ has its commits`), then the other branches ahead of the base.
 With `--json`, the plan is the `plan` key of one document: see the
 [CLI reference](../cli-reference.md).
 
-### What a landing takes along
+### Whose commits land
 
-A branch can hold work you didn't name: what `staging` had when you tried the branch there, an
-unlanded parent, a colleague's commits it was started from, or a commit its parent has given up. In
-local mode, git-paw asks at a terminal before it lands such a branch, also with `--all`:
+git-paw lands a branch without a question when all of its work was made on it. That is so when:
+
+1. git-paw knows where the branch started: it was made from its target, or `git paw provision` made it
+   and noted the commit and the branch it started from;
+2. git's own log of the branch (`git reflog <branch>`) shows that each commit was made on it;
+3. nothing else came in. Taking in the target is fine, with `git merge main` or `git rebase main`, and
+   so is amending or squashing your own commits.
+
+Otherwise git-paw doesn't try to work out whose commit is whose. In local mode it lists the commits and
+asks once, also with `--all`:
 
 ```text
-feat/search takes the commits of staging to main too. Land all of that? [y/N]
+not all of feat/search is known to be made on it: it merged staging. It would put these on main:
+  1f3c2aa90b  Add the staging banner  (Kim, 3 days ago)
+  9be04d1c22  Search by title  (you, 1 day ago)
+Land all 2 commits of feat/search? [y/N]
 ```
 
-A no leaves out that branch and the ones built on it, and the others land. Nobody can answer off a
-terminal: there `--all` leaves such a branch out, and a branch you name lands with all of it, since
-the plan says what goes along. git-paw doesn't ask about the branch a type starts from, so a release
-made from `develop` lands as usual, nor about a long-lived branch itself. In host mode it doesn't
-ask either: the request shows every commit before anyone merges it.
+- **Yes** lands them all.
+- **No** leaves out that branch and the ones built on it; the others land.
+- **Only a part:** `git paw land feat/search --base 1f3c2aa90b` lands what comes after that commit, and
+  `--base main`, its target, lands all of it.
 
-It asks about such work also after a rebase of your own: `git rebase main` in a branch copies all
-that `main` lacks, so also what `staging` or a parent had. What the remote's `develop` has counts as
-`develop`'s, also when your own `develop` is behind or you have none. Commits you copied in with
-`git cherry-pick` or `git merge --squash` count as the branch's own.
+git-paw remembers the answer until something else comes into the branch. When your commits and others'
+are mixed so that no single start fits, put them in order first with `git rebase -i main`, or answer yes.
 
-It does ask about a helper branch you merged in and kept, such as one an agent made: delete that
-once it is merged, or answer yes.
+With nobody at a terminal, also in `--dry-run`, such a branch is left out, and the reason holds both
+commands. In host mode git-paw doesn't ask: the plan says what came in, and the request shows every
+commit before anyone merges it.
+
+It asks about more than others' work, since it can't tell the difference: after a pull from your other
+computer, a merge of a helper agent's branch, a cherry-pick or a revert, for a branch in a new clone, a
+copy of a branch, a branch made by hand from another one, and a child you rebased onto `main` yourself.
+git throws log lines away after 30 to 90 days; without them it asks too. It doesn't ask about the branch
+a type starts from, so a release made from `develop` lands as usual, nor about a long-lived branch
+itself.
+
+One thing it can't see: others' work copied in as files and then committed on the branch, such as with
+`git merge --squash`, `git apply`, `git checkout <branch> -- <file>` or a stash another agent made. git
+keeps no trace of where that came from, so it counts as the branch's own. All worktrees of a repository
+share one list of stashes: have agents make a commit instead of a bare `git stash`.
 
 The plan, and your answer, are about the commits a branch had then. One that gets new commits
 before its turn is skipped, and lands the next time.
@@ -211,17 +235,15 @@ when the `--into` branch doesn't exist, and names the `git branch` command to ma
 on the way, or that a stopped run never reached, goes there too when you land it again without the
 flag; another `--into` moves it.
 
-A branch tried on `staging` first sits on top of everything `staging` has by then. Landing it on
-`main` next takes all of that along, and git-paw [asks first](#what-a-landing-takes-along). To land
-the branch alone, first run `git rebase --onto main <commit>` in its worktree, or in a checkout of
-it. `<commit>` is the one `git reflog <branch>` shows after `onto` in the branch's `git-paw rebase
-(finish)` line; without such a line, it is the commit of `staging` you made it from.
+A branch `land` put on `staging` first sits on top of everything `staging` had by then. git-paw knows
+that, since it did it: landing the branch on `main` next leaves `staging`'s commits out, and the plan
+lists them. After a second trip there, with new commits on both, the two are mixed, and git-paw
+[asks](#whose-commits-land). So it does when you merged `staging` into the branch yourself.
 
 A branch that landed only on `staging` still has to reach its own target: `status` names the
 command, `git paw land <branch> --into main`, and `git paw clean` without names keeps the branch
 until its own target or the default branch has the work. In local mode a `git paw land` without
-names takes it to its own target too, but leaves it out or asks first when it would take more of
-`staging` along. To have `clean` remove such branches at once, set `keep_until_target = false` under
+names takes it to its own target too. To have `clean` remove such branches at once, set `keep_until_target = false` under
 `[land]`. That only decides what is cleaned up: until the branch is cleaned, `git paw land` without
 names still takes it on in local mode.
 
@@ -232,20 +254,25 @@ released before and got commits since isn't.
 
 ## Order and stacking
 
-A branch is **stacked** on another when the other's tip is in its history and the other has commits
-the base lacks. A parent that got more commits since still counts, while the child holds commits
-that were made on it and that neither the base nor the branch either of them lands on has, also
-after `land` or you rebased the parent, but not for commits you moved out of it. A child you rebased
-off its parent, onto the branch it lands on, isn't stacked any more when it left the parent's
-commits behind, as `git rebase --onto main feat/parent` does. A plain `git rebase main` copies them,
-so it stays stacked, also when you squashed them into its own commits (in local mode only when you
-did that with `git rebase -i`). Its **parent** is the nearest such branch, or the one git-paw
-recorded, unless you put a branch in between or moved it onto another. A child you squashed, moved
-off its parent and changed where that one did can still count as stacked: it then waits rather than
-take the parent's work along. A child always lands after its parent, and the child's rebase skips
-the parent's commits, so they land once. A branch built on several others, by merging them in, lands
-after all of them, and is held when one of them is. git-paw reads where a commit was made from the
-branch's own log in this clone, which git keeps unless `core.logAllRefUpdates` is off.
+A branch is **stacked** on another, its **parent**, when:
+
+- the other's tip is in its history, and the other has commits the base lacks;
+- it was made from the other, by `git paw provision --from` or by hand, or you rebased it onto the
+  other, which has more commits since;
+- git-paw recorded that parent, in host mode, and you haven't rebased the branch off it.
+
+Of several, the nearest one is the parent. Make a child with git-paw, so it knows where the child's own
+work starts:
+
+```sh
+git paw provision --name search-ui --type feature --from feat/search
+```
+
+A child always lands after its parent. One that git-paw made lands only its own commits: its parent's
+stay out, also when the parent was rebased, amended or squash-merged since, as long as the parent or the
+target has them. When neither has, the child may need them, and git-paw [asks](#whose-commits-land). So
+it does for a child you made by hand, unless its parent lands before it in the same run. A branch built
+on several others, by merging them in, lands after all of them, and is held when one of them is.
 
 The order:
 
@@ -257,9 +284,10 @@ In host mode a child's request targets its parent, not the base, also when you n
 and git-paw opened the parent's request before. Built on a branch that only the remote has, such as a
 colleague's, it goes to its own target, and the plan says it takes that branch's commits along. A
 child you name alone that is built on several branches with a request, none of them on top of the
-others, goes to its own target too, and the plan names whose commits it takes along. git-paw remembers the parent across days until the parent lands. In
-local mode a child that lands on another branch than its parent, such as a fix for `release` built
-on a feature for `develop`, leaves the parent's commits out when both land together.
+others, goes to its own target too, and the plan names whose commits it takes along. git-paw remembers
+the parent across days until the parent lands. In local mode a child that lands on another branch than
+its parent, such as a fix for `release` built on a feature for `develop`, leaves the parent's commits
+out when both land together.
 
 ## The forecast
 
@@ -316,13 +344,13 @@ worktree, then land again.
 **Commits the target has already.** A commit whose change is on the target under another id drops
 out of the rebase, unless a later commit there changed the same lines, which conflicts. The commits of
 a branch git-paw landed that this one was built on stay out too, also when those lines changed since
-([Local mode](#local-mode-fast-forward-only) has one exception). One
-of its own, or of a parent that had moved on by the time it landed, that the target took and
-reverted since is applied again, and one that differs, even only in its spacing, stops at a conflict
-rather than being taken for the same. One the target took as it is, under the same id, as a
-fast-forward or a merge commit does, stays out once reverted, as in any git rebase: revert the
-revert to bring it back. So does what `land` recorded as landed before from this branch, or from the
-one it was made from, also when a `git pull --rebase` of the target gave it another id since.
+([Local mode](#local-mode-fast-forward-only) has one exception). One that differs, even only in its
+spacing, stops at a conflict rather than being taken for the same.
+
+**Work the target undid.** What `land` put on the target, from this branch or from the one it was made
+from, stays out once it is reverted there: revert the revert to bring it back. The plan lists it. What
+you amended or squashed since lands again, and so does a commit that reached the target without `land`,
+such as by a cherry-pick, and was reverted there.
 
 **Branches others land on.** The default branch and the ones your types name as `land` or `base` are
 never rebased. `git paw land main --into release` lands when `release` only has to move forward, and
@@ -458,35 +486,11 @@ fix before you land again.
 
 In local mode (`[land] mode = "local"`, the default) a gated branch lands by fast-forwarding its
 target. git-paw never makes a merge commit. A branch stacked on one that landed in an earlier run is
-rebased without that parent's commits, also when others changed the same lines since. When the
-parent got more commits after the child was made, that holds only when both land together. Later, a
-parent's unchanged commit the child has drops out while the target still has the same change; it
-conflicts when those lines changed since, and is applied again when it was reverted.
+rebased without that parent's commits, as [whose commits land](#whose-commits-land) says.
 
-When you amend a commit on the parent, or change it with a fixup or `git rebase -i`, its old version
-stays out of the child's landing. If the old version had something the parent doesn't have now, the
-plan names it: `leaves out 1a2b3c4d5e, an earlier version of what this one was built on`. When you
-moved that work to the child on purpose, commit it there again.
-
-When you drop a commit from a parent before it lands, rebase its children yourself, each in its own
-worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, nor
-does host mode for a child this clone never landed, and the old commits would land with the child.
-The same goes for a commit you redo with `git reset` and a new commit, and for a changed parent
-whose child you land alone first. The plan warns you: `takes along 1a2b3c4d5e, which feat/a had and
-has changed or given up since`, with the `git rebase --onto` that leaves it out, to run in the
-child's worktree. It does so while the parent's branch is still here, or once `land` or `clean` has
-seen that it landed.
-
-A child you rebased yourself, such as with `git rebase main`, has its own copies of the parent's
-commits. When the parent then amends one or changes it with a fixup, the old version stays in the
-child, and the plan warns of it the same way.
-
-git-paw can't tell in two cases, and the old version lands with the child unannounced:
-
-- The commit was made before the parent's branch was, such as on `main` by mistake, the child starts
-  at that very commit, and you changed it with a fixup. After an amend the plan does warn.
-- Git's own log of the parent no longer has it. Git drops replaced commits from it after 30 days,
-  and `git branch -M other feat/a` replaces the whole log.
+When you drop or amend a commit on a parent, its old version stays out of a child git-paw made, as long
+as the plan lists it under `leaves out`. A child you rebased yourself, such as with `git rebase main`,
+has its own copies of the parent's commits, so git-paw asks about it.
 
 How the target moves depends on whether it is checked out:
 
@@ -699,7 +703,11 @@ order:
 $ git paw land feat/login feat/profile
 land plan, host mode (from origin; the local base is never moved):
   1. feat/login at 11c6b7a8bc -> main (type feature): gate: test, push, open a request into main
+     lands:
+       11c6b7a8bc  Add the login form  (you, 2 hours ago)
   2. feat/profile at 04e1340749 -> feat/login (stacked on feat/login): gate: test, push, open a request into feat/login
+     lands:
+       04e1340749  Show the profile page  (you, 1 hour ago)
 to land exactly this set: git paw land feat/login feat/profile
 feat/login: requested — pushed 11c6b7a8bc to origin/feat/login; opened a request into main
   request: https://host.example/r/1
@@ -746,6 +754,10 @@ $ git paw land --all
 land plan, host mode (from origin; the local base is never moved):
   1. feat/login at 11c6b7a8bc -> main (type feature): its request merged: record it as landed
   2. feat/profile at 04e1340749 -> feat/login (stacked on feat/login): rebase onto origin/main, gate: test, force-push over origin/feat/profile at 04e1340749, update its request, retarget its request to main
+     lands:
+       04e1340749  Show the profile page  (you, 1 day ago)
+     leaves out, as it was only built on them:
+       11c6b7a8bc  Add the login form  (you, 1 day ago)
 to land exactly this set: git paw land feat/login feat/profile
 feat/login: landed — its request merged into main
   request: https://host.example/r/1
@@ -761,7 +773,7 @@ created the branch, so it deletes it:
 
 ```text
 $ git paw clean
-feat/login: removed its worktree; deleted the branch; deleted its remote copy
+feat/login: removed its worktree; deleted the branch; deleted its remote copy; for 30 days `git branch feat/login 11c6b7a8bc` brings it back
 ```
 
 When `feat/profile`'s request merges, the next `git paw land` records it, and `git paw clean`
@@ -789,6 +801,10 @@ child's request may still target. A later `clean` drops both.
 When you deleted a worktree's folder yourself, it runs the `on_remove` hook, frees the port slot and
 keeps the branch. To stop following a branch that won't land, name it: `git paw clean feat/spike`
 removes its worktree and keeps the branch, and a `git paw land` without names leaves it out.
+
+For 30 days after it deletes a branch, the branch's last commit stays in the repository, and the output
+names the command that brings it back, such as `git branch feat/x 1f3c2aa90b`.
+[`keep_deleted_days`](../configuration/README.md) changes how long; `0` keeps nothing.
 
 It also drops check results and their saved output once they are 30 days old, except those of the
 last gate of a branch git-paw follows.

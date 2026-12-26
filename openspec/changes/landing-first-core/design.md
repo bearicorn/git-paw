@@ -43,6 +43,16 @@ beyond that page.
   or resumes only one whose reflog says so, so a rebase the person did meanwhile is theirs.
 - **Same change, other id.** git's patch ids leave out spacing, so git-paw compares the patches byte for
   byte and lets the rebase replay every commit; one the target holds already drops out as empty.
+- **Whose commits a branch holds is asked, not worked out.** A branch lands without a question only when git's
+  own log of it and git-paw's notes show that all of it was made on it (`core/own.rs`, pure). An earlier
+  build compared changes to tell a branch's work from what came in; each fix brought new cases, and on 333
+  awkward histories it was no better than asking. Work copied in as files leaves no trace in git, so
+  it counts as the branch's own under both.
+- **Same commit, other id.** Whether a parent or a target still has a commit is told by its author, author
+  time and subject, which a rebase keeps; an amend keeps the first two. That decides only whether what a
+  noted child was built on may stay out, or what a target undid.
+- **What comes from the config.** The targets, the branch each type starts from, the remote and how long
+  deleted branches are kept (`[land] keep_deleted_days`). No branch or remote name is fixed.
 - **Where the build differs from the roadmap's plan.** The harness page shows generic hook commands, not
   one per harness; the README links to the migration page rather than repeating its tables; `status`
   prints what merged since the last `land` after the rows; the usage log counts a landing that only

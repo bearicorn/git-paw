@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::app::Env;
+use crate::core::own::Known;
 use crate::core::requests::Request;
 use crate::error::{PawError, Result};
 use crate::ports::{SHORT_TURN, Sha, Store};
@@ -138,6 +139,33 @@ impl Worktrees {
     /// hand may have left one under the same name.
     pub fn for_branch(&self, branch: &str) -> Option<&WorktreeRec> {
         self.list.iter().rfind(|w| w.branch == branch)
+    }
+}
+
+/// `starts.json`: where each branch's own work starts, as `provision` noted it or
+/// the person said.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Starts {
+    /// By branch.
+    pub of: BTreeMap<String, Known>,
+}
+
+impl Starts {
+    /// Reads `starts.json`.
+    pub fn load(store: &dyn Store) -> Result<Self> {
+        Ok(read(store, "starts.json")?.unwrap_or_default())
+    }
+
+    /// Notes one, and drops those of branches that are gone.
+    pub fn note(env: &Env, b: &str, known: Known) -> Result<()> {
+        let store = &*env.store;
+        let _lock = store.lock("starts", SHORT_TURN)?;
+        let here = env.git.branches()?;
+        let mut all = Self::load(store)?;
+        all.of.retain(|b, _| here.iter().any(|x| x.name == *b));
+        all.of.insert(b.into(), known);
+        write(store, "starts.json", &all)
     }
 }
 
@@ -423,12 +451,9 @@ pub struct LandedRec {
     /// Its tip before this landing rebased it: branches stacked on it still
     /// have those commits.
     pub from: Option<Sha>,
-    /// Tips it had that a rebase or an amend replaced before: a branch made on
-    /// one still has those commits.
-    pub replaced: Vec<Sha>,
-    /// Tips it had whose work it gave up: a branch made on one brings it back.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub given_up: Vec<Sha>,
+    /// The commit that rebase started after: what it holds stayed out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<Sha>,
     /// Where.
     pub target: String,
     /// That is the branch it was stacked on, not one others land on.
