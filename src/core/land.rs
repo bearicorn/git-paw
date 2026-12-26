@@ -209,9 +209,8 @@ pub enum Theirs<'a> {
 /// it lands it. Without a login to compare, who opened a request says nothing.
 pub fn not_ours<'a>(f: &OwnFacts<'a>) -> Option<Theirs<'a>> {
     match f.opener {
-        Some(who) if !f.me.is_empty() && !f.me.iter().any(|m| m == who) => {
-            Some(Theirs::Opened(who))
-        }
+        Some(who) if f.me.iter().any(|m| m == who) => None,
+        Some(who) if !f.me.is_empty() => Some(Theirs::Opened(who)),
         _ => (f.follows_copy && !f.ours).then_some(Theirs::Pushed),
     }
 }

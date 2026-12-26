@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 15,403, over by the fixes under 10.2 ah to
-      gb, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 15,716, over by the fixes under 10.2 ah to
+      gp, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -438,6 +438,26 @@
   - [x] ga. A branch that landed by way of its parent stays landed when the parent's record is cleaned away.
   - [x] gb. In local mode `land` asks before a branch takes along what nobody named, such as `staging`'s
         commits or one its parent gave up; off a terminal `--all` leaves it out.
+  - [x] gc. It asks only about commits that would land and aren't the branch's own: not about an amended
+        parent's below the next one, a backup, or what the remote's copy of the target has.
+  - [x] gd. It also asks when `staging` was reset or deleted since, when a fix was landed on the branch, and
+        when the remote has more branches than the plan looks at.
+  - [x] ge. A branch that changed after the plan was made is skipped.
+  - [x] gf. The steps to keep what a merge commit holds don't bring back what the target undid since.
+  - [x] gg. A landing notes the commits a branch gave up, so the plan warns of them once that branch is
+        cleaned; it also warns of the copies a child's own rebase made of a commit amended since.
+  - [x] gh. Landing a long branch compares a few of its old tips, not each one.
+  - [x] gi. A branch that landed by way of its parent stays landed when `clean` hears of both merges first.
+  - [x] gj. A parent rewritten by `git rebase --update-refs`, `git update-ref`, a forced fetch or another tool
+        keeps its old commits out of the other children, and the plan warns of any commit a rebase dropped.
+  - [x] gk. A landed branch isn't landed again when a `git pull --rebase` gave its commits other ids, and its
+        undone work stays out of its children then too.
+  - [x] gl. The hold for taking the default branch into another one says to merge it there.
+  - [x] gm. A branch whose request the person opened is theirs, also once `clean` dropped its record.
+  - [x] gn. What the target dropped of a parent folded by hand stays out of its child.
+  - [x] go. A name used again after its worktree was deleted by hand is cleaned at once.
+  - [x] gp. `clean` and `provision --remove --delete` note a merge they are the first to see, so the plan still
+        warns of what that branch gave up.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

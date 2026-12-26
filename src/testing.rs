@@ -165,6 +165,8 @@ pub struct AskState {
     pub answers: VecDeque<String>,
     /// The questions asked.
     pub asked: Vec<String>,
+    /// What happens while a question waits for its answer.
+    pub meanwhile: Option<Rc<dyn Fn()>>,
 }
 
 /// The [`Ask`] port, scripted. Clones share one state.
@@ -188,6 +190,9 @@ impl Ask for FakeAsk {
     fn yes_no(&self, question: &str) -> bool {
         let mut st = self.0.borrow_mut();
         st.asked.push(question.to_string());
+        if let Some(happens) = &st.meanwhile {
+            happens();
+        }
         st.answers.pop_front().is_some_and(|a| a == "y")
     }
 

@@ -244,7 +244,11 @@ fn unknown(env: &Env, rec: &BranchRec, into: &str) -> Result<bool> {
 /// Whether `into`, which the branch's request merged into, is a parent rather
 /// than a target: of a branch nothing here knows, only the host can tell, by a
 /// request of its own. The inner error is why that isn't known.
-fn is_parent(env: &Env, rec: &BranchRec, into: &str) -> Result<std::result::Result<bool, String>> {
+pub(super) fn is_parent(
+    env: &Env,
+    rec: &BranchRec,
+    into: &str,
+) -> Result<std::result::Result<bool, String>> {
     if !passes_through(env, rec, into) {
         return Ok(Ok(false));
     }
@@ -1156,9 +1160,15 @@ fn unless_shared(
         return Ok(action);
     }
     if rebase && named {
-        let reason = format!(
-            "other branches land on it, so it isn't rebased onto {remote}/{target}: merge {remote}/{target} into it first, and push it"
-        );
+        let reason = if env.loaded.base_name()? == b {
+            format!(
+                "it is the default branch, so it isn't rebased onto {remote}/{target}: take it into {target} instead, from a branch of its own that starts there and merges {remote}/{b}"
+            )
+        } else {
+            format!(
+                "other branches land on it, so it isn't rebased onto {remote}/{target}: merge {remote}/{target} into it first, and push it"
+            )
+        };
         return Ok(HostAction::Hold { reason });
     }
     if let Some(copy) = copy
@@ -1600,7 +1610,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
     }
     let mut rec = l.rec.clone();
     let stacked = is_parent(env, &rec, &into)?.unwrap_or(true);
-    let replaced = replaced_for(env, b, &l.merged_tip)?;
+    let (replaced, given_up) = replaced_for(env, b, &l.merged_tip)?;
     stop_on_signal(env)?;
     if stacked {
         rec.on(&into);
@@ -1620,6 +1630,7 @@ fn merged(env: &Env, b: &str, l: &Look, request: Option<String>, since: usize) -
             tip: l.merged_tip.clone(),
             from: None,
             replaced,
+            given_up,
             target: into.clone(),
             stacked,
             how: "request merged".into(),

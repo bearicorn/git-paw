@@ -197,11 +197,19 @@ impl SystemGit {
         Ok(paths)
     }
 
-    /// The change each commit in `to` and not in `from` or `not` makes, without
-    /// the lines that say where; none for a merge. Compared byte for byte:
-    /// git's own patch ids leave out spacing, which can be all a commit is for.
-    fn patches(&self, from: &str, to: &str, not: Option<&str>) -> Result<Vec<Option<Vec<u8>>>> {
-        let mut args = vec!["log", "--format=commit %P"];
+    /// The change each commit in `to` and not in `from` or `not` makes.
+    fn patches(&self, from: &str, to: &str, not: Option<&str>) -> Result<Vec<Patch>> {
+        let mut revs = vec![to, "--not", from];
+        revs.extend(not);
+        let all = self.patch_log(&revs)?;
+        Ok(all.into_iter().map(|(_, patch)| patch).collect())
+    }
+
+    /// The change each of these commits makes, without the lines that say
+    /// where; none for a merge. Compared byte for byte: git's own patch ids
+    /// leave out spacing, which can be all a commit is for.
+    fn patch_log(&self, revs: &[&str]) -> Result<Vec<(Sha, Patch)>> {
+        let mut args = vec!["log", "--format=commit %H %P"];
         args.extend([
             "-p",
             "--binary",
@@ -209,20 +217,22 @@ impl SystemGit {
             "--no-textconv",
             "--no-color",
         ]);
-        args.extend([to, "--not", from]);
-        args.extend(not);
+        args.extend(revs);
         let out = self.command(&self.dir, &args).output()?;
         if !out.status.success() {
             let why = String::from_utf8_lossy(&out.stderr);
             return Err(PawError::failed(format!("git log failed: {}", why.trim())));
         }
         // No line of a patch starts like this: those of a file have a sign.
-        let mut all: Vec<Option<Vec<u8>>> = Vec::new();
+        let mut all: Vec<(Sha, Patch)> = Vec::new();
         for l in out.stdout.split_inclusive(|b| *b == b'\n') {
-            if let Some(parents) = l.strip_prefix(b"commit ") {
-                all.push((!parents.contains(&b' ')).then(Vec::new));
+            if let Some(ids) = l.strip_prefix(b"commit ") {
+                let ids = String::from_utf8_lossy(ids);
+                let mut ids = ids.split_whitespace();
+                let sha = ids.next().unwrap_or_default().to_string();
+                all.push((sha, (ids.count() < 2).then(Vec::new)));
             } else if !(l.starts_with(b"@@") || l.starts_with(b"index "))
-                && let Some(Some(patch)) = all.last_mut()
+                && let Some((_, Some(patch))) = all.last_mut()
             {
                 patch.extend_from_slice(l);
             }
@@ -243,6 +253,9 @@ impl SystemGit {
         })
     }
 }
+
+/// The change a commit makes, or none for a merge.
+type Patch = Option<Vec<u8>>;
 
 /// What a git printed, or its failure.
 fn finished(args: &[&str], out: Out) -> Result<String> {
@@ -352,7 +365,8 @@ fn before(
     remotes: &[&str],
 ) -> Past {
     let (mut past, mut i, mut name) = (Past::default(), 0, branch);
-    let (mut replaced, mut amended, mut reset, mut onto) = (false, None, false, None);
+    let (mut replaced, mut amended, mut onto) = (false, None, None);
+    let (mut reset, mut anew) = (false, false);
     let fetched = |sha: &str| copy.get(sha) == Some(&true);
     // Whether a line says that the branch was put on its remote copy.
     let copied = |why: &str, name: &str| match moved(why) {
@@ -365,6 +379,9 @@ fn before(
     };
     while let Some((sha, why)) = log.get(i) {
         i += 1;
+        // Nothing was there before the first line to be rewritten.
+        let how = Some(moved(why)).filter(|how| i < log.len() || *how != Move::Rewritten);
+        let how = how.unwrap_or(Move::Other);
         if let Some(names) = why.strip_prefix("Branch: renamed refs/heads/") {
             // The line under it says how the branch got there.
             name = names.split(" to ").next().unwrap_or(name);
@@ -391,13 +408,16 @@ fn before(
             i = n;
         }
         // What it was made on, or only moved to, is another branch's.
-        let own = match moved(why) {
-            Move::Made => true,
-            Move::Rebased(to) => to != *sha,
+        let own = match &how {
+            Move::Made | Move::Rewritten => true,
+            Move::Rebased(to) => to != sha,
             Move::Started(_) => copied(why, name),
             Move::Other => fetched(sha) || copied(why, name),
         };
-        let here = !made(&[(sha, why)]).is_empty();
+        // A forced fetch brings what someone else wrote.
+        let here = !made(&[(sha, why)]).is_empty()
+            && (how != Move::Rewritten || !fetched(sha))
+            && how != Move::Other;
         let sha = (*sha).to_string();
         if here {
             past.made.insert(sha.clone());
@@ -412,7 +432,7 @@ fn before(
                 past.undone.insert(sha.clone());
             }
         }
-        if reset && own {
+        if (reset || anew) && own {
             past.moved.insert(sha.clone());
         }
         if let Some(onto) = onto.take() {
@@ -425,12 +445,13 @@ fn before(
             past.tips.push(sha.clone());
         }
         amended = why.starts_with("commit (amend):").then_some(sha);
-        if let Move::Rebased(to) = moved(why) {
+        anew = how == Move::Rewritten;
+        if let Move::Rebased(to) = how {
             replaced = true;
             onto = Some(to);
         }
         reset = taken;
-        replaced |= amended.is_some() || reset;
+        replaced |= amended.is_some() || reset || anew;
     }
     past
 }
@@ -438,7 +459,7 @@ fn before(
 /// The tips that these lines of a branch's log say were made on it.
 fn made(log: &[(&str, &str)]) -> Vec<Sha> {
     let here = |(sha, why): &&(&str, &str)| match moved(why) {
-        Move::Made => true,
+        Move::Made | Move::Rewritten => true,
         Move::Rebased(to) => to != *sha,
         _ => false,
     };
@@ -462,8 +483,23 @@ fn since_copied<'a>(mut log: Vec<(&'a str, &'a str)>) -> Vec<(&'a str, &'a str)>
 
 const COPIED: &str = "Branch: copied ";
 
+/// How a line starts for a move to a commit that was there already.
+const MOVED: [&str; 6] = [
+    "reset:",
+    "branch: Reset to",
+    "Branch: renamed ",
+    COPIED,
+    "clone: ",
+    BY_LAND,
+];
+
+/// What `land` writes when it moves a branch.
+const BY_LAND: &str = "git-paw: moved";
+
 /// What a line of a branch's log says moved it. A `git pull --rebase` ends in
-/// `(finish)` too, after its own words.
+/// `(finish)` too, after its own words. Anything git doesn't write when it only
+/// moves a branch counts as a rewrite: other tools have words of their own, a
+/// plain `git update-ref` has none, and to miss one brings back what it took out.
 fn moved(why: &str) -> Move {
     let made = ["commit", "cherry-pick", "revert", "am:"];
     if made.iter().any(|p| why.starts_with(p)) || why.contains(": Merge made by") {
@@ -472,8 +508,14 @@ fn moved(why: &str) -> Move {
         Move::Rebased(why.rsplit_once(" onto ").map_or("", |(_, to)| to).into())
     } else if let Some(from) = why.strip_prefix("branch: Created from ") {
         Move::Started(from.into())
-    } else {
+    } else if MOVED.iter().any(|p| why.starts_with(p))
+        || [": Fast-forward", ": fast-forward"]
+            .iter()
+            .any(|end| why.ends_with(end))
+    {
         Move::Other
+    } else {
+        Move::Rewritten
     }
 }
 
@@ -844,6 +886,24 @@ impl Git for SystemGit {
         Ok(theirs.len())
     }
 
+    fn copies(&self, rev: &str, not: &[String], of: &[Sha]) -> Result<Vec<(Sha, Sha)>> {
+        if of.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["--no-walk"];
+        args.extend(of.iter().map(String::as_str));
+        let of = self.patch_log(&args)?;
+        let mut args = vec![rev, "--not"];
+        args.extend(not.iter().map(String::as_str));
+        let mut found = Vec::new();
+        for (sha, patch) in self.patch_log(&args)? {
+            let does = patch.as_ref().is_some_and(|p| !p.is_empty());
+            let same = of.iter().find(|(o, p)| does && *o != sha && *p == patch);
+            found.extend(same.map(|(o, _)| (sha, o.clone())));
+        }
+        Ok(found)
+    }
+
     fn dropped(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize> {
         let made = |from: &str, to: &str| {
             let mut args = vec!["log", "--format=%an <%ae> %at %s", to, "--not", from];
@@ -973,7 +1033,11 @@ impl Git for SystemGit {
         let name = format!("refs/heads/{branch}");
         let out = self.raw(&self.dir, &["log", "-g", "--format=%H %gs", &name, "--"])?;
         let split = |l: &str| l.split_once(' ').map(|(sha, why)| (sha.into(), moved(why)));
-        Ok(out.stdout.lines().filter_map(split).collect())
+        let mut all: Vec<(Sha, Move)> = out.stdout.lines().filter_map(split).collect();
+        if let Some((_, how @ Move::Rewritten)) = all.last_mut() {
+            *how = Move::Other;
+        }
+        Ok(all)
     }
 
     fn copies_within(&self, remote: &str, rev: &str, not: &[String]) -> Result<Vec<(String, Sha)>> {
@@ -1088,8 +1152,8 @@ impl Git for SystemGit {
 
     fn update_ref(&self, name: &str, new: &str, expect: Option<&str>) -> Result<()> {
         match expect {
-            Some(old) => self.run(&["update-ref", name, new, old]),
-            None => self.run(&["update-ref", name, new]),
+            Some(old) => self.run(&["update-ref", "-m", BY_LAND, name, new, old]),
+            None => self.run(&["update-ref", "-m", BY_LAND, name, new]),
         }
         .map(|_| ())
     }
@@ -1319,6 +1383,70 @@ mod tests {
         let moved = BTreeSet::from(["2".to_string()]);
         assert_eq!(tips(true), (vec!["2".into(), "0".into()], moved));
         assert_eq!(tips(false), (vec![], BTreeSet::new()), "from elsewhere");
+    }
+
+    #[test]
+    fn a_move_git_paw_doesnt_know_counts_as_a_rewrite_unless_it_made_the_branch() {
+        let r = crate::testing::Repo::new();
+        let git = SystemGit::new(&r.dir);
+        let was = |b: &str| git.moves(b).unwrap().remove(0).1;
+        r.branch("feat/a", "a.txt", "a\n");
+        r.branch("feat/b", "b.txt", "b\n");
+        // Made by another tool, on what is another branch's.
+        r.git(&["update-ref", "refs/heads/feat/new", "feat/a"]);
+        assert_eq!(was("feat/new"), Move::Other);
+        let new = git.past().unwrap().remove("feat/new").unwrap();
+        assert!(new.own.is_empty() && new.made.is_empty(), "{new:?}");
+        for how in [
+            &["update-ref", "refs/heads/feat/new", "feat/b"][..],
+            &[
+                "update-ref",
+                "-m",
+                "export from jj",
+                "refs/heads/feat/new",
+                "feat/a",
+            ],
+            &["fetch", "-q", ".", "+feat/b:feat/new"],
+        ] {
+            r.git(how);
+            assert_eq!(was("feat/new"), Move::Rewritten, "{how:?}");
+        }
+        let a = r.tip("feat/a").trim().to_string();
+        assert!(git.past().unwrap()["feat/new"].tips.contains(&a));
+        // Git's own words for a plain move.
+        for how in [
+            &["branch", "-q", "-f", "feat/new", "main"][..],
+            &["fetch", "-q", ".", "feat/a:feat/new"],
+        ] {
+            r.git(how);
+            assert_eq!(was("feat/new"), Move::Other, "{how:?}");
+        }
+        git.update_ref("refs/heads/feat/new", "feat/b", None)
+            .unwrap();
+        assert_eq!(was("feat/new"), Move::Other, "by git-paw");
+        let b = r.tip("feat/b").trim().to_string();
+        git.update_ref("refs/heads/feat/new", "main", Some(&b))
+            .unwrap();
+        assert_eq!(was("feat/new"), Move::Other, "by git-paw, from what it was");
+        r.git(&["checkout", "-q", "-B", "feat/new", "main"]);
+        r.git(&["merge", "-q", "--ff-only", "feat/a"]);
+        assert_eq!(was("feat/new"), Move::Other);
+    }
+
+    #[test]
+    fn a_forced_fetch_replaces_the_tip_with_what_someone_else_wrote() {
+        let log = [
+            ("2", "fetch -q origin +feat/a:feat/a: forced-update"),
+            ("1", "commit: a"),
+            ("0", "branch: Created from main"),
+        ];
+        for fetched in [true, false] {
+            let copy = BTreeMap::from([("2", fetched)]);
+            let past = before("feat/a", &log, &copy, &["origin"]);
+            assert_eq!(past.made.contains("2"), !fetched);
+            assert!(past.own.contains("2") && past.moved.contains("1"));
+            assert_eq!(past.tips, ["1", "0"]);
+        }
     }
 
     #[test]

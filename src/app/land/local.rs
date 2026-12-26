@@ -234,7 +234,7 @@ pub(super) fn landed_under(
         let counts = if there {
             !within(&l.tip, old)
         } else {
-            own.contains(&l.tip) && has_all(env, target, &l.tip)?
+            own.contains(&l.tip) && env.git.lacking(target, &l.tip, None)? == 0
         };
         if !counts {
             continue;
@@ -275,7 +275,7 @@ fn record_landed(
     env: &Env,
     item: &Item,
     tip: &str,
-    (from, replaced): (Option<Sha>, Vec<Sha>),
+    (from, (replaced, given_up)): (Option<Sha>, (Vec<Sha>, Vec<Sha>)),
     how: &str,
 ) -> Result<()> {
     let mut rec = BranchRec::load(&*env.store, &item.branch)?;
@@ -291,6 +291,7 @@ fn record_landed(
             tip: tip.to_string(),
             from,
             replaced,
+            given_up,
             target: item.target.clone(),
             stacked: false,
             how: how.to_string(),

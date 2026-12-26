@@ -134,9 +134,10 @@ impl Worktrees {
         Ok(out)
     }
 
-    /// The record for a branch.
+    /// The record for a branch: the last one made, since a worktree deleted by
+    /// hand may have left one under the same name.
     pub fn for_branch(&self, branch: &str) -> Option<&WorktreeRec> {
-        self.list.iter().find(|w| w.branch == branch)
+        self.list.iter().rfind(|w| w.branch == branch)
     }
 }
 
@@ -425,11 +426,15 @@ pub struct LandedRec {
     /// Tips it had that a rebase or an amend replaced before: a branch made on
     /// one still has those commits.
     pub replaced: Vec<Sha>,
+    /// Tips it had whose work it gave up: a branch made on one brings it back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub given_up: Vec<Sha>,
     /// Where.
     pub target: String,
     /// That is the branch it was stacked on, not one others land on.
     pub stacked: bool,
-    /// `fast-forward` or `request merged`.
+    /// `fast-forward`, `request merged`, or `merged` when `clean` was the first to
+    /// see that it was.
     pub how: String,
     /// The request, when there was one.
     pub request: Option<String>,

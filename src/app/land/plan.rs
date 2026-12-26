@@ -80,6 +80,9 @@ pub struct Item {
     /// The branches whose commits it has as they were before an amend or a reset
     /// there, each with the last of them: they land with it.
     pub outdated: Vec<(String, Sha)>,
+    /// Where its rebase starts, when that is known: what is under them stays out.
+    #[serde(skip)]
+    pub starts: Vec<Sha>,
     /// How many more of the remote's branches may go along, when it has too many
     /// to look at each.
     #[serde(skip_serializing_if = "is_zero")]
@@ -143,6 +146,9 @@ pub struct Plan {
     pub command: String,
     /// No branch was named.
     pub bare: bool,
+    /// Where `--into` sends them.
+    #[serde(skip)]
+    into: Option<String>,
 }
 
 impl Plan {
@@ -164,6 +170,20 @@ impl Plan {
                 self.items.push(i);
             }
         }
+        for i in &mut self.items {
+            i.restack_after.take_if(|p| gone.contains(p));
+        }
+        self.name_all();
+    }
+
+    /// Writes the command that lands exactly these branches.
+    fn name_all(&mut self) {
+        let mut command = vec!["git paw land".to_string()];
+        command.extend(self.items.iter().map(|i| arg(&i.branch)));
+        if let Some(into) = &self.into {
+            command.extend(["--into".to_string(), arg(into)]);
+        }
+        self.command = command.join(" ");
     }
 }
 
@@ -187,6 +207,12 @@ pub fn target_ref(env: &Env, target: &str) -> String {
     }
 }
 
+/// A branch's name from its full one, as a person types it.
+fn name_of(full: &str) -> &str {
+    let name = full.strip_prefix("refs/heads/").unwrap_or(full);
+    name.strip_prefix("refs/remotes/").unwrap_or(name)
+}
+
 /// The commit a branch would land on now. A local target goes by its exact
 /// name, as [`Env::tip_of`] does.
 fn target_tip(env: &Env, target: &str) -> Result<Option<Sha>> {
@@ -197,7 +223,7 @@ fn target_tip(env: &Env, target: &str) -> Result<Option<Sha>> {
 }
 
 /// The branches others land on or start from: the default one and each type's.
-pub(super) fn targets(env: &Env) -> BTreeSet<String> {
+pub fn targets(env: &Env) -> BTreeSet<String> {
     let types = env.loaded.config.branches.values();
     types
         .flat_map(|t| [t.land.clone(), t.base.clone()])
@@ -242,7 +268,7 @@ pub fn others(
             .and_then(|q| q.author.as_deref()),
         me,
         ours: opened
-            || rec.is_some_and(|r| r.set_upstream)
+            || rec.is_some_and(|r| r.set_upstream || r.landed_at(&info.tip))
             || made.iter().any(|w| w.made_branch && w.branch == info.name),
         follows_copy: info.upstream.as_ref() == Some(&copy),
     };
@@ -451,8 +477,11 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             continue;
         }
         let (ahead, _) = env.git.ahead_behind(&at, &target_ref(env, &t))?;
+        // A `git pull --rebase` there gives what landed other ids.
+        let there = || env.git.lacking(&target_ref(env, &t), &at, None);
+        let landed = !host && rec.landed_at(&at) && there()? == 0;
         // A branch git-paw follows still has its merge to record.
-        if ahead == 0 && !(host && rec.request.is_some()) {
+        if ahead == 0 && !(host && rec.request.is_some()) || landed {
             left_out.push(Left::new(
                 b,
                 format!("nothing to land: {t} already has its commits"),
@@ -605,6 +634,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             carries,
             brings: None,
             outdated: Vec::new(),
+            starts: Vec::new(),
             carries_more: more,
             leaves_out: Vec::new(),
             drops: None,
@@ -622,6 +652,9 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             if let Some(start) = tip_before(env, &p, &i.branch, &i.tip)? {
                 i.starts_at(env, &start);
                 i.drops = lost(env, i, Some(&p), &i.target, &start)?;
+            } else if let Some(at) = tips.get(&p).filter(|_| holds(&p, &i.branch)) {
+                // It is rebased along with its parent, which tells of its own.
+                i.starts_at(env, at);
             }
         } else if let Some(on) = env.tip_of(&i.target)?
             && let Some(start) = landed_under(env, i, &BTreeMap::new(), &i.tip, &on)?
@@ -673,6 +706,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         others,
         command: String::new(),
         bare: is_bare,
+        into: args.into.clone(),
     };
     let all = plan.items.clone();
     for i in plan.items.iter_mut().filter(|_| !host) {
@@ -686,12 +720,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             ))
         });
     }
-    let mut command = vec!["git paw land".to_string()];
-    command.extend(plan.items.iter().map(|i| arg(&i.branch)));
-    if let Some(into) = &args.into {
-        command.extend(["--into".to_string(), arg(into)]);
-    }
-    plan.command = command.join(" ");
+    plan.name_all();
     Ok(plan)
 }
 
@@ -857,8 +886,7 @@ fn reverted(env: &Env, b: &str, target: &str, tip: &str) -> Result<Vec<String>> 
             return false;
         };
         let from = from.split(['~', '^', '@']).next().unwrap_or(from);
-        let from = from.strip_prefix("refs/heads/").unwrap_or(from);
-        let from = from.strip_prefix("refs/remotes/").unwrap_or(from);
+        let from = name_of(from);
         let copy = from
             .strip_prefix(remote.as_str())
             .and_then(|f| f.strip_prefix('/'));
@@ -929,43 +957,83 @@ fn strays(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<String>> {
             found.push(t);
         }
     }
+    // What a landing elsewhere put it on stays in it, whatever became of that
+    // branch and of the ones that had landed there.
+    for l in Landed::load(&*env.store)?.list {
+        let Some(from) = l.from.filter(|_| l.branch == b && !l.stacked) else {
+            continue;
+        };
+        if l.target == target || found.contains(&l.target) || env.git.tip(&l.tip)?.is_none() {
+            continue;
+        }
+        if !looked {
+            looked = true;
+            let own = rebased_own(env, &moves);
+            foreign.retain(|sha| !own.contains(*sha));
+        }
+        let mut not = vec![from];
+        not.retain(|from| matches!(env.git.tip(from), Ok(Some(_))));
+        let put = env.git.commits(&l.tip, &not)?;
+        if foreign.iter().any(|sha| put.contains(sha)) {
+            found.push(l.target);
+        }
+    }
     Ok(found)
 }
 
 /// What `item` takes along that nobody said to land, in words. What the branch
 /// its type starts from has is meant to go, and so is all that a branch others
-/// land on has. What one of `all` under it takes along is asked about there.
+/// land on has, but for a task branch that a fix was landed on once. What one of
+/// `all` under it takes along is asked about there.
 fn brings(env: &Env, item: &Item, all: &[Item]) -> Result<Option<String>> {
-    if lasting(env, &item.branch)? {
+    let b = &item.branch;
+    if targets(env).contains(b) || item.branch_type.is_none() && lasting(env, b)? {
         return Ok(None);
     }
     let base = env.loaded.base_name()?;
-    let kind = item.branch_type.as_deref();
-    let start = target_ref(env, &env.loaded.config.start_point(kind, &base));
-    let under = |i: &&Item| {
-        item.under
-            .iter()
-            .chain(&item.parent)
-            .any(|p| *p == i.branch)
-    };
-    let under: Vec<&Item> = all.iter().filter(under).collect();
+    let first = (env.loaded.config).start_point(item.branch_type.as_deref(), &base);
+    let mut not = item.starts.clone();
+    not.push(target_ref(env, &item.target));
+    not.extend(target_tip(env, &first)?);
+    let mut parents = item.under.iter().chain(&item.parent);
+    let under = all.iter().filter(|i| parents.any(|p| *p == i.branch));
+    not.extend(under.map(|i| i.tip.clone()));
+    let own = env.git.past()?.remove(b).unwrap_or_default().own;
+    let made = rebased_own(env, &env.git.moves(b)?);
+    let mut goes = env.git.commits(&item.tip, &not)?;
+    goes.retain(|sha| !own.contains(sha) && !made.contains(sha));
+    // A merge commit alone brings no work.
+    goes.retain(|sha| !matches!(env.git.tip(&format!("{sha}^2")), Ok(Some(_))));
     let mut foreign = Vec::new();
     for x in &item.carries {
-        if under.iter().any(|i| i.carries.contains(x)) {
+        // It may have been reset since the work came from there.
+        if lasting(env, x)? {
+            foreign.extend((!goes.is_empty()).then(|| x.clone()));
             continue;
         }
-        // One only the remote has isn't in there: the plan would name that one.
-        let at = env.git.tip(&format!("refs/heads/{x}"))?;
-        if !at.is_some_and(|at| env.git.is_ancestor(&at, &start).unwrap_or(false)) {
-            foreign.push(x.clone());
+        let at = match env.tip_of(x)? {
+            Some(at) => Some(at),
+            None => env.git.tip(&format!("refs/remotes/{x}"))?,
+        };
+        // An older copy of it, such as a backup, is its own work.
+        if let Some(at) = at.filter(|at| !own.contains(at)) {
+            let has = env.git.commits(&at, &not)?;
+            if goes.iter().any(|sha| has.contains(sha)) {
+                foreign.push(x.clone());
+            }
         }
     }
     let mut what = Vec::new();
     if !foreign.is_empty() {
         what.push(format!("the commits of {}", listed(&foreign)));
     }
-    let new = |old: &&(String, Sha)| !under.iter().any(|i| i.outdated.contains(old));
-    for (p, sha) in item.outdated.iter().filter(new) {
+    if item.carries.is_empty() && item.carries_more > 0 && !goes.is_empty() {
+        let n = item.carries_more;
+        what.push(format!(
+            "commits of up to {n} branch(es) of the remote that this plan didn't look at"
+        ));
+    }
+    for (p, sha) in &item.outdated {
         what.push(format!("{}, which {p} gave up,", super::short(sha)));
     }
     Ok((!what.is_empty()).then(|| what.join(" and ")))
@@ -973,7 +1041,7 @@ fn brings(env: &Env, item: &Item, all: &[Item]) -> Result<Option<String>> {
 
 /// Says which old commits of other branches go along, and that the remote's may
 /// when the plan names none of those.
-fn say_outdated(i: &Item, out: &mut Output) {
+fn say_outdated(env: &Env, i: &Item, out: &mut Output) {
     if i.carries.is_empty() && i.carries_more > 0 {
         out.line(&format!(
             "     may take along the commits of {} branch(es) of the remote that this plan didn't look at",
@@ -982,7 +1050,9 @@ fn say_outdated(i: &Item, out: &mut Output) {
     }
     let b = arg(&i.branch);
     for (p, sha) in &i.outdated {
-        let (sha, onto) = (super::short(sha), arg(p));
+        let (sha, target) = (super::short(sha), target_ref(env, &i.target));
+        let there = env.tip_of(p).is_ok_and(|at| at.is_some());
+        let onto = arg(if there { p } else { name_of(&target) });
         out.line(&format!(
             "     takes along {sha}, which {p} had and has changed or given up since; unless that is meant to land, first run in its worktree: git rebase --onto {onto} {sha} {b}"
         ));
@@ -994,6 +1064,7 @@ impl Item {
     pub fn starts_at(&mut self, env: &Env, start: &str) {
         let out = |sha: &str| env.git.is_ancestor(sha, start).unwrap_or(false);
         self.outdated.retain(|(_, sha)| !out(sha));
+        self.starts.push(start.into());
     }
 }
 
@@ -1005,13 +1076,15 @@ fn outdated(env: &Env, item: &Item) -> Result<Vec<(String, Sha)>> {
     if env.git.tip(&onto)?.is_none() {
         return Ok(Vec::new());
     }
-    let has = env.git.commits(&item.tip, &[onto])?;
+    let has = env.git.commits(&item.tip, std::slice::from_ref(&onto))?;
     let mut found = Vec::new();
     let all = env.git.past()?;
     for (p, past) in all.iter().filter(|(p, _)| **p != item.branch) {
         let old = |sha: &&Sha| {
             let own = |(x, o): (&String, &Past)| x != p && o.own.contains(*sha);
-            (past.undone.contains(*sha) || past.amended.contains_key(*sha)) && !all.iter().any(own)
+            // Of a rebase, the log has the tips before it, not what each became.
+            let gone = past.undone.contains(*sha) || past.amended.contains_key(*sha);
+            (gone || past.own.contains(*sha) && past.tips.contains(sha)) && !all.iter().any(own)
         };
         if targets(env).contains(p) {
             continue;
@@ -1021,6 +1094,50 @@ fn outdated(env: &Env, item: &Item) -> Result<Vec<(String, Sha)>> {
             && !super::has_work(env, &at, sha)?
         {
             found.push((p.clone(), sha.clone()));
+        }
+    }
+    found.extend(copied(env, item, &onto, &all)?);
+    // A branch that is gone since left what it gave up with its landing.
+    for l in Landed::load(&*env.store)?.list {
+        let old =
+            |sha: &&Sha| l.given_up.contains(*sha) && !all.values().any(|o| o.own.contains(*sha));
+        if !all.contains_key(&l.branch)
+            && let Some(sha) = has.iter().find(old).filter(|sha| **sha != item.tip)
+            && !found.iter().any(|(_, at)| at == sha)
+            && env.git.tip(&l.tip)?.is_some()
+            && !super::has_work(env, &l.tip, sha)?
+        {
+            found.push((l.branch.clone(), sha.clone()));
+        }
+    }
+    Ok(found)
+}
+
+/// As [`outdated`], for the copies that a rebase of `item` by itself, such as
+/// `git rebase main`, made of a commit that another branch has amended since.
+fn copied(
+    env: &Env,
+    item: &Item,
+    onto: &str,
+    all: &BTreeMap<String, Past>,
+) -> Result<Vec<(String, Sha)>> {
+    let moves = env.git.moves(&item.branch)?;
+    let own = rebased_own(env, &moves);
+    let mut found = Vec::new();
+    for (p, past) in all.iter().filter(|(p, _)| **p != item.branch) {
+        let Some(at) = env.tip_of(p)?.filter(|_| !own.is_empty()) else {
+            continue;
+        };
+        let mut old = BTreeSet::new();
+        for was in past.amended.keys().chain(&past.moved) {
+            old.extend(env.git.commits(was, &[at.clone(), onto.to_string()])?);
+        }
+        let old: Vec<Sha> = old.into_iter().collect();
+        for (sha, was) in env.git.copies(&item.tip, &[onto.to_string()], &old)? {
+            if own.contains(&sha) && sha != item.tip && !super::has_work(env, &at, &was)? {
+                found.push((p.clone(), sha));
+                break;
+            }
         }
     }
     Ok(found)
@@ -1039,10 +1156,12 @@ fn theirs(env: &Env, b: &str, tip: &str, target: &str) -> Result<(Vec<String>, u
     };
     // What others land on brought is told of by its name.
     let mut not = vec![onto];
-    for t in targets(env).iter().filter(|t| *t != target) {
-        not.extend(target_tip(env, t)?);
-    }
     let remote = &env.loaded.config.land.remote;
+    for t in targets(env) {
+        not.extend(target_tip(env, &t)?);
+        // Merged there, it is only this clone's copy that is behind.
+        not.extend(env.git.tip(&format!("refs/remotes/{remote}/{t}"))?);
+    }
     let landed = Landed::load(&*env.store)?.list;
     let past = env.git.past()?;
     let own = past.get(b).map(|past| &past.own);
@@ -1180,7 +1299,7 @@ fn leans_on(
             };
             let own = |sha: &Sha| {
                 log.iter()
-                    .any(|(s, how)| s == sha && matches!(how, Move::Made | Move::Rebased(_)))
+                    .any(|(s, how)| s == sha && !matches!(how, Move::Started(_) | Move::Other))
             };
             let got = |sha: &Sha| {
                 let theirs = left.get(&p).is_some_and(|l| l.own.contains(sha));
@@ -1340,7 +1459,7 @@ fn others_work(env: &Env, rec: &BranchRec, onto: &Sha, to: &str) -> Result<bool>
         let made = |(sha, how): &(Sha, Move)| match how {
             _ if sha != onto => false,
             Move::Rebased(on) => on != onto,
-            how => *how == Move::Made,
+            how => matches!(how, Move::Made | Move::Rewritten),
         };
         if b != rec.branch && Some(&b) != rec.parent.as_ref() && env.git.moves(&b)?.iter().any(made)
         {
@@ -1534,7 +1653,7 @@ pub fn print(env: &Env, plan: &Plan, out: &mut Output) {
             i.why
         ));
         let f = &i.forecast;
-        say_outdated(i, out);
+        say_outdated(env, i, out);
         let mut note = |list: &[String], what: &dyn Fn(&str) -> String| {
             if !list.is_empty() {
                 out.line(&format!("     {}", what(&listed(list))));

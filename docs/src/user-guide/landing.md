@@ -55,7 +55,8 @@ A bare land leaves out:
 - a branch with nothing to land: `nothing to land: main already has its commits`;
 - a branch that follows its own copy on the remote, when git-paw neither made it nor pushed it first:
   a colleague's branch you checked out, or one you pushed yourself with `git push -u`. The reason is
-  `git-paw didn't make it or push origin/feat/theirs first; name it to land it`;
+  `git-paw didn't make it or push origin/feat/theirs first; name it to land it`. One whose request you
+  opened counts as yours;
 - in local mode, a branch you gave up with `git paw clean`, until it gets another commit or a worktree
   from `git paw provision`;
 - a branch whose request someone else opened: `octo opened its request; name it to land it`. git-paw
@@ -165,6 +166,12 @@ terminal: there `--all` leaves such a branch out, and a branch you name lands wi
 the plan says what goes along. git-paw doesn't ask about the branch a type starts from, so a release
 made from `develop` lands as usual, nor about a long-lived branch itself. In host mode it doesn't
 ask either: the request shows every commit before anyone merges it.
+
+It does ask about a helper branch you merged in and kept, such as one an agent made: delete that
+once it is merged, or answer yes.
+
+The plan, and your answer, are about the commits a branch had then. One that gets new commits
+before its turn is skipped, and lands the next time.
 
 ### A plan every morning
 
@@ -310,13 +317,14 @@ reverted since is applied again, and one that differs, even only in its spacing,
 rather than being taken for the same. One the target took as it is, under the same id, as a
 fast-forward or a merge commit does, stays out once reverted, as in any git rebase: revert the
 revert to bring it back. So does what `land` recorded as landed before from this branch, or from the
-one it was made from.
+one it was made from, also when a `git pull --rebase` of the target gave it another id since.
 
 **Branches others land on.** The default branch and the ones your types name as `land` or `base` are
 never rebased. `git paw land main --into release` lands when `release` only has to move forward, and
-holds `main` otherwise. In host mode such a branch is held too while it has commits here that its
-remote copy lacks, since pushing them would put them there unreviewed: land those from a branch of
-their own, or push them yourself. So is one that `--into` was used on, unless its own request is open.
+holds `main` otherwise: merge `main` into `release` then, not the other way round. In host mode such
+a branch is held too while it has commits here that its remote copy lacks, since pushing them would
+put them there unreviewed: land those from a branch of their own, or push them yourself. So is one
+that `--into` was used on, unless its own request is open.
 
 **Merge commits.** A rebase leaves merge commits out. When one holds changes of its own, such as a
 conflict someone resolved in it, git-paw holds the branch rather than lose them: `its merge commit
@@ -458,14 +466,22 @@ moved that work to the child on purpose, commit it there again.
 When you drop a commit from a parent before it lands, rebase its children yourself, each in its own
 worktree: `git rebase --onto <parent> <the parent's old tip>`. Local mode doesn't track that, nor
 does host mode for a child this clone never landed, and the old commits would land with the child.
-The same goes for a commit you redo with `git reset` and a new commit, and for an amended parent
-whose child you land alone first. The plan warns you of these two, and of a commit you dropped with
-`git reset`, but not of one you dropped with `git rebase -i`: `takes along 1a2b3c4d5e, which feat/a
-had and has changed or given up since`, with the `git rebase --onto` that leaves it out, to run in
-the child's worktree. It can only do so while the parent's branch is still here, so rebase the child
-before you clean the parent. A commit made before the parent's branch was, such as on `main` by
-mistake, also lands in its old version with a child that starts at that very commit. The plan warns
-of it after an amend, but not after a fixup.
+The same goes for a commit you redo with `git reset` and a new commit, and for a changed parent
+whose child you land alone first. The plan warns you: `takes along 1a2b3c4d5e, which feat/a had and
+has changed or given up since`, with the `git rebase --onto` that leaves it out, to run in the
+child's worktree. It does so while the parent's branch is still here, or once `land` or `clean` has
+seen that it landed.
+
+A child you rebased yourself, such as with `git rebase main`, has its own copies of the parent's
+commits. When the parent then amends one or changes it with a fixup, the old version stays in the
+child, and the plan warns of it the same way.
+
+git-paw can't tell in two cases, and the old version lands with the child unannounced:
+
+- The commit was made before the parent's branch was, such as on `main` by mistake, the child starts
+  at that very commit, and you changed it with a fixup. After an amend the plan does warn.
+- Git's own log of the parent no longer has it. Git drops replaced commits from it after 30 days,
+  and `git branch -M other feat/a` replaces the whole log.
 
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.

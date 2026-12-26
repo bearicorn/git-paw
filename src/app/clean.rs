@@ -9,9 +9,9 @@ use serde::Serialize;
 
 use crate::app::Env;
 use crate::app::land::host::{request_of, went_on};
-use crate::app::land::plan::lasting;
+use crate::app::land::plan::{lasting, target_ref, targets};
 use crate::app::land::{
-    bound, has_landed, has_work, kept_for, still_there, target_of, type_target,
+    bound, has_landed, has_work, kept_for, note_landed, still_there, target_of, type_target,
 };
 use crate::app::records::{
     BranchRec, GivenUp, Journal, WorktreeRec, Worktrees, branch_key, depth, read,
@@ -216,13 +216,13 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
         }
         return Ok(Step::Done(d));
     }
-    let landed = if cleaned {
-        true
+    let on = if cleaned {
+        Some(target_of(env, &rec)?)
     } else {
         match is_landed(env, b, wt.as_ref(), named)? {
-            Ok(l) => l,
+            Ok(on) => on,
             // Named, it can still be given up; its branch stays.
-            Err(why) if (named || args.all) && gone_for_good(env, &rec, &why)? => false,
+            Err(why) if (named || args.all) && gone_for_good(env, &rec, &why)? => None,
             Err(why) => {
                 let mut d = Done::new(b, wt.as_ref());
                 d.keep(&format!(
@@ -232,6 +232,7 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
             }
         }
     };
+    let landed = on.is_some();
     let there = |w: &WorktreeRec| env.files.exists(Path::new(&w.path));
     let elsewhere = if !landed || named || args.all || cleaned {
         None
@@ -286,6 +287,9 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
                 return Ok(Step::Dirty(dirty));
             }
         }
+    }
+    if let (Some(on), Some(tip)) = (on, env.tip_of(b)?) {
+        note_landed(env, &rec, &tip, on)?;
     }
     clean_one(env, rec, wt.as_ref(), landed, force)
 }
@@ -363,25 +367,25 @@ fn gone_for_good(env: &Env, rec: &BranchRec, why: &str) -> Result<bool> {
     Ok(there.is_err_and(|gone| gone == why))
 }
 
-/// Whether all of `b` has landed, asking the host in host mode; the inner
-/// error is why the host couldn't say. One the person `named` isn't on its way
-/// to where `--into` sent it any more.
+/// Where all of `b` has landed, if it has, asking the host in host mode; the
+/// inner error is why the host couldn't say. One the person `named` isn't on
+/// its way to where `--into` sent it any more.
 pub fn is_landed(
     env: &Env,
     b: &str,
     wt: Option<&WorktreeRec>,
     named: bool,
-) -> Result<std::result::Result<bool, String>> {
+) -> Result<std::result::Result<Option<String>, String>> {
     let rec = BranchRec::load(&*env.store, b)?;
-    let Some(tip) = env.tip_of(b)? else {
-        return Ok(Ok(rec.landed));
-    };
     let target = target_of(env, &rec)?;
+    let Some(tip) = env.tip_of(b)? else {
+        return Ok(Ok(rec.landed.then_some(target)));
+    };
     if !named && bound(env, &rec, &tip) {
-        return Ok(Ok(false));
+        return Ok(Ok(None));
     }
     if rec.landed_at(&tip) && env.loaded.config.land.mode == Mode::Host {
-        return Ok(on_host(env, b, &target, &tip)?.map(|()| true));
+        return Ok(on_host(env, b, &target, &tip)?.map(|()| Some(target)));
     }
     let (mut request, mut unread) = (None, None);
     if env.loaded.config.land.mode == Mode::Host {
@@ -402,9 +406,18 @@ pub fn is_landed(
     }
     let start = wt.and_then(|w| w.start.as_deref());
     let landed = has_landed(env, &rec, &tip, start, &target, request.as_ref())?;
+    let merged = request.filter(|q| q.state == State::Merged);
     Ok(match unread {
         Some(why) if !landed => Err(why),
-        _ => Ok(landed),
+        _ if !landed => Ok(None),
+        // One in its parent's branch counts once the default one has it.
+        _ => Ok(Some(match merged.and_then(|q| q.target) {
+            Some(into) => into,
+            None if rec.was_on(&target) && !targets(env).contains(&target) => {
+                env.loaded.base_name()?
+            }
+            None => target,
+        })),
     })
 }
 
@@ -526,9 +539,7 @@ pub(super) fn drop_record(
 ) -> Result<bool> {
     if !remote_left && !has_children(env, &rec.branch)? {
         if !(landed && env.tip_of(&rec.branch)?.is_some()) {
-            if landed {
-                hand_on(env, &rec)?;
-            }
+            hand_on(env, &rec)?;
             return forget(env, &rec.branch);
         }
         rec.pushed.clear();
@@ -549,11 +560,14 @@ pub(super) fn drop_record(
     Ok(false)
 }
 
-/// Notes, for each branch that landed on the landed `rec`, that its work went
-/// on to where that one landed, before the record that tells so goes.
+/// Notes, for each branch that landed on that of `rec`, that its work went on
+/// to where that one lands, before the record that tells so goes.
 fn hand_on(env: &Env, rec: &BranchRec) -> Result<()> {
     let to = target_of(env, rec)?;
-    let heads: Vec<&Sha> = rec.landed_head.iter().chain(&rec.landed_tip).collect();
+    // The commit that merged there may never have been fetched.
+    let now = env.git.tip(&target_ref(env, &to))?;
+    let known = rec.landed_head.iter().chain(&rec.landed_tip);
+    let heads: Vec<&Sha> = known.chain(&now).collect();
     for mut on in BranchRec::all(&*env.store)? {
         let Some(tip) = on.landed_tip.clone().filter(|_| on.landed) else {
             continue;

@@ -260,18 +260,23 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
             return Err(PawError::refused(format!("{} stays: {why}", rec.path)));
         }
     }
-    let landed = super::clean::is_landed(env, &rec.branch, Some(&rec), false)?.unwrap_or(false);
+    let landed = super::clean::is_landed(env, &rec.branch, Some(&rec), false)?;
+    let landed = landed.ok().flatten();
     tear_down(env, &rec, delete, false)?;
     let mut deleted_branch = false;
     if delete {
-        let there = env.tip_of(&rec.branch)?.is_some();
         let tip = env.tip_of(&rec.branch)?;
         let followed = BranchRec::load(&*env.store, &rec.branch)?;
         let done = || {
             let at = tip.as_deref().unwrap_or_default();
             Ok::<_, PawError>(super::land::kept_for(env, &followed, at)?.is_none())
         };
-        if landed && rec.made_branch && there && !lasting(env, &rec.branch)? && done()? {
+        if let (Some(on), Some(at)) = (landed, &tip)
+            && rec.made_branch
+            && !lasting(env, &rec.branch)?
+            && done()?
+        {
+            super::land::note_landed(env, &followed, at, on)?;
             env.git.delete_branch(&rec.branch)?;
             super::clean::drop_record(env, followed, true, tip, false)?;
             deleted_branch = true;

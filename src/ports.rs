@@ -81,6 +81,9 @@ pub enum Move {
     Made,
     /// A rebase of its commits onto this one.
     Rebased(Sha),
+    /// Its commits were written anew, onto what the log doesn't say, such as by
+    /// the `--update-refs` of a rebase of another branch, or by another tool.
+    Rewritten,
     /// The branch was made there, from what this names.
     Started(String),
     /// Anything else, to a commit that was there already.
@@ -204,6 +207,9 @@ pub trait Git {
     /// How many commits `other` has that `have` lacks, as such or as the very
     /// same change under another id, one for one, leaving out those in `not`.
     fn lacking(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
+    /// The commits of `rev` that none of `not` has and that make the very same
+    /// change as one of `of`, each with that one, newest first.
+    fn copies(&self, rev: &str, not: &[String], of: &[Sha]) -> Result<Vec<(Sha, Sha)>>;
     /// As [`Git::lacking`], but going by who made each commit, when and with
     /// what subject: an amended or rebased one keeps those.
     fn dropped(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;

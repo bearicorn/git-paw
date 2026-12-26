@@ -22,7 +22,9 @@ provisioned again. A worktree whose folder is already gone SHALL still have `on_
 the main checkout, and its port slot freed, and its branch SHALL stay unless it landed. A branch
 whose target a running `land` holds SHALL be kept, exiting 3 when it would have been cleaned. The
 record of a landed branch SHALL stay while a branch stacked on it hasn't landed, since moving that
-one needs it, however it is removed. When a branch's request can't be read, all of that branch SHALL
+one needs it, however it is removed. A merge that `clean` or `provision --remove --delete` is the first to
+see SHALL be noted as a landing before the branch goes, with what the branch gave up, for the branches
+made on it. When a branch's request can't be read, all of that branch SHALL
 stay, exiting 3 with the reason. The record of a branch deleted by hand before it landed SHALL go,
 unless a branch stacked on it needs it. A branch whose cleaning fails, such as at its `on_remove`
 hook, SHALL be kept with the reason, exiting 3, and the others SHALL still be cleaned. `status` SHALL use the same rule for what has landed.
@@ -36,6 +38,12 @@ folder of such a branch's worktree is gone, the rest of its setup SHALL still be
 - **GIVEN** a branch whose type lands on `main`, landed with `--into staging`
 - **WHEN** `git paw clean` runs, and again after `git paw land <branch> --into main`
 - **THEN** the first keeps its worktree and branch, and the second removes them
+
+#### Scenario: A merge that clean is the first to see
+
+- **GIVEN** `feat/b` made on a commit that `feat/a` gave up since, and `feat/a` merged on the host
+- **WHEN** `git paw clean` removes `feat/a`, and `git paw land feat/b --dry-run` runs
+- **THEN** the plan names that commit as one `feat/b` takes along
 
 #### Scenario: Landing on staging is the end
 

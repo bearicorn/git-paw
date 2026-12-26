@@ -4,6 +4,7 @@ use std::io::{IsTerminal, Write};
 
 use crate::adapters::procs_unix::Signals;
 use crate::ports::Ask;
+use crate::util::strip_controls;
 
 /// The person at this process's terminal.
 #[derive(Default)]
@@ -44,18 +45,50 @@ impl Ask for Terminal {
     }
 
     fn yes_no(&self, question: &str) -> bool {
-        eprint!("{question} [y/N] ");
-        self.answer()
-            .is_some_and(|a| matches!(a.to_lowercase().as_str(), "y" | "yes"))
+        eprint!("{}", shown(question));
+        self.answer().is_some_and(|a| is_yes(&a))
     }
 
     fn choice(&self, question: &str, options: &[&str]) -> Option<usize> {
-        eprintln!("{question}");
+        eprintln!("{}", strip_controls(question));
         for (i, o) in options.iter().enumerate() {
-            eprintln!("  {}. {o}", i + 1);
+            eprintln!("  {}. {}", i + 1, strip_controls(o));
         }
         eprint!("Choose 1-{}: ", options.len());
         let n: usize = self.answer()?.parse().ok()?;
         (1..=options.len()).contains(&n).then(|| n - 1)
+    }
+}
+
+/// A yes-or-no question as the person sees it: a branch's name can hold codes
+/// that move the cursor or hide text.
+fn shown(question: &str) -> String {
+    format!("{} [y/N] ", strip_controls(question))
+}
+
+/// Whether an answer is a yes: nothing else is, such as a bare Enter.
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plain_yes_is_a_yes() {
+        for yes in ["y", "Y", "yes", " Yes \n"] {
+            assert!(is_yes(yes), "{yes:?}");
+        }
+        for no in ["", "\n", "n", "no", "yep", "yes please", "1"] {
+            assert!(!is_yes(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_shows_no_control_codes_of_a_name() {
+        let asked = shown("feat/\u{1b}[2K\u{1b}[1Gx takes the commits of\rstaging to main too?");
+        assert!(!asked.contains(char::is_control), "{asked:?}");
+        assert!(asked.ends_with("staging to main too? [y/N] "), "{asked:?}");
     }
 }

@@ -126,7 +126,7 @@ committed config: read that config first in a repository you don't trust.
 | `up_to_date` | Host mode: its request is open and nothing changed. |
 | `waiting` | Host mode: up to date, and waits for its parent's request to merge. |
 | `held` | Not landed: a conflict, a failed gate, uncommitted changes, a closed request, and so on. The detail says why and what to do. |
-| `skipped` | Not attempted: its worktree looks in use and you didn't name it, git's index lock or a rebase or bisect stopped halfway is in its worktree, or you said no to rewriting its remote copy. |
+| `skipped` | Not attempted: its worktree looks in use and you didn't name it, git's index lock or a rebase or bisect stopped halfway is in its worktree, it got other commits after the plan was made, or you said no to rewriting its remote copy. |
 
 **JSON.** Top-level keys:
 

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::plan::{Item, targets};
+use super::plan::{Item, lasting, targets};
 use super::{Outcome, hold, short};
 use crate::app::Env;
 use crate::app::checks::{GateInput, GateRun, run_gate};
@@ -666,9 +666,17 @@ fn not_rebased(env: &Env, item: &Item, want: &Want<'_>) -> Result<Option<Outcome
         return Ok(None);
     };
     if targets(env).contains(b) {
-        let why = format!(
-            "other branches land on it, so it isn't rebased onto {name}: merge {name} into it first"
-        );
+        let why = if env.loaded.base_name()? == b {
+            // The other way round would bring the target's unreleased work here.
+            let (b, name) = (arg(b), arg(name));
+            format!(
+                "it is the default branch, so it isn't rebased onto {name}: take it in there instead, with `git switch {name}` and `git merge {b}`"
+            )
+        } else {
+            format!(
+                "other branches land on it, so it isn't rebased onto {name}: merge {name} into it first"
+            )
+        };
         return Ok(Some(Outcome::held(b, why)));
     }
     // A landing it is on top of says nothing of merges the target got since.
@@ -683,7 +691,7 @@ fn not_rebased(env: &Env, item: &Item, want: &Want<'_>) -> Result<Option<Outcome
     };
     o.next.extend(fold(env, item, want, (sha, name), &merge)?);
     let on_it: Vec<String> = (env.git.branches()?.into_iter())
-        .filter(|x| x.name != b && !targets(env).contains(&x.name))
+        .filter(|x| x.name != b && !lasting(env, &x.name).unwrap_or(true))
         .filter(|x| env.git.is_ancestor(want.old, &x.tip).unwrap_or(false))
         .map(|x| x.name)
         .collect();
@@ -715,20 +723,26 @@ fn fold(
         let has = |x: &Sha| env.git.is_ancestor(at, x).unwrap_or(true);
         !base.as_ref().is_some_and(has)
     };
-    let keep =
-        format!("to keep them, make {b} one commit, where it is checked out: git reset --soft");
     let name = arg(name);
+    let keep = format!("to keep them, make {b} one commit, where it is checked out:");
+    // One commit has all that was merged into it, also what the target undid
+    // since: its own work is all that is left when it is up to date.
+    let from = |at: &str| {
+        format!(
+            "{keep} git merge {name}, git reset --soft {}, then git commit",
+            short(at)
+        )
+    };
     if let Some(at) = want.upstream.filter(|at| own(at)) {
-        return Ok(vec![format!("{keep} {}, then git commit", short(at))]);
+        return Ok(vec![from(at)]);
     }
-    let all = format!("{keep} $(git merge-base {name} HEAD), then git commit");
+    let all = format!("{keep} git reset --soft $(git merge-base {name} HEAD), then git commit");
     let Some((p, at)) = item.outdated.iter().find(|(_, at)| own(at)) else {
         return Ok(vec![all]);
     };
     let off = format!("git rebase --onto {name} {}", short(at));
     if !env.git.is_ancestor(merge, at)? {
-        let steps = format!("{keep} {}, git commit, then {off}", short(at));
-        return Ok(vec![steps]);
+        return Ok(vec![format!("{}, then {off}", from(at))]);
     }
     let gone = format!(
         "{p} had that merge and has changed or given it up since; to leave it out, where {b} is checked out: {off}"

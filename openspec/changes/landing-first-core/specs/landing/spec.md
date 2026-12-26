@@ -51,12 +51,12 @@ plan saying what goes along.
 
 A `land` that names no branch SHALL leave out, listing each with the reason and the way on: a branch
 unchanged since a failed gate or a conflict held it; a branch built on one left out; a branch whose
-remote copy git-paw neither made nor pushed first; and, once git-paw knows who opens its own
-requests, a branch whose request someone else opened. git-paw SHALL remember the person's login from the
-requests it opened, also once those branches are cleaned away. Naming such a branch SHALL land it. A
-branch held for any other reason SHALL be tried again. A named branch left out although it has work,
-because its target is missing or its name matches two types, SHALL make the run exit 3 when the
-others land.
+remote copy git-paw neither made nor pushed first, unless it knows that the person opened its
+request; and, once git-paw knows who opens its own requests, a branch whose request someone else
+opened. git-paw SHALL remember the person's login from the requests it opened, also once those
+branches are cleaned away. Naming such a branch SHALL land it. A branch held for any other reason
+SHALL be tried again. A named branch left out although it has work, because its target is missing or
+its name matches two types, SHALL make the run exit 3 when the others land.
 
 #### Scenario: A held branch is left out
 
@@ -105,12 +105,13 @@ others land.
 Each branch SHALL land on its type's `land` branch, or else on the default branch; in host mode a
 stacked branch's request SHALL target its parent. `--into <branch>` SHALL replace the target of a
 single named branch, and with several branches only the target of those that would land on the
-default branch; in host mode a stacked branch SHALL keep its parent, and a request already sent to
-a branch SHALL stay there in later runs until another `--into` moves it. A branch whose target doesn't
+default branch; in host mode a stacked branch SHALL keep its parent, and a request already sent to a
+branch SHALL stay there in later runs until another `--into` moves it. A branch whose target doesn't
 exist SHALL be left out, named or not, saying what to do about it, and the others SHALL still land.
-The default branch, and each branch a type lands on or starts from, SHALL never be rebased: naming one
-SHALL land it only when its target can move forward to it, and hold it otherwise. Branch names SHALL
-match exactly, also on a disk that ignores case.
+The default branch, and each branch a type lands on or starts from, SHALL never be rebased: naming
+one SHALL land it only when its target can move forward to it, and hold it otherwise, never telling
+to merge that target into the default branch. Branch names SHALL match exactly, also on a disk that
+ignores case.
 
 #### Scenario: A fix cut from the wrong branch
 
@@ -384,7 +385,7 @@ others SHALL still land.
 
 - **GIVEN** `feat/b` made from `feat/a`, with such a merge, and `feat/a` amended since to take out a file
 - **WHEN** `feat/b` is held, made one commit as the hold says, and landed
-- **THEN** `main` has what the merge held, and not that file
+- **THEN** `main` has what the merge held, and not that file, nor what `main` undid since that merge
 
 #### Scenario: A plain merge
 
@@ -423,7 +424,8 @@ A branch whose worktree has a process working in it or changes in the last two m
 skipped as in use, unless named, when it SHALL land with a warning naming what is there; git's index
 lock, and a rebase or bisect stopped halfway there, SHALL skip a named one too. One with uncommitted
 changes SHALL be held naming the files, even with `--force`, and one with untracked files that git
-doesn't ignore SHALL be held naming them, unless named with `--force`. `land` SHALL refuse to run
+doesn't ignore SHALL be held naming them, unless named with `--force`. A branch that isn't at the
+commit the plan had SHALL be skipped, named or not. `land` SHALL refuse to run
 from a task worktree, and a bare land whose branches were all skipped as in use SHALL exit 2.
 
 #### Scenario: A process working in the worktree
@@ -596,9 +598,21 @@ after 10 minutes for a fetch or 60 for the rest.
 - **WHEN** both are landed, together or `feat/a` first
 - **THEN** that file is not on `main`, and the plan names the commit that is left out
 
+#### Scenario: A parent rewritten from its child
+
+- **GIVEN** `feat/b` and `feat/c` made from `feat/a`, and a `git rebase -i --update-refs` in `feat/c` that takes a file out of the commit of `feat/a`
+- **WHEN** all three are landed
+- **THEN** that file isn't on the target
+
+#### Scenario: A landed branch after a pull
+
+- **GIVEN** `feat/a` landed on `main`, whose commit got another id by a `git pull --rebase` there, and a later commit that takes its file out
+- **WHEN** `git paw land --all` runs
+- **THEN** `feat/a` is left out as having nothing to land, and the file stays out
+
 #### Scenario: A child landed without its amended parent
 
-- **GIVEN** `feat/b` made from `feat/a`, whose commit was amended since to take out a file
+- **GIVEN** `feat/b` made from `feat/a`, whose commit was amended since, or changed or dropped by a rebase, to take out a file
 - **WHEN** only `feat/b` is landed
 - **THEN** the old commit goes along, and the plan names it with the `git rebase --onto` that leaves it out
 
