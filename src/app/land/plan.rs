@@ -21,7 +21,7 @@ use crate::core::land::{
 use crate::core::ticks;
 use crate::error::{PawError, Result};
 use crate::output::Output;
-use crate::ports::{BranchInfo, Move, Past, Sha};
+use crate::ports::{Authored, BranchInfo, Move, Past, Sha};
 use crate::util::{arg, names as listed};
 
 /// For each branch, some others.
@@ -77,12 +77,15 @@ pub struct Item {
     /// the person is asked first.
     #[serde(skip)]
     pub brings: Option<String>,
-    /// The branches whose commits it has as they were before an amend or a reset
-    /// there, each with the last of them: they land with it.
+    /// The branches whose commits it has as they were before an amend, a reset or
+    /// a rebase there, each with the last of them: they land with it.
     pub outdated: Vec<(String, Sha)>,
     /// Where its rebase starts, when that is known: what is under them stays out.
     #[serde(skip)]
     pub starts: Vec<Sha>,
+    /// What rebases made on it.
+    #[serde(skip)]
+    pub rebased: Rebased,
     /// How many more of the remote's branches may go along, when it has too many
     /// to look at each.
     #[serde(skip_serializing_if = "is_zero")]
@@ -215,7 +218,7 @@ fn name_of(full: &str) -> &str {
 
 /// The commit a branch would land on now. A local target goes by its exact
 /// name, as [`Env::tip_of`] does.
-fn target_tip(env: &Env, target: &str) -> Result<Option<Sha>> {
+pub fn target_tip(env: &Env, target: &str) -> Result<Option<Sha>> {
     match env.loaded.config.land.mode {
         Mode::Host => env.git.tip(&target_ref(env, target)),
         Mode::Local => env.tip_of(target),
@@ -479,7 +482,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         let (ahead, _) = env.git.ahead_behind(&at, &target_ref(env, &t))?;
         // A `git pull --rebase` there gives what landed other ids.
         let there = || env.git.lacking(&target_ref(env, &t), &at, None);
-        let landed = !host && rec.landed_at(&at) && there()? == 0;
+        let landed = ahead != 0 && !host && rec.landed_at(&at) && there()? == 0;
         // A branch git-paw follows still has its merge to record.
         if ahead == 0 && !(host && rec.request.is_some()) || landed {
             left_out.push(Left::new(
@@ -589,9 +592,10 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             .git
             .ahead_behind(&tips[b], &target_ref(env, &t.branch))
             .unwrap_or((0, 0));
+        let rebased = rebased(env, b)?;
         let strays = match stack.get(b) {
             Some(p) if tips.contains_key(p) => Vec::new(),
-            _ => strays(env, b, &tips[b], &t.branch)?,
+            _ => strays(env, b, &tips[b], &t.branch, &rebased)?,
         };
         let mut more = 0;
         let told = |x: &str| x == b || on[b].iter().chain(&strays).any(|c| c == x);
@@ -611,7 +615,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             carries.retain(|x| !below.contains(x) && !arrived(env, x, &own[b], &told));
         } else {
             carries.extend(strays);
-            let (theirs, rest) = theirs(env, b, &tips[b], &t.branch)?;
+            let (theirs, rest) = theirs(env, b, &tips[b], &t.branch, &rebased)?;
             carries.extend(theirs);
             more = rest;
         }
@@ -635,6 +639,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
             brings: None,
             outdated: Vec::new(),
             starts: Vec::new(),
+            rebased,
             carries_more: more,
             leaves_out: Vec::new(),
             drops: None,
@@ -864,10 +869,11 @@ fn reverted(env: &Env, b: &str, target: &str, tip: &str) -> Result<Vec<String>> 
         return Ok(gone);
     }
     let moves = env.git.moves(b)?;
-    let rebased = rebased_own(env, &moves);
+    let put = rebased(env, b)?;
+    let rebased = |sha: &Sha| put.own.contains(sha) || put.copied.contains(sha);
     let made = |sha: &Sha| moves.iter().any(|(s, how)| s == sha && *how == Move::Made);
     let mut found = BTreeSet::new();
-    if gone.iter().any(|sha| made(sha) || rebased.contains(sha)) {
+    if gone.iter().any(|sha| made(sha) || rebased(sha)) {
         found.insert(b.to_string());
     }
     // `provision` starts one from a commit of the target, whose work it had.
@@ -905,56 +911,107 @@ fn reverted(env: &Env, b: &str, target: &str, tip: &str) -> Result<Vec<String>> 
     Ok(found.into_iter().collect())
 }
 
-/// The commits its rebases made on a branch: what one left as it was isn't the
-/// branch's work.
-fn rebased_own(env: &Env, moves: &[(Sha, Move)]) -> BTreeSet<Sha> {
-    let mut own = BTreeSet::new();
-    for (i, (sha, how)) in moves.iter().enumerate() {
-        if let Move::Rebased(onto) = how {
-            let mut not = vec![onto.clone()];
-            not.extend(moves.get(i + 1).map(|(before, _)| before.clone()));
-            own.extend(env.git.commits(sha, &not).unwrap_or_default());
+/// The commits that rebases made on a branch, by its log.
+#[derive(Clone, Debug, Default)]
+pub struct Rebased {
+    /// Those of its own work.
+    own: BTreeSet<Sha>,
+    /// The copies of what it only had from another branch.
+    copied: BTreeSet<Sha>,
+    /// The tips it had before those, with the commits they are copies of.
+    before: Vec<Sha>,
+}
+
+/// What rebases made on `b`. A plain `git rebase main` copies all that `main`
+/// lacks: also what a parent or a branch such as `staging` had.
+fn rebased(env: &Env, b: &str) -> Result<Rebased> {
+    let (mut all, moves) = (Rebased::default(), env.git.moves(b)?);
+    let put = |how: &Move| matches!(how, Move::Rebased(_) | Move::Rewritten);
+    if !moves.iter().any(|(_, how)| put(how)) {
+        return Ok(all);
+    }
+    let own = env.git.past()?.remove(b).unwrap_or_default().own;
+    let made = |sha: &Sha| moves.iter().any(|(s, how)| s == sha && *how == Move::Made);
+    for (i, (sha, how)) in moves.iter().enumerate().rev() {
+        let onto = match how {
+            Move::Rebased(onto) => Some(onto.clone()),
+            Move::Rewritten => None,
+            _ => continue,
+        };
+        let was = moves.get(i + 1).map(|(was, _)| was.clone());
+        let not: Vec<Sha> = onto.iter().chain(&was).cloned().collect();
+        let new = env.git.authored(sha, &not).unwrap_or_default();
+        let not: Vec<Sha> = onto.iter().chain([sha]).cloned().collect();
+        let old = was.iter().map(|was| env.git.authored(was, &not));
+        let old = old.flat_map(Result::unwrap_or_default).collect::<Vec<_>>();
+        for Authored { sha, by, .. } in new {
+            let of = old.iter().find(|o| o.by == by).map(|o| &o.sha);
+            let others = |of: &Sha| {
+                let known = all.own.contains(of) || own.contains(of) || made(of);
+                all.copied.contains(of) || !known
+            };
+            if of.is_some_and(others) {
+                all.copied.insert(sha);
+                all.before.extend(was.clone());
+            } else if of.is_some() || onto.is_some() {
+                all.own.insert(sha);
+            }
         }
     }
-    own
+    all.before.dedup();
+    Ok(all)
+}
+
+/// The remote's own copy of a branch, as last fetched.
+fn copy_ref(env: &Env, b: &str) -> String {
+    format!("refs/remotes/{}/{b}", env.loaded.config.land.remote)
+}
+
+/// `target`, and the remote's copy of it: with what was merged there it is only
+/// this clone's that is behind.
+fn both(env: &Env, target: &str) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    for at in [target_ref(env, target), copy_ref(env, target)] {
+        if env.git.tip(&at)?.is_some() && !found.contains(&at) {
+            found.push(at);
+        }
+    }
+    Ok(found)
 }
 
 /// The branches others land on that brought commits into `b`, whose own target
 /// lacks them: a fix for `release` started from `main`. One that has only what
 /// was committed on `b`, since `b` landed there too, brought nothing.
-fn strays(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<String>> {
-    let mut not = vec![target_ref(env, target)];
+fn strays(env: &Env, b: &str, tip: &str, target: &str, rebased: &Rebased) -> Result<Vec<String>> {
     // A release of `develop` is no fix cut from `release`, which has its work.
-    if targets(env).iter().any(|t| t == b) || env.git.tip(&not[0])?.is_none() {
+    let there = env.git.tip(&target_ref(env, target))?;
+    if targets(env).iter().any(|t| t == b) || there.is_none() {
         return Ok(Vec::new());
     }
-    let all = env.git.commits(tip, &not)?;
+    let not = both(env, target)?;
     let moves = env.git.moves(b)?;
-    let mut foreign: Vec<&Sha> = (all.iter())
-        .filter(|sha| !moves.iter().any(|(s, how)| s == *sha && *how == Move::Made))
-        .collect();
+    let made = |sha: &Sha| moves.iter().any(|(s, how)| s == sha && *how == Move::Made);
+    let mut foreign = env.git.authored(tip, &not)?;
+    foreign.retain(|c| !made(&c.sha) && !rebased.own.contains(&c.sha));
     let mut found = Vec::new();
-    let mut looked = false;
+    if foreign.is_empty() {
+        return Ok(found);
+    }
+    // Under another id it is the same work.
+    let has = |at: &str, not: &[String]| {
+        let all = env.git.authored(at, not)?;
+        Ok::<_, PawError>(all.iter().any(|x| foreign.iter().any(|c| c.by == x.by)))
+    };
     // Where it landed before may have brought it commits too.
     let before = BranchRec::load(&*env.store, b)?.target;
     let before = before.filter(|t| t != target && lasting(env, t).unwrap_or(false));
     let mut from = targets(env);
     from.extend(before);
     for t in from {
-        if target_tip(env, &t)?.is_none() {
-            continue;
-        }
-        not.push(target_ref(env, &t));
-        let left = env.git.commits(tip, &not)?;
-        not.pop();
-        // Only one rebased since tells its own commits by its rebases.
-        if !looked && foreign.iter().any(|sha| !left.contains(sha)) {
-            looked = true;
-            let own = rebased_own(env, &moves);
-            foreign.retain(|sha| !own.contains(*sha));
-        }
-        if foreign.iter().any(|sha| !left.contains(sha)) {
-            found.push(t);
+        for at in both(env, &t)? {
+            if !found.contains(&t) && has(&at, &not)? {
+                found.push(t.clone());
+            }
         }
     }
     // What a landing elsewhere put it on stays in it, whatever became of that
@@ -966,15 +1023,9 @@ fn strays(env: &Env, b: &str, tip: &str, target: &str) -> Result<Vec<String>> {
         if l.target == target || found.contains(&l.target) || env.git.tip(&l.tip)?.is_none() {
             continue;
         }
-        if !looked {
-            looked = true;
-            let own = rebased_own(env, &moves);
-            foreign.retain(|sha| !own.contains(*sha));
-        }
         let mut not = vec![from];
         not.retain(|from| matches!(env.git.tip(from), Ok(Some(_))));
-        let put = env.git.commits(&l.tip, &not)?;
-        if foreign.iter().any(|sha| put.contains(sha)) {
+        if has(&l.tip, &not)? {
             found.push(l.target);
         }
     }
@@ -993,17 +1044,22 @@ fn brings(env: &Env, item: &Item, all: &[Item]) -> Result<Option<String>> {
     let base = env.loaded.base_name()?;
     let first = (env.loaded.config).start_point(item.branch_type.as_deref(), &base);
     let mut not = item.starts.clone();
-    not.push(target_ref(env, &item.target));
-    not.extend(target_tip(env, &first)?);
+    not.extend(both(env, &item.target)?);
+    not.extend(both(env, &first)?);
     let mut parents = item.under.iter().chain(&item.parent);
     let under = all.iter().filter(|i| parents.any(|p| *p == i.branch));
     not.extend(under.map(|i| i.tip.clone()));
     let own = env.git.past()?.remove(b).unwrap_or_default().own;
-    let made = rebased_own(env, &env.git.moves(b)?);
-    let mut goes = env.git.commits(&item.tip, &not)?;
-    goes.retain(|sha| !own.contains(sha) && !made.contains(sha));
-    // A merge commit alone brings no work.
-    goes.retain(|sha| !matches!(env.git.tip(&format!("{sha}^2")), Ok(Some(_))));
+    let put = &item.rebased;
+    let mut goes = env.git.authored(&item.tip, &not)?;
+    goes.retain(|c| {
+        put.copied.contains(&c.sha) || !own.contains(&c.sha) && !put.own.contains(&c.sha)
+    });
+    // A merge commit alone brings no work, unless it holds some of its own.
+    if goes.iter().all(|c| c.merge) && !goes.is_empty() {
+        let holds = env.git.own_merges(&item.tip, &not)?;
+        goes.retain(|c| holds.iter().any(|(m, _)| *m == c.sha));
+    }
     let mut foreign = Vec::new();
     for x in &item.carries {
         // It may have been reset since the work came from there.
@@ -1017,8 +1073,9 @@ fn brings(env: &Env, item: &Item, all: &[Item]) -> Result<Option<String>> {
         };
         // An older copy of it, such as a backup, is its own work.
         if let Some(at) = at.filter(|at| !own.contains(at)) {
-            let has = env.git.commits(&at, &not)?;
-            if goes.iter().any(|sha| has.contains(sha)) {
+            // Rebased since, here or there, it has them under other ids.
+            let has = env.git.authored(&at, &not)?;
+            if goes.iter().any(|c| has.iter().any(|x| x.by == c.by)) {
                 foreign.push(x.clone());
             }
         }
@@ -1121,11 +1178,13 @@ fn copied(
     onto: &str,
     all: &BTreeMap<String, Past>,
 ) -> Result<Vec<(String, Sha)>> {
-    let moves = env.git.moves(&item.branch)?;
-    let own = rebased_own(env, &moves);
+    let put = &item.rebased;
     let mut found = Vec::new();
+    if put.own.is_empty() && put.copied.is_empty() {
+        return Ok(found);
+    }
     for (p, past) in all.iter().filter(|(p, _)| **p != item.branch) {
-        let Some(at) = env.tip_of(p)?.filter(|_| !own.is_empty()) else {
+        let Some(at) = env.tip_of(p)? else {
             continue;
         };
         let mut old = BTreeSet::new();
@@ -1134,7 +1193,8 @@ fn copied(
         }
         let old: Vec<Sha> = old.into_iter().collect();
         for (sha, was) in env.git.copies(&item.tip, &[onto.to_string()], &old)? {
-            if own.contains(&sha) && sha != item.tip && !super::has_work(env, &at, &was)? {
+            let ours = put.own.contains(&sha) || put.copied.contains(&sha);
+            if ours && sha != item.tip && !super::has_work(env, &at, &was)? {
                 found.push((p.clone(), sha));
                 break;
             }
@@ -1149,7 +1209,13 @@ const THEIRS: usize = 10;
 /// The remote's branches without one here that `b` is built on and `target`
 /// lacks, such as a colleague's, and how many more there are: a long-lived
 /// branch has every one that was ever merged into it.
-fn theirs(env: &Env, b: &str, tip: &str, target: &str) -> Result<(Vec<String>, usize)> {
+fn theirs(
+    env: &Env,
+    b: &str,
+    tip: &str,
+    target: &str,
+    rebased: &Rebased,
+) -> Result<(Vec<String>, usize)> {
     let onto = target_ref(env, target);
     let Some(at) = env.git.tip(&onto)? else {
         return Ok((Vec::new(), 0));
@@ -1158,20 +1224,33 @@ fn theirs(env: &Env, b: &str, tip: &str, target: &str) -> Result<(Vec<String>, u
     let mut not = vec![onto];
     let remote = &env.loaded.config.land.remote;
     for t in targets(env) {
-        not.extend(target_tip(env, &t)?);
-        // Merged there, it is only this clone's copy that is behind.
-        not.extend(env.git.tip(&format!("refs/remotes/{remote}/{t}"))?);
+        not.extend(both(env, &t)?);
     }
     let landed = Landed::load(&*env.store)?.list;
     let past = env.git.past()?;
     let own = past.get(b).map(|past| &past.own);
     let mut found = Vec::new();
     let mut all = env.git.copies_within(remote, tip, &not)?;
+    // A rebase left them under it with other ids.
+    let has = env.git.authored(tip, &not)?;
+    let has = has.iter().filter(|c| rebased.copied.contains(&c.sha));
+    let copied: BTreeSet<&String> = has.map(|c| &c.by).collect();
+    for was in rebased.before.iter().filter(|_| !copied.is_empty()) {
+        for (x, at) in env.git.copies_within(remote, was, &not)? {
+            let its = env.git.authored(&at, &not)?;
+            if its.iter().any(|c| copied.contains(&c.by)) && !all.iter().any(|(o, _)| *o == x) {
+                all.push((x, at));
+            }
+        }
+    }
     all.retain(|(x, sha)| {
         x != b
             && !past.contains_key(x)
             && !own.is_some_and(|own| own.contains(sha))
-            && !landed.iter().any(|l| l.branch == *x)
+            && !landed.iter().any(|l| {
+                let mut had = l.replaced.iter().chain(&l.given_up).chain(&l.from);
+                l.branch == *x && (l.tip == *sha || had.any(|was| was == sha))
+            })
     });
     let more = all.len().saturating_sub(THEIRS);
     for (x, sha) in all.into_iter().take(THEIRS) {

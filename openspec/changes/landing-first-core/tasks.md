@@ -136,8 +136,8 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 15,716, over by the fixes under 10.2 ah to
-      gp, against v0.23.0's 87,025. Trim it or raise the limit before the release.
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 15,869, over by the fixes under 10.2 ah to
+      gx, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.
 - [x] 10.2 Fork reviews and `definition-of-done`; fixes applied. From the first round, each with a test
@@ -458,6 +458,16 @@
   - [x] go. A name used again after its worktree was deleted by hand is cleaned at once.
   - [x] gp. `clean` and `provision --remove --delete` note a merge they are the first to see, so the plan still
         warns of what that branch gave up.
+  - [x] gq. Work of `staging`, a parent or a colleague is asked about also after a plain `git rebase main`,
+        and so is what only the remote's `develop` has or only a merge commit holds.
+  - [x] gr. A fast-forward with `git merge -m` and a `git am --abort` make nothing the branch's own.
+  - [x] gs. A named `develop` lands after what the same landing put on it.
+  - [x] gt. A question to the person shows no characters that turn the direction of its text.
+  - [x] gu. A git that fails, or a Ctrl-C, between two branches still tells what landed before it.
+  - [x] gv. A commit made while `clean` or `provision --remove --delete` runs keeps the branch.
+  - [x] gw. What the default branch took back of a parent stays out of its child, also when that parent
+        was on `staging` first and `clean` was the first to see the merge.
+  - [x] gx. The plan tells of a colleague's work under the name of a branch that landed.
 - [x] 10.3 History curated into one commit per logical change; ready for review and a PR.
 - [ ] 10.4 Before the release: time once, without a preset, how long it takes from installing git-paw to
       a first landed branch.

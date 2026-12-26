@@ -122,6 +122,17 @@ impl Past {
     }
 }
 
+/// A commit and who made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Authored {
+    /// Its id.
+    pub sha: Sha,
+    /// Who made it, when and its subject: an amended or rebased one keeps those.
+    pub by: String,
+    /// Whether it is a merge commit.
+    pub merge: bool,
+}
+
 /// The git port.
 pub trait Git {
     /// The installed git's version.
@@ -210,8 +221,10 @@ pub trait Git {
     /// The commits of `rev` that none of `not` has and that make the very same
     /// change as one of `of`, each with that one, newest first.
     fn copies(&self, rev: &str, not: &[String], of: &[Sha]) -> Result<Vec<(Sha, Sha)>>;
+    /// The commits of `rev` that none of `not` has, newest first.
+    fn authored(&self, rev: &str, not: &[String]) -> Result<Vec<Authored>>;
     /// As [`Git::lacking`], but going by who made each commit, when and with
-    /// what subject: an amended or rebased one keeps those.
+    /// what subject.
     fn dropped(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize>;
     /// The commits that `git revert` undid in what `rev` has and `not` lacks, by
     /// what those commits say, unless that was reverted in turn.

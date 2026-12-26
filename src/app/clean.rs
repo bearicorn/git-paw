@@ -216,6 +216,7 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
         }
         return Ok(Step::Done(d));
     }
+    let seen = env.tip_of(b)?;
     let on = if cleaned {
         Some(target_of(env, &rec)?)
     } else {
@@ -257,41 +258,46 @@ fn one(env: &Env, args: &CleanArgs, b: &str, force: bool) -> Result<Step> {
         stays.keep("a `git paw land` onto its target is running");
         return Ok(Step::Short(stays));
     };
-    if let Some(w) = wt.as_ref().filter(|w| there(w)) {
-        let path = Path::new(&w.path);
-        if let Place::Stopped(at) = place(env, b)? {
-            stays.keep(&stopped(&at));
-            return Ok(Step::Short(stays));
-        }
-        if let Activity::Found(p) = env.procs.working_under(path) {
-            let who: Vec<String> = p
-                .iter()
-                .map(|x| format!("{} (pid {})", x.name, x.pid))
-                .collect();
-            stays.keep(&format!(
-                "{} working in it; clean it when that ends",
-                who.join(", ")
-            ));
-            return Ok(Step::Short(stays));
-        }
+    if let Some(w) = wt.as_ref().filter(|w| there(w))
+        && let Some(step) = in_the_way(env, w, &mut stays, force)?
+    {
+        return Ok(step);
+    }
+    // A commit made while the host was asked is no uncommitted change any more.
+    if landed && env.tip_of(b)? != seen {
+        stays.keep(MEANWHILE);
+        return Ok(Step::Short(stays));
+    }
+    if let (Some(on), Some(tip)) = (on, &seen) {
+        note_landed(env, &rec, tip, on)?;
+    }
+    clean_one(env, rec, wt.as_ref(), (landed, seen), force)
+}
+
+/// What keeps a worktree for now, if anything does.
+fn in_the_way(env: &Env, w: &WorktreeRec, stays: &mut Done, force: bool) -> Result<Option<Step>> {
+    let path = Path::new(&w.path);
+    let why = if let Place::Stopped(at) = place(env, &w.branch)? {
+        stopped(&at)
+    } else if let Activity::Found(p) = env.procs.working_under(path) {
+        let who = p.iter().map(|x| format!("{} (pid {})", x.name, x.pid));
+        let who = who.collect::<Vec<_>>().join(", ");
+        format!("{who} working in it; clean it when that ends")
+    } else if !w.made_worktree {
         // An adopted worktree stays, so its changes are never at risk.
-        if w.made_worktree
-            && let Some(why) = at_risk(env, w)?
-        {
-            stays.keep(&why);
-            return Ok(Step::Short(stays));
-        }
-        if w.made_worktree && !force {
-            let dirty = env.git.all_changes(path)?;
-            if !dirty.is_empty() {
-                return Ok(Step::Dirty(dirty));
-            }
-        }
-    }
-    if let (Some(on), Some(tip)) = (on, env.tip_of(b)?) {
-        note_landed(env, &rec, &tip, on)?;
-    }
-    clean_one(env, rec, wt.as_ref(), landed, force)
+        return Ok(None);
+    } else if let Some(why) = at_risk(env, w)? {
+        why
+    } else {
+        let dirty = if force {
+            Vec::new()
+        } else {
+            env.git.all_changes(path)?
+        };
+        return Ok((!dirty.is_empty()).then_some(Step::Dirty(dirty)));
+    };
+    stays.keep(&why);
+    Ok(Some(Step::Short(stays.clone())))
 }
 
 /// Undoes what is left of the setup of a worktree whose folder is gone.
@@ -425,7 +431,7 @@ fn clean_one(
     env: &Env,
     rec: BranchRec,
     wt: Option<&WorktreeRec>,
-    landed: bool,
+    (landed, seen): (bool, Option<Sha>),
     force: bool,
 ) -> Result<Step> {
     let b = rec.branch.clone();
@@ -439,6 +445,10 @@ fn clean_one(
         }
     }
     let tip = env.tip_of(&b)?;
+    if landed && seen != tip {
+        d.keep(MEANWHILE);
+        return Ok(Step::Short(d));
+    }
     let made_branch = wt.is_some_and(|w| w.made_branch);
     let lasts = lasting(env, &b)?;
     let mut remote_left = false;
@@ -456,6 +466,9 @@ fn clean_one(
                 d.keep(&format!(
                     "the branch, checked out elsewhere; delete it with `git branch -d {q}` once free"
                 ));
+            } else if env.tip_of(&b)? != tip {
+                // The host took its time over the remote copy.
+                d.keep(MEANWHILE);
             } else {
                 env.git.delete_branch(&b)?;
                 d.deleted_branch = true;
@@ -516,6 +529,7 @@ fn clean_one(
     })
 }
 
+const MEANWHILE: &str = "the branch, which got new commits while this ran";
 const NEEDED: &str = "its record, which the branches stacked on it need";
 
 /// Removes a branch's record and the commit its last failed gate ran on.

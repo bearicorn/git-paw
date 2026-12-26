@@ -24,7 +24,9 @@ whose target a running `land` holds SHALL be kept, exiting 3 when it would have 
 record of a landed branch SHALL stay while a branch stacked on it hasn't landed, since moving that
 one needs it, however it is removed. A merge that `clean` or `provision --remove --delete` is the first to
 see SHALL be noted as a landing before the branch goes, with what the branch gave up, for the branches
-made on it. When a branch's request can't be read, all of that branch SHALL
+made on it: on the branch it merged into, and on its own target and the default branch when they have
+its work. A branch that gets a commit while `clean` or `provision --remove --delete` runs SHALL stay,
+with `clean` exiting 3. When a branch's request can't be read, all of that branch SHALL
 stay, exiting 3 with the reason. The record of a branch deleted by hand before it landed SHALL go,
 unless a branch stacked on it needs it. A branch whose cleaning fails, such as at its `on_remove`
 hook, SHALL be kept with the reason, exiting 3, and the others SHALL still be cleaned. `status` SHALL use the same rule for what has landed.
@@ -44,6 +46,12 @@ folder of such a branch's worktree is gone, the rest of its setup SHALL still be
 - **GIVEN** `feat/b` made on a commit that `feat/a` gave up since, and `feat/a` merged on the host
 - **WHEN** `git paw clean` removes `feat/a`, and `git paw land feat/b --dry-run` runs
 - **THEN** the plan names that commit as one `feat/b` takes along
+
+#### Scenario: A commit made while clean runs
+
+- **GIVEN** a merged branch, and an agent that commits in its worktree while `git paw clean` asks the host
+- **WHEN** `clean` goes on
+- **THEN** the branch and its worktree stay, and it exits 3
 
 #### Scenario: Landing on staging is the end
 

@@ -433,8 +433,8 @@ pub struct LandedRec {
     pub target: String,
     /// That is the branch it was stacked on, not one others land on.
     pub stacked: bool,
-    /// `fast-forward`, `request merged`, or `merged` when `clean` was the first to
-    /// see that it was.
+    /// `fast-forward`, `request merged`, or, when `clean` was the first to see it,
+    /// `merged` or, with other commits there, `squashed`.
     pub how: String,
     /// The request, when there was one.
     pub request: Option<String>,

@@ -40,8 +40,9 @@ Read results with `--json`; never parse the text.
   off one it needs branch names or `--all`; with no git-paw config, only names. In host mode those take only
   branches git-paw pushed before, so name a branch the first time.
 - A `land` without names leaves out a branch or request somebody else pushed or
-  opened, and lists it under `plan.left_out` with the reason. Name one only when
-  the person says so.
+  opened, and in local mode one that would take other work along, such as what
+  `staging` had. It lists each under `plan.left_out` with the reason. Name one
+  only when the person says so, also when the reason says to name it.
 - Name a branch only once its agent is done: a named one lands although a
   process still works in its worktree.
 - A hold says why and what to do next: the conflicted files or failed checks,

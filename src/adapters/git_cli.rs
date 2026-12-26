@@ -11,7 +11,7 @@ use crate::adapters::clock_sys::awake_now;
 use crate::adapters::procs_unix::{Pump, Signals, drain};
 use crate::error::{PawError, Result};
 use crate::ports::{
-    BranchInfo, Git, Lease, MergeTree, Move, Past, RebaseOutcome, Sha, WorktreeEntry,
+    Authored, BranchInfo, Git, Lease, MergeTree, Move, Past, RebaseOutcome, Sha, WorktreeEntry,
 };
 
 /// Runs `git` in one repository.
@@ -484,9 +484,10 @@ fn since_copied<'a>(mut log: Vec<(&'a str, &'a str)>) -> Vec<(&'a str, &'a str)>
 const COPIED: &str = "Branch: copied ";
 
 /// How a line starts for a move to a commit that was there already.
-const MOVED: [&str; 6] = [
+const MOVED: [&str; 7] = [
     "reset:",
     "branch: Reset to",
+    "am --abort",
     "Branch: renamed ",
     COPIED,
     "clone: ",
@@ -509,9 +510,10 @@ fn moved(why: &str) -> Move {
     } else if let Some(from) = why.strip_prefix("branch: Created from ") {
         Move::Started(from.into())
     } else if MOVED.iter().any(|p| why.starts_with(p))
+        // With `-m`, git says after it that it made no commit.
         || [": Fast-forward", ": fast-forward"]
             .iter()
-            .any(|end| why.ends_with(end))
+            .any(|said| why.contains(said))
     {
         Move::Other
     } else {
@@ -904,16 +906,31 @@ impl Git for SystemGit {
         Ok(found)
     }
 
+    fn authored(&self, rev: &str, not: &[String]) -> Result<Vec<Authored>> {
+        let mut args = vec!["log", "--format=%H %P%x00%an <%ae> %at %s", rev, "--not"];
+        args.extend(not.iter().map(String::as_str));
+        args.push("--");
+        let out = self.run(&args)?;
+        let read = |l: &str| {
+            let (ids, by) = l.split_once('\0')?;
+            let mut ids = ids.split_whitespace();
+            Some(Authored {
+                sha: ids.next()?.into(),
+                by: by.into(),
+                merge: ids.count() > 1,
+            })
+        };
+        Ok(out.lines().filter_map(read).collect())
+    }
+
     fn dropped(&self, have: &str, other: &str, not: Option<&str>) -> Result<usize> {
         let made = |from: &str, to: &str| {
-            let mut args = vec!["log", "--format=%an <%ae> %at %s", to, "--not", from];
-            args.extend(not);
-            self.run(&[&args[..], &["--"]].concat())
+            let from = [from].into_iter().chain(not).map(String::from);
+            self.authored(to, &from.collect::<Vec<_>>())
         };
-        let (ours, theirs) = (made(other, have)?, made(have, other)?);
-        let mut ours: Vec<&str> = ours.lines().collect();
-        let gone = theirs.lines().filter(|t| {
-            let same = ours.iter().position(|o| o == t);
+        let (mut ours, theirs) = (made(other, have)?, made(have, other)?);
+        let gone = theirs.iter().filter(|t| {
+            let same = ours.iter().position(|o| o.by == t.by);
             same.map(|i| ours.swap_remove(i)).is_none()
         });
         Ok(gone.count())

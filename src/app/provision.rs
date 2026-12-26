@@ -260,6 +260,7 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
             return Err(PawError::refused(format!("{} stays: {why}", rec.path)));
         }
     }
+    let seen = env.tip_of(&rec.branch)?;
     let landed = super::clean::is_landed(env, &rec.branch, Some(&rec), false)?;
     let landed = landed.ok().flatten();
     tear_down(env, &rec, delete, false)?;
@@ -273,6 +274,7 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
         };
         if let (Some(on), Some(at)) = (landed, &tip)
             && rec.made_branch
+            && tip == seen
             && !lasting(env, &rec.branch)?
             && done()?
         {

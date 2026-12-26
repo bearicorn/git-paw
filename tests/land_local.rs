@@ -213,10 +213,22 @@ fn a_check_does_not_get_the_git_folder_this_run_was_given() {
         .expect(0);
 }
 
+/// A `PATH` whose `git` does `how` once `when`, a shell test, holds for a call.
+fn git_that(r: &Repo, when: &str, how: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = r.tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let text =
+        format!("#!/bin/sh\nPATH=\"${{PATH#*:}}\"\nif {when}; then {how}; fi\nexec git \"$@\"\n");
+    std::fs::write(bin.join("git"), text).unwrap();
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(bin.join("git"), mode).unwrap();
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+}
+
 /// Once the gate has run, reading the branches' logs is interrupted or fails.
 #[test]
 fn a_stop_between_the_gate_and_the_landing_lands_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     for (how, code) in [("kill -INT $PPID", 130), ("exit 1", 1)] {
         let r = Repo::new();
         let flag = r.tmp.path().join("gated");
@@ -226,16 +238,8 @@ fn a_stop_between_the_gate_and_the_landing_lands_nothing() {
         r.git(&["checkout", "-q", "feat/a"]);
         r.git(&["commit", "-q", "--amend", "-m", "again"]);
         r.git(&["checkout", "-q", "main"]);
-        let bin = r.tmp.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let text = format!(
-            "#!/bin/sh\nPATH=\"${{PATH#*:}}\"\ncase \" $* \" in *' --branches '*) [ -f '{}' ] && {how} ;; esac\nexec git \"$@\"\n",
-            flag.display()
-        );
-        std::fs::write(bin.join("git"), text).unwrap();
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(bin.join("git"), mode).unwrap();
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let logs = "case \" $* \" in *' --branches '*) true ;; *) false ;; esac";
+        let path = git_that(&r, &format!("[ -f '{}' ] && {logs}", flag.display()), how);
         let main = r.tip("main");
         r.paw_with(("PATH", &path), &["land", "feat/a"])
             .expect(code);
@@ -244,5 +248,26 @@ fn a_stop_between_the_gate_and_the_landing_lands_nothing() {
         r.paw(&["land", "feat/a"]).expect(0);
         let landed = std::fs::read_to_string(r.state().join("landed.json")).unwrap();
         assert!(landed.contains(&r.tip("feat/b")), "{how}: {landed}");
+    }
+}
+
+/// `main` has moved, and git-paw looks at the next branch.
+#[test]
+fn a_stop_between_two_branches_still_tells_what_landed() {
+    for (how, code) in [("kill -INT $PPID; sleep 1; exit 1", 130), ("exit 1", 1)] {
+        let r = Repo::new();
+        r.config(GATED);
+        r.branch("feat/a", "a.txt", "a\n");
+        r.branch("feat/b", "b.txt", "b\n");
+        let main = r.tip("main");
+        let when =
+            format!("[ \"$1\" = for-each-ref ] && [ \"$(git rev-parse main)\" != '{main}' ]");
+        let path = git_that(&r, &when, how);
+        let args = ["land", "feat/a", "feat/b", "--json"];
+        let run = r.paw_with(("PATH", &path), &args).expect(code);
+        let doc = run.json();
+        assert_eq!(doc["outcomes"][0]["result"], "landed", "{how}: {doc}");
+        assert!(r.git(&["ls-tree", "--name-only", "main"]).contains("a.txt"));
+        r.paw(&["land", "feat/b"]).expect(0);
     }
 }

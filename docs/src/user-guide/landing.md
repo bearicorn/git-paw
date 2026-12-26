@@ -167,6 +167,11 @@ the plan says what goes along. git-paw doesn't ask about the branch a type start
 made from `develop` lands as usual, nor about a long-lived branch itself. In host mode it doesn't
 ask either: the request shows every commit before anyone merges it.
 
+It asks about such work also after a rebase of your own: `git rebase main` in a branch copies all
+that `main` lacks, so also what `staging` or a parent had. What the remote's `develop` has counts as
+`develop`'s, also when your own `develop` is behind or you have none. Commits you copied in with
+`git cherry-pick` or `git merge --squash` count as the branch's own.
+
 It does ask about a helper branch you merged in and kept, such as one an agent made: delete that
 once it is merged, or answer yes.
 
@@ -483,6 +488,8 @@ git-paw can't tell in two cases, and the old version lands with the child unanno
 - Git's own log of the parent no longer has it. Git drops replaced commits from it after 30 days,
   and `git branch -M other feat/a` replaces the whole log.
 
+How the target moves depends on whether it is checked out:
+
 - When the target is checked out, git-paw fast-forwards it there.
 - When it is checked out nowhere, git-paw moves the branch ref.
 
@@ -522,9 +529,9 @@ feat/login: skipped — its worktree looks in use (changed 0s ago); land it when
 
 So after an agent's last commit, wait two minutes, or name the branch once you know the agent has
 stopped. A branch you name lands with a warning that says what is still there, since an idle agent
-session, an editor or a dev server often is. Two things skip a named branch too: git's index lock (a
-git command is running there, or one crashed and left the lock), and a rebase or bisect stopped
-halfway.
+session, an editor or a dev server often is. Three things skip a named branch too: git's index lock
+(a git command is running there, or one crashed and left the lock), a rebase or bisect stopped
+halfway, and commits it got after the plan was made.
 
 A bare land that skipped every branch exits 2, because it did nothing; otherwise a skip exits 3.
 

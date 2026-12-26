@@ -8,7 +8,7 @@ use clap::Args;
 pub struct LandArgs {
     /// Branches to land, in this order.
     pub branches: Vec<String>,
-    /// Take every branch git-paw would take, without asking.
+    /// Take every branch git-paw would take, without asking whether to land them.
     #[arg(long)]
     pub all: bool,
     /// Print the plan only.

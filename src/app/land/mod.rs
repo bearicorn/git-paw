@@ -455,29 +455,41 @@ fn replaced_for(env: &Env, b: &str, tip: &str) -> Result<(Vec<Sha>, Vec<Sha>)> {
     Ok((replaced, given_up.into_iter().collect()))
 }
 
-/// Notes that a branch at `tip` landed on `target`, when no landing did, such as
+/// Notes that a branch at `tip` landed on `on`, and on its own target or the
+/// default branch when that has its work, where no landing noted it, such as
 /// after a merge that `clean` is the first to see: with the branch its log goes,
 /// and the branches made on it need what that tells.
-pub fn note_landed(env: &Env, rec: &BranchRec, tip: &str, target: String) -> Result<()> {
-    let mut before = Landed::load(&*env.store)?.list.into_iter();
-    if before.any(|l| l.branch == rec.branch && l.tip == tip) {
-        return Ok(());
+pub fn note_landed(env: &Env, rec: &BranchRec, tip: &str, on: String) -> Result<()> {
+    let more = [type_target(env, &rec.branch)?, env.loaded.base_name()?];
+    let has = |t: &String| match plan::target_tip(env, t) {
+        Ok(Some(at)) => has_work(env, &at, tip).unwrap_or(false),
+        _ => false,
+    };
+    let more = more.into_iter().filter(has).collect::<Vec<_>>();
+    for target in [on].into_iter().chain(more) {
+        let mut before = Landed::load(&*env.store)?.list.into_iter();
+        if before.any(|l| l.branch == rec.branch && l.tip == tip && l.target == target) {
+            continue;
+        }
+        let (replaced, given_up) = replaced_for(env, &rec.branch, tip)?;
+        let within = |at: Sha| env.git.is_ancestor(tip, &at).unwrap_or(false);
+        let how = plan::target_tip(env, &target)?.is_some_and(within);
+        Landed::add(
+            &*env.store,
+            LandedRec {
+                branch: rec.branch.clone(),
+                tip: tip.into(),
+                replaced,
+                given_up,
+                stacked: host::is_parent(env, rec, &target)?.unwrap_or(true),
+                target,
+                how: ["squashed", "merged"][usize::from(how)].into(),
+                at: env.clock.now(),
+                ..LandedRec::default()
+            },
+        )?;
     }
-    let (replaced, given_up) = replaced_for(env, &rec.branch, tip)?;
-    Landed::add(
-        &*env.store,
-        LandedRec {
-            branch: rec.branch.clone(),
-            tip: tip.into(),
-            replaced,
-            given_up,
-            stacked: host::is_parent(env, rec, &target)?.unwrap_or(true),
-            target,
-            how: "merged".into(),
-            at: env.clock.now(),
-            ..LandedRec::default()
-        },
-    )
+    Ok(())
 }
 
 /// Sorts `left`, older tips of a branch now at `tip`, newest first, into those
@@ -775,6 +787,12 @@ struct Went {
 type Step<'e, 's> = dyn FnMut(&Item, &mut Journaled<'e>, &BTreeMap<String, Sha>, &mut Output) -> Result<Outcome>
     + 's;
 
+/// The signal that ended the run, or `e`. It also reaches the git command that
+/// was running, and what that git says is then beside the point.
+fn signal_or(env: &Env, e: PawError) -> PawError {
+    (env.procs.interrupted()).map_or(e, PawError::Interrupted)
+}
+
 /// Takes each branch in the plan's order through `step`, holding its target's
 /// lock. A branch waits when one it is built on didn't land, or it would carry
 /// that one's commits along. An error or a signal puts back what is open and
@@ -786,6 +804,8 @@ fn each<'e>(env: &'e Env, plan: &Plan, step: &mut Step<'e, '_>, out: &mut Output
     };
     let mut stopped: BTreeMap<String, Ending> = BTreeMap::new();
     let mut from: BTreeMap<String, Sha> = BTreeMap::new();
+    let tips = plan.items.iter().map(|i| (&i.branch, i.tip.clone()));
+    let mut tips: BTreeMap<_, _> = tips.collect();
     let mut journals: BTreeMap<String, Journaled<'_>> = BTreeMap::new();
     let mut locks = Vec::new();
     for item in &plan.items {
@@ -798,8 +818,14 @@ fn each<'e>(env: &'e Env, plan: &Plan, step: &mut Step<'e, '_>, out: &mut Output
             continue;
         }
         // The plan, and the person's yes, were about the commits it had then.
-        let now = env.tip_of(b)?;
-        if now.as_ref() != Some(&item.tip) {
+        let now = match env.tip_of(b) {
+            Ok(now) => now,
+            Err(e) => {
+                went.stopped_by = Some(signal_or(env, e));
+                break;
+            }
+        };
+        if now.as_ref() != tips.get(b) {
             let why = match now {
                 Some(_) => "it changed after this plan was made; land again once its work is done",
                 None => "it is gone since this plan was made",
@@ -830,8 +856,18 @@ fn each<'e>(env: &'e Env, plan: &Plan, step: &mut Step<'e, '_>, out: &mut Output
         let Some(j) = journals.get_mut(&item.target) else {
             break;
         };
+        let was = env.tip_of(&item.target).ok().flatten();
         match stop_on_signal(env).and_then(|()| step(item, j, &from, out)) {
             Ok(o) => {
+                // What lands on one that lands later itself was in the plan too.
+                if let Some(at) = tips
+                    .get_mut(&item.target)
+                    .filter(|at| was.as_ref() == Some(at))
+                    && let Ok(Some(to)) = env.tip_of(&item.target)
+                    && o.tip.as_ref() == Some(&to)
+                {
+                    *at = to;
+                }
                 // A child that lands elsewhere leaves this one's commits out too.
                 let apart = |i: &Item| i.parent.as_ref() == Some(b) && i.target != item.target;
                 let apart = || plan.items.iter().any(apart);
@@ -844,12 +880,7 @@ fn each<'e>(env: &'e Env, plan: &Plan, step: &mut Step<'e, '_>, out: &mut Output
                 went.outcomes.push(o);
             }
             Err(e) => {
-                // A signal also reaches the git command that was running, and
-                // what that git says is then beside the point.
-                let e = match env.procs.interrupted() {
-                    Some(sig) => PawError::Interrupted(sig),
-                    None => e,
-                };
+                let e = signal_or(env, e);
                 let mut o = Outcome::held(b, format!("stopped: {e}"));
                 // What can't be put back now stays in the journal, for the
                 // next `land` or `doctor --fix`.

@@ -234,7 +234,9 @@ pub(super) fn landed_under(
         let counts = if there {
             !within(&l.tip, old)
         } else {
-            own.contains(&l.tip) && env.git.lacking(target, &l.tip, None)? == 0
+            // Of a squash no commit tells whether the target took it back.
+            own.contains(&l.tip)
+                && (l.how == "squashed" || env.git.lacking(target, &l.tip, None)? == 0)
         };
         if !counts {
             continue;

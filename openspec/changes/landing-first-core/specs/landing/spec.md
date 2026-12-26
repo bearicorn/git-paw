@@ -20,7 +20,9 @@ SHALL show them all.
 
 In local mode a branch that would take along commits of a branch this landing doesn't take, or one its
 parent gave up, SHALL land only on a yes at a terminal; what the branch its type starts from has, and
-what a branch others land on holds itself, needs none. Off a terminal, a landing that names no branch
+what a branch others land on holds itself, needs none. A copy of such a commit that a rebase in the
+branch made SHALL count as that commit, and what only the remote's copy of a branch others land on has
+SHALL count as that branch's. Off a terminal, a landing that names no branch
 SHALL leave it out, with the branches built on it and the reason, and a named one SHALL land with the
 plan saying what goes along.
 
@@ -29,6 +31,19 @@ plan saying what goes along.
 - **GIVEN** `staging` with a commit `main` lacks, and `feat/a` landed there with `--into staging`
 - **WHEN** `git paw land --all` runs off a terminal, then `git paw land feat/a` at one, answered with no
 - **THEN** neither moves `main`, and both name `staging`
+
+#### Scenario: The same after a plain rebase
+
+- **GIVEN** that `feat/a`, after `git rebase main` in it once `main` had another commit
+- **WHEN** `git paw land --all` runs off a terminal, then `git paw land feat/a` at one, answered with no
+- **THEN** neither moves `main`, and both name `staging`
+
+#### Scenario: Work only the remote's `develop` has
+
+- **GIVEN** `develop`, which other branches land on, behind the remote's, and `feat/a` made from the
+  remote's
+- **WHEN** `git paw land --all` runs off a terminal
+- **THEN** `feat/a` is left out, and the reason names `develop`
 
 #### Scenario: Bare land off a terminal
 
@@ -425,7 +440,8 @@ skipped as in use, unless named, when it SHALL land with a warning naming what i
 lock, and a rebase or bisect stopped halfway there, SHALL skip a named one too. One with uncommitted
 changes SHALL be held naming the files, even with `--force`, and one with untracked files that git
 doesn't ignore SHALL be held naming them, unless named with `--force`. A branch that isn't at the
-commit the plan had SHALL be skipped, named or not. `land` SHALL refuse to run
+commit the plan had SHALL be skipped, named or not, unless an earlier step of the same landing
+moved it there. `land` SHALL refuse to run
 from a task worktree, and a bare land whose branches were all skipped as in use SHALL exit 2.
 
 #### Scenario: A process working in the worktree

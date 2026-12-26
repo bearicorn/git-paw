@@ -21,6 +21,8 @@ pub fn strip_controls(text: &str) -> String {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
+            // These turn the direction of the text, so a name could read as another.
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
             '\u{1b}' => {
                 // CSI (`ESC [` ... final byte) or OSC (`ESC ]` ... BEL or ST).
                 match chars.peek() {
@@ -195,6 +197,10 @@ mod tests {
         assert_eq!(strip_controls("a\u{1b}]0;title\u{7}b\u{8}c"), "abc");
         assert_eq!(strip_controls("a\u{1b}]8;;x\u{1b}\\b"), "ab");
         assert_eq!(strip_controls("tab\there\r"), "tab\there");
+        assert_eq!(
+            strip_controls("a\u{202e}b\u{2066}c\u{200f}é"),
+            "abc\u{200f}é"
+        );
     }
 
     #[test]

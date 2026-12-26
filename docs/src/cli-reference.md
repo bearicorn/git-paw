@@ -55,7 +55,7 @@ the branches built on them. The [landing guide](user-guide/landing.md) walks thr
 | Argument or flag | Does |
 |---|---|
 | `<branch>...` | The branches to land, in this order. A child still lands after its parent. A name that is not a local branch refuses with exit 2. |
-| `--all` | Takes every branch a bare `land` would take, without asking. |
+| `--all` | Takes every branch a bare `land` would take, without asking whether to land them. In local mode it still asks at a terminal about a branch that would take other work along. |
 | `--dry-run` | Prints the plan and changes nothing. |
 | `--into <branch>` | Lands on this branch. With one branch it always applies; with several it moves only those that would land on the default branch, so a fix whose type lands on `release` still goes there. In host mode a stacked branch still targets its parent, unless you name only the child and it has no recorded parent yet. A branch held on the way or not reached before the run stopped, and a request already opened there, keep that target in later runs, until another `--into` moves them. Refuses with exit 2 when the branch doesn't exist (on the remote, in host mode). |
 | `--force` | Lands a named branch although its worktree has untracked files, or its checks leave some, leaving them out. Tracked files its checks change are left out too when the branch is checked out nowhere; in its own worktree they still hold it. It never overrides another hold or a refusal. |
@@ -78,7 +78,8 @@ From that set it leaves out the default branch and the branches types land on or
 the plan:
 
 - a branch unchanged since a failed gate or a conflict held it;
-- a branch that follows its own copy on the remote, when git-paw neither made it nor pushed it first;
+- a branch that follows its own copy on the remote, when git-paw neither made it nor pushed it first,
+  unless you opened its request;
 - a branch whose request someone else opened, once git-paw knows your login from a request it opened;
 - a branch whose target doesn't exist, with what to do about it;
 - a branch whose name matches two types;
@@ -144,8 +145,8 @@ Each item in `plan.items` has `branch`, `tip`, `branch_type`, `target`, `why`, `
 lacks them: unlanded ones it is built on that this landing leaves out, and one others land on, such
 as `main` for a fix to `release` made from it; one only the remote has as `origin/<branch>`),
 `carries_more` (only when the remote has more than ten such branches: how many of them git-paw didn't
-look at), `outdated` (the branches whose commits it takes along as they were before an amend or a
-reset there, as `[branch, commit]` pairs), `leaves_out` (branches whose commits it has that landed
+look at), `outdated` (the branches whose commits it takes along as they were before an amend, a reset
+or a rebase there, also of a branch that landed and is gone since, as `[branch, commit]` pairs), `leaves_out` (branches whose commits it has that landed
 there before and were undone or changed since: they stay out), `drops` (the commit its rebase
 starts after, when that has work which the branch it was built on lost since, such as by an amend:
 that stays out too; else `null`), `changes_config` (it changes
@@ -401,7 +402,7 @@ gate of a branch git-paw follows, and says how many commits' output went.
 | 0 | Done, or nothing to clean. |
 | 1 | An error, such as a state folder it can't write. |
 | 2 | A named branch git-paw doesn't know. |
-| 3 | Something was kept that should have gone: a process works in the worktree, a rebase or bisect is stopped there, a `land` is running onto its branch's target, or it holds work that is nowhere else, such as uncommitted changes you didn't agree to drop; or a branch's request couldn't be read, the branch it landed on is gone or couldn't be asked for, its `on_remove` hook failed, or its remote copy couldn't be deleted. |
+| 3 | Something was kept that should have gone: a process works in the worktree, a rebase or bisect is stopped there, a `land` is running onto its branch's target, or it holds work that is nowhere else, such as uncommitted changes you didn't agree to drop; or a branch got a commit while `clean` ran, its request couldn't be read, the branch it landed on is gone or couldn't be asked for, its `on_remove` hook failed, or its remote copy couldn't be deleted. |
 
 ## `git paw doctor`
 
