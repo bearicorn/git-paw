@@ -485,5 +485,5 @@ a commit was made on the branch, the person says.
 - [x] 11.4 The old guessing is gone, with `landed.json`'s fields for it.
 - [x] 11.5 `clean` looks again after a yes and after `on_remove`; a deleted branch's last commit stays for
       `[land] keep_deleted_days`.
-- [ ] 11.6 The 333 histories run against the finished program; a random test where every line has an owner;
+- [x] 11.6 The 333 histories run against the finished program; a random test where every line has an owner;
       new cases by somebody who hasn't seen the code.

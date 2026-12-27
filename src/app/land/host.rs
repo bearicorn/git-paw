@@ -18,6 +18,7 @@ use crate::args::LandArgs;
 use crate::config::HostChecks;
 use crate::config::template::{Vars, expand};
 use crate::core::land::{Ending, HostAction, HostFacts, host_action};
+use crate::core::own::{lost, worked};
 use crate::core::requests::{Known, Pick, Request, State, parse, pick};
 use crate::error::{PawError, Result};
 use crate::output::Output;
@@ -722,6 +723,10 @@ fn below(
         on.target = p;
         break;
     }
+    if on.parent.is_some() && !on.parent_merged {
+        let back = |at: &Sha| given_back(env, (&item.branch, local), at, &on.target);
+        bases.retain(|at| !at.as_ref().is_some_and(|at| back(at).unwrap_or(false)));
+    }
     let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
     // One it was never on record for may have landed there before it.
     let onto = target_ref(env, &on.target);
@@ -741,6 +746,28 @@ fn below(
         }
     }
     Ok(on)
+}
+
+/// Whether work made on `b`, now at `tip`, was in its parent `p` for a while, by
+/// `at`, and isn't any more: then that is its own again.
+fn given_back(env: &Env, (b, tip): (&str, &str), at: &Sha, p: &str) -> Result<bool> {
+    let now = super::own::head(p);
+    let Some(at) = &env.git.merge_base(at, tip)? else {
+        return Ok(false);
+    };
+    if env.git.tip(&now)?.is_none() {
+        return Ok(false);
+    }
+    let log = env.git.log_of(&super::own::head(b))?;
+    let mut held = env
+        .git
+        .history(std::slice::from_ref(at), std::slice::from_ref(&now))?;
+    held.retain(|c| log.iter().any(|s| s.at == c.sha && worked(&s.why)));
+    if held.is_empty() {
+        return Ok(false);
+    }
+    let has = env.git.history(&[now], std::slice::from_ref(at))?;
+    Ok(!lost(&held, &has).is_empty())
 }
 
 /// What the branch at `local` landed before, when it is still in it and on
@@ -1048,10 +1075,11 @@ fn look(
         rec.request = Some(ReqRec::of(r, opened));
     }
     let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
-    // A parent this landing is about to push has no remote copy yet.
+    // A parent this landing is about to push has an old remote copy, or none yet.
+    let moves = known.get(&target) == Some(&Parent::Moves);
     let sits_on = match &target_tip {
-        Some(t) => Some(t.clone()),
-        None => env.tip_of(&target)?,
+        Some(t) if !moves => Some(t.clone()),
+        _ => env.tip_of(&target)?,
     };
     let remote_tip = copy_of(env, b)?;
     if remote_tip.is_some() && remote_tip == rec.unsure {
@@ -1194,13 +1222,18 @@ pub struct HostStep {
 }
 
 /// Notes on `item` which commits its request will show, and which stay out.
-fn note_commits(env: &Env, item: &mut Item, l: &Look) -> Result<()> {
+fn note_commits(env: &Env, item: &mut Item, l: &Look, moves: bool) -> Result<()> {
     let HostAction::Push { rebase, .. } = &l.action else {
         return Ok(());
     };
-    // A parent this landing is about to push has no remote copy yet.
+    // A parent this landing is about to push (`moves`) has an old remote copy, or
+    // none yet.
     let mut not = Vec::new();
-    for at in [target_ref(env, &l.target), super::own::head(&l.target)] {
+    let mut places = [target_ref(env, &l.target), super::own::head(&l.target)];
+    if moves {
+        places.reverse();
+    }
+    for at in places {
         if not.is_empty() && env.git.tip(&at)?.is_some() {
             not.push(at);
         }
@@ -1216,9 +1249,10 @@ fn note_commits(env: &Env, item: &mut Item, l: &Look) -> Result<()> {
     let kind = item.branch_type.as_deref();
     let (to, said) = ((l.target.as_str(), kind), item.said.clone());
     let w = whose(env, (&item.branch, &l.local), to, (&[], &[]), said)?;
+    item.cut = w.cut;
     item.empty = w.nothing && item.base.is_none() && l.rec.pushed.is_empty();
     add_undone(item, w.undone);
-    if item.base.is_none() && !targets(env).contains(&item.branch) {
+    if !targets(env).contains(&item.branch) {
         item.asks = w.asks;
     }
     only_tried(env, item)
@@ -1285,7 +1319,8 @@ pub(super) fn plan_step(
         item.found = sent && l.rec.found;
     }
     (item.past, item.carries) = (item.carries.drain(..)).partition(|c| l.past.contains(c));
-    note_commits(env, item, &l)?;
+    let moves = known.get(&l.target) == Some(&Parent::Moves);
+    note_commits(env, item, &l, moves)?;
     let (mut parts, mut rewrites) = (Vec::<String>::new(), false);
     match &l.action {
         HostAction::Landed { since, .. } => {

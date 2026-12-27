@@ -74,8 +74,8 @@ Read results with `--json`; never parse the text.
 |---|---|
 | 0 | Done; also a `land` whose only branches left wait for a parent's request to merge |
 | 1 | Error; also a `land` refused after it landed or tried a branch: read `outcomes` |
-| 2 | Nothing attempted: a refused config, a declined plan, every branch skipped as in use, a removed command |
-| 3 | Ran but stopped short: a held branch, a branch skipped as in use, a named branch left out, something `clean` kept that should have gone, a failed `verify` check (`base broken` when the base fails too) |
+| 2 | Nothing attempted: every branch left out, a refused config, a declined plan, every branch skipped as in use, a removed command |
+| 3 | Ran but stopped short: a held branch, a branch skipped as in use, a named branch left out beside one that was tried, something `clean` kept that should have gone, a failed `verify` check (`base broken` when the base fails too) |
 | 129, 130, 143 | `land` or `verify` stopped by a signal, after putting back what it rebased or removing its scratch worktree |
 
 ## JSON

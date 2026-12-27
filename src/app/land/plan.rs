@@ -84,6 +84,9 @@ pub struct Item {
     /// What `--base` said of it, to remember.
     #[serde(skip)]
     pub said: Option<Known>,
+    /// A person's `--base` said where its own work starts.
+    #[serde(skip)]
+    pub cut: bool,
     /// All it has that its target lacks is what it was built on.
     #[serde(skip)]
     pub empty: bool,
@@ -113,7 +116,6 @@ pub struct Left {
     #[serde(skip)]
     pub stuck: bool,
     /// Its commits, when what to do depends on them.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<Commit>,
 }
 
@@ -155,6 +157,9 @@ pub struct Plan {
     /// Where `--into` sends them.
     #[serde(skip)]
     into: Option<String>,
+    /// Where `--base` says that the one there is starts.
+    #[serde(skip)]
+    from: Option<String>,
 }
 
 impl Plan {
@@ -203,6 +208,9 @@ impl Plan {
     fn name_all(&mut self) {
         let mut command = vec!["git paw land".to_string()];
         command.extend(self.items.iter().map(|i| arg(&i.branch)));
+        if let Some(at) = &self.from {
+            command.extend(["--base".to_string(), arg(at)]);
+        }
         if let Some(into) = &self.into {
             command.extend(["--into".to_string(), arg(into)]);
         }
@@ -597,19 +605,29 @@ fn said(env: &Env, args: &LandArgs) -> Result<Option<Known>> {
     let tip = env.tip_of(b)?.unwrap_or_default();
     let base = env.git.merge_base(&at, &tip)?;
     // Its target's name means all of it, also when they have nothing in common.
-    if base.is_none() && !targets(env).contains(rev) && args.into.as_ref() != Some(rev) {
-        let why = format!("{rev} and {b} have no commit in common, so it can't be its --base");
+    let mut there = vec![target_ref(env, &type_target(env, b)?)];
+    there.extend(args.into.iter().map(|t| target_ref(env, t)));
+    let all = targets(env).contains(rev)
+        || args.into.as_ref() == Some(rev)
+        || there
+            .iter()
+            .any(|t| env.git.is_ancestor(&at, t).unwrap_or(false));
+    if !all && base.as_ref() != Some(&at) {
+        let why = format!(
+            "{rev} isn't in {b}, so it can't be its --base: name one of its commits, as `git log {b}` lists them"
+        );
         return Err(PawError::refused(why));
     }
     if base.as_ref() == Some(&tip) {
         let why = format!("--base {rev} leaves nothing of {b} to land");
         return Err(PawError::refused(why));
     }
-    Ok(Some(Known {
+    let known = Known {
         base,
-        from: None,
         tip,
-    }))
+        ..Known::default()
+    };
+    Ok(Some(known.now(&env.git.log_of(&head(b))?)))
 }
 
 /// Reads for each item of a local landing which commits land, and whether to ask.
@@ -645,9 +663,9 @@ fn read_commits(env: &Env, items: &mut [Item], said: Option<&Known>) -> Result<(
             (&same, &other),
             start,
         )?;
-        i.empty = w.nothing;
+        (i.empty, i.cut) = (w.nothing, w.cut);
         // All that others landed on such a branch is meant to go.
-        let long = targets(env).contains(&i.branch) || kind.is_none() && lasting(env, &i.branch)?;
+        let long = targets(env).contains(&i.branch) || kind.is_none() && shared(env, i)?;
         (i.commits, i.leaves_out, i.base) = (w.lands, w.out, w.base);
         i.asks = if long { Vec::new() } else { w.asks };
         only_tried(env, i)?;
@@ -655,6 +673,16 @@ fn read_commits(env: &Env, items: &mut [Item], said: Option<&Known>) -> Result<(
         add_undone(i, w.undone);
     }
     Ok(())
+}
+
+/// Whether others landed on this branch, and not only on one of its name before:
+/// its log has where that took it.
+fn shared(env: &Env, i: &Item) -> Result<bool> {
+    let log = env.git.log_of(&head(&i.branch))?;
+    let on = |l: &LandedRec| l.target == i.branch && !l.stacked;
+    let has = |l: &LandedRec| log.iter().skip(1).any(|s| s.at == l.tip);
+    let list = Landed::load(&*env.store)?.list;
+    Ok(list.iter().any(|l| on(l) && has(l)))
 }
 
 /// Notes what host mode will do with each branch.
@@ -945,6 +973,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         command: String::new(),
         bare: is_bare,
         into: args.into.clone(),
+        from: args.base.clone(),
     };
     if !host && !env.ask.can_ask() {
         plan.wait_for_answers();
@@ -1378,6 +1407,8 @@ pub fn print(env: &Env, plan: &Plan, asking: bool, out: &mut Output) {
             let step = match &i.parent {
                 Some(p) if *p != i.target => format!("rebase onto {} once {p} lands, ", i.target),
                 _ if i.behind > 0 => format!("rebase onto {} ({} behind), ", i.target, i.behind),
+                // It takes what stays out off it.
+                _ if !i.leaves_out.is_empty() => format!("rebase onto {}, ", i.target),
                 _ => String::new(),
             };
             let last = if host { "push" } else { "fast-forward" };
@@ -1405,7 +1436,11 @@ pub fn print(env: &Env, plan: &Plan, asking: bool, out: &mut Output) {
         }
         commits(
             &i.leaves_out,
-            "leaves out, as it was only built on them",
+            if i.cut {
+                "leaves out, as its own work starts after them by `--base`"
+            } else {
+                "leaves out, as it was only built on them"
+            },
             out,
         );
         commits(

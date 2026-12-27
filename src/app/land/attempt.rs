@@ -945,7 +945,11 @@ fn conflict_hold(
             wt.map_or_else(|| format!("a checkout of {b}"), |w| w.display().to_string()),
             start.map_or("", |_| " (it leaves out the commits that aren't its own)")
         ),
-        format!("then: git paw land {}", arg(b)),
+        // By then git's log doesn't show what became of the rest.
+        match start.filter(|_| item.host.is_none()) {
+            Some(_) => format!("then: git paw land {} --base {}", arg(b), arg(&item.target)),
+            None => format!("then: git paw land {}", arg(b)),
+        },
         format!(
             "prompt for its agent: \"rebase {b} onto {onto} with `{how}` and resolve the conflicts in {}, keeping both sides' intent; run the quick checks and commit\"",
             names(&files)

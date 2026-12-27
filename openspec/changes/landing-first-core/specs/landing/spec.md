@@ -53,7 +53,7 @@ Of any other branch, local mode SHALL list the commits, say what came in, and as
 also with `--all`. On a no, and off a terminal, it SHALL leave out that branch and the ones built on it;
 off a terminal the reason SHALL name the command that lands all of it and the one that lands a part.
 `--base <commit>` SHALL land what the one named branch has after that commit, `--base <target>` all of
-it, and SHALL refuse, exiting 2, a commit that isn't there, has nothing in common with the branch, or
+it, and SHALL refuse, exiting 2, a commit that isn't there, isn't in the branch or its target, or
 leaves nothing of it. Host mode SHALL show the reasons in the plan and SHALL NOT ask. git-paw SHALL NOT
 guess whose a commit is from its content.
 
@@ -68,6 +68,32 @@ guess whose a commit is from its content.
 - **GIVEN** `feat/a` that merged `staging`, which has a commit `main` lacks
 - **WHEN** `git paw land --all` runs off a terminal, then `git paw land feat/a` at one, answered with no
 - **THEN** neither moves `main`, both list the commits, and the reason says that it merged `staging`
+
+#### Scenario: Squashed after a merge
+
+- **GIVEN** `feat/a` that merged `staging`, then `git reset --soft main` and one commit of it all
+- **WHEN** `git paw land feat/a` runs off a terminal
+- **THEN** it is left out, and the reason says that it merged `staging`
+
+#### Scenario: Work the target undid, merged in
+
+- **GIVEN** `feat/a` that landed and was reverted on `main`, and `feat/b`, which has a commit of its own
+  and then merged it
+- **WHEN** `git paw land feat/b` runs off a terminal
+- **THEN** it is left out, and the reason says that it holds work that `main` undid
+
+#### Scenario: A child moved onto a commit its parent dropped
+
+- **GIVEN** `feat/b` made from `feat/a` and rebased by hand onto its newer commit, which `feat/a` then
+  dropped with `git reset`
+- **WHEN** `git paw land feat/a feat/b` runs off a terminal
+- **THEN** `feat/a` lands and `feat/b` is left out
+
+#### Scenario: A `--base` the branch doesn't hold
+
+- **GIVEN** `feat/b` built on `feat/a`, whose commit was amended since
+- **WHEN** `git paw land feat/b --base feat/a` runs
+- **THEN** it exits 2 and says that `feat/a` isn't in `feat/b`
 
 #### Scenario: A yes is remembered
 
@@ -86,6 +112,12 @@ guess whose a commit is from its content.
 - **GIVEN** `feat/b` made with `git paw provision feat/b --from feat/a`
 - **WHEN** only `feat/b` is landed
 - **THEN** it lands without a question, and the plan lists the commits of `feat/a` as staying out
+
+#### Scenario: A child put on its landed parent
+
+- **GIVEN** that `feat/b`, put on the rebased `feat/a` with `git rebase feat/a`, and `feat/a` landed in an earlier run
+- **WHEN** `git paw land feat/b` runs off a terminal
+- **THEN** it lands with only its own commits
 
 #### Scenario: A child nobody has worked on
 
@@ -354,8 +386,8 @@ A merge commit on the branch that holds changes neither side made SHALL hold the
 files, since a rebase would drop them; any other merge commit SHALL be dropped by the rebase. When
 git refuses a rebase without a conflict, the hold SHALL say what git said. Only a commit whose exact
 change the target still holds SHALL drop out: one that differs in spacing, or that the target
-reverted, SHALL be applied, unless that very commit is in the target's history, and of two alike
-commits only as many as the target holds. A rebase or fast-forward SHALL NOT write over a file git
+reverted, SHALL be applied, unless that very commit is in the target's history or a landing put it
+there under another id, and of two alike commits only as many as the target holds. A rebase or fast-forward SHALL NOT write over a file git
 ignores: the branch SHALL be held naming it. One branch that can't be rebased or compared, such as
 one with no history in common or with a `git am` stopped in its worktree, SHALL be held and the
 others SHALL still land.

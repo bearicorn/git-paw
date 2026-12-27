@@ -58,7 +58,7 @@ the branches built on them. The [landing guide](user-guide/landing.md) walks thr
 | `--all` | Takes every branch a bare `land` would take, without asking whether to land them. In local mode it still asks at a terminal about a branch git-paw can't say was all made on it. |
 | `--dry-run` | Prints the plan and changes nothing. |
 | `--into <branch>` | Lands on this branch. With one branch it always applies; with several it moves only those that would land on the default branch, so a fix whose type lands on `release` still goes there. In host mode a stacked branch still targets its parent, unless you name only the child and it has no recorded parent yet. A branch held on the way or not reached before the run stopped, and a request already opened there, keep that target in later runs, until another `--into` moves them. Refuses with exit 2 when the branch doesn't exist (on the remote, in host mode). |
-| `--base <commit>` | Lands what the one branch you name has after this commit, and remembers it. Its target's name lands all of it. Refuses with exit 2 without exactly one branch name, for a commit that isn't there or has nothing in common with the branch, and when nothing of the branch would be left. |
+| `--base <commit>` | Lands what the one branch you name has after this commit, and remembers it. Its target's name lands all of it. Refuses with exit 2 without exactly one branch name, for a commit that isn't there or isn't in the branch, such as one its parent amended since, and when nothing of the branch would be left. |
 | `--force` | Lands a named branch although its worktree has untracked files, or its checks leave some, leaving them out. Tracked files its checks change are left out too when the branch is checked out nowhere; in its own worktree they still hold it. It never overrides another hold or a refusal. |
 | `--rewrite-remote` | Allows a force-push, with a lease, that rewrites commits on the remote copy git-paw didn't push, or a push that puts back commits someone took out of it. Without it, git-paw asks at a terminal before such a rewrite and skips the branch off one; a branch whose commits were taken out is held, at a terminal too. Commits the local branch lacks are never overwritten. |
 | `--json` | Prints one JSON document on stdout. |
@@ -136,14 +136,15 @@ committed config: read that config first in a repository you don't trust.
 |---|---|
 | `schema_version` | `1` |
 | `dry_run` | Whether this was a dry run. |
-| `plan` | `mode` (`local` or `host`), `base`, `items`, `left_out` (each `branch` and `reason`), `others` (other branches ahead of the base), `command` (the command that lands exactly this set) and `bare`. |
+| `plan` | `mode` (`local` or `host`), `base`, `items`, `left_out` (each `branch`, `reason` and `commits`: the ones to choose from when that is why it is left out, as in `items`), `others` (other branches ahead of the base), `command` (the command that lands exactly this set) and `bare`. |
 | `outcomes` | One per branch, in order: `branch`, `result`, `detail`, `tip`, `request` (its link), `files` (the ones that conflict or block it), `checks` (each failed check and its saved output, as `[name, path]` pairs) and `next` (the commands to run, and a prompt for the branch's agent). Empty for a dry run. |
 | `stopped_by` | The error that ended the landing early, with the rest of the plan not tried, or `null`. |
 
 Each item in `plan.items` has `branch`, `tip`, `branch_type`, `target`, `why`, `parent`, `named`,
 `ahead`, `behind`, `forecast` (`target_conflicts`, `collides_with`, `overlaps_with`,
-`conflict_paths`), `restack_after`, `carries` (unlanded branches it is built on that this landing leaves
-out, whose commits go along), `commits` (the ones that land, oldest first, each with `sha`, `author`,
+`conflict_paths`), `restack_after`, `carries` (branches whose commits go along: unlanded ones it is built
+on that this landing leaves out, and the one its type starts from, such as `main` for a fix that lands
+on `release`), `commits` (the ones that land, oldest first, each with `sha`, `author`,
 `at` in seconds since 1970 and `subject`), `leaves_out` (commits it was only built on, which stay out),
 `reverted` (its commits that landed there before and were undone or changed since: they stay out too),
 `asks` (why git-paw can't say all of it was made on it; empty when it can), `base` (the commit its
@@ -158,8 +159,8 @@ local mode it is `null`.
 |---|---|
 | 0 | Every branch landed, was pushed or is up to date, or only waits for a parent's request to merge. A dry run. |
 | 1 | An error, such as a failed git command or a config error, or a refusal after a branch was already landed or tried. |
-| 2 | Nothing attempted: a refusal above, a declined prompt, nothing to land on a real run, or a bare `land` that skipped every branch as in use. |
-| 3 | Ran but stopped short: a branch held, skipped as in use, or skipped at a no to rewriting its remote copy, or one you named left out because its target is missing, its name matches two types, or you said no to its commits. |
+| 2 | Nothing attempted: a refusal above, a declined prompt, nothing to land on a real run, every branch left out, or a bare `land` that skipped every branch as in use. |
+| 3 | Ran but stopped short: a branch held, skipped as in use, or skipped at a no to rewriting its remote copy, or, beside a branch that was tried, one you named left out because its target is missing, its name matches two types, or git-paw couldn't say that all of it was made on it, and you said no or there was no terminal to ask at. |
 | 129, 130, 143 | Stopped by `SIGHUP`, Ctrl-C or `SIGTERM`, after putting back each branch it had rebased. The output still lists what landed before that. |
 
 ## `git paw verify`
@@ -232,7 +233,7 @@ path is the last line it prints, so `cd "$(git paw provision feat/login | tail -
 | `--type <type>` | The branch type for `--name`. Needs `--name`. |
 | `--from <branch>` | Starts a new branch from this one, and notes that, so `land` lands only what the new one adds. Refuses when the new branch is there already, or this one isn't. |
 | `--remove <path>` | Undoes the setup of the worktree at this path: runs `on_remove`, unlinks shared folders, frees the port slot and drops git-paw's record. |
-| `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes or something `clean` would keep it for, and deletes the branch when git-paw created it, it has landed, on its own target or the default branch too unless `[land] keep_until_target` is `false`, and no others land on it. |
+| `--delete` | With `--remove`: also removes the worktree, refusing when it has uncommitted changes or something `clean` would keep it for, and deletes the branch when git-paw created it, it has landed, on its own target or the default branch too unless `[land] keep_until_target` is `false`, and no others land on it. As with [`clean`](#git-paw-clean), the branch can be brought back, for 30 days by default. |
 | `--json` | Prints one JSON document on stdout. |
 
 New worktrees go under `[worktree] location`, by default `.git-paw/worktrees/<id>`, where the id is
@@ -266,6 +267,8 @@ at git-paw's records and git's exclude file, waiting up to a minute for theirs.
 | `made_branch` | Whether git-paw created the branch. |
 | `set_up` | `copied`, `linked`, `env` (the `.env.local` values, as `[key, value]` pairs), `slot` and `hook_ran`. |
 | `removed` | Whether this was a `--remove`. |
+| `deleted_branch` | Whether `--delete` deleted the branch too. |
+| `bring_back` | How to bring that branch back, or `null`. |
 
 | Exit | When |
 |---|---|
@@ -354,8 +357,9 @@ branch has the work too; `[land] keep_until_target = false` cleans it at once, a
 or `--all`. A branch has landed when git-paw recorded it so, when its request merged (host mode asks `[land] state`, since a squash merge
 leaves the tip out of the target), or when its tip is in its target and it has commits of its own. A
 branch with commits since it landed has not landed, nor, unless you name it, has one held on its way
-to where `--into` sent it, until it gets there. In local mode neither has one whose landing you
-undid on the target. In host mode neither has one that merged into its parent after the parent itself
+to where `--into` sent it, until it gets there. In local mode neither has one whose landing you took
+off the target again, such as with `git reset`; one you reverted there has landed, and stays in the
+target's history. In host mode neither has one that merged into its parent after the parent itself
 had merged: the next `land` opens a new request for it. When the branch it landed on is gone, it has
 landed once the branch its type lands on, or the default branch, has its work. Until then `clean`
 keeps it, and in host mode says so; name it to give it up, which leaves the branch.
@@ -392,7 +396,8 @@ gate of a branch git-paw follows, and says how many commits' output went.
 
 The last commit of a branch it deletes stays for 30 days ([`keep_deleted_days`](configuration/README.md)),
 as `refs/paw/deleted/<when>/<branch>`, and the output names the command that brings the branch back,
-such as `git branch feat/x 1f3c2aa90b`. A later `clean` lets go of it.
+such as `git branch feat/x 1f3c2aa90b`. When you landed only a part of it with `land --base`, the branch
+as it was before that stays too, with a second command. A later `clean` lets go of both.
 
 **JSON.** Top-level keys:
 
@@ -564,8 +569,8 @@ Every command uses the same codes:
 |---|---|
 | `0` | Done. A `land` whose only branches left wait for a parent's request to merge also exits `0`. |
 | `1` | Error: a git or hook command failed, a config has an error, `doctor` found an error, `config check --strict` met a warning, or a `land` was refused partway, after it had landed or tried a branch. |
-| `2` | Nothing attempted: a refusal (a config git-paw refuses, a missing branch, a branch checked out in the main checkout), a declined prompt, a bare `land` that skipped every branch as in use, a removed command, or a usage error. |
-| `3` | Ran but stopped short: a branch held, skipped as in use, or skipped at a no to its `--rewrite-remote` prompt; a named branch left out although it has work to land; a failed `verify` check; something `clean` kept that should have gone. |
+| `2` | Nothing attempted: every branch left out, a refusal (a config git-paw refuses, a missing branch, a branch checked out in the main checkout), a declined prompt, a bare `land` that skipped every branch as in use, a removed command, or a usage error. |
+| `3` | Ran but stopped short: a branch held, skipped as in use, or skipped at a no to its `--rewrite-remote` prompt; a named branch left out although it has work to land, beside one that was tried; a failed `verify` check; something `clean` kept that should have gone. |
 | `129`, `130`, `143` | Stopped by `SIGHUP`, Ctrl-C (`SIGINT`) or `SIGTERM` (128 plus the signal number). `land` puts back each branch it rebased first, and `verify` removes its scratch worktree. |
 
 A config git-paw refuses is a version 2 file, a file with no `version`, or a newer version. Commands

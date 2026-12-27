@@ -18,6 +18,8 @@ pub struct Whose {
     pub lands: Vec<Commit>,
     /// Whether all it has that the target lacks is what it was built on.
     pub nothing: bool,
+    /// Whether a person said with `--base` where its own work starts.
+    pub cut: bool,
     /// The commits it was built on that stay out, and that no landing before
     /// its own brings.
     pub out: Vec<Commit>,
@@ -69,9 +71,23 @@ fn meant(env: &Env, target: &str, kind: Option<&str>) -> Result<Vec<String>> {
 }
 
 /// Where git-paw knows a branch to start: from the person's last answer, else
-/// from what `provision` noted.
+/// from what `provision` noted; none when another branch got the name since.
 pub fn known(env: &Env, b: &str) -> Result<Option<Known>> {
-    Ok(Starts::load(&*env.store)?.of.remove(b))
+    let Some(known) = Starts::load(&*env.store)?.of.remove(b) else {
+        return Ok(None);
+    };
+    let log = env.git.log_of(&head(b))?;
+    let named = |s: &Step| {
+        let from = s.why.strip_prefix("Branch: renamed refs/heads/")?;
+        from.split(' ').next().map(ToString::to_string)
+    };
+    let first = log.iter().find_map(named);
+    Ok(first.is_none_or(|name| name == b).then_some(known))
+}
+
+/// Whether that is what a person said with `--base` of a part of it.
+pub fn cut(known: &Known) -> bool {
+    known.base.is_some() && known.from.is_none()
 }
 
 /// The branch that a branch without any work of its own yet was made from.
@@ -98,6 +114,7 @@ fn started(env: &Env, b: &str, log: &[Step]) -> Result<Option<Known>> {
         base: Some(first.at.clone()),
         from: Some(from.into()),
         tip: first.at.clone(),
+        nth: 1,
     }))
 }
 
@@ -284,29 +301,25 @@ pub fn whose(
     let not = meant(env, target, kind)?;
     let log = env.git.log_of(&head(b))?;
     let known = match said {
+        Some(k) if k.nth == 0 => Some(k.now(&log)),
         Some(k) => Some(k),
         None => known(env, b)?,
     };
     let (base, from) = known
         .as_ref()
         .map_or((None, None), |k| (k.base.clone(), k.from.clone()));
-    let inside = |at: &Sha| {
-        not.iter()
-            .any(|n| env.git.is_ancestor(at, n).unwrap_or(false))
-    };
-    let mut parent = match from
-        .as_ref()
-        .filter(|_| base.as_ref().is_some_and(|at| !inside(at)))
-    {
+    let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
+    let outside = |at: &Sha| !not.iter().any(|n| within(at, n));
+    let mut parent = match from.as_ref().filter(|_| base.as_ref().is_some_and(outside)) {
         Some(p) => tips_of(env, p)?,
         None => Vec::new(),
     };
+    let still: Vec<Sha> = parent.first().into_iter().chain(beside).cloned().collect();
     parent.extend(beside.iter().cloned());
     let landed = landed(env, target, tip)?;
-    let mut tips = vec![tip.clone()];
-    tips.extend(log.iter().map(|s| s.at.clone()));
-    tips.extend(puts(&log).map(Into::into));
-    tips.extend(known.iter().map(|k| k.tip.clone()).chain(base));
+    let mut tips: Vec<Sha> = log.iter().map(|s| s.at.clone()).collect();
+    tips.extend([tip.clone()].into_iter().chain(puts(&log).map(Into::into)));
+    tips.extend(known.iter().map(|k| k.tip.clone()).chain(base.clone()));
     tips.extend(parent.iter().cloned());
     tips.extend(before.iter().map(|(at, _)| at.clone()));
     tips.extend(landed.iter().flat_map(had));
@@ -321,8 +334,7 @@ pub fn whose(
     let has = if parent.is_empty() && apart.is_empty() && from.is_none() {
         Vec::new()
     } else {
-        let there = both(env, target)?;
-        env.git.history(&there, std::slice::from_ref(tip))?
+        since(env, target, base, tip)?
     };
     // The commits of its own that landed by themselves aren't in `commits`.
     let mut made: Vec<Sha> = log.iter().map(|s| s.at.clone()).collect();
@@ -340,21 +352,28 @@ pub fn whose(
         there: &there,
         known: known.as_ref(),
         parent: &parent,
+        still: &still,
         apart,
     };
+    let kept: Vec<Sha> = (apart.iter().filter(|x| !undone.contains(x)))
+        .cloned()
+        .collect();
     let mut own = judge(facts(&apart));
     if own.lands.is_empty() && !undone.is_empty() {
         // With nothing else in it, it is there to bring that back.
-        let mut kept = apart.clone();
-        kept.retain(|sha| !undone.contains(sha));
         own = judge(facts(&kept));
         undone.clear();
+        apart = kept;
     }
     let here = |c: &&Commit| log.iter().any(|s| s.at == c.sha && worked(&s.why));
     if own.asks.is_empty() {
         let strange = commits.iter().filter(|c| c.merge() && !here(c));
         let (strange, at) = (strange.collect::<Vec<_>>(), (&**tip, own.base.as_deref()));
         own.asks.extend(odd_merge(env, &strange, at, &not)?);
+    }
+    if own.asks.is_empty() {
+        apart.retain(|x| within(x, tip) && !own.base.as_ref().is_some_and(|b| within(x, b)));
+        own.asks.extend(brought_back(env, target, &apart, &undone)?);
     }
     let undone = still_undone(env, target, tip, (&commits, &undone), &has)?;
     let its = commits.iter().chain(&there).filter(here);
@@ -368,21 +387,47 @@ pub fn whose(
         own.asks.push(MIXED.into());
         lands = above(env, target, tip, None)?.0;
     }
-    let stays =
-        |sha: &Sha| own.asks.is_empty() && own.all.contains(sha) && !own.lands.contains(sha);
+    let sure = own.asks.is_empty();
+    let stays = |sha: &Sha| sure && own.all.contains(sha) && !own.lands.contains(sha);
     lands.retain(|c| !c.merge() && !stays(&c.sha));
     under.extend((commits.iter().filter(|c| own.out.contains(&c.sha))).cloned());
-    if !own.asks.is_empty() {
-        under.clear();
-    }
+    under.retain(|_| sure);
     Ok(Whose {
         lands,
         nothing,
+        cut: known.as_ref().is_some_and(cut),
         out: under,
         undone,
         base: own.base,
         asks: own.asks,
     })
+}
+
+/// Why a rebase may bring back what `target` undid: work that landed there, `among`
+/// the branch's own, so that no start leaves it out.
+fn brought_back(env: &Env, target: &str, among: &[Sha], undone: &[Sha]) -> Result<Option<String>> {
+    let on = target_ref(env, target);
+    // A parent that was never sent has no copy there, and undid nothing.
+    if among.is_empty() || env.git.tip(&on)?.is_none() {
+        return Ok(None);
+    }
+    let now = env.git.merge_tree(&on, &on)?.tree;
+    for x in among {
+        let with = env.git.merge_tree(&on, x)?.tree;
+        if undone.contains(x) || with.is_some() && with != now {
+            let why = format!("it holds work that {target} undid, among its own");
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
+}
+
+/// The commits of `target` that `base` lacks, else `tip`: put on the target's copy
+/// of what it was built on, a branch has that too.
+fn since(env: &Env, target: &str, base: Option<Sha>, tip: &Sha) -> Result<Vec<Commit>> {
+    let there = |at: &Sha| env.git.tip(at).is_ok_and(|t| t.is_some());
+    let from = base.filter(there).unwrap_or_else(|| tip.clone());
+    env.git.history(&both(env, target)?, &[from])
 }
 
 /// Which of the commits `gone`, among `commits`, that `tip` holds `target` undid:
@@ -477,13 +522,13 @@ pub fn left_at(env: &Env, p: &str, local: &str) -> Result<Vec<Sha>> {
     Ok(found)
 }
 
-/// Whether all that happened to a branch since it was at `was` is that rebases
-/// moved it.
+/// Whether all that happened to a branch since it was at `was` is that git-paw
+/// moved it: a rebase by hand can change a commit too.
 pub fn only_rebased(log: &[Step], was: &str) -> bool {
     let at = log.iter().rposition(|s| s.at == was);
     at.is_some_and(|i| {
         let mut since = log[i + 1..].iter().map(|s| how(&s.why));
-        since.all(|h| matches!(h, How::Rebased(_) | How::Landing(_) | How::Moved))
+        since.all(|h| matches!(h, How::Landing(_) | How::Moved))
     })
 }
 

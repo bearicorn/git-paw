@@ -22,6 +22,25 @@ pub struct Known {
     pub from: Option<String>,
     /// The tip this was said of.
     pub tip: Sha,
+    /// Which line of its log at that tip this was: a reset can bring the branch
+    /// back there with more in its files.
+    pub nth: usize,
+}
+
+impl Known {
+    /// The line of the log it was said at.
+    fn line(&self, log: &[Step]) -> Option<usize> {
+        let mut at = (0..log.len()).filter(|i| log[*i].at == self.tip);
+        let last = at.clone().next_back();
+        at.nth(self.nth.max(1) - 1).or(last)
+    }
+
+    /// Notes that it is said now.
+    #[must_use]
+    pub fn now(self, log: &[Step]) -> Self {
+        let nth = log.iter().filter(|s| s.at == self.tip).count();
+        Known { nth, ..self }
+    }
 }
 
 /// What a line of a branch's log says happened.
@@ -97,7 +116,7 @@ pub struct Facts<'a> {
     pub tip: &'a str,
     /// Its target.
     pub target: &'a str,
-    /// The commits that only the target has.
+    /// The commits that the target has beside or after what it was built on.
     pub has: &'a [Commit],
     /// The tips that landings on it moved it to: what these brought is its own.
     pub brought: &'a [Sha],
@@ -105,9 +124,11 @@ pub struct Facts<'a> {
     pub there: &'a [Commit],
     /// What git-paw knows of it.
     pub known: Option<&'a Known>,
-    /// The tips that the branch it was made from has or had, the present one
-    /// first.
+    /// The tips that the branch it was made from has or had, and those it is on
+    /// that land elsewhere.
     pub parent: &'a [Sha],
+    /// Those of them that are still there.
+    pub still: &'a [Sha],
     /// The commits that land before it in the same landing, or landed under other
     /// ids.
     pub apart: &'a [Sha],
@@ -237,7 +258,8 @@ fn came_by(why: &str, target: &str) -> String {
         let onto = &onto[..onto.len().min(10)];
         format!("it was rebased onto {onto}, which has work {target} lacks")
     } else if let Some(x) = what.strip_prefix("merge ") {
-        format!("it merged {x}")
+        let id = x.len() >= 40 && x.bytes().all(|b| b.is_ascii_hexdigit());
+        format!("it merged {}", if id { &x[..10] } else { x })
     } else if starts("commit (merge)") {
         "it merged other work".into()
     } else if starts("pull") {
@@ -290,8 +312,16 @@ impl<'a> Walk<'a> {
             // git dropped what was before it, or it is the first there is.
             self.make(&first.at);
         }
-        let mut other = holds.iter().filter(|sha| self.graph.work(sha));
-        if other.any(|sha| !self.theirs.contains(sha) && !self.graph.among(sha, &self.own)) {
+        let other = |sha: &&&str| {
+            let known = self.theirs.contains(**sha) || self.graph.among(sha, &self.own);
+            self.graph.work(sha) && !known
+        };
+        let other: Vec<_> = holds.iter().filter(other).collect();
+        // Rebased together with the one under it, it has these by that one.
+        let now = self.graph.held([self.facts.tip]);
+        let left = !other.iter().any(|sha| now.contains(**sha));
+        let brings = self.facts.has.iter().chain(self.graph.all(&self.apart));
+        if !left || !lost(self.graph.all(other), brings).is_empty() {
             let from = made_from(self.facts.log).filter(|f| !known && *f != "HEAD");
             self.ask(match from {
                 Some(from) if from == target => {
@@ -303,7 +333,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn step(&mut self, was: &str, now: &'a Step) {
+    fn step(&mut self, before: &Step, now: &'a Step) {
+        let was = before.at.as_str();
         let how = how(&now.why);
         if self.facts.brought.contains(&now.at) {
             let came = self.graph.add(&now.at, &mut self.seen);
@@ -331,11 +362,20 @@ impl<'a> Walk<'a> {
         let ours = |x: &str| made && x == now.at || along && self.graph.among(x, &self.own);
         let mut came = self.graph.add(to, &mut self.seen);
         came.retain(|x| self.graph.work(x) && !self.theirs.contains(x) && !ours(x));
-        self.graph.add(&now.at, &mut self.seen);
+        let new = self.graph.add(&now.at, &mut self.seen);
+        if along || matches!(how, How::Rebased(_)) {
+            // A squash or a reword there keeps who made a commit and when.
+            let mine: BTreeSet<&str> = self.own.iter().map(|(by, _)| *by).collect();
+            let new = self.graph.all(&new).into_iter().map(Commit::key);
+            let same: Vec<_> = new.filter(|(by, _)| mine.contains(by)).collect();
+            self.own.extend(same);
+        }
         let old = self.graph.get(was);
         match how {
             How::Copied => self.ask("it is a copy of another branch".into()),
             How::Revert => self.ask("it reverts a commit".into()),
+            // What a merge made on it brought was asked about there.
+            How::Amend if old.is_some_and(Commit::merge) && worked(&before.why) => {}
             How::Amend if old.is_some_and(|c| c.merge() || !self.own.contains(&c.key())) => {
                 self.ask("a commit made elsewhere was amended on it".into());
             }
@@ -414,7 +454,7 @@ pub fn judge(facts: Facts<'_>) -> Own {
         theirs,
         apart,
     };
-    let since = known.and_then(|k| facts.log.iter().rposition(|s| s.at == k.tip));
+    let since = known.and_then(|k| k.line(facts.log));
     let steps = &facts.log[since.unwrap_or(0)..];
     match steps.first() {
         Some(first) if since.is_none() => w.begin(first, known.is_some()),
@@ -422,7 +462,7 @@ pub fn judge(facts: Facts<'_>) -> Own {
         _ => {}
     }
     for two in steps.windows(2) {
-        w.step(&two[0].at, &two[1]);
+        w.step(&two[0], &two[1]);
     }
     if steps.last().is_some_and(|s| s.at != facts.tip) {
         w.ask("git's log of it ends somewhere else than the branch".into());
@@ -454,10 +494,13 @@ pub fn judge(facts: Facts<'_>) -> Own {
     }
     if let Some(from) = known.and_then(|k| k.from.as_deref()) {
         // What nobody has any more may be what this one needs.
-        let now = w.graph.held(facts.parent.first().map(String::as_str));
+        let now = w.graph.held(facts.still.iter().map(String::as_str));
         let mut now = w.graph.all(now.union(&w.apart));
         now.extend(facts.has);
-        let on = w.graph.all(out.intersection(&under));
+        let on = w.graph.held(facts.parent.iter().map(String::as_str));
+        let on = w
+            .graph
+            .all(out.iter().filter(|x| under.contains(*x) || on.contains(*x)));
         if !lost(on, now).is_empty() {
             base = None;
             w.ask(format!(
@@ -518,6 +561,7 @@ mod tests {
             base: Some(base.into()).filter(|b: &String| !b.is_empty()),
             from: Some(from.into()).filter(|b: &String| !b.is_empty()),
             tip: tip.into(),
+            nth: 0,
         }
     }
 
@@ -541,6 +585,7 @@ mod tests {
             there: &[],
             known,
             parent: &parent,
+            still: &parent[..parent.len().min(1)],
             apart: &apart,
         })
     }
@@ -681,6 +726,7 @@ mod tests {
             there: &[],
             known: None,
             parent: &[],
+            still: &[],
             apart: &[],
         };
         assert_eq!(
@@ -743,6 +789,61 @@ mod tests {
         // A name used again tells nothing of the new branch.
         let again = on(&[("s1", "branch: Created from staging")], &["a1"], &[], &[]);
         assert_eq!(again.asks, ["it starts at s1, which has work main lacks"]);
+    }
+
+    #[test]
+    fn a_reset_to_where_it_started_hides_nothing_that_came_in() {
+        // `git reset --soft main` keeps the files of the merge.
+        let all = ["s1 m1", "b1 m1", "M b1 s1", "c1 m1"];
+        let steps = [
+            MADE,
+            ("b1", "commit: one"),
+            ("M", "merge staging: Merge made"),
+            ("m1", "reset: moving to main"),
+            ("c1", "commit: all"),
+        ];
+        let start = Known {
+            nth: 1,
+            ..known("m1", "main", "m1")
+        };
+        let o = of(&all, &steps, Some(&start), NONE);
+        assert_eq!(o.asks, ["it merged staging"]);
+        let without = [&steps[..2], &steps[3..]].concat();
+        assert!(of(&all, &without, Some(&start), NONE).asks.is_empty());
+        // Said after the reset, the answer is about all that came before.
+        let said = known("", "", "m1").now(&log(&steps[..4]));
+        assert_eq!(said.nth, 2);
+        assert!(of(&all, &steps, Some(&said), NONE).asks.is_empty());
+    }
+
+    #[test]
+    fn a_child_put_on_the_targets_copy_of_its_parent_needs_no_question() {
+        // The parent was rebased and landed as z1, and the child put on that.
+        let all = ["a1 m1", "b1 a1", "c1=b1 z1"];
+        let steps = [
+            ("a1", "branch: Created from feat/a"),
+            ("b1", "commit: one"),
+            ("c1", "rebase (finish): refs/heads/b onto z1"),
+        ];
+        let from_a = known("a1", "feat/a", "a1");
+        let o = of(
+            &all,
+            &steps,
+            Some(&from_a),
+            (&["z1", "a1"], &[], &["z1=a1 m2"]),
+        );
+        assert_eq!((o.asks.len(), o.lands), (0, vec!["c1".to_string()]));
+        // Made by hand, and moved together with the one that lands before it.
+        let all = ["a1 m1", "b1 a1", "z1=a1 m2", "c1=b1 z1"];
+        let along = [steps[0], steps[1], ("c1", "rewritten during rebase")];
+        let o = of(&all, &along, None, (&[], &["z1"], &[]));
+        assert_eq!((o.asks.len(), o.lands), (0, vec!["c1".to_string()]));
+        // Not when it still has the old copy.
+        let o = of(&all, &along[..2], None, (&[], &["z1"], &[]));
+        assert_eq!(
+            o.asks,
+            ["it was made from feat/a, which has work main lacks"]
+        );
     }
 
     #[test]

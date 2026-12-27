@@ -15,7 +15,7 @@ fn gated() -> Repo {
 }
 
 /// Writes a file in a worktree and commits it.
-fn put(r: &Repo, wt: &std::path::Path, file: &str, text: &str) {
+pub fn put(r: &Repo, wt: &std::path::Path, file: &str, text: &str) {
     std::fs::write(wt.join(file), text).unwrap();
     r.git_in(wt, &["add", file]);
     r.git_in(wt, &["commit", "-q", "-m", file]);
@@ -7224,7 +7224,7 @@ fn the_plan_names_a_colleagues_branch_that_is_only_on_the_remote() {
 }
 
 #[test]
-fn a_branch_that_was_on_main_before_release_is_done() {
+fn a_branch_solved_by_hand_after_main_had_it_goes_by_name_only() {
     let r = gated();
     let f = Fakes::default();
     let lines = |nine: &str, ten: &str| format!("1\n2\n{nine}\n{ten}\n");
@@ -7247,8 +7247,12 @@ fn a_branch_that_was_on_main_before_release_is_done() {
     by_hand(&a, &["rebase", "--continue"]);
     let (_, doc) = land(&r, &f, &args(&["feat/a"]));
     assert_eq!(results(&doc), ["landed"], "{doc}");
-    assert_eq!(row_of(&r, &f, "feat/a")["next"], "git paw clean feat/a");
+    // git's log says the same of a conflict solved there and of new work.
+    let next = row_of(&r, &f, "feat/a")["next"].to_string();
+    assert!(next.contains("git paw land feat/a --into main"), "{next}");
     clean(&r, &f);
+    assert!(exists(&r, "feat/a"));
+    clean_named(&r, &f, &["feat/a"]);
     assert!(!exists(&r, "feat/a"));
 }
 

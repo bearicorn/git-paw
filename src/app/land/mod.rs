@@ -264,7 +264,8 @@ fn agreed(env: &Env, args: &LandArgs, plan: &mut Plan, out: &mut Output) -> Resu
     }
     for i in &plan.items {
         if let Some(said) = &i.said {
-            Starts::note(env, &i.branch, said.clone())?;
+            let log = env.git.log_of(&own::head(&i.branch))?;
+            Starts::note(env, &i.branch, said.clone().now(&log))?;
         }
     }
     let n = plan.items.len();

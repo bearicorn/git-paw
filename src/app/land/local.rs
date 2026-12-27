@@ -116,7 +116,7 @@ fn one<'e>(
     if old != item.tip {
         // The plan, and an answer to it, are about the commits it had then.
         let why = "it got other commits since the plan was made; land again";
-        return Ok(Outcome::held(b, why));
+        return Ok(Outcome::in_use(b, why));
     }
     let target_ref = format!("refs/heads/{}", item.target);
     let Some(target_tip) = env.git.tip(&target_ref)? else {

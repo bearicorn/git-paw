@@ -107,6 +107,12 @@ folder of such a branch's worktree is gone, the rest of its setup SHALL still be
 - **WHEN** `git paw clean` runs
 - **THEN** `feat/b` stays
 
+#### Scenario: A branch changed by hand since `main` had it
+
+- **GIVEN** a branch that landed on `main`, was changed with `git rebase -i` and then landed on `staging`
+- **WHEN** `git paw clean` runs
+- **THEN** the branch stays, and the output names the commands that land it on `main` and that remove it
+
 #### Scenario: A worktree deleted by hand
 
 - **GIVEN** a provisioned, unlanded branch whose worktree folder was deleted
@@ -246,7 +252,8 @@ and on the remote when it lands itself. A remote copy that couldn't be deleted S
 
 When git-paw deletes a branch it SHALL keep the branch's last commit under `refs/paw/deleted/` for `[land]
 keep_deleted_days` days (default 30, `0` for not at all) and SHALL print the command that brings the
-branch back. `clean` SHALL let go of older ones and say of how many.
+branch back. Of a branch landed in part with `--base` it SHALL keep the whole one as well, with a command
+for that. `clean` SHALL let go of older ones and say of how many.
 
 #### Scenario: Brought back
 

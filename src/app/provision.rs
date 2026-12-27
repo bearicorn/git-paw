@@ -26,6 +26,16 @@ struct Doc<'a> {
     made_branch: bool,
     set_up: &'a SetUp,
     removed: bool,
+    #[serde(flatten)]
+    gone: &'a Gone,
+}
+
+/// What a `--delete` did with the branch.
+#[derive(Default, Serialize)]
+struct Gone {
+    deleted_branch: bool,
+    /// How to bring it back.
+    bring_back: Option<String>,
 }
 
 /// Runs `provision`.
@@ -57,7 +67,7 @@ pub fn run(env: &Env, args: &ProvisionArgs, out: &mut Output) -> Result<Exit> {
     };
     if let Some(copy) = remote_copy(env, &branch)? {
         let from = copy.trim_start_matches("refs/remotes/");
-        if args.name.is_some() {
+        if args.name.is_some() || args.from.is_some() {
             return Err(PawError::refused(format!(
                 "{from} is there already, so {branch} isn't new: take another name, or set up that one with `git paw provision {}` (`git fetch --prune` first if the remote no longer has it)",
                 crate::util::arg(&branch)
@@ -66,7 +76,7 @@ pub fn run(env: &Env, args: &ProvisionArgs, out: &mut Output) -> Result<Exit> {
         out.note(&format!("{branch} starts from {from}, the remote's copy"));
     }
     let (rec, done) = provision_branch(env, &branch, kind, args.from.as_deref())?;
-    report(&rec, &done, false, out);
+    report(&rec, &done, None, out);
     Ok(Exit::Done)
 }
 
@@ -128,6 +138,7 @@ fn new_start(env: &Env, kind: Option<&str>, from: Option<&str>) -> Result<(Strin
         base: Some(at.clone()),
         from: Some(base.clone()),
         tip: at,
+        nth: 1,
     });
     Ok((at.unwrap_or(base), known))
 }
@@ -280,7 +291,7 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
                     ..WorktreeRec::default()
                 },
                 &SetUp::default(),
-                true,
+                Some(&Gone::default()),
                 out,
             );
             return Ok(Exit::Done);
@@ -306,7 +317,7 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
     let landed = super::clean::is_landed(env, &rec.branch, Some(&rec), false)?;
     let landed = landed.ok().flatten();
     tear_down(env, &rec, delete, Some(&[]))?;
-    let mut deleted_branch = None;
+    let mut gone = Gone::default();
     if delete {
         let tip = env.tip_of(&rec.branch)?;
         let followed = BranchRec::load(&*env.store, &rec.branch)?;
@@ -321,7 +332,8 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
             && done()?
         {
             super::land::note_landed(env, &followed, at, on)?;
-            deleted_branch = Some(super::deleted::delete(env, &rec.branch, at)?);
+            gone.bring_back = super::deleted::delete(env, &rec.branch, at)?;
+            gone.deleted_branch = true;
             super::clean::drop_record(env, followed, true, tip, false)?;
         }
     }
@@ -330,15 +342,15 @@ fn remove(env: &Env, path: &str, delete: bool, out: &mut Output) -> Result<Exit>
         rec.path, rec.branch
     ));
     if delete {
-        out.line(&match deleted_branch {
-            Some(back) => {
-                let back = back.map(|b| format!("; {b}")).unwrap_or_default();
-                format!("deleted the worktree and its branch, which had landed{back}")
-            }
-            None => "deleted the worktree; kept the branch (not landed on its own target, not made by git-paw, or others land on it)".into(),
+        out.line(&if gone.deleted_branch {
+            let back = gone.bring_back.as_ref();
+            let back = back.map(|b| format!("; {b}")).unwrap_or_default();
+            format!("deleted the worktree and its branch, which had landed{back}")
+        } else {
+            "deleted the worktree; kept the branch (not landed on its own target, not made by git-paw, or others land on it)".into()
         });
     }
-    report(&rec, &SetUp::default(), true, out);
+    report(&rec, &SetUp::default(), Some(&gone), out);
     Ok(Exit::Done)
 }
 
@@ -346,8 +358,8 @@ fn canon(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
-fn report(rec: &WorktreeRec, done: &SetUp, removed: bool, out: &mut Output) {
-    if !removed {
+fn report(rec: &WorktreeRec, done: &SetUp, gone: Option<&Gone>, out: &mut Output) {
+    if gone.is_none() {
         let mut parts = Vec::new();
         if !done.copied.is_empty() {
             parts.push(format!("copied {}", done.copied.join(", ")));
@@ -388,7 +400,8 @@ fn report(rec: &WorktreeRec, done: &SetUp, removed: bool, out: &mut Output) {
         made_worktree: rec.made_worktree,
         made_branch: rec.made_branch,
         set_up: done,
-        removed,
+        removed: gone.is_some(),
+        gone: gone.unwrap_or(&Gone::default()),
     });
 }
 
