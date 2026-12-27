@@ -139,6 +139,7 @@ fn new_start(env: &Env, kind: Option<&str>, from: Option<&str>) -> Result<(Strin
         from: Some(base.clone()),
         tip: at,
         nth: 1,
+        on: None,
     });
     Ok((at.unwrap_or(base), known))
 }

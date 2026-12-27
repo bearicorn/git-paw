@@ -157,6 +157,18 @@ impl Starts {
         Ok(read(store, "starts.json")?.unwrap_or_default())
     }
 
+    /// Forgets the one of a branch that git-paw deleted: the next one with its name
+    /// is another.
+    pub fn forget(env: &Env, b: &str) -> Result<()> {
+        let store = &*env.store;
+        let _lock = store.lock("starts", SHORT_TURN)?;
+        let mut all = Self::load(store)?;
+        if all.of.remove(b).is_some() {
+            write(store, "starts.json", &all)?;
+        }
+        Ok(())
+    }
+
     /// Notes one, and drops those of branches that are gone.
     pub fn note(env: &Env, b: &str, known: Known) -> Result<()> {
         let store = &*env.store;

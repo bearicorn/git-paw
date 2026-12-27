@@ -260,7 +260,7 @@ legend says.
 | Worktrees | Linked git worktrees, one per branch or task, plus scratch ones | v0.24.0 |
 
 In the git folder git-paw writes only exclude entries, `refs/paw/held/` refs for failed gates,
-`refs/paw/deleted/` refs for the last commits of branches it deleted and, with `[guards] provisioned`, per-worktree config; that needs `extensions.worktreeConfig`
+`refs/paw/deleted/` refs for the last commits of branches it deleted, `refs/paw/left-out/` ones for a branch as it was before `land --base` left a part of it out, and, with `[guards] provisioned`, per-worktree config; that needs `extensions.worktreeConfig`
 set in the repository's own config, which guards turn on.
 
 ## Components
@@ -421,6 +421,7 @@ set in the repository's own config, which guards turn on.
 | `args.rs`, `output.rs` | The arguments of each command as plain values, and `Output`, which prints text or one JSON document; `cli/` fills them in and `app/` uses them, so `app/` never reaches into `cli/` | v0.24.0 |
 | `config/` | Parse and merge the three layers with provenance, presets as data, templates expanded to argument lists, unknown-key and version checks, and what became of each version 2 key (`v2`) | v0.24.0 |
 | `core/land` | Targets, stacks, the order, what to do with a branch and its request in host mode, whether a branch has landed, the exit code | v0.24.0 |
+| `core/own` | Whose commits a branch holds: what it would land, what stays out and why to ask, from git's log of the branch and git-paw's note | v0.24.0 |
 | `core/requests` | A request's state in its one form, and which of a branch's requests is its own | v0.24.0 |
 | `core/forecast` | Collisions from merge-tree results | v0.24.0 |
 | `core/ticks` | Conflicts made only of ticks, and the file that keeps every tick | v0.24.0 |
@@ -879,7 +880,7 @@ symlink. Rules for every file:
 | `land/<target>.journal.json` | `land`, before its first rebase | per branch: worktree, old tip, rebased tip and phase, so the next `land` or `doctor --fix` puts back what a killed one left. A branch with commits, edits or a rebase of your own since is never reset: git-paw marks its rebases in git's reflog as `git-paw rebase`, and undoes no other. The target's lock says whether that `land` still runs |
 | `verify/<commit>.json`, `verify/<commit>/<check>.log` | `verify`, `land` | when the first command started, each check's result (pass, fail or timeout), time taken, the argument lists it ran with, and its output. `clean` drops those over 30 days old, except a followed branch's last gate |
 | `landed.json` | `land`, and `clean` or `provision --remove --delete` for a merge they are the first to see; from v0.25.0 the loop | branch, task, tip, the tip before its rebase and the commit that rebase started after, target, whether that was its parent, how it landed and when. A child landed later is rebased without the ones of those it has |
-| `starts.json` | `provision`, and `land` after a yes to its question or with `--base` | per branch: the commit its own work starts after, the branch it was made from, and the tip that was true for. A note whose branch is gone goes with the next write |
+| `starts.json` | `provision`, and `land` after a yes to its question or with `--base` | per branch: the commit its own work starts after, the branch it was made from, the tip that was true for and which line of the branch's log that was, and for an answer the target it was given for. A note goes with its branch: when git-paw deletes that, else with the next write |
 | `given-up.json` | `clean` | each branch you gave up before it landed, with its tip then: a bare `land` in local mode leaves it out while it is there |
 | `usage.jsonl` | `land`, one line per run that landed, opened or updated something | time, mode, branches landed, requests opened and updated |
 | `notices.json` | any command | when each once-a-day warning was last shown |
@@ -938,10 +939,10 @@ the person's own login opened it from a commit git-paw pushed. git-paw then pick
 ### The landing order
 
 A branch is stacked on another when the other's tip is in its history and the other is ahead of the
-base, or when it holds commits made on a branch that has moved on since; its parent is the nearest
-such branch, and a child always lands after its parent. One built on several, by merging them, lands
-after all of them. Branches named land in the order named, moved only to keep a child after its
-parent. A bare or `--all` land orders the rest by, in turn: no conflict with its target before a
+base, or when it was made from the other or rebased onto it and that one still has those commits; its
+parent is the nearest such branch, and a child always lands after its parent. One built on several, by
+merging them, lands after all of them. Branches named land in the order named, moved only to keep a child
+after its parent. A bare or `--all` land orders the rest by, in turn: no conflict with its target before a
 conflict, fewer branches it collides with, fewer conflicting paths, then the branch name.
 
 Two branches collide when one in-memory `git merge-tree --write-tree` of their tips conflicts in
@@ -987,8 +988,8 @@ the only per-OS code in v0.24.0, and it sits in `adapters/`.
 |---|---|
 | `0` | Done. A `land` whose only branches left wait for a parent's request to merge also exits `0`. |
 | `1` | Error, including `config check --strict` failing on a warning, and a `land` refused after it landed or tried a branch. |
-| `2` | Nothing attempted: a refused config, a declined plan prompt, every branch skipped as in use, a removed command, a missing role. |
-| `3` | Ran but stopped short: a held branch or task, a branch skipped as in use or at a no to rewriting its remote copy, a named branch left out, something `clean` kept that should have gone, a failed `verify` check (a failure the base shares says `base broken`). |
+| `2` | Nothing attempted: a refused config, a declined plan prompt, every branch left out or skipped as in use, a removed command, a missing role. |
+| `3` | Ran but stopped short: a held branch or task, a branch skipped as in use or at a no to rewriting its remote copy, a named branch left out beside one that was tried, something `clean` kept that should have gone, a failed `verify` check (a failure the base shares says `base broken`). |
 | `4` | `git paw wait` only: something needs the orchestrator (v0.25.0). |
 | `129`, `130`, `143` | `land` or `verify` stopped by `SIGHUP`, Ctrl-C or `SIGTERM`: `land` puts back what it rebased first, `verify` removes its scratch worktree. |
 

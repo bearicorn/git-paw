@@ -175,15 +175,19 @@ impl SystemGit {
         finished(args, self.waiting(&self.dir, args, limit, true)?)
     }
 
+    /// This git, with `name` in the log entries it writes: they tell what git-paw
+    /// did to a branch from what a person did.
+    fn signing(&self, name: &str) -> SystemGit {
+        let mut git = SystemGit::new(&self.dir);
+        (git.env, git.signals) = (self.env.clone(), self.signals.clone());
+        git.env.push(("GIT_REFLOG_ACTION".into(), name.into()));
+        git
+    }
+
     /// Runs a rebase. One stopped for taking too long failed like one git
     /// itself gave up: only this branch is held for it.
     fn run_rebase(&self, wt: &Path, args: &[&str], limit: Duration) -> Result<RebaseOutcome> {
-        // Its log entries carry git-paw's name, which tells its own rebase
-        // from one a person started.
-        let mut git = SystemGit::new(&self.dir);
-        (git.env, git.signals) = (self.env.clone(), self.signals.clone());
-        git.env.push(("GIT_REFLOG_ACTION".into(), REBASE.into()));
-        match git.waiting(wt, args, limit, true) {
+        match self.signing(REBASE).waiting(wt, args, limit, true) {
             Ok(out) => self.rebase_result(wt, &out),
             Err(PawError::Failed(why)) => Ok(RebaseOutcome::Failed(why)),
             Err(e) => Err(e),
@@ -525,8 +529,16 @@ impl Git for SystemGit {
 
     fn show_file(&self, rev: &str, path: &str) -> Result<Option<String>> {
         let spec = format!("{rev}:{path}");
-        let out = self.raw(&self.dir, &["show", &spec])?;
-        Ok((out.code == 0).then_some(out.stdout))
+        let show = ["show", &spec];
+        let out = self.raw(&self.dir, &show)?;
+        if out.code != 0 {
+            // It may be there, and git unable to read it.
+            let there = self.raw(&self.dir, &["rev-parse", "--verify", "--quiet", &spec])?;
+            if there.code == 1 {
+                return Ok(None);
+            }
+        }
+        finished(&show, out).map(Some)
     }
 
     fn changed_paths(&self, a: &str, b: &str) -> Result<Vec<String>> {
@@ -734,7 +746,8 @@ impl Git for SystemGit {
     }
 
     fn reset_keep(&self, wt: &Path, rev: &str) -> Result<()> {
-        self.run_in(wt, &["reset", "--quiet", "--keep", rev])
+        let git = self.signing("git-paw");
+        git.run_in(wt, &["reset", "--quiet", "--keep", rev])
             .map(|_| ())
     }
 
@@ -1098,6 +1111,22 @@ mod tests {
         r.git(&["merge", "-q", "--no-edit", "-S", "main"]);
         let known = [r.tip("main")];
         assert_eq!(git.under_merges_of("feat/a", &known).unwrap(), at);
+    }
+
+    #[test]
+    fn a_file_git_cant_read_is_not_a_file_that_isnt_there() {
+        let r = crate::testing::Repo::new();
+        let git = SystemGit::new(&r.dir);
+        let read = |rev: &str, path: &str| git.show_file(rev, path);
+        assert_eq!(read("main", "README.md").unwrap().unwrap(), "hello\n");
+        assert_eq!(read("main", "no/such.txt").unwrap(), None);
+        assert_eq!(read("no-such-branch", "README.md").unwrap(), None);
+        // As in a clone without the files, when its remote can't be reached.
+        let blob = r.git(&["rev-parse", "main:README.md"]);
+        let at = r.dir.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+        std::fs::remove_file(at).unwrap();
+        let why = read("main", "README.md").unwrap_err().to_string();
+        assert!(why.contains("main:README.md"), "{why}");
     }
 
     #[test]

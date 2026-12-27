@@ -342,7 +342,7 @@ type Layer = (
     std::result::Result<Option<String>, std::io::Error>,
 );
 
-fn read_layers(git: &dyn Git, from: &LoadFrom<'_>, base: Option<&Base>) -> Result<Vec<Layer>> {
+fn read_layers(git: &dyn Git, from: &LoadFrom<'_>, base: Option<&Base>) -> Vec<Layer> {
     let read = |p: &Path| match std::fs::read_to_string(p) {
         Ok(t) => Ok(Some(t)),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
@@ -352,15 +352,16 @@ fn read_layers(git: &dyn Git, from: &LoadFrom<'_>, base: Option<&Base>) -> Resul
         (Some(f), _) => (f.display().to_string(), read(f)),
         (None, Some(b)) => (
             format!("{}:{REPO_FILE}", b.name),
-            Ok(git.show_file(&b.rev, REPO_FILE)?),
+            git.show_file(&b.rev, REPO_FILE)
+                .map_err(|e| std::io::Error::other(e.to_string())),
         ),
         (None, None) => (format!("<no default branch>:{REPO_FILE}"), Ok(None)),
     };
-    Ok(vec![
+    vec![
         ("user", from.user.display().to_string(), read(&from.user)),
         ("repository", repo.0, repo.1),
         ("local", from.local.display().to_string(), read(&from.local)),
-    ])
+    ]
 }
 
 /// Checks each parsed layer's version and findings, and merges the usable ones.
@@ -449,7 +450,7 @@ pub fn load(git: &dyn Git, from: &LoadFrom<'_>) -> Result<Loaded> {
 
     let mut parsed = Vec::new();
     let mut present = Vec::new();
-    for (layer, loc, text) in read_layers(git, from, base.as_ref())? {
+    for (layer, loc, text) in read_layers(git, from, base.as_ref()) {
         present.push(!matches!(text, Ok(None)));
         let value = match text {
             Ok(None) => None,

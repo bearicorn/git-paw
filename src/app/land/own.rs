@@ -6,7 +6,7 @@ use super::{has_still, type_target};
 use crate::app::Env;
 use crate::app::records::{Landed, LandedRec, Starts};
 use crate::core::own::{
-    Facts, How, Known, MIXED, between, held_by, how, judge, lost, made_from, worked,
+    Facts, How, Known, MIXED, Own, between, held_by, how, judge, lost, made_from, worked,
 };
 use crate::error::{PawError, Result};
 use crate::ports::{Commit, Sha, Step};
@@ -14,7 +14,8 @@ use crate::ports::{Commit, Sha, Step};
 /// What a branch would land.
 #[derive(Debug, Clone, Default)]
 pub struct Whose {
-    /// The commits that land, oldest first.
+    /// The commits that land, oldest first; a merge only when it holds changes of its
+    /// own and wasn't made on the branch.
     pub lands: Vec<Commit>,
     /// Whether all it has that the target lacks is what it was built on.
     pub nothing: bool,
@@ -77,12 +78,13 @@ pub fn known(env: &Env, b: &str) -> Result<Option<Known>> {
         return Ok(None);
     };
     let log = env.git.log_of(&head(b))?;
-    let named = |s: &Step| {
-        let from = s.why.strip_prefix("Branch: renamed refs/heads/")?;
-        from.split(' ').next().map(ToString::to_string)
-    };
-    let first = log.iter().find_map(named);
-    Ok(first.is_none_or(|name| name == b).then_some(known))
+    Ok(known.is_of(b, &log).then_some(known))
+}
+
+/// As [`known`], for a landing on `target`: an answer for another says nothing here.
+fn known_for(env: &Env, b: &str, target: &str) -> Result<Option<Known>> {
+    let here = |k: &Known| k.on.as_ref().is_none_or(|on| on == target);
+    Ok(known(env, b)?.filter(here))
 }
 
 /// Whether that is what a person said with `--base` of a part of it.
@@ -115,6 +117,7 @@ fn started(env: &Env, b: &str, log: &[Step]) -> Result<Option<Known>> {
         from: Some(from.into()),
         tip: first.at.clone(),
         nth: 1,
+        on: None,
     }))
 }
 
@@ -278,10 +281,10 @@ fn reverted(env: &Env, on: &str, tip: &str) -> Result<Vec<Commit>> {
     env.git.each(&gone)
 }
 
-/// Where `b` starts by the log, for one that lands after `parent`, which it was
-/// made from.
-pub fn after(env: &Env, b: &str, parent: &str) -> Result<Option<Known>> {
-    if known(env, b)?.is_some() {
+/// Where `b` starts by the log, for one that lands on `target` after `parent`, which
+/// it was made from.
+pub fn after(env: &Env, b: &str, parent: &str, target: &str) -> Result<Option<Known>> {
+    if known_for(env, b, target)?.is_some() {
         return Ok(None);
     }
     let from = started(env, b, &env.git.log_of(&head(b))?)?;
@@ -303,7 +306,7 @@ pub fn whose(
     let known = match said {
         Some(k) if k.nth == 0 => Some(k.now(&log)),
         Some(k) => Some(k),
-        None => known(env, b)?,
+        None => known_for(env, b, target)?,
     };
     let (base, from) = known
         .as_ref()
@@ -366,11 +369,12 @@ pub fn whose(
         apart = kept;
     }
     let here = |c: &&Commit| log.iter().any(|s| s.at == c.sha && worked(&s.why));
-    if own.asks.is_empty() {
-        let strange = commits.iter().filter(|c| c.merge() && !here(c));
-        let (strange, at) = (strange.collect::<Vec<_>>(), (&**tip, own.base.as_deref()));
-        own.asks.extend(odd_merge(env, &strange, at, &not)?);
-    }
+    let strange = commits.iter().filter(|c| c.merge() && !here(c));
+    let strange: Vec<_> = strange.map(|c| &c.sha).collect();
+    // An answer was about the ones there were by then as well.
+    let said = known.as_ref().filter(|k| k.from.is_none());
+    let old = |sha: &Sha| said.is_some_and(|k| within(sha, &k.tip));
+    let odd = odd_merges(env, &commits, &strange, (tip, &not), &mut own, old)?;
     if own.asks.is_empty() {
         apart.retain(|x| within(x, tip) && !own.base.as_ref().is_some_and(|b| within(x, b)));
         own.asks.extend(brought_back(env, target, &apart, &undone)?);
@@ -380,7 +384,9 @@ pub fn whose(
     let its: Vec<_> = its.map(Commit::key).collect();
     let base = own.base.as_ref().filter(|_| own.asks.is_empty());
     let (mut lands, mut under) = above(env, target, tip, base)?;
-    let nothing = base.is_some() && lands.is_empty();
+    // Made on it, it may have landed with another branch.
+    let made = commits.iter().any(|c| here(&c) && within(&c.sha, tip));
+    let nothing = base.is_some() && lands.is_empty() && !made;
     under.retain(|c| !commits.contains(c));
     // A rebase keeps who made a commit and when.
     if under.iter().any(|c| its.contains(&c.key())) {
@@ -389,7 +395,7 @@ pub fn whose(
     }
     let sure = own.asks.is_empty();
     let stays = |sha: &Sha| sure && own.all.contains(sha) && !own.lands.contains(sha);
-    lands.retain(|c| !c.merge() && !stays(&c.sha));
+    lands.retain(|c| (!c.merge() || odd.contains(&c.sha)) && !stays(&c.sha));
     under.extend((commits.iter().filter(|c| own.out.contains(&c.sha))).cloned());
     under.retain(|_| sure);
     Ok(Whose {
@@ -469,28 +475,39 @@ fn above(
     Ok((own, under))
 }
 
-/// Why a merge made elsewhere may bring work: it holds what a clean merge of
-/// its parents wouldn't.
-fn odd_merge(
+/// The ones of these `merges` that a branch would land and that hold what a clean
+/// merge of their parents wouldn't. One that isn't `old` is a reason to ask.
+fn odd_merges(
     env: &Env,
-    merges: &[&Commit],
-    (tip, base): (&str, Option<&str>),
-    not: &[String],
-) -> Result<Option<String>> {
-    let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
-    let held = |c: &&&Commit| within(&c.sha, tip) && !base.is_some_and(|b| within(&c.sha, b));
-    if !merges.iter().any(|c| held(&c)) {
-        return Ok(None);
+    commits: &[Commit],
+    merges: &[&Sha],
+    (tip, not): (&Sha, &[String]),
+    own: &mut Own,
+    old: impl Fn(&Sha) -> bool,
+) -> Result<Vec<Sha>> {
+    let above = |base: &[Sha]| -> Result<Vec<Sha>> {
+        let mut odd = between(commits, std::slice::from_ref(tip), base);
+        odd.retain(|sha| merges.contains(&sha));
+        if !odd.is_empty() {
+            let own = env.git.own_merges(tip, not)?;
+            odd.retain(|sha| own.iter().any(|(x, _)| x == sha));
+        }
+        Ok(odd)
+    };
+    // After a yes, what it was built on lands too.
+    let sure = own.asks.is_empty();
+    let base = if sure { own.base.as_slice() } else { &[] };
+    let mut odd = above(base)?;
+    if let Some(sha) = odd.iter().find(|sha| !old(sha)) {
+        let at = super::short(sha);
+        own.asks.push(format!(
+            "the merge commit {at}, which wasn't made on it, holds changes of its own"
+        ));
+        if sure {
+            odd = above(&[])?;
+        }
     }
-    let own = env.git.own_merges(tip, not)?;
-    let odd = merges
-        .iter()
-        .filter(held)
-        .find(|c| own.iter().any(|(sha, _)| *sha == c.sha));
-    Ok(odd.map(|c| {
-        let at = super::short(&c.sha);
-        format!("the merge commit {at}, which wasn't made on it, holds changes of its own")
-    }))
+    Ok(odd)
 }
 
 /// Whether `now` still has each commit of `old`, but for those of `not`, amended

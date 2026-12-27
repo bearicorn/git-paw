@@ -20,7 +20,7 @@ pub struct LandArgs {
     pub into: Option<String>,
     /// Land only what the one named branch has after this commit, such as the
     /// last one of the branch it was made from; its target's name lands all of
-    /// it. git-paw remembers it for that branch.
+    /// it. git-paw remembers it for that branch and target.
     #[arg(long, value_name = "COMMIT")]
     pub base: Option<String>,
     /// Land a named branch despite untracked files in its worktree. They stay

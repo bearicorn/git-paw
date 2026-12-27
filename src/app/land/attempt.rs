@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::plan::{Item, lasting, targets};
+use super::plan::{Item, lasting, targets, with_base};
 use super::{Outcome, hold, short};
 use crate::app::Env;
 use crate::app::checks::{GateInput, GateRun, run_gate};
@@ -504,7 +504,7 @@ pub(super) fn prepare<'a, 'e>(
                 stop_on_signal(env)?;
                 let o = match stop {
                     Stop::Conflict(files, start) => {
-                        conflict_hold(item, files, a.own(), name, start.as_deref())
+                        conflict_hold(env, item, files, a.own(), name, start.as_deref())
                     }
                     Stop::Git(why) => {
                         Outcome::held(b, format!("git couldn't rebase it onto {name}: {why}"))
@@ -926,6 +926,7 @@ fn gate_hold(
 
 /// The hold for a conflict; `start` is the commit its own work starts after.
 fn conflict_hold(
+    env: &Env,
     item: &Item,
     files: Vec<String>,
     wt: Option<&Path>,
@@ -947,7 +948,7 @@ fn conflict_hold(
         ),
         // By then git's log doesn't show what became of the rest.
         match start.filter(|_| item.host.is_none()) {
-            Some(_) => format!("then: git paw land {} --base {}", arg(b), arg(&item.target)),
+            Some(_) => format!("then: {}", with_base(env, item, &arg(&item.target))),
             None => format!("then: git paw land {}", arg(b)),
         },
         format!(

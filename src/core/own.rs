@@ -25,6 +25,9 @@ pub struct Known {
     /// Which line of its log at that tip this was: a reset can bring the branch
     /// back there with more in its files.
     pub nth: usize,
+    /// The target a person said it for: what a branch would land depends on that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
 }
 
 impl Known {
@@ -33,6 +36,21 @@ impl Known {
         let mut at = (0..log.len()).filter(|i| log[*i].at == self.tip);
         let last = at.clone().next_back();
         at.nth(self.nth.max(1) - 1).or(last)
+    }
+
+    /// Whether it was said of the branch `b` with this log, and not of another that
+    /// had its name before.
+    pub fn is_of(&self, b: &str, log: &[Step]) -> bool {
+        let since = match self.line(log) {
+            Some(at) => &log[at + 1..],
+            None if shortened(log) => log,
+            None => return false,
+        };
+        let renamed = |s: &Step| {
+            let from = s.why.strip_prefix("Branch: renamed refs/heads/")?;
+            from.split(' ').next().map(|was| was == b)
+        };
+        since.iter().find_map(renamed).unwrap_or(true)
     }
 
     /// Notes that it is said now.
@@ -95,6 +113,16 @@ pub fn how(why: &str) -> How<'_> {
 pub fn worked(why: &str) -> bool {
     let made = ["commit", "cherry-pick", "revert", "am:"];
     made.iter().any(|p| why.starts_with(p)) || why.contains(": Merge made by")
+}
+
+/// Whether git let go of the first lines of a branch's log: it starts with
+/// something that only happens to a branch that is there.
+fn shortened(log: &[Step]) -> bool {
+    let moves = ["rebase", "reset", "merge", "git-paw"];
+    log.first().is_none_or(|s| {
+        let made = s.why.starts_with("commit (initial)");
+        !made && (worked(&s.why) || moves.iter().any(|m| s.why.starts_with(m)))
+    })
 }
 
 /// The branch or commit a branch's log says it was made from, or from a commit of.
@@ -561,7 +589,7 @@ mod tests {
             base: Some(base.into()).filter(|b: &String| !b.is_empty()),
             from: Some(from.into()).filter(|b: &String| !b.is_empty()),
             tip: tip.into(),
-            nth: 0,
+            ..Known::default()
         }
     }
 
@@ -953,5 +981,19 @@ mod tests {
             (&["c1", "a1"], &[], &["a1"]),
         );
         assert_eq!(o.asks, ["the work it was built on is mixed with its own"]);
+    }
+
+    #[test]
+    fn two_commits_of_one_second_are_two() {
+        let one = |sha: &str, subject: &str| Commit {
+            sha: sha.into(),
+            by: "ada 1700000000".into(),
+            subject: subject.into(),
+            ..Commit::default()
+        };
+        let (first, second) = (one("a1", "first"), one("a2", "second"));
+        assert_eq!(lost([&first, &second], [&first]), [&second]);
+        let reworded = one("a3", "second, better");
+        assert!(lost([&second], [&reworded]).is_empty());
     }
 }

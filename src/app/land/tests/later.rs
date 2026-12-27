@@ -2358,12 +2358,8 @@ fn a_branch_at_an_older_commit_of_another_has_nothing_to_land_beside_it() {
     assert_eq!(doc["outcomes"][0]["branch"], "feat/b", "{doc}");
     let left = &doc["plan"]["left_out"][0];
     assert_eq!(left["branch"], "feat/a", "{doc}");
-    assert!(
-        left["reason"]
-            .as_str()
-            .unwrap()
-            .starts_with("nothing to land")
-    );
+    let why = left["reason"].as_str().unwrap();
+    assert!(why.starts_with("nothing to land: all it has"), "{doc}");
 }
 
 #[test]

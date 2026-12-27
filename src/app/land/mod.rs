@@ -248,13 +248,14 @@ fn agreed(env: &Env, args: &LandArgs, plan: &mut Plan, out: &mut Output) -> Resu
             i.base = None;
             i.said = Some(Known {
                 tip: i.tip.clone(),
+                on: Some(i.target.clone()),
                 ..Known::default()
             });
             return None;
         }
         Some(format!(
-            "you said no to landing all of it; to land only what comes after one of its commits: git paw land {} --base <commit>",
-            arg(&i.branch)
+            "you said no to landing all of it; to land only what comes after one of its commits: {}",
+            plan::with_base(env, i, "<commit>")
         ))
     });
     stop_on_signal(env)?;
@@ -265,6 +266,11 @@ fn agreed(env: &Env, args: &LandArgs, plan: &mut Plan, out: &mut Output) -> Resu
     for i in &plan.items {
         if let Some(said) = &i.said {
             let log = env.git.log_of(&own::head(&i.branch))?;
+            let on = plan::target_ref(env, &i.target);
+            let part = |at: &Sha| !env.git.is_ancestor(at, &on).unwrap_or(false);
+            if said.base.as_ref().is_some_and(part) {
+                crate::app::deleted::keep_whole(env, &i.branch, &i.tip)?;
+            }
             Starts::note(env, &i.branch, said.clone().now(&log))?;
         }
     }

@@ -69,7 +69,8 @@ pub struct Item {
     /// Unlanded branches it is built on that this landing doesn't take, and whose
     /// commits go along with it.
     pub carries: Vec<String>,
-    /// The commits that land, oldest first, without merge commits.
+    /// The commits that land, oldest first; a merge only when it was made elsewhere
+    /// and holds changes of its own.
     pub commits: Vec<Commit>,
     /// The commits it was built on that stay out.
     pub leaves_out: Vec<Commit>,
@@ -192,13 +193,14 @@ impl Plan {
 
     /// Leaves out the branches that need an answer when nobody can give one, and
     /// says how to.
-    fn wait_for_answers(&mut self) {
+    fn wait_for_answers(&mut self, env: &Env) {
         self.leave_out(&mut |i| {
-            let (b, target) = (arg(&i.branch), arg(&i.target));
             (!i.asks.is_empty()).then(|| {
                 format!(
-                    "{}. To land all of it: git paw land {b} --base {target}; to land only what comes after one of these commits: git paw land {b} --base <commit>",
-                    i.why_ask()
+                    "{}. To land all of it: {}; to land only what comes after one of these commits: {}",
+                    i.why_ask(),
+                    with_base(env, i, &arg(&i.target)),
+                    with_base(env, i, "<commit>")
                 )
             })
         });
@@ -215,6 +217,21 @@ impl Plan {
             command.extend(["--into".to_string(), arg(into)]);
         }
         self.command = command.join(" ");
+    }
+}
+
+/// The command that lands a branch with this `--base`, on the target it has now.
+pub fn with_base(env: &Env, i: &Item, base: &str) -> String {
+    let config = &env.loaded.config;
+    let main = env.loaded.base_name().unwrap_or_default();
+    let own = |kind: Option<String>| config.land_target(kind.as_deref(), &main);
+    // A name of two types has no target of its own.
+    let goes = matches!(env.kind_of(&i.branch), Ok(Ok(kind)) if own(kind.clone()) == i.target);
+    let command = format!("git paw land {} --base {base}", arg(&i.branch));
+    if goes {
+        command
+    } else {
+        format!("{command} --into {}", arg(&i.target))
     }
 }
 
@@ -589,6 +606,25 @@ fn stacks(
     Ok(stack)
 }
 
+/// The commit that `rev` names for the branch at `tip`: a branch, or a commit of
+/// that one by its short id, goes before a tag of that name, which anybody can push.
+fn named(env: &Env, rev: &str, tip: &str) -> Result<Option<Sha>> {
+    let end = ["~", "^", "@{"].iter().filter_map(|s| rev.find(s)).min();
+    let (name, rest) = rev.split_at(end.unwrap_or(rev.len()));
+    for full in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
+        if env.git.tip(&full)?.is_some() {
+            return env.git.tip(&format!("{full}{rest}"));
+        }
+    }
+    if name.len() >= 7 {
+        let its = env.git.commits(tip, &[])?;
+        if let Some(sha) = its.iter().find(|sha| sha.starts_with(name)) {
+            return env.git.tip(&format!("{sha}{rest}"));
+        }
+    }
+    env.git.tip(rev)
+}
+
 /// The commit `--base` names, as what it says of the branch: its own work comes
 /// after that one.
 fn said(env: &Env, args: &LandArgs) -> Result<Option<Known>> {
@@ -599,10 +635,10 @@ fn said(env: &Env, args: &LandArgs) -> Result<Option<Known>> {
         let why = "`--base` says where one branch starts: name that branch, and only that one";
         return Err(PawError::refused(why));
     };
-    let Some(at) = env.git.tip(&format!("{rev}^{{commit}}"))? else {
+    let tip = env.tip_of(b)?.unwrap_or_default();
+    let Some(at) = named(env, rev, &tip)? else {
         return Err(PawError::refused(format!("no commit `{rev}` for --base")));
     };
-    let tip = env.tip_of(b)?.unwrap_or_default();
     let base = env.git.merge_base(&at, &tip)?;
     // Its target's name means all of it, also when they have nothing in common.
     let mut there = vec![target_ref(env, &type_target(env, b)?)];
@@ -614,7 +650,8 @@ fn said(env: &Env, args: &LandArgs) -> Result<Option<Known>> {
             .any(|t| env.git.is_ancestor(&at, t).unwrap_or(false));
     if !all && base.as_ref() != Some(&at) {
         let why = format!(
-            "{rev} isn't in {b}, so it can't be its --base: name one of its commits, as `git log {b}` lists them"
+            "{rev} isn't in {b}, so it can't be its --base: name one of its commits, as `git log {}` lists them",
+            arg(b)
         );
         return Err(PawError::refused(why));
     }
@@ -654,7 +691,7 @@ fn read_commits(env: &Env, items: &mut [Item], said: Option<&Known>) -> Result<(
         if let Some(p) = i.parent.as_ref().filter(|_| start.is_none())
             && ahead.iter().any(|x| x.branch == *p)
         {
-            start = after(env, &i.branch, p)?;
+            start = after(env, &i.branch, p, &i.target)?;
         }
         let w = whose(
             env,
@@ -669,7 +706,10 @@ fn read_commits(env: &Env, items: &mut [Item], said: Option<&Known>) -> Result<(
         (i.commits, i.leaves_out, i.base) = (w.lands, w.out, w.base);
         i.asks = if long { Vec::new() } else { w.asks };
         only_tried(env, i)?;
-        i.said = said.cloned();
+        i.said = said.cloned().map(|k| Known {
+            on: Some(i.target.clone()),
+            ..k
+        });
         add_undone(i, w.undone);
     }
     Ok(())
@@ -976,7 +1016,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         from: args.base.clone(),
     };
     if !host && !env.ask.can_ask() {
-        plan.wait_for_answers();
+        plan.wait_for_answers(env);
     }
     plan.name_all();
     Ok(plan)

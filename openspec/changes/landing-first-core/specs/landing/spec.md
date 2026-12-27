@@ -46,16 +46,20 @@ branch others land on SHALL need no question for what it holds.
 
 A child git-paw made SHALL land only its own commits, as long as its parent or the target has the ones
 it was built on, and so SHALL a branch git-paw itself put on another target first. One with no commit
-of its own SHALL NOT count as landed. A yes and `--base` SHALL be remembered until something else comes
-into the branch.
+of its own SHALL NOT count as landed. In local mode a yes and `--base` SHALL be remembered for the target
+they were given for, until something else comes into the branch; for another target git-paw SHALL ask
+again. What was said of a deleted branch SHALL NOT count for a new one with its name.
 
 Of any other branch, local mode SHALL list the commits, say what came in, and ask once at a terminal,
 also with `--all`. On a no, and off a terminal, it SHALL leave out that branch and the ones built on it;
-off a terminal the reason SHALL name the command that lands all of it and the one that lands a part.
+off a terminal the reason SHALL name the command that lands all of it and the one that lands a part, on
+the target the branch goes to in this landing. A merge commit made elsewhere that holds changes of its
+own SHALL be listed with the commits that land and named as a reason.
 `--base <commit>` SHALL land what the one named branch has after that commit, `--base <target>` all of
 it, and SHALL refuse, exiting 2, a commit that isn't there, isn't in the branch or its target, or
-leaves nothing of it. Host mode SHALL show the reasons in the plan and SHALL NOT ask. git-paw SHALL NOT
-guess whose a commit is from its content.
+leaves nothing of it. A branch or a commit of that branch SHALL go before a tag of the same name. Host
+mode SHALL show the reasons in the plan and SHALL NOT ask. git-paw SHALL NOT guess whose a commit is from
+its content.
 
 #### Scenario: Made on the branch
 
@@ -100,6 +104,24 @@ guess whose a commit is from its content.
 - **GIVEN** that `feat/a`, held by its gate after a yes
 - **WHEN** it gets a commit that fixes the gate and lands again, off a terminal
 - **THEN** it lands without a question
+
+#### Scenario: A yes for another target
+
+- **GIVEN** `feat/a` on `staging`, on top of a commit `main` lacks, that landed there after a yes
+- **WHEN** `git paw land feat/a --into main` runs off a terminal
+- **THEN** `main` doesn't move, and the reason comes with the list of commits `main` would get
+
+#### Scenario: The command for a branch sent elsewhere
+
+- **GIVEN** `feat/a`, which git-paw can't say was all made on it
+- **WHEN** `git paw land feat/a --into staging` runs off a terminal, then either command it printed
+- **THEN** `feat/a` lands on `staging`, and `main` doesn't move
+
+#### Scenario: A name used again
+
+- **GIVEN** a yes for `feat/a`, deleted since, and a new `feat/a` made from `staging`
+- **WHEN** `git paw land feat/a` runs off a terminal
+- **THEN** it is left out
 
 #### Scenario: A part of a branch
 

@@ -1199,6 +1199,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_listed_file_written_again_while_it_asks_keeps_the_worktree() {
+        let r = Repo::new();
+        r.config(GATED);
+        let f = Fakes::default();
+        let wt = provisioned(&r, &f);
+        land(&r, &f);
+        let to = wt.join("scratch.txt");
+        let write = move || {
+            std::fs::write(&to, "more\n").unwrap();
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+            let file = std::fs::File::options().write(true).open(&to).unwrap();
+            file.set_modified(later).unwrap();
+        };
+        f.ask.0.borrow_mut().meanwhile = Some(std::rc::Rc::new(write));
+        let (exit, said) = yes_to_losing(&r, &f, &wt);
+        assert_eq!(exit, Exit::StoppedShort, "{said}");
+        let now = std::fs::read_to_string(wt.join("scratch.txt")).unwrap();
+        assert_eq!(now, "more\n", "{said}");
+    }
+
     /// Cleans the landed `feat/x`; the branch's last commit and what was said.
     fn cleaned(r: &Repo, f: &Fakes) -> (String, String) {
         provisioned(r, f);

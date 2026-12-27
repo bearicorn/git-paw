@@ -10,8 +10,8 @@ pushed, held refs and records) without ever losing work that hasn't landed.
 `git paw clean [--json]` SHALL remove the worktree of every branch that has landed, and delete the
 branch only when git-paw created it. A branch has landed when git-paw recorded it so, its request
 merged, or its tip is in the target and it holds work of its own; commits made since SHALL make it
-count as not landed, and so SHALL undoing its landing on a local target, and a merge into a parent that
-had already merged, whether or not `land` recorded either. When the branch it landed on is gone, the one its
+count as not landed, and so SHALL taking its landing off a local target, as with `git reset`, and a merge
+into a parent that had already merged, whether or not `land` recorded either. When the branch it landed on is gone, the one its
 type lands on and the default branch SHALL decide, in host mode after asking the remote; what landed before
 under the gone branch's name SHALL count only for the work it held then. A branch whose work neither has SHALL
 stay with the reason, exiting 3, unless it is named, which gives it up and keeps the branch. A branch that stays SHALL keep
@@ -252,14 +252,21 @@ and on the remote when it lands itself. A remote copy that couldn't be deleted S
 
 When git-paw deletes a branch it SHALL keep the branch's last commit under `refs/paw/deleted/` for `[land]
 keep_deleted_days` days (default 30, `0` for not at all) and SHALL print the command that brings the
-branch back. Of a branch landed in part with `--base` it SHALL keep the whole one as well, with a command
-for that. `clean` SHALL let go of older ones and say of how many.
+branch back. Of a branch landed in part with `--base` it SHALL keep the branch as it was before each such
+landing as well, from that landing until as many days after the branch is deleted, with a command for each.
+`clean` SHALL let go of older ones and say of how many.
 
 #### Scenario: Brought back
 
 - **GIVEN** a landed branch that `git paw clean` deleted
 - **WHEN** the command it printed runs, after a `git gc`
 - **THEN** the branch is back at its last commit
+
+#### Scenario: Two parts left out
+
+- **GIVEN** a branch landed twice with `--base`, each time leaving a commit out
+- **WHEN** `git paw clean` deletes it 40 days later, and `git gc` runs
+- **THEN** its output has a command for each, and both bring the commit back
 
 #### Scenario: After a month
 

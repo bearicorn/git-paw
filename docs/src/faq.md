@@ -30,9 +30,9 @@ names the version it found.
 git-paw keeps its records per folder, so a clone at a new path starts without them. Take them along
 before you land or clean anything there, since the copy replaces what is new. When the folder
 kept its name, `git paw doctor` finds the old ones and prints the steps to keep them. After a rename it
-can't tell, so do the same by hand: run `git worktree repair`, copy the `branches` folder, `landed.json`
-and `given-up.json`, those there are, from the old name's folder in `~/.local/state/git-paw/` into the new
-name's, and run `git paw provision <branch>` for each worktree.
+can't tell, so do the same by hand: run `git worktree repair`, copy the `branches` folder, `landed.json`,
+`starts.json` and `given-up.json`, those there are, from the old name's folder in `~/.local/state/git-paw/`
+into the new name's, and run `git paw provision <branch>` for each worktree.
 
 ## Landing
 
@@ -74,7 +74,9 @@ and writes `.git-paw/config.toml` there, runs commands from there, and `land` mo
 
 The plan says why on its `left out:` line. The usual reasons: it failed on this very commit before,
 you gave it up with `git paw clean`, someone else opened its request, or it follows a copy on the remote that git-paw didn't push first,
-which is also how a branch you pushed yourself looks. Name it to land it.
+which is also how a branch you pushed yourself looks. Name it to land it. One that git-paw can't say was all
+made on it waits for your answer also when you name it: see
+[whose commits land](user-guide/landing.md#whose-commits-land).
 
 ### Why is a branch held when its tests passed in the worktree?
 

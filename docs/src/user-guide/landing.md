@@ -78,8 +78,8 @@ A bare land leaves out:
 - a branch whose name matches two types: land it with `--into <branch>`.
 
 Name a branch to land it although it is someone else's or held unchanged. A branch you name is still
-left out when its target is missing or its name matches two types; the other branches land, and the
-run exits 3.
+left out when its target is missing, its name matches two types or git-paw can't say that [all of it was
+made on it](#whose-commits-land) and nobody is there to ask; the other branches land, and the run exits 3.
 
 After the plan, git-paw lists the other branches ahead of the base and the command that names them.
 In host mode this matters on the first day: git-paw follows no branch yet, so name the ones to push.
@@ -132,6 +132,7 @@ Under each line the plan lists the commits that land (`lands:`), and those that 
 
 - `leaves out, as it was only built on them`: its parent's commits, for a child git-paw made, or what
   `staging` had when git-paw put the branch there.
+- `leaves out, as its own work starts after them by --base`: what you left out yourself.
 - `leaves out, as they landed on main and were undone or changed there since`: if they were reverted,
   revert that to bring them back. git-paw knows a revert by the line `This reverts commit …` that git
   writes in its message.
@@ -183,7 +184,8 @@ Land all 2 commits of feat/search? [y/N]
   since is refused. The plan lists what stays out, and `git paw clean` prints
   how to bring that back.
 
-git-paw remembers the answer until something else comes into the branch. When your commits and others'
+git-paw remembers the answer until something else comes into the branch, and for that target only: a yes for
+`staging` says nothing about `main`, which may lack more of what the branch holds. When your commits and others'
 are mixed so that no single start fits, put them in order first with `git rebase -i main`, or answer yes.
 
 With nobody at a terminal, also in `--dry-run`, such a branch is left out, and the reason holds both
@@ -812,8 +814,8 @@ keeps the branch. To stop following a branch that won't land, name it: `git paw 
 removes its worktree and keeps the branch, and a `git paw land` without names leaves it out.
 
 For 30 days after it deletes a branch, the branch's last commit stays in the repository, and the output
-names the command that brings it back, such as `git branch feat/x 1f3c2aa90b`.
-[`keep_deleted_days`](../configuration/README.md) changes how long; `0` keeps nothing.
+names the command that brings it back, such as `git branch feat/x 1f3c2aa90b`, and one for what you left
+out of it with `--base`. [`keep_deleted_days`](../configuration/README.md) changes how long; `0` keeps nothing.
 
 It also drops check results and their saved output once they are 30 days old, except those of the
 last gate of a branch git-paw follows.
