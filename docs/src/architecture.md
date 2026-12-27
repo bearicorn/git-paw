@@ -260,7 +260,7 @@ legend says.
 | Worktrees | Linked git worktrees, one per branch or task, plus scratch ones | v0.24.0 |
 
 In the git folder git-paw writes only exclude entries, `refs/paw/held/` refs for failed gates,
-`refs/paw/deleted/` refs for the last commits of branches it deleted, `refs/paw/left-out/` ones for a branch as it was before `land --base` left a part of it out, and, with `[guards] provisioned`, per-worktree config; that needs `extensions.worktreeConfig`
+`refs/paw/deleted/` refs for the last commits of branches it deleted and what `land --base` left out of branches that are gone, `refs/paw/left-out/` ones for a branch as it was before `land --base` left a part of it out, and, with `[guards] provisioned`, per-worktree config; that needs `extensions.worktreeConfig`
 set in the repository's own config, which guards turn on.
 
 ## Components

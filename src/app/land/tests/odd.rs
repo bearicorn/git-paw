@@ -168,10 +168,17 @@ fn a_worktree_switched_to_another_branch_stays() {
 
 #[test]
 fn branches_that_move_a_submodule_apart_collide_and_leave_the_others_alone() {
+    // git takes the second name for a pattern.
+    for lib in ["lib", ":!lib"] {
+        two_that_move_a_submodule(lib);
+    }
+}
+
+fn two_that_move_a_submodule(lib: &str) {
     let (r, f) = (gated(), Fakes::default());
     let to = |b: &str, digit: &str| {
         r.git(&["checkout", "-q", "-B", b]);
-        let entry = format!("160000,{},lib", digit.repeat(40));
+        let entry = format!("160000,{},{lib}", digit.repeat(40));
         r.git(&["update-index", "--add", "--cacheinfo", &entry]);
         r.git(&["commit", "-q", "-m", b]);
     };

@@ -136,7 +136,7 @@
         worktree's record for `clean` to run `on_remove`, and leaves a running `land` alone.
   - [x] m. The usage log has one line per `land` that counts, and `doctor` prints them per week and
         project.
-- [ ] 10.1 `just verify` passes; production lines under 12k: now 16,473, over by the fixes under 10.2 ah to
+- [ ] 10.1 `just verify` passes; production lines under 12k: now 16,518, over by the fixes under 10.2 ah to
       gx and by 11, against v0.23.0's 87,025. Trim it or raise the limit before the release.
       Both are counted the same way: the lines in `src/` that aren't blank, comments included, without
       `#[cfg(test)]` modules, `tests.rs`, `tests/` folders and `testing.rs`.

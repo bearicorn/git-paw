@@ -496,6 +496,7 @@ fn clean_one(
     let made_branch = wt.is_some_and(|w| w.made_branch);
     let lasts = lasting(env, &b)?;
     let mut remote_left = false;
+    let left = super::deleted::left_out(env, &b)?;
     if landed {
         remote_left = !lasts && !drop_remote(env, &rec, &mut d)?;
         if lasts {
@@ -508,7 +509,7 @@ fn clean_one(
                 .any(|w| [&w.branch, &w.stopped].contains(&&Some(b.clone())));
             if checked_out {
                 d.keep(&format!(
-                    "the branch, checked out elsewhere; delete it with `git branch -d {q}` once free"
+                    "the branch, checked out elsewhere; delete it with `git branch -d {q}` once free{left}"
                 ));
             } else if env.tip_of(&b)? != tip {
                 // The host took its time over the remote copy.
@@ -528,7 +529,6 @@ fn clean_one(
                 ),
                 _ => String::new(),
             };
-            let left = super::deleted::left_out(env, &b)?;
             d.keep(&format!(
                 "the branch, which git-paw didn't create; delete it with `git branch -D {q}`{first}{left}"
             ));

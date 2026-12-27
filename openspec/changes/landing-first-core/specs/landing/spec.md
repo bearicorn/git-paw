@@ -57,7 +57,8 @@ the target the branch goes to in this landing. A merge commit made elsewhere tha
 own SHALL be listed with the commits that land and named as a reason.
 `--base <commit>` SHALL land what the one named branch has after that commit, `--base <target>` all of
 it, and SHALL refuse, exiting 2, a commit that isn't there, isn't in the branch or its target, or
-leaves nothing of it. A branch or a commit of that branch SHALL go before a tag of the same name. Host
+leaves nothing of it. A branch here or a commit of that branch SHALL go before a tag or a branch only the
+remote has of the same name, and `HEAD` SHALL be the one where the command runs. Host
 mode SHALL show the reasons in the plan and SHALL NOT ask. git-paw SHALL NOT guess whose a commit is from
 its content.
 
@@ -127,7 +128,13 @@ its content.
 
 - **GIVEN** `feat/a`, whose first commit `--base` left out in a landing its gate held, and whose others were dropped with `git reset --hard`
 - **WHEN** `git paw land feat/a` runs, then `git paw clean`
-- **THEN** it is left out as having nothing to land, and `clean` keeps it
+- **THEN** it is left out as having nothing to land, with the command that lands that commit, and `clean` keeps it
+
+#### Scenario: `HEAD` as the start
+
+- **GIVEN** a clone with `feat/a` checked out, in the main checkout or in a worktree made by hand, on top of a commit somebody else made
+- **WHEN** `git paw land feat/a --base HEAD~1` runs there
+- **THEN** `main` gets the last commit of `feat/a` and not the other one
 
 #### Scenario: A name used again
 

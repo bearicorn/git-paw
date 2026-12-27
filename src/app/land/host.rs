@@ -1223,6 +1223,14 @@ pub struct HostStep {
 
 /// Notes on `item` which commits its request will show, and which stay out.
 fn note_commits(env: &Env, item: &mut Item, l: &Look, moves: bool) -> Result<()> {
+    let kind = item.branch_type.as_deref();
+    let (to, said) = ((l.target.as_str(), kind), item.said.clone());
+    if matches!(l.action, HostAction::FastForward { .. }) {
+        // The same landing can rebase it after that.
+        let w = whose(env, (&item.branch, &l.local), to, (&[], &[]), said)?;
+        (item.cut, item.base) = (w.cut, w.base);
+        return Ok(());
+    }
     let HostAction::Push { rebase, .. } = &l.action else {
         return Ok(());
     };
@@ -1246,8 +1254,6 @@ fn note_commits(env: &Env, item: &mut Item, l: &Look, moves: bool) -> Result<()>
     not.extend(item.base.clone());
     item.commits = env.git.history(std::slice::from_ref(&l.local), &not)?;
     item.commits.retain(|c| !c.merge());
-    let kind = item.branch_type.as_deref();
-    let (to, said) = ((l.target.as_str(), kind), item.said.clone());
     let w = whose(env, (&item.branch, &l.local), to, (&[], &[]), said)?;
     item.cut = w.cut;
     item.empty = w.nothing && item.base.is_none() && l.rec.pushed.is_empty();

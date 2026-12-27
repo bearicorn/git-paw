@@ -5,7 +5,7 @@ use super::host::{clean, exists, provision};
 use super::later::{by_hand, put};
 use super::*;
 use crate::app::records::Starts;
-use crate::args::{CleanArgs, ProvisionArgs};
+use crate::args::{CleanArgs, ProvisionArgs, StatusArgs};
 
 fn gated() -> Repo {
     let r = Repo::new();
@@ -992,6 +992,8 @@ fn all_that_several_bases_left_out_can_be_brought_back_after_a_clean() {
                 r.git(&["cat-file", "-e", at]);
             }
             assert_eq!(said.matches("feat/a.whole").count() > 0, day == 0, "{said}");
+            // Each under its own name, so that both commands work.
+            assert_eq!(said.contains("feat/a.whole2 "), part && day == 0, "{said}");
             // The next branch with its name has none of them.
             assert!(r.git(&["for-each-ref", "refs/paw/left-out"]).is_empty());
         }
@@ -1081,7 +1083,8 @@ fn a_branch_with_such_a_merge_lands_with_the_command_that_was_printed() {
 
 #[test]
 fn a_base_goes_by_the_branch_or_the_commit_and_not_by_a_tag_of_that_name() {
-    for how in ["branch", "before it", "id", "remote copy", "only there"] {
+    let all = "branch, before it, id, remote copy, only there";
+    for how in all.split(", ") {
         let (r, f) = (gated(), Fakes::default());
         r.branch("theirs", "one-of-theirs.txt", "1\n");
         commit_on(&r, "theirs", "theirs.txt");
@@ -1100,12 +1103,45 @@ fn a_base_goes_by_the_branch_or_the_commit_and_not_by_a_tag_of_that_name() {
             _ => ("origin/theirs", "origin/theirs"),
         };
         r.git(&["update-ref", &format!("refs/tags/{tag}"), "main"]);
+        if how != "only there" && how != "remote copy" {
+            r.git(&["update-ref", &format!("refs/remotes/origin/{tag}"), "main"]);
+        }
         let (_, doc) = land(&r, &f, &base("feat/a", at));
         // One before a tag on `main` is refused.
         assert_eq!(results(&doc), ["landed"], "{how}: {doc}");
         let files = on_main(&r);
         assert!(!files.contains("one-of-theirs.txt"), "{how}: {files}");
         assert_eq!(files.contains("theirs.txt"), how == "before it", "{files}");
+    }
+}
+
+#[test]
+fn head_as_a_base_is_the_one_where_the_command_runs() {
+    for (at, elsewhere) in [
+        ("HEAD~1", false),
+        ("@{1}", false),
+        ("HEAD~1", true),
+        ("@~1", true),
+        ("@{1}", true),
+    ] {
+        let (r, f) = (gated(), Fakes::default());
+        r.branch("feat/a", "theirs.txt", "1\n");
+        commit_on(&r, "feat/a", "a.txt");
+        // As every clone has it.
+        r.git(&["update-ref", "refs/remotes/origin/HEAD", "main"]);
+        commit_on(&r, "main", "since.txt");
+        let mut env = r.env(&f);
+        if elsewhere {
+            env.cwd = r.tmp.path().join("mine");
+            r.git(&["worktree", "add", "-q", env.cwd.to_str().unwrap(), "feat/a"]);
+        } else {
+            r.git(&["checkout", "-q", "feat/a"]);
+        }
+        let (mut out, cap) = json();
+        run(&env, &base("feat/a", at), &mut out).unwrap();
+        let files = on_main(&r);
+        assert!(!files.contains("theirs.txt"), "{at}: {}", cap.stdout());
+        assert!(files.contains("a.txt"), "{at}: {}", cap.stdout());
     }
 }
 
@@ -1232,6 +1268,7 @@ fn the_printed_command_goes_where_the_branch_was_sent_last() {
 
 #[test]
 fn a_branch_with_only_what_a_base_left_out_has_nothing_to_land() {
+    let base_main = "git paw land feat/a --base main";
     let (r, f) = (gated(), Fakes::default());
     let a = provision(&r, &f, "feat/a");
     commit_in(&r, &a, "one.txt");
@@ -1243,6 +1280,8 @@ fn a_branch_with_only_what_a_base_left_out_has_nothing_to_land() {
     let was = r.tip("feat/a");
     let (exit, doc) = land(&r, &f, &args(&["feat/a"]));
     assert_eq!(exit, Exit::NotAttempted, "{doc}");
+    let why = doc["plan"]["left_out"][0]["reason"].as_str().unwrap();
+    assert!(why.contains(base_main), "{why}");
     clean(&r, &f);
     assert_eq!(r.tip("feat/a"), was);
 }
@@ -1356,6 +1395,9 @@ fn what_a_base_left_out_of_a_branch_made_by_hand_is_named_and_stays() {
     let step = format!("`git branch feat/a.whole {}`", &was[..10]);
     assert!(kept.contains("git branch -D feat/a"), "{doc}");
     assert!(kept.contains(&step), "{doc}");
+    let (mut out, cap) = text();
+    crate::app::status::run(&r.env(&f), &StatusArgs::default(), &mut out).unwrap();
+    assert!(cap.stdout().contains(&step), "{}", cap.stdout());
     // Deleted by hand long after that, it stays as long as one git-paw deletes.
     f.clock.0.set(f.clock.0.get() + 40 * 86_400);
     r.git(&["branch", "-q", "-D", "feat/a"]);
@@ -1374,10 +1416,151 @@ fn nothing_is_kept_of_a_branch_with_keep_deleted_days_0() {
     commit_on(&r, "feat/a", "two.txt");
     land(&r, &f, &base("feat/a", "feat/a~1"));
     assert!(!r.git(&["for-each-ref", "refs/paw"]).is_empty());
+    let b = provision(&r, &f, "feat/b");
+    commit_in(&r, &b, "three.txt");
+    commit_in(&r, &b, "four.txt");
+    land(&r, &f, &base("feat/b", "feat/b~1"));
     r.config(&format!("{GATED}[land]\nkeep_deleted_days = 0\n"));
-    clean(&r, &f);
+    super::odd::remove_and_delete(&r, &f, &b).unwrap();
+    assert!(!exists(&r, "feat/b"));
+    let refs = r.git(&["for-each-ref", "refs/paw"]);
+    assert!(
+        refs.contains("feat/a") && !refs.contains("feat/b"),
+        "{refs}"
+    );
+    let (_, doc) = clean(&r, &f);
+    assert!(!doc.to_string().contains(".whole"), "{doc}");
     assert!(exists(&r, "feat/a"));
     assert!(r.git(&["for-each-ref", "refs/paw"]).is_empty());
+}
+
+#[test]
+fn what_a_base_left_out_is_kept_when_the_branch_first_catches_up_with_its_copy() {
+    for typed in [true, false] {
+        let f = Fakes::default();
+        let (r, _reqs) = host_repo(&f);
+        let a = provision(&r, &f, "feat/a");
+        commit_in(&r, &a, "one.txt");
+        commit_in(&r, &a, "two.txt");
+        let one = r.tip("feat/a~1");
+        land(&r, &f, &args(&["feat/a"]));
+        let mut again = base("feat/a", &one);
+        if !typed {
+            super::safety::first(&f, "run-tests", || exits(1, ""));
+            let (_, doc) = land(&r, &f, &again);
+            assert_eq!(results(&doc), ["held"], "{doc}");
+            f.procs.0.borrow_mut().scripts.remove(0);
+            main_moves(&r, "since.txt");
+            again = args(&["feat/a"]);
+        }
+        // From the person's other computer.
+        push_elsewhere(&r, "feat/a", "three.txt");
+        again.rewrite_remote = true;
+        let (_, doc) = land(&r, &f, &again);
+        assert_eq!(results(&doc), ["pushed"], "{doc}");
+        let left = r.git(&["for-each-ref", "--contains", &one, "refs/paw/left-out"]);
+        assert!(!left.is_empty(), "{typed}: {doc}");
+    }
+}
+
+#[test]
+fn a_clean_names_what_a_base_left_out_of_a_merged_request() {
+    let f = Fakes::default();
+    let (r, reqs) = host_repo(&f);
+    let a = provision(&r, &f, "feat/a");
+    commit_in(&r, &a, "one.txt");
+    commit_in(&r, &a, "two.txt");
+    let was = r.tip("feat/a");
+    let (_, doc) = land(&r, &f, &base("feat/a", "feat/a~1"));
+    assert_eq!(results(&doc), ["requested"], "{doc}");
+    squash_merge(&r, &reqs, "feat/a");
+    land(&r, &f, &args(&["feat/a"]));
+    let (_, doc) = clean(&r, &f);
+    assert!(!exists(&r, "feat/a"), "{doc}");
+    let back = doc["cleaned"][0]["bring_back"].as_str().unwrap();
+    let step = format!("`git branch feat/a.whole {}`", &was[..10]);
+    assert!(back.contains(&step), "{doc}");
+}
+
+#[test]
+fn a_clean_that_had_to_stop_names_what_a_base_left_out_the_next_time() {
+    let (r, f) = (gated(), Fakes::default());
+    let a = provision(&r, &f, "feat/a");
+    commit_in(&r, &a, "one.txt");
+    commit_in(&r, &a, "two.txt");
+    let was = r.tip("feat/a");
+    land(&r, &f, &base("feat/a", "feat/a~1"));
+    let env = r.env(&f);
+    let notes = env.places.state_dir(&env.home).join("starts.json");
+    std::fs::write(&notes, "{").unwrap();
+    clean(&r, &f);
+    assert!(exists(&r, "feat/a"));
+    std::fs::remove_file(&notes).unwrap();
+    let (_, doc) = clean(&r, &f);
+    let step = format!("`git branch feat/a.whole {}`", &was[..10]);
+    assert!(doc["cleaned"].to_string().contains(&step), "{doc}");
+}
+
+#[test]
+fn a_part_is_not_named_as_left_out_when_the_branch_got_a_commit_before_its_turn() {
+    let (r, f) = (gated(), Fakes::default());
+    let other = provision(&r, &f, "feat/0");
+    commit_in(&r, &other, "other.txt");
+    let a = provision(&r, &f, "feat/a");
+    commit_in(&r, &a, "one.txt");
+    commit_in(&r, &a, "two.txt");
+    super::safety::first(&f, "run-tests", || exits(1, ""));
+    let (_, doc) = land(&r, &f, &base("feat/a", "feat/a~1"));
+    assert_eq!(results(&doc), ["held"], "{doc}");
+    f.procs.0.borrow_mut().scripts.remove(0);
+    super::safety::first(&f, "run-tests", move || {
+        by_hand(&a, &["commit", "-q", "--allow-empty", "-m", "more"]);
+        exits(0, "")
+    });
+    land(&r, &f, &args(&["feat/0", "feat/a"]));
+    assert!(r.git(&["for-each-ref", "refs/paw/left-out"]).is_empty());
+}
+
+#[test]
+fn a_landing_still_says_how_it_went_when_a_kept_name_cannot_be_removed() {
+    let (r, f) = (gated(), Fakes::default());
+    r.git(&["branch", "staging"]);
+    let a = provision(&r, &f, "feat/a");
+    commit_in(&r, &a, "one.txt");
+    commit_in(&r, &a, "two.txt");
+    let lock = r.dir.join(".git/packed-refs.lock");
+    let there = lock.clone();
+    super::safety::first(&f, "run-tests", move || {
+        std::fs::write(&there, "").unwrap();
+        exits(1, "")
+    });
+    let mut first = into("feat/a", "staging");
+    first.base = Some("feat/a~1".into());
+    let (_, doc) = land(&r, &f, &first);
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(results(&doc), ["held"], "{doc}");
+    f.procs.0.borrow_mut().scripts.remove(0);
+    commit_in(&r, &a, "three.txt");
+    let (_, doc) = land(&r, &f, &args(&["feat/a"]));
+    assert_eq!(results(&doc), ["landed"], "{doc}");
+    assert!(!on_main(&r).contains("three.txt"), "{doc}");
+}
+
+#[test]
+fn what_a_base_left_out_of_a_branch_checked_out_elsewhere_is_named() {
+    let (r, f) = (gated(), Fakes::default());
+    let a = provision(&r, &f, "feat/a");
+    commit_in(&r, &a, "one.txt");
+    commit_in(&r, &a, "two.txt");
+    let was = r.tip("feat/a");
+    land(&r, &f, &base("feat/a", "feat/a~1"));
+    r.git(&["worktree", "remove", a.to_str().unwrap()]);
+    r.git(&["checkout", "-q", "feat/a"]);
+    let (_, doc) = clean(&r, &f);
+    let kept = doc["cleaned"][0]["kept"].as_str().unwrap();
+    let step = format!("`git branch feat/a.whole {}`", &was[..10]);
+    assert!(kept.contains("git branch -d feat/a"), "{doc}");
+    assert!(kept.contains(&step), "{doc}");
 }
 
 #[test]

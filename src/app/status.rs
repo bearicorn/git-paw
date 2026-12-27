@@ -263,6 +263,9 @@ pub fn board(env: &Env, only: Option<&str>) -> Result<Vec<Row>> {
         (row.sent, row.placed) = (sent, placed);
         row.by_name |= theirs.is_some();
         row.next = next_step(&row, action.as_ref());
+        if row.next.starts_with("nothing; delete it") {
+            row.next += &super::deleted::left_out(env, &b)?;
+        }
         let made = recs.list.iter().any(|w| w.branch == b);
         let dropped = !made && !followed.iter().any(|r| r.branch == b);
         if dropped && given_up.get(&b) == Some(&tip) && row.next.starts_with("git paw land ") {

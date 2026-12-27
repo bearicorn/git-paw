@@ -535,7 +535,14 @@ impl Git for SystemGit {
             // It may be there, and git unable to read it. A submodule never has any
             // text: its commit is in another repository.
             let there = self.raw(&self.dir, &["rev-parse", "--verify", "--quiet", &spec])?;
-            let entry = ["ls-tree", "--full-tree", rev, "--", path];
+            let entry = [
+                "--literal-pathspecs",
+                "ls-tree",
+                "--full-tree",
+                rev,
+                "--",
+                path,
+            ];
             if there.code == 1 || self.raw(&self.dir, &entry)?.stdout.starts_with("160000 ") {
                 return Ok(None);
             }
@@ -863,6 +870,8 @@ impl Git for SystemGit {
             }
         }
         own.retain(|(_, paths)| !paths.is_empty());
+        // Any that git didn't redo may hold something: it never does those of more than
+        // two, and gives up without a file they need.
         let rest = ["--min-parents=2", "--min-parents=3"][usize::from(redone)];
         let rest = self.run(&[&["rev-list", rest], &which[..]].concat())?;
         own.extend(rest.lines().map(|merge| (merge.into(), Vec::new())));

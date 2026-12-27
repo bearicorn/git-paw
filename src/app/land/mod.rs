@@ -205,11 +205,9 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     for o in &went.outcomes {
         print_outcome(o, out);
     }
-    // Put back as it was, or not started: nothing was left out of it after all.
     for i in parts() {
-        if env.tip_of(&i.branch)?.as_ref() == Some(&i.tip) {
-            deleted::drop_whole(env, &i.branch, &i.tip)?;
-        }
+        // When this can't be done, `clean` only names a part that isn't missing.
+        let _ = deleted::drop_whole(env, &i.branch, &i.tip);
     }
     remember_into(env, &plan, &went.outcomes)?;
     log_use(env, &plan, &went.outcomes)?;

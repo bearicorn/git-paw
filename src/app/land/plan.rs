@@ -88,7 +88,7 @@ pub struct Item {
     /// A person's `--base` said where its own work starts.
     #[serde(skip)]
     pub cut: bool,
-    /// All it has that its target lacks is what it was built on.
+    /// All it has that its target lacks is what it was built on, or `--base` left out.
     #[serde(skip)]
     pub empty: bool,
     /// It changes git-paw's own config, which counts only once it has landed.
@@ -607,13 +607,21 @@ fn stacks(
     Ok(stack)
 }
 
-/// The commit that `rev` names for the branch at `tip`: a branch, or a commit of
-/// that one by its short id, goes before a tag of that name, which anybody can push.
+/// The commit that `rev` names for the branch at `tip`: a branch here, or a commit
+/// of that one by its short id, goes before a branch only the remote has and a tag,
+/// which anybody can push.
 fn named(env: &Env, rev: &str, tip: &str) -> Result<Option<Sha>> {
     let end = ["~", "^", "@{"].iter().filter_map(|s| rev.find(s)).min();
     let (name, rest) = rev.split_at(end.unwrap_or(rev.len()));
+    if ["HEAD", "@"].contains(&name) || rev.starts_with("@{") {
+        // Where the command runs: git runs in the main checkout, and a clone has the
+        // remote's `HEAD` too.
+        let here = env.here()?;
+        let at = here.and_then(|w| if name.is_empty() { w.branch } else { w.head });
+        return at.map_or(Ok(None), |at| env.git.tip(&format!("{at}{rest}")));
+    }
     let there = format!("refs/remotes/{name}");
-    for full in [format!("refs/heads/{name}"), there, copy(env, name)] {
+    for full in [format!("refs/heads/{name}"), there] {
         if env.git.tip(&full)?.is_some() {
             return env.git.tip(&format!("{full}{rest}"));
         }
@@ -623,6 +631,10 @@ fn named(env: &Env, rev: &str, tip: &str) -> Result<Option<Sha>> {
         if let Some(sha) = its.iter().find(|sha| sha.starts_with(name)) {
             return env.git.tip(&format!("{sha}{rest}"));
         }
+    }
+    let there = copy(env, name);
+    if env.git.tip(&there)?.is_some() {
+        return env.git.tip(&format!("{there}{rest}"));
     }
     env.git.tip(rev)
 }
@@ -743,7 +755,7 @@ fn host_steps(env: &Env, args: &LandArgs, items: &mut [Item]) -> Result<()> {
 
 /// Takes out the branches with nothing of their own, such as a child no one has
 /// worked on yet: once such a one counts as landed, `clean` deletes it.
-fn without_empty(items: &mut Vec<Item>) -> Vec<Left> {
+fn without_empty(env: &Env, items: &mut Vec<Item>) -> Vec<Left> {
     let (gone, stay): (Vec<_>, Vec<_>) = items.drain(..).partition(|i| i.empty);
     let one = |b: &String| gone.iter().find(|g| g.branch == *b);
     *items = stay;
@@ -757,6 +769,12 @@ fn without_empty(items: &mut Vec<Item>) -> Vec<Left> {
     }
     let why = |i: &Item| {
         let on = &i.target;
+        if i.cut {
+            let all = with_base(env, i, &arg(on));
+            return format!(
+                "nothing to land: `--base` left out all it has that {on} lacks. To land that: {all}"
+            );
+        }
         format!("nothing to land: all it has that {on} lacks is what it was built on")
     };
     gone.iter().map(|i| Left::new(&i.branch, why(i))).collect()
@@ -1001,7 +1019,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
     } else if cfg.land.state.is_some() {
         host_steps(env, args, &mut items)?;
     }
-    left_out.extend(without_empty(&mut items));
+    left_out.extend(without_empty(env, &mut items));
     let mut others = Vec::new();
     if is_bare && !env.loaded.sources.iter().all(|s| !s.exists) {
         others = rest(env, &names, &base, &mut left_out)?;

@@ -53,7 +53,8 @@ A bare land leaves out:
 
 - the default branch, and the branches your types land on;
 - a branch with nothing to land: `nothing to land: main already has its commits`, or for a child that
-  nobody has worked on yet, `nothing to land: all it has that main lacks is what it was built on`;
+  nobody has worked on yet, `nothing to land: all it has that main lacks is what it was built on`. When
+  you left out all it has with `--base`, the reason names the command that lands it;
 - a branch that follows its own copy on the remote, when git-paw neither made it nor pushed it first:
   a colleague's branch you checked out, or one you pushed yourself with `git push -u`. The reason is
   `git-paw didn't make it or push origin/feat/theirs first; name it to land it`. One whose request you
@@ -816,8 +817,8 @@ removes its worktree and keeps the branch, and a `git paw land` without names le
 
 For 30 days after it deletes a branch, the branch's last commit stays in the repository, and the output
 names the command that brings it back, such as `git branch feat/x 1f3c2aa90b`, and one for what you left
-out of it with `--base`. For a branch git-paw didn't create, which it leaves to you to delete, `clean` names
-that part as well and keeps it for 30 days after it finds the branch gone.
+out of it with `--base`. For a branch it leaves to you to delete, such as one git-paw didn't create, `clean`
+names that part as well and keeps it for 30 days after it finds the branch gone.
 [`keep_deleted_days`](../configuration/README.md) changes how long; `0` keeps nothing.
 
 It also drops check results and their saved output once they are 30 days old, except those of the
