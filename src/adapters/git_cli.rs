@@ -454,8 +454,12 @@ impl Git for SystemGit {
     }
 
     fn tip(&self, rev: &str) -> Result<Option<Sha>> {
+        self.tip_in(&self.dir, rev)
+    }
+
+    fn tip_in(&self, dir: &Path, rev: &str) -> Result<Option<Sha>> {
         let spec = format!("{rev}^{{commit}}");
-        let out = self.raw(&self.dir, &["rev-parse", "--verify", "--quiet", &spec])?;
+        let out = self.raw(dir, &["rev-parse", "--verify", "--quiet", &spec])?;
         Ok((out.code == 0).then(|| out.stdout.trim().to_string()))
     }
 
@@ -532,8 +536,8 @@ impl Git for SystemGit {
         let show = ["show", &spec];
         let out = self.raw(&self.dir, &show)?;
         if out.code != 0 {
-            // It may be there, and git unable to read it. A submodule never has any
-            // text: its commit is in another repository.
+            // Git can fail to read a file that is there. A submodule has no text here:
+            // its commit is in another repository.
             let there = self.raw(&self.dir, &["rev-parse", "--verify", "--quiet", &spec])?;
             let entry = [
                 "--literal-pathspecs",
@@ -857,8 +861,8 @@ impl Git for SystemGit {
         let mut own: Vec<(Sha, Vec<String>)> = Vec::new();
         let mut parts = again.stdout.split('\0').filter(|_| redone);
         while let Some(part) = parts.next() {
-            // What changed goes before each path, so a file whose name looks like
-            // the start of a merge is never taken for one.
+            // Git prints what changed before each path. So a file whose name starts
+            // like a merge line is never read as a merge.
             let part = part.trim_start_matches('\n');
             if let Some(merge) = part.strip_prefix('\u{1}') {
                 own.push((merge.into(), Vec::new()));
@@ -1153,7 +1157,8 @@ mod tests {
         r.write("README.md", "both\n");
         r.commit_all("solved");
         let solved = r.tip("main");
-        // One kept as git left its conflict holds nothing more.
+        // This merge keeps a file the other side deleted, as git itself leaves it: it
+        // holds nothing of its own.
         r.git(&["checkout", "-q", "-b", "gone", "x"]);
         r.git(&["rm", "-q", "README.md"]);
         r.commit_all("gone");
@@ -1169,7 +1174,7 @@ mod tests {
         assert_eq!(own[0].1, ["README.md"]);
         assert_eq!(own[1].1, [&odd, "\nhidden.txt"]);
         assert!(own[2].1.is_empty());
-        // A submodule it moves counts, also when the person has git hide those.
+        // A submodule that a merge moves counts, also when git is set to hide them.
         r.branch("late", "late.txt", "1\n");
         r.git(&["config", "diff.ignoreSubmodules", "all"]);
         r.git(&["merge", "-q", "--no-commit", "--no-ff", "late"]);
@@ -1178,7 +1183,8 @@ mod tests {
         r.git(&["commit", "-q", "-m", "take late in"]);
         let own = SystemGit::new(&r.dir).own_merges("main", std::slice::from_ref(&start));
         assert_eq!(own.unwrap()[0].1, ["lib"]);
-        // Without a file they need, all of them may hold something.
+        // Git can't redo merges without a file they need: any of them may hold
+        // something, so all come back.
         let blob = r.tip("other:README.md");
         let at = format!(".git/objects/{}/{}", &blob[..2], &blob[2..]);
         std::fs::remove_file(r.dir.join(at)).unwrap();

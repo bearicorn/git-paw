@@ -4,7 +4,7 @@
 //! that is deleted.
 
 use crate::app::Env;
-use crate::app::records::Starts;
+use crate::app::records::{BranchRec, Starts};
 use crate::error::Result;
 use crate::util::arg;
 
@@ -35,7 +35,8 @@ fn left_of(name: &str) -> Option<(&str, &str)> {
     split(name)?.1.rsplit_once('/')
 }
 
-/// Lets go of that when the branch still has it all: it was put back, or not started.
+/// Deletes that kept copy when the branch still has all of it: the landing put it
+/// back, or never got to it.
 pub fn drop_whole(env: &Env, b: &str, tip: &str) -> Result<()> {
     let now = env.tip_of(b)?;
     if !now.is_some_and(|now| env.git.is_ancestor(tip, &now).unwrap_or(false)) {
@@ -69,13 +70,12 @@ pub fn left_out(env: &Env, b: &str) -> Result<String> {
     Ok(of.filter(|(of, _)| *of == b).enumerate().map(say).collect())
 }
 
-/// The command that makes a branch at this commit.
 fn make(b: &str, at: &str) -> String {
     format!("`git branch {} {}`", arg(b), &at[..at.len().min(10)])
 }
 
-/// Moves what was left out of the branches that `goes` names to where the last
-/// commits of deleted ones are, or lets go of it when nothing is kept of those.
+/// Moves what was left out of the branches that `goes` picks to where the last commits
+/// of deleted branches are kept, or deletes it when those aren't kept.
 fn move_left_out(env: &Env, goes: impl Fn(&str) -> bool) -> Result<()> {
     for name in env.git.refs(LEFT)? {
         let Some((b, at)) = left_of(&name).filter(|(b, _)| goes(b)) else {
@@ -109,11 +109,15 @@ pub fn delete(env: &Env, b: &str, tip: &str) -> Result<Option<String>> {
 }
 
 /// Lets go of the commits kept for longer than that; returns of how many
-/// branches. What was left out of a branch that is gone stays as long from now on.
+/// branches. What was left out of a branch that is gone stays as long from now on;
+/// one that git-paw still has a record of waits for the `clean` that names it.
 pub fn drop_old(env: &Env) -> Result<usize> {
     let keep = u64::from(env.loaded.config.land.keep_deleted_days) * DAY;
     let here = env.git.branches()?;
-    move_left_out(env, |b| keep == 0 || !here.iter().any(|x| x.name == b))?;
+    let known = |b: &str| BranchRec::exists(&*env.store, b).unwrap_or(true);
+    move_left_out(env, |b| {
+        keep == 0 || !(here.iter().any(|x| x.name == b) || known(b))
+    })?;
     let old = |name: &String| {
         split(name).is_some_and(|(at, _)| at.saturating_add(keep) <= env.clock.now())
     };

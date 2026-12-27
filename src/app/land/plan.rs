@@ -223,7 +223,8 @@ impl Plan {
 /// The command that lands a branch with this `--base`, on the target it has now.
 pub fn with_base(env: &Env, i: &Item, base: &str) -> String {
     let main = env.loaded.base_name().unwrap_or_default();
-    // An earlier `--into` that didn't get there goes before its type's target.
+    // A target given earlier with `--into`, which the branch never landed on, goes
+    // before the one of its type.
     let rec = BranchRec::load(&*env.store, &i.branch).unwrap_or_default();
     let own = |kind: Option<String>| own_target(env, &rec, kind.as_deref(), &main);
     // A name of two types has no target of its own.
@@ -607,18 +608,30 @@ fn stacks(
     Ok(stack)
 }
 
+/// The name a `rev` starts from, and the steps from there.
+fn split(rev: &str) -> (&str, &str) {
+    let end = ["~", "^", "@{"].iter().filter_map(|s| rev.find(s)).min();
+    rev.split_at(end.unwrap_or(rev.len()))
+}
+
+/// `--base` for a command that may run in another folder, where `HEAD~1`, `@{u}` or
+/// `ORIG_HEAD` can be another commit: those by the commit they are here.
+fn anywhere(rev: &str, said: Option<&Known>) -> String {
+    let (name, _) = split(rev);
+    let moves = ["", "@"].contains(&name) || name.to_ascii_uppercase().ends_with("HEAD");
+    let at = said.and_then(|k| k.base.as_deref()).filter(|_| moves);
+    at.map_or(rev, super::short).to_string()
+}
+
 /// The commit that `rev` names for the branch at `tip`: a branch here, or a commit
 /// of that one by its short id, goes before a branch only the remote has and a tag,
 /// which anybody can push.
 fn named(env: &Env, rev: &str, tip: &str) -> Result<Option<Sha>> {
-    let end = ["~", "^", "@{"].iter().filter_map(|s| rev.find(s)).min();
-    let (name, rest) = rev.split_at(end.unwrap_or(rev.len()));
-    if ["HEAD", "@"].contains(&name) || rev.starts_with("@{") {
-        // Where the command runs: git runs in the main checkout, and a clone has the
-        // remote's `HEAD` too.
-        let here = env.here()?;
-        let at = here.and_then(|w| if name.is_empty() { w.branch } else { w.head });
-        return at.map_or(Ok(None), |at| env.git.tip(&format!("{at}{rest}")));
+    let (name, rest) = split(rev);
+    // Before a branch of that name, as in git: a clone has the remote's `HEAD` too,
+    // which a disk that ignores case also finds as `head`.
+    if name == "@" || name.eq_ignore_ascii_case("HEAD") {
+        return env.git.tip_in(&env.cwd, rev);
     }
     let there = format!("refs/remotes/{name}");
     for full in [format!("refs/heads/{name}"), there] {
@@ -636,7 +649,7 @@ fn named(env: &Env, rev: &str, tip: &str) -> Result<Option<Sha>> {
     if env.git.tip(&there)?.is_some() {
         return env.git.tip(&format!("{there}{rest}"));
     }
-    env.git.tip(rev)
+    env.git.tip_in(&env.cwd, rev)
 }
 
 /// The commit `--base` names, as what it says of the branch: its own work comes
@@ -1033,7 +1046,7 @@ pub fn build(env: &Env, args: &LandArgs) -> Result<Plan> {
         command: String::new(),
         bare: is_bare,
         into: args.into.clone(),
-        from: args.base.clone(),
+        from: (args.base.as_ref()).map(|rev| anywhere(rev, said.as_ref())),
     };
     if !host && !env.ask.can_ask() {
         plan.wait_for_answers(env);

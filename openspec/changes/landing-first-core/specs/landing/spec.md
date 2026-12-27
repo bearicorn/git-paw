@@ -58,7 +58,8 @@ own SHALL be listed with the commits that land and named as a reason.
 `--base <commit>` SHALL land what the one named branch has after that commit, `--base <target>` all of
 it, and SHALL refuse, exiting 2, a commit that isn't there, isn't in the branch or its target, or
 leaves nothing of it. A branch here or a commit of that branch SHALL go before a tag or a branch only the
-remote has of the same name, and `HEAD` SHALL be the one where the command runs. Host
+remote has of the same name, and `HEAD` SHALL be the one where the command runs; the
+command a plan prints SHALL name that commit by its id. Host
 mode SHALL show the reasons in the plan and SHALL NOT ask. git-paw SHALL NOT guess whose a commit is from
 its content.
 
@@ -135,6 +136,12 @@ its content.
 - **GIVEN** a clone with `feat/a` checked out, in the main checkout or in a worktree made by hand, on top of a commit somebody else made
 - **WHEN** `git paw land feat/a --base HEAD~1` runs there
 - **THEN** `main` gets the last commit of `feat/a` and not the other one
+
+#### Scenario: A plan's command in another folder
+
+- **GIVEN** a plan made with `--base HEAD~1` in a worktree made by hand
+- **WHEN** the command it prints runs in the main checkout
+- **THEN** it lands the commits the plan listed
 
 #### Scenario: A name used again
 

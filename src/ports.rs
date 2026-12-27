@@ -140,6 +140,8 @@ pub trait Git {
     fn git_dir(&self, wt: &Path) -> Result<PathBuf>;
     /// The commit `rev` names, if any.
     fn tip(&self, rev: &str) -> Result<Option<Sha>>;
+    /// The commit `rev` names in the folder `dir`: each worktree has its own `HEAD`.
+    fn tip_in(&self, dir: &Path, rev: &str) -> Result<Option<Sha>>;
     /// Whether `ancestor` is in `rev`'s history.
     fn is_ancestor(&self, ancestor: &str, rev: &str) -> Result<bool>;
     /// The best common ancestor of two commits.
@@ -219,8 +221,8 @@ pub trait Git {
     fn took_in(&self, by: &str, rev: &str) -> Result<bool>;
     /// Merges in `rev`'s history that none of `not` has and that hold something a
     /// clean merge of their parents wouldn't, such as a conflict someone
-    /// resolved: a rebase drops it. Each with the paths; none of those for one git
-    /// can't redo, as of more than two.
+    /// resolved: a rebase drops it. Each comes with the paths it changed. Git can't
+    /// redo a merge of more than two parents: that one comes without paths.
     fn own_merges(&self, rev: &str, not: &[String]) -> Result<Vec<(Sha, Vec<String>)>>;
     /// Local branches whose tip is in `rev`'s history.
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;

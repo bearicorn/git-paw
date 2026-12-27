@@ -58,7 +58,7 @@ the branches built on them. The [landing guide](user-guide/landing.md) walks thr
 | `--all` | Takes every branch a bare `land` would take, without asking whether to land them. In local mode it still asks at a terminal about a branch git-paw can't say was all made on it. |
 | `--dry-run` | Prints the plan and changes nothing. |
 | `--into <branch>` | Lands on this branch. With one branch it always applies; with several it moves only those that would land on the default branch, so a fix whose type lands on `release` still goes there. In host mode a stacked branch still targets its parent, unless you name only the child and it has no recorded parent yet. A branch held on the way or not reached before the run stopped, and a request already opened there, keep that target in later runs, until another `--into` moves them. Refuses with exit 2 when the branch doesn't exist (on the remote, in host mode). |
-| `--base <commit>` | Lands what the one branch you name has after this commit, and remembers it, in local mode for the target it goes to. That target's name lands all of it. A branch here or a commit of that branch goes before a tag, or a branch only the remote has, of the same name. Refuses with exit 2 without exactly one branch name, for a commit that isn't there or is neither in the branch nor in its target, such as one its parent amended since, and when nothing of the branch would be left. |
+| `--base <commit>` | Lands what the one branch you name has after this commit, and remembers it, in local mode for the target it goes to. That target's name lands all of it. A branch here or a commit of that branch goes before a tag, or a branch only the remote has, of the same name. `HEAD` is the one of the folder you run it in; the command the plan prints has the commit's id instead, so it lands the same from any folder. Refuses with exit 2 without exactly one branch name, for a commit that isn't there or is neither in the branch nor in its target, such as one its parent amended since, and when nothing of the branch would be left. |
 | `--force` | Lands a named branch although its worktree has untracked files, or its checks leave some, leaving them out. Tracked files its checks change are left out too when the branch is checked out nowhere; in its own worktree they still hold it. It never overrides another hold or a refusal. |
 | `--rewrite-remote` | Allows a force-push, with a lease, that rewrites commits on the remote copy git-paw didn't push, or a push that puts back commits someone took out of it. Without it, git-paw asks at a terminal before such a rewrite and skips the branch off one; a branch whose commits were taken out is held, at a terminal too. Commits the local branch lacks are never overwritten. |
 | `--json` | Prints one JSON document on stdout. |
@@ -399,15 +399,16 @@ The last commit of a branch it deletes stays for 30 days ([`keep_deleted_days`](
 as `refs/paw/deleted/<when>/<branch>`, and the output names the command that brings the branch back,
 such as `git branch feat/x 1f3c2aa90b`. When you landed only a part of it with `land --base`, the branch
 as it was before that stays too, with a command of its own for each time. For a branch `clean` leaves to you to
-delete, it prints those commands where it says how, and `status` repeats them; the 30 days then start at the
-first `clean` after you delete it. A later `clean` lets go of them.
+delete, it prints those commands where it says how, and `status` repeats them once the branch is checked out
+nowhere. After you delete it, `clean` prints them once more, and the 30 days start then. A later
+`clean` lets go of them.
 
 **JSON.** Top-level keys:
 
 | Key | Holds |
 |---|---|
 | `schema_version` | `1` |
-| `cleaned` | Per branch: `branch`, `worktree`, `removed_worktree`, `deleted_branch`, `bring_back` (how to bring that branch back, or `null`), `deleted_remote`, `forgotten` (the branch was already gone, so only git-paw's record of it went) and `kept` (what was kept and why, or `null`). |
+| `cleaned` | Per branch: `branch`, `worktree`, `removed_worktree`, `deleted_branch`, `bring_back` (how to bring back that branch and what `land --base` left out of it, or `null`), `deleted_remote`, `forgotten` (the branch was already gone, so only git-paw's record of it went) and `kept` (what was kept and why, or `null`). |
 | `old_check_output` | How many commits' old check output was dropped. |
 | `let_go` | Of how many branches deleted long ago the last commit was let go. |
 

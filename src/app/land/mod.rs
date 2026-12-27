@@ -192,7 +192,8 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
         doc(&plan, &[], None, out);
         return Err(PawError::refused("nothing landed"));
     }
-    // What `--base` leaves out of a branch is on none once that is rebased.
+    // After the rebase, no branch holds the commits `--base` leaves out: they need a
+    // name first, or git deletes them in time.
     let parts = || plan.items.iter().filter(|i| i.cut && i.base.is_some());
     for i in parts() {
         deleted::keep_whole(env, &i.branch, &i.tip)?;

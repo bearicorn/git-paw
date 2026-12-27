@@ -965,7 +965,8 @@ fn all_that_several_bases_left_out_can_be_brought_back_after_a_clean() {
         commit_in(&r, &a, "four.txt");
         let then = r.tip("feat/a");
         let part = second == "a part";
-        // A month before anyone cleans up, or at once.
+        // The second landing with a part left out comes a month later, and the clean
+        // a month after that; without one, no time passes.
         let month = if part { 40 * 86_400 } else { 0 };
         f.clock.0.set(f.clock.0.get() + month);
         clean(&r, &f);
@@ -976,7 +977,7 @@ fn all_that_several_bases_left_out_can_be_brought_back_after_a_clean() {
             &base("feat/a", if part { "feat/a~1" } else { "main" }),
         );
         f.clock.0.set(f.clock.0.get() + month);
-        // git throws away what nothing holds.
+        // Git now deletes each commit that nothing keeps.
         r.git(&["reflog", "expire", "--expire=now", "--all"]);
         r.git(&["gc", "-q", "--prune=now"]);
         let mut gone = vec![&first];
@@ -1117,31 +1118,95 @@ fn a_base_goes_by_the_branch_or_the_commit_and_not_by_a_tag_of_that_name() {
 
 #[test]
 fn head_as_a_base_is_the_one_where_the_command_runs() {
-    for (at, elsewhere) in [
-        ("HEAD~1", false),
-        ("@{1}", false),
-        ("HEAD~1", true),
-        ("@~1", true),
-        ("@{1}", true),
-    ] {
+    let ways = ["HEAD~1", "@~1", "@{1}", "HEAD@{1}", "@{-1}", "ORIG_HEAD"];
+    let all = ways.iter().flat_map(|at| [(*at, false), (*at, true)]);
+    for (at, elsewhere) in all {
         let (r, f) = (gated(), Fakes::default());
-        r.branch("feat/a", "theirs.txt", "1\n");
+        r.branch("theirs", "theirs.txt", "1\n");
+        r.git(&["branch", "feat/a", "theirs"]);
         commit_on(&r, "feat/a", "a.txt");
         // As every clone has it.
         r.git(&["update-ref", "refs/remotes/origin/HEAD", "main"]);
+        r.git(&["update-ref", "ORIG_HEAD", "main"]);
         commit_on(&r, "main", "since.txt");
         let mut env = r.env(&f);
         if elsewhere {
             env.cwd = r.tmp.path().join("mine");
-            r.git(&["worktree", "add", "-q", env.cwd.to_str().unwrap(), "feat/a"]);
+            r.git(&["worktree", "add", "-q", env.cwd.to_str().unwrap(), "theirs"]);
         } else {
-            r.git(&["checkout", "-q", "feat/a"]);
+            r.git(&["checkout", "-q", "theirs"]);
         }
+        r.git_in(&env.cwd, &["checkout", "-q", "feat/a"]);
+        r.git_in(&env.cwd, &["update-ref", "ORIG_HEAD", "theirs"]);
         let (mut out, cap) = json();
         run(&env, &base("feat/a", at), &mut out).unwrap();
         let files = on_main(&r);
         assert!(!files.contains("theirs.txt"), "{at}: {}", cap.stdout());
         assert!(files.contains("a.txt"), "{at}: {}", cap.stdout());
+    }
+}
+
+#[test]
+fn head_in_lower_case_never_means_the_one_of_the_remote() {
+    let (r, f) = (gated(), Fakes::default());
+    r.branch("feat/a", "theirs.txt", "1\n");
+    commit_on(&r, "feat/a", "a.txt");
+    // Where the disk ignores case, this is the remote's `HEAD`.
+    r.git(&["update-ref", "refs/remotes/origin/head", "main"]);
+    commit_on(&r, "main", "since.txt");
+    r.git(&["checkout", "-q", "feat/a"]);
+    let (mut out, _cap) = json();
+    // Where it doesn't, git knows no `head`, and nothing lands.
+    let _ = run(&r.env(&f), &base("feat/a", "head~1"), &mut out);
+    assert!(!on_main(&r).contains("theirs.txt"));
+}
+
+#[test]
+fn head_goes_before_a_branch_of_that_name() {
+    for (at, name) in [
+        ("HEAD~1", "refs/heads/HEAD"),
+        ("@~1", "refs/remotes/origin/@"),
+    ] {
+        let (r, f) = (gated(), Fakes::default());
+        r.branch("feat/a", "theirs.txt", "1\n");
+        commit_on(&r, "feat/a", "a.txt");
+        commit_on(&r, "main", "since.txt");
+        r.git(&["update-ref", name, "main"]);
+        r.git(&["checkout", "-q", "feat/a"]);
+        let (_, doc) = land(&r, &f, &base("feat/a", at));
+        assert_eq!(results(&doc), ["landed"], "{doc}");
+        assert!(!on_main(&r).contains("theirs.txt"), "{doc}");
+    }
+}
+
+#[test]
+fn the_command_a_plan_prints_lands_the_same_in_another_folder() {
+    let (r, f) = (gated(), Fakes::default());
+    r.branch("theirs", "theirs.txt", "1\n");
+    r.git(&["branch", "feat/a", "theirs"]);
+    commit_on(&r, "feat/a", "a.txt");
+    let id = r.tip("theirs")[..10].to_string();
+    let mut env = r.env(&f);
+    env.cwd = r.tmp.path().join("mine");
+    r.git(&["worktree", "add", "-q", env.cwd.to_str().unwrap(), "feat/a"]);
+    r.git_in(&env.cwd, &["update-ref", "ORIG_HEAD", "theirs"]);
+    for (at, printed) in [
+        ("HEAD~1", id.as_str()),
+        ("@~1", &id),
+        ("@{1}", &id),
+        ("ORIG_HEAD", &id),
+        ("theirs", "theirs"),
+        ("main", "main"),
+    ] {
+        let (mut out, cap) = json();
+        let plan = LandArgs {
+            dry_run: true,
+            ..base("feat/a", at)
+        };
+        run(&env, &plan, &mut out).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&cap.stdout()).unwrap();
+        let command = format!("git paw land feat/a --base {printed}");
+        assert_eq!(doc["plan"]["command"], command, "{at}");
     }
 }
 
@@ -1480,6 +1545,70 @@ fn a_clean_names_what_a_base_left_out_of_a_merged_request() {
     let back = doc["cleaned"][0]["bring_back"].as_str().unwrap();
     let step = format!("`git branch feat/a.whole {}`", &was[..10]);
     assert!(back.contains(&step), "{doc}");
+}
+
+#[test]
+fn a_clean_names_what_a_base_left_out_of_a_branch_someone_deleted() {
+    for host in [false, true] {
+        for named in [false, true] {
+            let f = Fakes::default();
+            let r = if host { host_repo(&f).0 } else { gated() };
+            r.branch("feat/a", "one.txt", "1\n");
+            commit_on(&r, "feat/a", "two.txt");
+            let was = r.tip("feat/a");
+            land(&r, &f, &base("feat/a", "feat/a~1"));
+            r.git(&["branch", "-D", "feat/a"]);
+            let args = CleanArgs {
+                branches: named.then(|| "feat/a".into()).into_iter().collect(),
+                ..CleanArgs::default()
+            };
+            let (mut out, cap) = json();
+            crate::app::clean::run(&r.env(&f), &args, &mut out).unwrap();
+            let doc: serde_json::Value = serde_json::from_str(&cap.stdout()).unwrap();
+            let step = format!("git branch feat/a.whole {}", &was[..10]);
+            let says = format!("`{step}` brings back what `--base` left out of it");
+            assert_eq!(
+                doc["cleaned"][0]["bring_back"], says,
+                "{host} {named}: {doc}"
+            );
+            by_hand(&r.dir, &step.split(' ').skip(1).collect::<Vec<_>>());
+            assert_eq!(r.tip("feat/a.whole"), was);
+        }
+    }
+}
+
+#[test]
+fn what_a_base_left_out_stays_in_place_until_a_clean_names_it() {
+    for child in [false, true] {
+        let f = Fakes::default();
+        let (r, reqs) = host_repo(&f);
+        let a = provision(&r, &f, "feat/a");
+        commit_in(&r, &a, "one.txt");
+        commit_in(&r, &a, "two.txt");
+        let was = r.tip("feat/a");
+        land(&r, &f, &base("feat/a", "feat/a~1"));
+        if child {
+            r.git(&["branch", "feat/b", "feat/a"]);
+            commit_on(&r, "feat/b", "b.txt");
+            land(&r, &f, &args(&["feat/b"]));
+        }
+        squash_merge(&r, &reqs, "feat/a");
+        r.git(&["worktree", "remove", "--force", a.to_str().unwrap()]);
+        r.git(&["branch", "-D", "feat/a"]);
+        let step = format!("`git branch feat/a.whole {}`", &was[..10]);
+        // The first only undoes the setup, or waits for the child to land.
+        let named = (0..4).any(|n| {
+            let (_, doc) = clean(&r, &f);
+            f.clock.0.set(f.clock.0.get() + 40 * 86_400);
+            if child && n == 1 {
+                land(&r, &f, &args(&["feat/b"]));
+                squash_merge(&r, &reqs, "feat/b");
+            }
+            doc.to_string().contains(&step)
+        });
+        assert!(named, "{child}");
+        by_hand(&r.dir, &["branch", "feat/a.whole", &was[..10]]);
+    }
 }
 
 #[test]

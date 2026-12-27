@@ -255,7 +255,7 @@ keep_deleted_days` days (default 30, `0` for not at all) and SHALL print the com
 branch back. Of a branch landed in part with `--base` it SHALL keep the branch as it was before each such
 landing as well, from that landing until as many days after the branch is deleted, with a command for each.
 Where `clean` or `status` leaves a branch for the person to delete, it SHALL give those commands with how to
-delete it, and `clean` SHALL count the days from when it first finds the branch gone.
+delete it. Once the branch is gone, `clean` SHALL give them again and count the days from then.
 `clean` SHALL let go of older ones and say of how many.
 
 #### Scenario: Brought back
@@ -275,6 +275,12 @@ delete it, and `clean` SHALL count the days from when it first finds the branch 
 - **GIVEN** a branch git-paw didn't create, landed with `--base` 40 days ago
 - **WHEN** `git paw clean` runs, the person deletes the branch as it says, and `git paw clean` runs again
 - **THEN** the first names the command that brings back what was left out, which still works after the second
+
+#### Scenario: A part left out of a branch that is gone
+
+- **GIVEN** a branch landed with `--base` and deleted by the person before any `git paw clean`
+- **WHEN** `git paw clean` runs
+- **THEN** it names the command that brings back what was left out
 
 #### Scenario: A part that didn't land
 

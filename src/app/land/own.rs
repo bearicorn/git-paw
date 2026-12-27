@@ -331,7 +331,7 @@ pub fn whose(
     let commits = env.git.history(&tips, &not)?;
     let (mut apart, mut undone) = apart(env, target, (b, tip, from.as_deref()), &commits, &landed)?;
     let here = |c: &&Commit| log.iter().any(|s| s.at == c.sha && worked(&s.why));
-    // What was made on it can have landed with another branch.
+    // A commit made on this branch can have landed through another one.
     let went = |c: &Commit| here(&c) && apart.contains(&c.sha) && within(&c.sha, tip);
     let went = commits.iter().any(went);
     for (at, base) in before {
@@ -474,9 +474,8 @@ fn above(
     Ok((own, under))
 }
 
-/// The ones of these `merges` that a branch would land and that hold what a clean
-/// merge of their parents wouldn't. One that came after what a person `said` is a
-/// reason to ask.
+/// Of these `merges`, the ones a branch would land that hold changes a clean merge of
+/// their parents wouldn't. One made after what a person `said` is a reason to ask.
 fn odd_merges(
     env: &Env,
     commits: &[Commit],

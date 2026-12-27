@@ -32,7 +32,7 @@ struct Done {
     worktree: Option<String>,
     removed_worktree: bool,
     deleted_branch: bool,
-    /// How to bring the deleted branch back.
+    /// How to bring back the deleted branch, and what a `--base` left out of it.
     bring_back: Option<String>,
     deleted_remote: bool,
     /// The branch was gone already, so only git-paw's record of it went.
@@ -53,6 +53,14 @@ impl Done {
     fn keep(&mut self, why: &str) {
         let before = self.kept.take().map(|k| format!("{k}; "));
         self.kept = Some(before.unwrap_or_default() + why);
+    }
+
+    /// Names what a `--base` left out of a branch that somebody else deleted: from now
+    /// on that is kept only for a time.
+    fn left_out(&mut self, env: &Env) -> Result<()> {
+        let left = super::deleted::left_out(env, &self.branch)?;
+        self.bring_back = left.strip_prefix(", and ").map(Into::into);
+        Ok(())
     }
 
     fn line(&self) -> String {
@@ -250,6 +258,7 @@ fn one(env: &Env, args: &CleanArgs, b: &str, lose: Lose<'_>) -> Result<Step> {
         if !d.forgotten {
             d.keep(NEEDED);
         }
+        d.left_out(env)?;
         return Ok(Step::Done(d));
     }
     let seen = env.tip_of(b)?;
@@ -497,6 +506,9 @@ fn clean_one(
     let lasts = lasting(env, &b)?;
     let mut remote_left = false;
     let left = super::deleted::left_out(env, &b)?;
+    if tip.is_none() {
+        d.left_out(env)?;
+    }
     if landed {
         remote_left = !lasts && !drop_remote(env, &rec, &mut d)?;
         if lasts {
