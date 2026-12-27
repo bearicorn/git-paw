@@ -6,7 +6,6 @@
 use crate::app::Env;
 use crate::app::records::Starts;
 use crate::error::Result;
-use crate::ports::Sha;
 use crate::util::arg;
 
 const KEPT: &str = "refs/paw/deleted/";
@@ -36,48 +35,74 @@ fn left_of(name: &str) -> Option<(&str, &str)> {
     split(name)?.1.rsplit_once('/')
 }
 
+/// Lets go of that when the landing left the branch as it was.
+pub fn drop_whole(env: &Env, b: &str, tip: &str) -> Result<()> {
+    for name in env.git.refs(LEFT)? {
+        if left_of(&name) == Some((b, tip)) {
+            env.git.delete_ref(&name)?;
+        }
+    }
+    Ok(())
+}
+
+/// How to bring back what `--base` left out of `b`, one command for each time.
+pub fn left_out(env: &Env, b: &str) -> Result<String> {
+    let names = env.git.refs(LEFT)?;
+    let of = names.iter().filter_map(|name| left_of(name));
+    let say = |(n, (_, at)): (usize, (&str, &str))| {
+        let nth = if n > 0 {
+            (n + 1).to_string()
+        } else {
+            String::new()
+        };
+        let make = make(&format!("{b}{WHOLE}{nth}"), at);
+        format!(", and {make} brings back what `--base` left out of it")
+    };
+    Ok(of.filter(|(of, _)| *of == b).enumerate().map(say).collect())
+}
+
+/// The command that makes a branch at this commit.
+fn make(b: &str, at: &str) -> String {
+    format!("`git branch {} {}`", arg(b), &at[..at.len().min(10)])
+}
+
+/// Moves what was left out of the branches that `goes` names to where the last
+/// commits of deleted ones are.
+fn move_left_out(env: &Env, goes: impl Fn(&str) -> bool) -> Result<()> {
+    for name in env.git.refs(LEFT)? {
+        let Some((b, at)) = left_of(&name).filter(|(b, _)| goes(b)) else {
+            continue;
+        };
+        let to = format!("{KEPT}{}/{b}{WHOLE}-{at}", env.clock.now());
+        env.git.update_ref(&to, at, None)?;
+        env.git.delete_ref(&name)?;
+    }
+    Ok(())
+}
+
 /// Deletes a branch at `tip` and gives, in words, how to bring it back, and what
 /// a `--base` left out of it; nothing when `[land] keep_deleted_days` is 0.
 pub fn delete(env: &Env, b: &str, tip: &str) -> Result<Option<String>> {
     let days = env.loaded.config.land.keep_deleted_days;
-    let mut names = env.git.refs(LEFT)?;
-    names.retain(|name| left_of(name).is_some_and(|(of, _)| of == b));
-    let within = |a: &str, b: &str| env.git.is_ancestor(a, b).unwrap_or(false);
-    let mut whole: Vec<Sha> = Vec::new();
-    for (_, at) in names.iter().rev().filter_map(|name| left_of(name)) {
-        if !within(at, tip) && !whole.iter().any(|later| within(at, later)) {
-            whole.push(at.into());
-        }
-    }
-    let make = |b: &str, at: &str| format!("`git branch {} {}`", arg(b), &at[..at.len().min(10)]);
-    let mut back = format!("for {days} days {} brings it back", make(b, tip));
+    let left = left_out(env, b)?;
     if days > 0 {
         let name = format!("{KEPT}{}/{b}", env.clock.now());
         env.git.update_ref(&name, tip, None)?;
-        for (n, at) in whole.iter().rev().enumerate() {
-            let nth = if n > 0 {
-                (n + 1).to_string()
-            } else {
-                String::new()
-            };
-            env.git
-                .update_ref(&format!("{name}{WHOLE}{nth}"), at, None)?;
-            let left = make(&format!("{b}{WHOLE}{nth}"), at);
-            back = format!("{back}, and {left} what `--base` left out of it");
-        }
     }
-    env.git.delete_branch(b)?;
+    // The branch goes last: when any of this can't be done, it is still there.
+    move_left_out(env, |of| of == b)?;
     Starts::forget(env, b)?;
-    for name in &names {
-        env.git.delete_ref(name)?;
-    }
-    Ok((days > 0).then_some(back))
+    env.git.delete_branch(b)?;
+    let back = make(b, tip);
+    Ok((days > 0).then(|| format!("for {days} days {back} brings it back{left}")))
 }
 
 /// Lets go of the commits kept for longer than that; returns of how many
-/// branches.
+/// branches. What was left out of a branch that is gone stays as long from now on.
 pub fn drop_old(env: &Env) -> Result<usize> {
     let keep = u64::from(env.loaded.config.land.keep_deleted_days) * DAY;
+    let here = env.git.branches()?;
+    move_left_out(env, |b| keep == 0 || !here.iter().any(|x| x.name == b))?;
     let old = |name: &String| {
         split(name).is_some_and(|(at, _)| at.saturating_add(keep) <= env.clock.now())
     };
@@ -85,13 +110,6 @@ pub fn drop_old(env: &Env) -> Result<usize> {
     for name in env.git.refs(KEPT)?.iter().filter(|name| old(name)) {
         env.git.delete_ref(name)?;
         dropped += usize::from(!name.contains(WHOLE));
-    }
-    let here = env.git.branches()?;
-    for name in env.git.refs(LEFT)?.iter().filter(|name| old(name)) {
-        let there = |(b, _): (&str, &str)| here.iter().any(|x| x.name == b);
-        if !left_of(name).is_some_and(there) {
-            env.git.delete_ref(name)?;
-        }
     }
     Ok(dropped)
 }

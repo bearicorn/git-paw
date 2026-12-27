@@ -78,8 +78,9 @@ A bare land leaves out:
 - a branch whose name matches two types: land it with `--into <branch>`.
 
 Name a branch to land it although it is someone else's or held unchanged. A branch you name is still
-left out when its target is missing, its name matches two types or git-paw can't say that [all of it was
-made on it](#whose-commits-land) and nobody is there to ask; the other branches land, and the run exits 3.
+left out when its target is missing, its name matches two types or, in local mode, git-paw can't say that
+[all of it was made on it](#whose-commits-land) and nobody is there to ask; the other branches land, and the
+run exits 3.
 
 After the plan, git-paw lists the other branches ahead of the base and the command that names them.
 In host mode this matters on the first day: git-paw follows no branch yet, so name the ones to push.
@@ -815,7 +816,9 @@ removes its worktree and keeps the branch, and a `git paw land` without names le
 
 For 30 days after it deletes a branch, the branch's last commit stays in the repository, and the output
 names the command that brings it back, such as `git branch feat/x 1f3c2aa90b`, and one for what you left
-out of it with `--base`. [`keep_deleted_days`](../configuration/README.md) changes how long; `0` keeps nothing.
+out of it with `--base`. For a branch git-paw didn't create, which it leaves to you to delete, `clean` names
+that part as well and keeps it for 30 days after it finds the branch gone.
+[`keep_deleted_days`](../configuration/README.md) changes how long; `0` keeps nothing.
 
 It also drops check results and their saved output once they are 30 days old, except those of the
 last gate of a branch git-paw follows.

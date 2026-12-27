@@ -69,8 +69,8 @@ pub struct Item {
     /// Unlanded branches it is built on that this landing doesn't take, and whose
     /// commits go along with it.
     pub carries: Vec<String>,
-    /// The commits that land, oldest first; a merge only when it was made elsewhere
-    /// and holds changes of its own.
+    /// The commits that land, oldest first; in local mode a merge only when it was
+    /// made elsewhere and holds changes of its own.
     pub commits: Vec<Commit>,
     /// The commits it was built on that stay out.
     pub leaves_out: Vec<Commit>,
@@ -222,9 +222,10 @@ impl Plan {
 
 /// The command that lands a branch with this `--base`, on the target it has now.
 pub fn with_base(env: &Env, i: &Item, base: &str) -> String {
-    let config = &env.loaded.config;
     let main = env.loaded.base_name().unwrap_or_default();
-    let own = |kind: Option<String>| config.land_target(kind.as_deref(), &main);
+    // An earlier `--into` that didn't get there goes before its type's target.
+    let rec = BranchRec::load(&*env.store, &i.branch).unwrap_or_default();
+    let own = |kind: Option<String>| own_target(env, &rec, kind.as_deref(), &main);
     // A name of two types has no target of its own.
     let goes = matches!(env.kind_of(&i.branch), Ok(Ok(kind)) if own(kind.clone()) == i.target);
     let command = format!("git paw land {} --base {base}", arg(&i.branch));
@@ -611,7 +612,8 @@ fn stacks(
 fn named(env: &Env, rev: &str, tip: &str) -> Result<Option<Sha>> {
     let end = ["~", "^", "@{"].iter().filter_map(|s| rev.find(s)).min();
     let (name, rest) = rev.split_at(end.unwrap_or(rev.len()));
-    for full in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
+    let there = format!("refs/remotes/{name}");
+    for full in [format!("refs/heads/{name}"), there, copy(env, name)] {
         if env.git.tip(&full)?.is_some() {
             return env.git.tip(&format!("{full}{rest}"));
         }

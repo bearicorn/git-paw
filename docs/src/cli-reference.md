@@ -145,8 +145,8 @@ Each item in `plan.items` has `branch`, `tip`, `branch_type`, `target`, `why`, `
 `conflict_paths`), `restack_after`, `carries` (branches whose commits go along: unlanded ones it is built
 on that this landing leaves out, and the one its type starts from, such as `main` for a fix that lands
 on `release`), `commits` (the ones that land, oldest first, each with `sha`, `author`,
-`at` in seconds since 1970 and `subject`; a merge commit only when it was made elsewhere and holds changes
-of its own), `leaves_out` (commits it was only built on or that `--base` left out, which stay out),
+`at` in seconds since 1970 and `subject`; in local mode, a merge commit only when it was made elsewhere and
+holds changes of its own), `leaves_out` (commits it was only built on or that `--base` left out, which stay out),
 `reverted` (its commits that landed there before and were undone or changed since: they stay out too),
 `asks` (why git-paw can't say all of it was made on it; empty when it can), `base` (the commit its
 landing starts after, or `null` for all of it), `changes_config` (it changes
@@ -398,7 +398,8 @@ gate of a branch git-paw follows, and says how many commits' output went.
 The last commit of a branch it deletes stays for 30 days ([`keep_deleted_days`](configuration/README.md)),
 as `refs/paw/deleted/<when>/<branch>`, and the output names the command that brings the branch back,
 such as `git branch feat/x 1f3c2aa90b`. When you landed only a part of it with `land --base`, the branch
-as it was before that stays too, with a command of its own for each time. A later `clean` lets go of them.
+as it was before that stays too, with a command of its own for each time; for a branch git-paw didn't create,
+from the first `clean` after you delete it. A later `clean` lets go of them.
 
 **JSON.** Top-level keys:
 

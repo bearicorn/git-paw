@@ -74,7 +74,7 @@ and writes `.git-paw/config.toml` there, runs commands from there, and `land` mo
 
 The plan says why on its `left out:` line. The usual reasons: it failed on this very commit before,
 you gave it up with `git paw clean`, someone else opened its request, or it follows a copy on the remote that git-paw didn't push first,
-which is also how a branch you pushed yourself looks. Name it to land it. One that git-paw can't say was all
+which is also how a branch you pushed yourself looks. Name it to land it. In local mode, one that git-paw can't say was all
 made on it waits for your answer also when you name it: see
 [whose commits land](user-guide/landing.md#whose-commits-land).
 

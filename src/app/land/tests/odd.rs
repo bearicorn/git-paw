@@ -4,7 +4,7 @@
 
 use super::host::{clean, clean_named, edit, exists, load, provision, rows};
 use super::*;
-use crate::args::ProvisionArgs;
+use crate::args::{ProvisionArgs, StatusArgs};
 
 /// `f.txt` with a loop body at some depth, committed in `wt`.
 fn body(r: &Repo, wt: &std::path::Path, spaces: usize, amend: bool) {
@@ -114,7 +114,11 @@ fn a_branch_whose_changes_the_remote_already_has_is_not_pushed_empty() {
 
 // ---- What a worktree holds that nothing else does ------------------------------
 
-fn remove_and_delete(r: &Repo, f: &Fakes, wt: &std::path::Path) -> crate::error::Result<Exit> {
+pub(super) fn remove_and_delete(
+    r: &Repo,
+    f: &Fakes,
+    wt: &std::path::Path,
+) -> crate::error::Result<Exit> {
     let (mut out, _cap) = text();
     let gone = ProvisionArgs {
         remove: Some(wt.display().to_string()),
@@ -160,6 +164,31 @@ fn a_worktree_switched_to_another_branch_stays() {
     let (_, doc) = clean(&r, &f);
     assert!(wt.exists() && doc.to_string().contains("feat/y"), "{doc}");
     assert!(remove_and_delete(&r, &f, &wt).is_err());
+}
+
+#[test]
+fn branches_that_move_a_submodule_apart_collide_and_leave_the_others_alone() {
+    let (r, f) = (gated(), Fakes::default());
+    let to = |b: &str, digit: &str| {
+        r.git(&["checkout", "-q", "-B", b]);
+        let entry = format!("160000,{},lib", digit.repeat(40));
+        r.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        r.git(&["commit", "-q", "-m", b]);
+    };
+    to("main", "1");
+    for (b, digit) in [("feat/a", "2"), ("feat/b", "3")] {
+        to(b, digit);
+        r.git(&["checkout", "-q", "main"]);
+    }
+    r.branch("feat/c", "c.txt", "c\n");
+    let (exit, doc) = land(&r, &f, &args(&["feat/a", "feat/b", "feat/c"]));
+    assert_eq!(exit, Exit::StoppedShort, "{doc}");
+    assert_eq!(results(&doc), ["landed", "held", "landed"], "{doc}");
+    let seen = &doc["plan"]["items"][1]["forecast"]["collides_with"];
+    assert_eq!(seen[0], "feat/a", "{doc}");
+    let (mut out, cap) = json();
+    crate::app::status::run(&r.env(&f), &StatusArgs::default(), &mut out).unwrap();
+    assert!(cap.stdout().contains("feat/b"));
 }
 
 /// `main` with a submodule, and `feat/x` in a worktree that has it checked

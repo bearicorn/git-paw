@@ -528,8 +528,9 @@ fn clean_one(
                 ),
                 _ => String::new(),
             };
+            let left = super::deleted::left_out(env, &b)?;
             d.keep(&format!(
-                "the branch, which git-paw didn't create; delete it with `git branch -D {q}`{first}"
+                "the branch, which git-paw didn't create; delete it with `git branch -D {q}`{first}{left}"
             ));
         }
     }

@@ -148,7 +148,8 @@ pub trait Git {
     fn ahead_behind(&self, a: &str, b: &str) -> Result<(usize, usize)>;
     /// An in-memory merge of two commits (`git merge-tree --write-tree`).
     fn merge_tree(&self, a: &str, b: &str) -> Result<MergeTree>;
-    /// A file's content at a revision.
+    /// A file's content at a revision: none when it isn't there or is a submodule,
+    /// an error when git can't read it.
     fn show_file(&self, rev: &str, path: &str) -> Result<Option<String>>;
     /// Paths that differ between two revisions.
     fn changed_paths(&self, a: &str, b: &str) -> Result<Vec<String>>;
@@ -218,8 +219,8 @@ pub trait Git {
     fn took_in(&self, by: &str, rev: &str) -> Result<bool>;
     /// Merges in `rev`'s history that none of `not` has and that hold something a
     /// clean merge of their parents wouldn't, such as a conflict someone
-    /// resolved: a rebase drops it. Each with the paths; none when git can't
-    /// redo the merge.
+    /// resolved: a rebase drops it. Each with the paths; none of those for one git
+    /// can't redo, as of more than two.
     fn own_merges(&self, rev: &str, not: &[String]) -> Result<Vec<(Sha, Vec<String>)>>;
     /// Local branches whose tip is in `rev`'s history.
     fn branches_within(&self, rev: &str) -> Result<Vec<String>>;

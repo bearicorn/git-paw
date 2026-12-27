@@ -254,6 +254,8 @@ When git-paw deletes a branch it SHALL keep the branch's last commit under `refs
 keep_deleted_days` days (default 30, `0` for not at all) and SHALL print the command that brings the
 branch back. Of a branch landed in part with `--base` it SHALL keep the branch as it was before each such
 landing as well, from that landing until as many days after the branch is deleted, with a command for each.
+For a branch git-paw didn't create, `clean` SHALL give those commands where it says how to delete it, and SHALL
+count the days from when it first finds the branch gone.
 `clean` SHALL let go of older ones and say of how many.
 
 #### Scenario: Brought back
@@ -267,6 +269,18 @@ landing as well, from that landing until as many days after the branch is delete
 - **GIVEN** a branch landed twice with `--base`, each time leaving a commit out
 - **WHEN** `git paw clean` deletes it 40 days later, and `git gc` runs
 - **THEN** its output has a command for each, and both bring the commit back
+
+#### Scenario: A part left out of a branch made by hand
+
+- **GIVEN** a branch git-paw didn't create, landed with `--base` 40 days ago
+- **WHEN** `git paw clean` runs, the person deletes the branch as it says, and `git paw clean` runs again
+- **THEN** the first names the command that brings back what was left out, which still works after the second
+
+#### Scenario: A part that didn't land
+
+- **GIVEN** a branch whose landing with `--base` a gate held, and which then landed whole
+- **WHEN** `git paw clean` deletes it
+- **THEN** its output names no part that was left out
 
 #### Scenario: After a month
 

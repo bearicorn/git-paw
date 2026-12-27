@@ -10,7 +10,7 @@ how commands in it are written, and the `config check` and `init` commands that 
 git-paw SHALL read the user file (under `XDG_CONFIG_HOME`), the repository's `.git-paw/config.toml`
 as committed on the base branch, and the clone's local file (`~/.config/git-paw/repos/<repo>.toml`),
 later layers overriding earlier ones field by field, and SHALL say which layer each value came from.
-A user or local file that is there and can't be read SHALL stop every command that needs the config,
+A file of any layer that is there and can't be read SHALL stop every command that needs the config,
 naming the file, since the settings in it would be missed.
 
 #### Scenario: The local file overrides the repository's file
@@ -30,6 +30,12 @@ naming the file, since the settings in it would be missed.
 - **GIVEN** a user file git-paw has no way to read
 - **WHEN** a command that needs the config runs
 - **THEN** it stops with an error naming the file, and `doctor` says that the configured commands weren't checked
+
+#### Scenario: The repository's file can't be read
+
+- **GIVEN** a clone without the files' contents, whose remote can't be reached
+- **WHEN** a command that needs the config runs
+- **THEN** it exits 1 with an error naming the file on the base branch, such as `main:.git-paw/config.toml`
 
 ### Requirement: An uncommitted repository file blocks a real landing
 

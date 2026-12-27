@@ -330,6 +330,10 @@ pub fn whose(
     tips.retain(|t| t.len() >= 40);
     let commits = env.git.history(&tips, &not)?;
     let (mut apart, mut undone) = apart(env, target, (b, tip, from.as_deref()), &commits, &landed)?;
+    let here = |c: &&Commit| log.iter().any(|s| s.at == c.sha && worked(&s.why));
+    // What was made on it can have landed with another branch.
+    let went = |c: &Commit| here(&c) && apart.contains(&c.sha) && within(&c.sha, tip);
+    let went = commits.iter().any(went);
     for (at, base) in before {
         let at = std::slice::from_ref(at);
         apart.extend(between(&commits, at, base.as_slice()));
@@ -368,13 +372,10 @@ pub fn whose(
         undone.clear();
         apart = kept;
     }
-    let here = |c: &&Commit| log.iter().any(|s| s.at == c.sha && worked(&s.why));
     let strange = commits.iter().filter(|c| c.merge() && !here(c));
     let strange: Vec<_> = strange.map(|c| &c.sha).collect();
-    // An answer was about the ones there were by then as well.
     let said = known.as_ref().filter(|k| k.from.is_none());
-    let old = |sha: &Sha| said.is_some_and(|k| within(sha, &k.tip));
-    let odd = odd_merges(env, &commits, &strange, (tip, &not), &mut own, old)?;
+    let odd = odd_merges(env, &commits, &strange, (tip, &not), &mut own, said)?;
     if own.asks.is_empty() {
         apart.retain(|x| within(x, tip) && !own.base.as_ref().is_some_and(|b| within(x, b)));
         own.asks.extend(brought_back(env, target, &apart, &undone)?);
@@ -384,9 +385,7 @@ pub fn whose(
     let its: Vec<_> = its.map(Commit::key).collect();
     let base = own.base.as_ref().filter(|_| own.asks.is_empty());
     let (mut lands, mut under) = above(env, target, tip, base)?;
-    // Made on it, it may have landed with another branch.
-    let made = commits.iter().any(|c| here(&c) && within(&c.sha, tip));
-    let nothing = base.is_some() && lands.is_empty() && !made;
+    let nothing = base.is_some() && lands.is_empty() && !went;
     under.retain(|c| !commits.contains(c));
     // A rebase keeps who made a commit and when.
     if under.iter().any(|c| its.contains(&c.key())) {
@@ -476,15 +475,18 @@ fn above(
 }
 
 /// The ones of these `merges` that a branch would land and that hold what a clean
-/// merge of their parents wouldn't. One that isn't `old` is a reason to ask.
+/// merge of their parents wouldn't. One that came after what a person `said` is a
+/// reason to ask.
 fn odd_merges(
     env: &Env,
     commits: &[Commit],
     merges: &[&Sha],
     (tip, not): (&Sha, &[String]),
     own: &mut Own,
-    old: impl Fn(&Sha) -> bool,
+    said: Option<&Known>,
 ) -> Result<Vec<Sha>> {
+    // An answer was about the ones there were by then as well.
+    let old = |sha: &Sha| said.is_some_and(|k| env.git.is_ancestor(sha, &k.tip).unwrap_or(false));
     let above = |base: &[Sha]| -> Result<Vec<Sha>> {
         let mut odd = between(commits, std::slice::from_ref(tip), base);
         odd.retain(|sha| merges.contains(&sha));

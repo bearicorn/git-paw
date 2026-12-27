@@ -117,6 +117,18 @@ its content.
 - **WHEN** `git paw land feat/a --into staging` runs off a terminal, then either command it printed
 - **THEN** `feat/a` lands on `staging`, and `main` doesn't move
 
+#### Scenario: The command after an earlier `--into`
+
+- **GIVEN** `feat/a`, held by its gate on the way to `staging`, that has since got a commit somebody else made
+- **WHEN** `git paw land feat/a --into main` runs off a terminal, then either command it printed
+- **THEN** `feat/a` lands on `main`, and `staging` doesn't move
+
+#### Scenario: Only what `--base` left out
+
+- **GIVEN** `feat/a`, whose first commit `--base` left out in a landing its gate held, and whose others were dropped with `git reset --hard`
+- **WHEN** `git paw land feat/a` runs, then `git paw clean`
+- **THEN** it is left out as having nothing to land, and `clean` keeps it
+
 #### Scenario: A name used again
 
 - **GIVEN** a yes for `feat/a`, deleted since, and a new `feat/a` made from `staging`
@@ -344,6 +356,12 @@ restack after it.
 - **GIVEN** `feat/a` and `feat/b` both write `same.txt`
 - **WHEN** both are landed in that order
 - **THEN** the plan shows `feat/b` colliding with `feat/a`, `feat/a` lands, and `feat/b` is held naming `same.txt`, its tip unchanged
+
+#### Scenario: Two branches move a submodule
+
+- **GIVEN** `feat/a` and `feat/b`, which put one submodule on different commits
+- **WHEN** both are landed in that order, together with another branch
+- **THEN** the plan shows `feat/b` colliding with `feat/a`, `feat/b` is held, and the other two land
 
 #### Scenario: A file with an odd name
 

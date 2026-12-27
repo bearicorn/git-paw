@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::app::Env;
 use crate::app::records::{
     BranchRec, HoldKind, HoldRec, Landed, LandedRec, Starts, Worktrees, branch_key,
 };
+use crate::app::{Env, deleted};
 use crate::args::LandArgs;
 use crate::config::Mode;
 use crate::core::land::{self as core, Ending, LandedFacts, exit_for};
@@ -192,6 +192,11 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
         doc(&plan, &[], None, out);
         return Err(PawError::refused("nothing landed"));
     }
+    // What `--base` leaves out of a branch is on none once that is rebased.
+    let parts = || plan.items.iter().filter(|i| i.cut && i.base.is_some());
+    for i in parts() {
+        deleted::keep_whole(env, &i.branch, &i.tip)?;
+    }
     let went = if host {
         host::land(env, args, &plan, out)?
     } else {
@@ -199,6 +204,12 @@ pub fn run(env: &Env, args: &LandArgs, out: &mut Output) -> Result<Exit> {
     };
     for o in &went.outcomes {
         print_outcome(o, out);
+    }
+    // Put back as it was, or not started: nothing was left out of it after all.
+    for i in parts() {
+        if env.tip_of(&i.branch)?.as_ref() == Some(&i.tip) {
+            deleted::drop_whole(env, &i.branch, &i.tip)?;
+        }
     }
     remember_into(env, &plan, &went.outcomes)?;
     log_use(env, &plan, &went.outcomes)?;
@@ -266,11 +277,6 @@ fn agreed(env: &Env, args: &LandArgs, plan: &mut Plan, out: &mut Output) -> Resu
     for i in &plan.items {
         if let Some(said) = &i.said {
             let log = env.git.log_of(&own::head(&i.branch))?;
-            let on = plan::target_ref(env, &i.target);
-            let part = |at: &Sha| !env.git.is_ancestor(at, &on).unwrap_or(false);
-            if said.base.as_ref().is_some_and(part) {
-                crate::app::deleted::keep_whole(env, &i.branch, &i.tip)?;
-            }
             Starts::note(env, &i.branch, said.clone().now(&log))?;
         }
     }

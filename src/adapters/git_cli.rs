@@ -532,9 +532,11 @@ impl Git for SystemGit {
         let show = ["show", &spec];
         let out = self.raw(&self.dir, &show)?;
         if out.code != 0 {
-            // It may be there, and git unable to read it.
+            // It may be there, and git unable to read it. A submodule never has any
+            // text: its commit is in another repository.
             let there = self.raw(&self.dir, &["rev-parse", "--verify", "--quiet", &spec])?;
-            if there.code == 1 {
+            let entry = ["ls-tree", "--full-tree", rev, "--", path];
+            if there.code == 1 || self.raw(&self.dir, &entry)?.stdout.starts_with("160000 ") {
                 return Ok(None);
             }
         }
@@ -836,28 +838,34 @@ impl Git for SystemGit {
     }
 
     fn own_merges(&self, rev: &str, not: &[String]) -> Result<Vec<(Sha, Vec<String>)>> {
-        let mut args = vec!["rev-list", "--merges", "--parents", rev, "--not"];
-        args.extend(not.iter().map(String::as_str));
-        let out = self.run(&args)?;
-        let mut own = Vec::new();
-        for line in out.lines() {
-            let ids: Vec<&str> = line.split_whitespace().collect();
-            let [merge, parents @ ..] = ids.as_slice() else {
-                continue;
-            };
-            let mut paths = None;
-            if let [first, second] = parents {
-                let args = ["merge-tree", "--write-tree", "--no-messages", first, second];
-                let again = self.raw(&self.dir, &args)?;
-                if let (0 | 1, Some(tree)) = (again.code, again.stdout.lines().next()) {
-                    paths = Some(self.changed_paths(tree, &format!("{merge}^{{tree}}"))?);
+        let mut which = vec![rev, "--not"];
+        which.extend(not.iter().map(String::as_str));
+        which.push("--");
+        // One git for all of them: there can be hundreds.
+        let two = ["log", "--min-parents=2", "--max-parents=2"];
+        let redo = ["--remerge-diff", "--ignore-submodules=none"];
+        let print = ["--raw", "--no-renames", "-z", "--format=%x01%H"];
+        let again = self.raw(&self.dir, &[&two[..], &redo, &print, &which].concat())?;
+        let redone = again.code == 0;
+        let mut own: Vec<(Sha, Vec<String>)> = Vec::new();
+        let mut parts = again.stdout.split('\0').filter(|_| redone);
+        while let Some(part) = parts.next() {
+            // What changed goes before each path, so a file whose name looks like
+            // the start of a merge is never taken for one.
+            let part = part.trim_start_matches('\n');
+            if let Some(merge) = part.strip_prefix('\u{1}') {
+                own.push((merge.into(), Vec::new()));
+            } else if part.starts_with(':') {
+                let path = parts.next().map(Into::into);
+                if let Some((_, paths)) = own.last_mut() {
+                    paths.extend(path);
                 }
             }
-            match paths {
-                Some(p) if p.is_empty() => {}
-                p => own.push(((*merge).to_string(), p.unwrap_or_default())),
-            }
         }
+        own.retain(|(_, paths)| !paths.is_empty());
+        let rest = ["--min-parents=2", "--min-parents=3"][usize::from(redone)];
+        let rest = self.run(&[&["rev-list", rest], &which[..]].concat())?;
+        own.extend(rest.lines().map(|merge| (merge.into(), Vec::new())));
         Ok(own)
     }
 
@@ -1114,6 +1122,63 @@ mod tests {
     }
 
     #[test]
+    fn merges_that_hold_more_than_their_parents_come_with_the_paths() {
+        let r = crate::testing::Repo::new();
+        for b in ["x", "y", "z", "w"] {
+            r.branch(b, &format!("{b}.txt"), "1\n");
+        }
+        r.branch("other", "README.md", "other\n");
+        r.write("README.md", "ours\n");
+        r.commit_all("ours");
+        let start = r.tip("main");
+        r.git(&["merge", "-q", "--no-edit", "x"]);
+        r.git(&["merge", "-q", "--no-commit", "y"]);
+        // Names that could pass for something else in what git prints.
+        let odd = format!("\u{1}{0} {0}", r.tip("main"));
+        for file in ["\nhidden.txt", &odd] {
+            r.write(file, "in the merge\n");
+        }
+        r.commit_all("take y in");
+        let hides = r.tip("main");
+        r.git(&["merge", "-q", "--no-commit", "-s", "ours", "other"]);
+        r.write("README.md", "both\n");
+        r.commit_all("solved");
+        let solved = r.tip("main");
+        // One kept as git left its conflict holds nothing more.
+        r.git(&["checkout", "-q", "-b", "gone", "x"]);
+        r.git(&["rm", "-q", "README.md"]);
+        r.commit_all("gone");
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["merge", "-q", "--no-commit", "-s", "ours", "gone"]);
+        r.commit_all("keep it");
+        r.git(&["merge", "-q", "--no-edit", "z", "w"]);
+        let own = SystemGit::new(&r.dir)
+            .own_merges("main", std::slice::from_ref(&start))
+            .unwrap();
+        let shas: Vec<&str> = own.iter().map(|(sha, _)| sha.as_str()).collect();
+        assert_eq!(shas, [&solved, &hides, &r.tip("main")]);
+        assert_eq!(own[0].1, ["README.md"]);
+        assert_eq!(own[1].1, [&odd, "\nhidden.txt"]);
+        assert!(own[2].1.is_empty());
+        // A submodule it moves counts, also when the person has git hide those.
+        r.branch("late", "late.txt", "1\n");
+        r.git(&["config", "diff.ignoreSubmodules", "all"]);
+        r.git(&["merge", "-q", "--no-commit", "--no-ff", "late"]);
+        let entry = format!("160000,{},lib", "1".repeat(40));
+        r.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        r.git(&["commit", "-q", "-m", "take late in"]);
+        let own = SystemGit::new(&r.dir).own_merges("main", std::slice::from_ref(&start));
+        assert_eq!(own.unwrap()[0].1, ["lib"]);
+        // Without a file they need, all of them may hold something.
+        let blob = r.tip("other:README.md");
+        let at = format!(".git/objects/{}/{}", &blob[..2], &blob[2..]);
+        std::fs::remove_file(r.dir.join(at)).unwrap();
+        let own = SystemGit::new(&r.dir).own_merges("main", &[start]).unwrap();
+        assert_eq!(own.len(), 6);
+        assert!(own.iter().all(|(_, paths)| paths.is_empty()));
+    }
+
+    #[test]
     fn a_file_git_cant_read_is_not_a_file_that_isnt_there() {
         let r = crate::testing::Repo::new();
         let git = SystemGit::new(&r.dir);
@@ -1121,7 +1186,21 @@ mod tests {
         assert_eq!(read("main", "README.md").unwrap().unwrap(), "hello\n");
         assert_eq!(read("main", "no/such.txt").unwrap(), None);
         assert_eq!(read("no-such-branch", "README.md").unwrap(), None);
-        // As in a clone without the files, when its remote can't be reached.
+        // A submodule's commit is in another repository.
+        let entry = format!("160000,{},lib", "1".repeat(40));
+        r.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        r.git(&["commit", "-q", "-m", "lib"]);
+        assert_eq!(read("main", "lib").unwrap(), None);
+        // In a clone without files or folders, whose remote can't be reached.
+        let clone = r.tmp.path().join("clone");
+        let from = format!("file://{}", r.dir.display());
+        r.git(&["config", "uploadpack.allowFilter", "true"]);
+        let bare = ["clone", "-q", "--bare", "--filter=tree:0", &from];
+        r.git(&[&bare[..], &[clone.to_str().unwrap()]].concat());
+        std::fs::rename(r.dir.join(".git"), r.dir.join("git")).unwrap();
+        let there = SystemGit::new(&clone);
+        assert!(there.show_file("main", "README.md").is_err());
+        std::fs::rename(r.dir.join("git"), r.dir.join(".git")).unwrap();
         let blob = r.git(&["rev-parse", "main:README.md"]);
         let at = r.dir.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
         std::fs::remove_file(at).unwrap();
