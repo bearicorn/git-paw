@@ -10,8 +10,7 @@ compatibility: git-paw
 Use when authoring, archiving, consolidating or auditing specs. The specs are git-paw's contract AND
 render as the docs' Specifications page, so they must stay lean, coherent, traceable and true.
 
-Until v0.24.0's change is archived, they are in `openspec/changes/landing-first-core/specs/`; after that
-in `openspec/specs/`.
+They are in `openspec/specs/`.
 
 ## 1. Capabilities: group by concern
 

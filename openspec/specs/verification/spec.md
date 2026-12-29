@@ -1,10 +1,12 @@
+# verification Specification
+
 ## Purpose
 
 Named checks that decide whether a branch may land: which ones run, where, with what setup and
 time limit, how their results are kept and reused, and how a failure that comes from the base is
 told apart from one the branch caused.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Named checks
 

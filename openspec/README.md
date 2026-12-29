@@ -8,14 +8,12 @@ Formal capability specifications for git-paw using [OpenSpec](https://github.com
 openspec/
 ├── README.md                # This file
 ├── changes/                 # Active change proposals
-│   ├── landing-first-core/  # v0.24.0: proposal, design, tasks and its specs
 │   └── archive/             # Archived changes (git-ignored)
-└── specs/                   # The main specs; made when v0.24.0's change is archived
+└── specs/                   # The main specs, one folder per capability
 ```
 
-v0.24.0 rebuilt git-paw, so v0.23.0's specs are gone. Its own are in
-[`changes/landing-first-core/specs/`](changes/landing-first-core/specs/) and move to `specs/` when the
-change is archived. The docs site shows them on its Specifications page.
+v0.24.0 rebuilt git-paw, so v0.23.0's specs are gone. The ones here describe v0.24.0 onwards. The docs
+site shows them on its Specifications page.
 
 ## Conventions
 
@@ -45,7 +43,10 @@ change is archived. The docs site shows them on its Specifications page.
 openspec list
 
 # Validate a change and its specs
-openspec validate landing-first-core --strict
+openspec validate <change> --strict
+
+# Validate the main specs
+openspec validate --specs --strict
 
 # Browse everything interactively
 openspec view

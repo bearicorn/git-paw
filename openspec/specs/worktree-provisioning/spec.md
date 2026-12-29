@@ -1,10 +1,12 @@
+# worktree-provisioning Specification
+
 ## Purpose
 
 Setting up a worktree for a branch so it runs on its own: where it goes, the env files copied
 into it, folders shared with the main checkout, its own ports and database, and the guards that
 keep an agent in it from pushing or committing elsewhere.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Provision a branch
 

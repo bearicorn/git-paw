@@ -1,9 +1,11 @@
+# cleanup Specification
+
 ## Purpose
 
 Removing what landed branches leave behind (worktrees, branches git-paw created, remote copies it
 pushed, held refs and records) without ever losing work that hasn't landed.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Clean landed branches
 

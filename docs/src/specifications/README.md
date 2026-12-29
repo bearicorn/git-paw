@@ -1,10 +1,8 @@
 # Specifications
 
 git-paw's behaviour is written down as [OpenSpec](https://github.com/Fission-AI/OpenSpec) capability specs:
-requirements using `SHALL`, each with WHEN/THEN scenarios that a test checks. v0.24.0's specs are
-in the change that builds it,
-[`openspec/changes/landing-first-core/specs/`](https://github.com/bearicorn/git-paw/tree/main/openspec/changes/landing-first-core/specs);
-once the change is archived they move to `openspec/specs/`, and this page follows them.
+requirements using `SHALL`, each with WHEN/THEN scenarios that a test checks. They are in
+[`openspec/specs/`](https://github.com/bearicorn/git-paw/tree/main/openspec/specs), one folder per capability.
 
 | Capability | What it covers |
 |------------|----------------|
@@ -22,52 +20,52 @@ once the change is archived they move to `openspec/specs/`, and this page follow
 
 ## Config version 3
 
-{{#include ../../../openspec/changes/landing-first-core/specs/config-v3/spec.md}}
+{{#include ../../../openspec/specs/config-v3/spec.md}}
 
 ---
 
 ## Worktree provisioning
 
-{{#include ../../../openspec/changes/landing-first-core/specs/worktree-provisioning/spec.md}}
+{{#include ../../../openspec/specs/worktree-provisioning/spec.md}}
 
 ---
 
 ## Verification
 
-{{#include ../../../openspec/changes/landing-first-core/specs/verification/spec.md}}
+{{#include ../../../openspec/specs/verification/spec.md}}
 
 ---
 
 ## Landing
 
-{{#include ../../../openspec/changes/landing-first-core/specs/landing/spec.md}}
+{{#include ../../../openspec/specs/landing/spec.md}}
 
 ---
 
 ## State store
 
-{{#include ../../../openspec/changes/landing-first-core/specs/state-store/spec.md}}
+{{#include ../../../openspec/specs/state-store/spec.md}}
 
 ---
 
 ## Branch status
 
-{{#include ../../../openspec/changes/landing-first-core/specs/branch-status/spec.md}}
+{{#include ../../../openspec/specs/branch-status/spec.md}}
 
 ---
 
 ## Cleanup
 
-{{#include ../../../openspec/changes/landing-first-core/specs/cleanup/spec.md}}
+{{#include ../../../openspec/specs/cleanup/spec.md}}
 
 ---
 
 ## Diagnostics
 
-{{#include ../../../openspec/changes/landing-first-core/specs/diagnostics/spec.md}}
+{{#include ../../../openspec/specs/diagnostics/spec.md}}
 
 ---
 
 ## Agent help
 
-{{#include ../../../openspec/changes/landing-first-core/specs/agent-help/spec.md}}
+{{#include ../../../openspec/specs/agent-help/spec.md}}

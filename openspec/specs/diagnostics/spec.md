@@ -1,9 +1,11 @@
+# diagnostics Specification
+
 ## Purpose
 
 Checking that git-paw can work in this repository, and repairing what is git-paw's own to repair,
 including everything v0.23.0 left behind.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Doctor checks
 

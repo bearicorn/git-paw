@@ -1,9 +1,11 @@
+# config-v3 Specification
+
 ## Purpose
 
 The version 3 config file that drives git-paw: its sections, the three layers it is read from,
 how commands in it are written, and the `config check` and `init` commands that check and write it.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Three layers with provenance
 

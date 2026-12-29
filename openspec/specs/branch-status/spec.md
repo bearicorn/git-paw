@@ -1,9 +1,11 @@
+# branch-status Specification
+
 ## Purpose
 
 Showing where each branch stands and the one command that moves it on, so the person or an
 agent driving git-paw never has to work it out from git and the host by hand.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Status
 

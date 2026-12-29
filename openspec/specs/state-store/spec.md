@@ -1,10 +1,12 @@
+# state-store Specification
+
 ## Purpose
 
 Where git-paw keeps what it knows between runs, outside the repository: one folder per clone,
 versioned files written atomically and privately, and locks that a killed command never leaves
 behind.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: One folder per clone
 

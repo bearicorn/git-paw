@@ -1,9 +1,11 @@
+# agent-help Specification
+
 ## Purpose
 
 What an agent session, or the harness running it, needs to work with git-paw: one help page,
 machine-readable output it can rely on, and clear answers when it reaches for a v0.23.0 command.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Help for agents
 

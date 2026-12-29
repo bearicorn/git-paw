@@ -1,10 +1,12 @@
+# landing Specification
+
 ## Purpose
 
 Landing finished branches safely: which branches, onto what, in what order, rebased and gated
 once on the commit that lands, then fast-forwarded (local mode) or pushed and followed through
 their requests until they merge (host mode), with every failure put back where it was.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Which branches
 
