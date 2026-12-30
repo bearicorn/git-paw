@@ -22,7 +22,7 @@ body:
       label: Steps to Reproduce
       description: How can we reproduce this?
       placeholder: |
-        1. Run `git paw start --cli claude --branches feat/auth`
+        1. Run `git paw land --dry-run`
         2. ...
         3. See error
     validations:
@@ -49,7 +49,7 @@ body:
     attributes:
       label: git-paw Version
       description: Output of `git-paw --version`
-      placeholder: "git-paw 0.1.0"
+      placeholder: "git-paw 0.24.0"
     validations:
       required: true
 
@@ -67,14 +67,16 @@ body:
       required: true
 
   - type: input
-    id: tmux-version
+    id: git-version
     attributes:
-      label: tmux Version
-      description: Output of `tmux -V`
-      placeholder: "tmux 3.4"
+      label: git Version
+      description: Output of `git --version` (git-paw needs 2.38 or newer)
+      placeholder: "git version 2.47.0"
 
   - type: textarea
     id: context
     attributes:
       label: Additional Context
-      description: Any other context, logs, or screenshots.
+      description: >-
+        Any other context, such as the output of `git paw doctor` and `git paw config check`. Remove
+        anything private first.

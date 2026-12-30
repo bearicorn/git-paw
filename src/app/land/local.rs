@@ -1,0 +1,225 @@
+//! Local mode: rebase where the branch is, gate the rebased commit, and move
+//! the target only by fast-forward.
+
+use std::path::PathBuf;
+
+use super::attempt::{Journaled, Want, prepare, stop_on_signal, submodules};
+use super::plan::{Item, Plan};
+use super::{Outcome, Went, each, short};
+use crate::app::Env;
+use crate::app::records::{BranchRec, Landed, LandedRec};
+use crate::app::worktree::{gone, stopped};
+use crate::args::LandArgs;
+use crate::core::land::Ending;
+use crate::error::Result;
+use crate::output::Output;
+use crate::ports::Sha;
+
+const NO_GATE: &str = "no gate configured, so a rebased commit can't land: set `[verify] gate` to the checks that must pass (`gate = []` for none)";
+
+/// Lands each branch in the plan's order.
+pub(super) fn land(env: &Env, args: &LandArgs, plan: &Plan, out: &mut Output) -> Result<Went> {
+    each(
+        env,
+        plan,
+        &mut |item, j, _, out| one(env, args, item, j, out),
+        out,
+    )
+}
+
+/// Where the target is checked out, or the hold when it can't move there from
+/// `from` to `to`: a rebase of it is under way, or files that changes have
+/// uncommitted changes.
+fn in_the_way(
+    env: &Env,
+    item: &Item,
+    from: &str,
+    to: &str,
+) -> Result<std::result::Result<Option<PathBuf>, Outcome>> {
+    let target = Some(&item.target);
+    let Some(at) = env
+        .git
+        .worktrees()?
+        .into_iter()
+        .find(|w| w.branch.as_ref() == target || w.stopped.as_ref() == target)
+    else {
+        return Ok(Ok(None));
+    };
+    let why = match (at.prunable, &at.stopped) {
+        (true, _) => Some(gone(&at.path)),
+        (_, Some(_)) => Some(stopped(&at.path)),
+        _ => None,
+    };
+    if let Some(why) = why {
+        let why = format!("{} can't move: {why}", item.target);
+        return Ok(Err(Outcome::held(&item.branch, why)));
+    }
+    let mut dirty = env.git.dirty_paths(&at.path, false)?;
+    if !dirty.is_empty() {
+        let changes = env.git.changed_paths(from, to)?;
+        dirty.retain(|d| changes.contains(d));
+    }
+    Ok(if dirty.is_empty() {
+        Ok(Some(at.path))
+    } else {
+        Err(blocked(env, item, &at.path, dirty))
+    })
+}
+
+fn blocked(env: &Env, item: &Item, at: &std::path::Path, files: Vec<String>) -> Outcome {
+    let mut o = Outcome::held(
+        &item.branch,
+        format!(
+            "{} is checked out in {} with uncommitted changes to files this landing changes; commit or set them aside, then land again{}",
+            item.target,
+            at.display(),
+            submodules(env, at, &files)
+        ),
+    );
+    o.files = files;
+    o
+}
+
+/// Fast-forwards the target from `was` to `tip`, where it is checked out or as
+/// a ref; the inner error is the hold.
+fn forward(
+    env: &Env,
+    item: &Item,
+    was: &Sha,
+    tip: &Sha,
+) -> Result<std::result::Result<(), Outcome>> {
+    let target_ref = format!("refs/heads/{}", item.target);
+    let done = match in_the_way(env, item, was, tip)? {
+        Err(o) => return Ok(Err(o)),
+        Ok(Some(at)) => env.git.merge_ff(&at, tip),
+        Ok(None) => env.git.update_ref(&target_ref, tip, Some(was)),
+    };
+    let Err(e) = done else { return Ok(Ok(())) };
+    let why = if env.git.tip(&target_ref)?.as_ref() == Some(was) {
+        format!("{} couldn't be fast-forwarded: {e}", item.target)
+    } else {
+        format!("{} moved while its checks ran; land again", item.target)
+    };
+    Ok(Err(Outcome::held(&item.branch, why)))
+}
+
+fn one<'e>(
+    env: &'e Env,
+    args: &LandArgs,
+    item: &Item,
+    j: &mut Journaled<'e>,
+    out: &mut Output,
+) -> Result<Outcome> {
+    let cfg = env.loaded.require()?;
+    let b = item.branch.as_str();
+    let old = env.tip_of(b)?.unwrap_or_default();
+    if old != item.tip {
+        // The plan, and an answer to it, are about the commits it had then.
+        let why = "it got other commits since the plan was made; land again";
+        return Ok(Outcome::in_use(b, why));
+    }
+    let target_ref = format!("refs/heads/{}", item.target);
+    let Some(target_tip) = env.git.tip(&target_ref)? else {
+        return Ok(Outcome::held(
+            b,
+            format!("its target {} doesn't exist", item.target),
+        ));
+    };
+    // The target may have every commit of it under other ids, such as through
+    // a child that landed first.
+    if env.git.is_ancestor(&old, &target_tip)? || has_all(env, &target_tip, &old)? {
+        record_landed(env, item, &old, None, "already in target")?;
+        return Ok(Outcome::new(
+            b,
+            "landed",
+            format!("{} already has it", item.target),
+            Ending::Done,
+        ));
+    }
+    // Known before the gate runs, so nobody waits for it in vain.
+    let base = env.git.merge_base(&target_tip, &old)?;
+    if let Err(o) = in_the_way(env, item, base.as_deref().unwrap_or(&old), &old)? {
+        return super::hold_as_is(env, o, &old);
+    }
+    // Rebase onto the target unless the branch already sits on it; what it was
+    // only built on stays out.
+    let upstream = item.base.as_deref();
+    let upstream = upstream.filter(|at| !env.git.is_ancestor(at, &target_tip).unwrap_or(false));
+    let rebase = upstream.is_some() || !env.git.is_ancestor(&target_tip, &old)?;
+    let want = Want {
+        old: &old,
+        onto: rebase.then_some((target_tip.as_str(), item.target.as_str())),
+        upstream,
+        checks: cfg.gate_for(item.branch_type.as_deref()),
+        no_gate: NO_GATE,
+        force: args.force,
+    };
+    let a = match prepare(env, item, j, want, out)? {
+        Ok(a) => a,
+        Err(o) => return Ok(o),
+    };
+    let tip = a.tip.clone();
+    stop_on_signal(env)?;
+    let moved = forward(env, item, &target_tip, &tip)?;
+    if let Err(mut o) = moved {
+        o.detail
+            .push_str(" (the branch stays rebased, and its gate's result is kept)");
+        return a.leave(o, out);
+    }
+    a.landed(out)?;
+    let before = (tip != old).then(|| old.clone());
+    record_landed(env, item, &tip, before, "fast-forward")?;
+    let mut o = Outcome::new(
+        b,
+        "landed",
+        format!("{} fast-forwarded to {}", item.target, short(&tip)),
+        Ending::Done,
+    );
+    let copy = format!("{}/{b}", cfg.land.remote);
+    if env
+        .git
+        .tip(&format!("refs/remotes/{copy}"))?
+        .is_some_and(|r| r != tip)
+    {
+        o.next.push(if tip == old {
+            format!("its remote copy {copy} is behind it")
+        } else {
+            format!(
+                "its remote copy {copy} is now stale: it has the commits from before the rebase"
+            )
+        });
+    }
+    o.tip = Some(tip);
+    Ok(o)
+}
+
+/// Whether a target has each commit up to `tip`, under any id, and all of that
+/// work still.
+fn has_all(env: &Env, target: &str, tip: &str) -> Result<bool> {
+    let with = |x: &str| env.git.merge_tree(target, x).map(|m| m.tree);
+    Ok(env.git.lacking(target, tip, None)? == 0 && with(tip)? == with(target)?)
+}
+
+/// Records a landing at `tip`, with the tip before its rebase.
+fn record_landed(env: &Env, item: &Item, tip: &str, from: Option<Sha>, how: &str) -> Result<()> {
+    let mut rec = BranchRec::load(&*env.store, &item.branch)?;
+    (rec.landed, rec.cleaned) = (true, false);
+    rec.landed_tip = Some(tip.to_string());
+    (rec.hold, rec.into) = (None, None);
+    rec.target = Some(item.target.clone());
+    rec.save(&*env.store)?;
+    Landed::add(
+        &*env.store,
+        LandedRec {
+            branch: item.branch.clone(),
+            tip: tip.to_string(),
+            base: item.base.clone().filter(|_| from.is_some()),
+            from,
+            target: item.target.clone(),
+            stacked: false,
+            how: how.to_string(),
+            request: None,
+            at: env.clock.now(),
+        },
+    )
+}

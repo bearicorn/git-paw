@@ -1,7 +1,7 @@
 [book]
 title = "git-paw"
 authors = ["bearicorn"]
-description = "Parallel AI Worktrees — orchestrate multiple AI coding CLI sessions across git worktrees"
+description = "Land the branches your agents built: forecast, order, rebase, gate once, then fast-forward or push and follow each request"
 language = "en"
 src = "src"
 
@@ -17,4 +17,39 @@ enable = true
 limit-results = 20
 
 [output.html.redirect]
-"/quick-start-supervisor.html" = "quick-start-orchestrator.html"
+# Links to a section's README.md: mdbook writes that page as index.html.
+"/configuration/README.html" = "index.html"
+"/specifications/README.html" = "index.html"
+"/user-guide/README.html" = "index.html"
+# Pages v0.24.0 removed: bookmarks land on the page that replaces them.
+"/quick-start-supervisor.html" = "first-hour.html"
+"/quick-start-orchestrator.html" = "first-hour.html"
+"/quick-start-same-cli.html" = "first-hour.html"
+"/quick-start-per-branch.html" = "first-hour.html"
+"/supported-clis.html" = "user-guide/migration.html"
+"/architecture-direction.html" = "architecture.html"
+"/user-guide/agent-profiles.html" = "migration.html"
+"/user-guide/agents-md.html" = "migration.html"
+"/user-guide/cli-prompt-profiles.html" = "migration.html"
+"/user-guide/cli-setup.html" = "migration.html"
+"/user-guide/conflict-detection.html" = "landing.html"
+"/user-guide/coordination.html" = "migration.html"
+"/user-guide/customising-workers.html" = "migration.html"
+"/user-guide/dashboard.html" = "migration.html"
+"/user-guide/docs-fetch.html" = "migration.html"
+"/user-guide/doctor.html" = "../cli-reference.html"
+"/user-guide/governance.html" = "migration.html"
+"/user-guide/learnings.html" = "migration.html"
+"/user-guide/mcp.html" = "migration.html"
+"/user-guide/pause.html" = "migration.html"
+"/user-guide/remote-control.html" = "migration.html"
+"/user-guide/runtime-isolation.html" = "../configuration/index.html"
+"/user-guide/sandbox.html" = "migration.html"
+"/user-guide/security-posture.html" = "migration.html"
+"/user-guide/selftest.html" = "migration.html"
+"/user-guide/session-lifecycle.html" = "migration.html"
+"/user-guide/session-logging.html" = "migration.html"
+"/user-guide/skill-templates.html" = "migration.html"
+"/user-guide/spec-driven-launch.html" = "migration.html"
+"/user-guide/supervisor.html" = "migration.html"
+"/user-guide/worktree-placement.html" = "../configuration/index.html"

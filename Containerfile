@@ -1,8 +1,8 @@
 # Ubuntu 24.04 base for cold-start CI parity smoke runs.
 #
 # Used by `just smoke-container` to reproduce the GitHub-Actions Linux
-# runner environment locally on macOS dev boxes. Matches the tmux
-# version available on `ubuntu-latest` (currently 3.4 in noble).
+# runner environment locally on macOS dev boxes, so the Linux code paths
+# (/proc for worktree activity) run before CI does.
 #
 # Build: podman build -t git-paw-ci -f Containerfile .
 # Run:   podman run --rm --init --userns=keep-id \
@@ -25,7 +25,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
         ca-certificates \
         git \
-        tmux \
         jq \
         python3 \
     && rm -rf /var/lib/apt/lists/*

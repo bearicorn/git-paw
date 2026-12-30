@@ -1,148 +1,101 @@
 ---
 name: code-standards
-description: git-paw's code patterns and refactor rules — how to structure, decouple, and refactor code so it stays testable and behavior-preserving. Use when implementing a feature, decoupling a module, refactoring, or reviewing/gating a change. Defines the injectable seams, domain module layout, error/idiom rules, and the frozen do-not-touch zones. Consulted by both the implementing agent (author-time) and the supervisor's review gate.
+description: git-paw's code patterns and refactor rules — how to structure, decouple, and refactor code so it stays testable and behavior-preserving. Use when implementing a feature, decoupling a module, refactoring, or reviewing a change. Defines the ports, where code goes, the error and idiom rules, and the contracts a refactor must not change.
 license: MIT
-compatibility: git-paw (Rust, cargo, tmux)
+compatibility: git-paw (Rust, cargo)
 ---
 
 # Code Standards
 
-Use when **writing**, **decoupling**, **refactoring**, or **reviewing** git-paw code. Two
-consumers: the **implementing agent** (write conformant code from the start) and the
-**supervisor** (verify conformance at the review gate). See the `test-strategy` skill for the
-test side.
+Use when **writing**, **decoupling**, **refactoring**, or **reviewing** git-paw code. See the
+`test-strategy` skill for the test side and `docs/src/architecture.md` for the design itself.
 
 ## Why these standards — non-functional requirements
 
-Every rule here serves a quality attribute; the standards are how git-paw resolves the tensions
-between them. Its **defining** NFRs — because it launches agents with real execution power and
-runs unattended in real repos, into a v1.0.0 freeze — are **security & safety**, **reliability under unattended operation**,
-and **stability / back-compat**, above the usual maintainable/testable/documented. When NFRs
-conflict, resolve by precedence: **Safety → Reliability → Contract stability → Internal quality →
-DX**. Two rules fall straight out and bind every change: **security wins ties** (deny-by-default,
-least privilege), and **security may override back-compat only via an explicit versioned migration,
-never silently**. Full set, conflict table, and the review-gate test:
+Every rule here serves a quality attribute. git-paw rewrites branches, moves the base branch and
+pushes, often with nobody watching, so its **defining** attributes are **safety of the person's
+work**, **reliability when unattended**, and **stable contracts** (config, `--json`, exit codes,
+state files). When they conflict: **Safety → Reliability → Contract stability → Internal quality →
+DX**. Full set, conflict table and the review test:
 [references/non-functional-requirements.md](references/non-functional-requirements.md).
 
 ## Non-negotiable rules
 
-- **No `unwrap()`/`expect()` in non-test code** — propagate with `?` via a `PawError` variant
-  (thiserror). Accepted exceptions: static-regex compilation and lock-poison; document them,
-  don't churn them to `?`.
+- **No `unwrap()`/`expect()` in non-test code**: return a `PawError` with `?`. `just lint` enforces it.
 - **Docs**: every public item has `///`; every module has `//!`.
-- **Errors** go through `PawError`. Prefer a small constructor (`PawError::session(e)`) over
-  repeating `map_err(|e| PawError::X(format!(…)))`.
-- **Behavior-preserving refactors** touch structure only — never the observable CLI / config /
-  wire / file surface. A behavior change is not a refactor (see below).
+- **Errors** are `PawError::failed` (exit 1: something went wrong) or `PawError::refused` (exit 2:
+  nothing was attempted). Every message says what to do next. Once something was attempted, a refusal
+  is a failure.
+- **Echoed text** (branch names, git's words, a host's output) goes through `Output`, which strips
+  control characters. A branch name in a printed command goes through `util::arg`, which quotes it.
+- **Behavior-preserving refactors** touch structure only, never the CLI, config, JSON, exit codes or
+  state files. A behavior change is not a refactor (see below).
 
-## Decoupling patterns — reach for these
+## Where code goes
 
-- **Process-execution seam (ports & adapters).** Don't call `std::process::Command` inline in
-  logic. Depend on a `CommandRunner` trait; production uses the real runner, tests inject a
-  fake that records argv and returns scripted output. This is what makes tmux/git orchestration
-  unit-testable instead of e2e-only.
-- **Domain newtypes with smart constructors** for injection-prone strings — `SessionName`,
-  `BranchSlug`, `WorktreePath`. Sanitize/quote once at construction so downstream code can't
-  interpolate a raw untrusted string. (Kills the session-name / path-quoting bug class.)
-  Every name derived from a branch — agent id, worktree slug, log file stem — is built
-  through `BranchName`'s purpose-named methods; never re-implement one of those rules.
-  Carry the newtype across boundaries too: the terminal port, the session store, the command
-  entry points and the broker publish identity take `&SessionName`, `&AgentId` and
-  `WorktreePath`. Unwrap with `.as_str()` / `.as_path()` only at a seam: tmux argv in the
-  adapter, a filesystem path join, the session-file wire DTOs, and output or report structs.
-  A recorded or operator-supplied name — read back from a session file, or given as
-  `--session` to name an existing session — is wrapped with `SessionName::from_recorded`,
-  which keeps it verbatim: re-sanitizing would break recovery of a session recorded before
-  sanitisation. Build fresh names with `SessionName::from_project`. `tests/source_audit.rs`
-  fails on any `fn` taking `session: &str` or `session_name: &str` outside `src/tmux/` and
-  `src/terminal/tmux.rs`.
-- **Hidden-subcommand IPC seam** (`__dashboard`, `__prompt-profile`). When a shell helper needs Rust
-  logic, expose `git paw __<verb>` and let the shell shell out — never re-implement the logic
-  in bash. One source of truth; the export stays a thin client. When a change touches **any
-  exported asset**, follow the `export-agnosticism` skill (`.agents/skills/export-agnosticism/SKILL.md`)
-  — it covers every export surface (skills, scripts, config, presets, injected artifacts, templates).
-- **Command-handler modules + thin dispatch** — one file per command family under `commands/`;
-  `main`/`run` only dispatch.
+| The code… | Goes in |
+|---|---|
+| Decides something from facts it is given | `src/core/`, as a plain function with a table of tests |
+| Runs a command's steps, reading and acting through ports | `src/app/`, taking an `Env` and an `Output` |
+| Talks to git, files, processes, the clock, the terminal or the store | `src/adapters/`, behind a trait in `src/ports.rs` |
+| Defines a command's arguments | `src/args.rs` |
+| Parses, dispatches, maps exit codes | `src/cli/` |
+| Reads or checks config | `src/config/` |
 
-## Module domains — where code goes
+- Dependencies point inward: `cli → app → core`. `core/` reaches nothing outside; `app/` reaches it
+  only through the six ports. `tests/architecture.rs` fails on a break.
+- Only `src/cli/wire.rs` builds the real adapters.
+- Split a file when it mixes responsibilities, not for its length alone. Move a large inline test
+  module to its own file first.
 
-- Keep subsystem code in its domain: `broker/`, `supervisor/`, `specs/`, `mcp/`, `dashboard/`,
-  plus the planned splits `commands/`, `config/`, `tmux/{command,session,readiness,layout}`.
-- Split a module when it mixes altitudes/responsibilities — but **raw LOC lies**: measure
-  *production* lines (strip `#[cfg(test)]`), and extract giant inline test blocks into `#[path]`
-  child files first.
-- Keep `BrokerMessage` / `SpecBackendKind` exhaustive `match`es co-located so the variant ripple
-  stays compiler-caught.
+## Patterns to reach for
 
-## Rust best practices
+- **Observe, decide, apply.** Read the facts through the ports, hand them to a `core/` function, then
+  act on its answer. The decision never reads anything itself.
+- **A port speaks git-paw's language**: "is anyone working here?" (`Activity`), not "run `lsof`".
+- **Argument lists, never a shell.** Every command is a `Vec<String>`; placeholders fill inside one
+  argument. Put `--` or a full `refs/heads/…` name between git's options and a name from outside.
+- **Preset data over branches in code.** What differs per host is a line in `presets/hosts/*.toml`.
+- **Records change under a lock**, read to write, through `src/app/records.rs`.
 
-Follow the Rust API Guidelines — full checklist in
-[references/rust-api-guidelines.md](references/rust-api-guidelines.md). What binds here:
+## Rust and CLI practices
 
-- **Error types** — `PawError` is meaningful + well-behaved (`Error`/`Display`, `Send+Sync`); docs
-  note Errors/Panics; examples use `?`, never `unwrap` (`C-GOOD-ERR`, `C-FAILURE`, `C-QUESTION-MARK`).
-- **Newtypes + validation** — static distinctions via newtypes; validate arguments at the boundary
-  (`C-NEWTYPE`, `C-VALIDATE`) — the injection-hardening seam.
-- **Common traits + Debug** on public types; constructors are static inherent methods
-  (`C-COMMON-TRAITS`, `C-DEBUG`, `C-CTOR`); conversions via `From`/`TryFrom`/`AsRef` (`C-CONV-TRAITS`).
-- **v1.0.0 lib surface** — private struct fields, sealed traits, `#[doc(hidden)]` internals, pinned
-  MSRV, stable public deps (`C-STRUCT-PRIVATE`, `C-SEALED`, `C-HIDDEN`, `C-METADATA`, `C-STABLE`).
+The checklists that bind here are in
+[references/rust-api-guidelines.md](references/rust-api-guidelines.md) and
+[references/cli-and-devtool-design.md](references/cli-and-devtool-design.md). In short:
 
-## CLI & dev-tool best practices
+- stdout carries the result (or one `--json` object); progress, notes and warnings go to stderr.
+- Ask only at a terminal; off one, refuse and name the flag or argument to pass.
+- Exit codes keep their meaning: `0` done, `1` error, `2` nothing attempted, `3` stopped short,
+  `128+signal`.
+- No new dependency outside AGENTS.md's approved set.
 
-Follow the CLI guidelines — full reference in
-[references/cli-and-devtool-design.md](references/cli-and-devtool-design.md). What binds here:
+## Contracts a refactor must not change
 
-- **stdout = primary/machine output; stderr = logs/errors/progress** — never mix. `--json` for
-  machine surfaces; `--plain`/`--quiet` where useful.
-- **Respect the TTY** — only prompt on a TTY; `--no-input` disables prompts; disable color off-TTY
-  or under `NO_COLOR`.
-- **Destructive ops confirm; `--force` bypasses**; non-TTY without `--force` errors with guidance.
-- **Exit 0 / non-zero with distinct failure codes** (`PawError` mapping); **actionable errors**
-  (what failed + how to fix — the `doctor` remedy lines).
-- **Config precedence** flags > env > repo > user; **XDG** dirs. **Additive changes**; machine
-  output is the stable contract; **no telemetry without consent**.
-- **Dev-tool ergonomics** — self-diagnostics (`doctor`/`selftest`), single-binary distribution,
-  minimal license-clean deps, deterministic/composable output, cross-platform care (macOS/Linux;
-  Windows via WSL).
-
-## Do NOT touch (frozen for v1.0.0)
-
-- Silently-breaking serde: `FileIntent` untagged, `AdvancedMain` flatten, `StatusPayload.message`
-  no-`skip_serializing_if`, `SpecsConfig` `rename="type"`, `Session.created_at` custom serializer,
-  and the `merged_with` default-as-"unset" merge semantics.
-- Broker lock discipline — never hold a lock across `.await`; don't reorder lock / await / spawn.
-- The dashboard/SIGHUP `unsafe` path (a fix is pending on a branch — land that separately).
-- Any public CLI flag, config key, or broker wire shape.
+- The CLI: commands, flags, exit codes and the removed-command notices.
+- The config: keys, their types, defaults and layering.
+- `--json`: keys only get added within a `schema_version`, and none is ever left out.
+- State files: `"version": 1`; new fields take `#[serde(default)]`, so older records still load.
+- The order of journal, rebase, gate and restore in `src/app/land/`: the journal is written before
+  anything moves.
 
 ## Refactor rules
 
-- **Findings-first**: report before removing. "Unused" may be public API, feature-gated, or
-  CLI-only — check `pub` visibility and `tests/` first.
-- **Surgical, test-gated waves**: `just check` green before and after; no drive-by reformatting
-  of untouched code.
-- **A behavior change (bug fix) is NOT a refactor** — it ships as its own spec+test-gated change
-  with a reproducing test, never folded into a refactor wave.
+- **Report before removing.** "Unused" may be public API: check `pub` visibility and `tests/` first.
+- **Small, test-gated steps**: `just check` green before and after; no reformatting of untouched code.
+- **A bug fix is not a refactor**: it ships with a test that fails without it.
 
-## Related review skills
+## Review checklist
 
-For the full change-completeness picture, see the `definition-of-done` skill — a change is done only
-when spec, code, tests, **docs** (`doc-completeness`), **security & safety**
-(`security-and-safety-review` — external bad actors + the blast radius of a rogue agent git-paw runs),
-and **export-agnosticism** (when it touches an export) are all satisfied.
+- [ ] No new `unwrap`/`expect` in non-test code; the right one of `failed` and `refused`.
+- [ ] Public items documented.
+- [ ] Decisions in `core/`; everything outside goes through a port.
+- [ ] No shell, no string built into a command; names from outside can't be read as options.
+- [ ] No CLI, config, JSON or state-file change unless the change's spec says so.
+- [ ] A behavior change carries a test that fails without it.
+- [ ] `just check` and `just deny` green, by real exit code, not piped output.
 
-## Review-gate checklist (supervisor)
+## Related skills
 
-- [ ] No new `unwrap`/`expect` in non-test code; errors via `PawError` + `?`.
-- [ ] Public items documented (`///` / `//!`).
-- [ ] Process / tmux / git calls go through the runner seam (or the diff justifies why not).
-- [ ] Injection-prone strings use newtypes / are quoted + sanitized.
-- [ ] No frozen serde / wire / CLI / config surface changed unless the change's spec says so.
-- [ ] Refactor diffs are pure structure moves; any behavior change carries a reproducing test.
-- [ ] `just check` + `just deny` green, verified by real exit code (not piped output).
-
----
-
-This skill encodes **git-paw's own** standards. A consumer project supplies its own
-`.agents/skills/code-standards` (or names one in config); git-paw's supervisor consults the
-*project's* skill and imposes nothing.
+`definition-of-done` (the whole checklist), `concept-decoupling`, `test-strategy`,
+`doc-completeness`, `security-and-safety-review`, `export-agnosticism`.

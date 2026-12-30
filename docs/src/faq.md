@@ -4,144 +4,150 @@
 
 ### What does "paw" stand for?
 
-**P**arallel **A**I **W**orktrees.
+Parallel AI Worktrees: the name comes from the versions that ran agents side by side. From
+v0.24.0 git-paw lands what those agents built.
+
+### Does git-paw start my agents?
+
+Not in v0.24.0. Your harness starts agents; git-paw provisions their worktrees, checks their
+branches and lands them. Agents come back in v0.25.0, vendor-neutral, configured under `[agents]`
+and `[roles]`. If you rely on v0.23.0 to start agents in tmux, stay on it until then
+(`brew pin git-paw`).
 
 ### Does git-paw work on Windows?
 
-Only through [WSL (Windows Subsystem for Linux)](https://learn.microsoft.com/en-us/windows/wsl/install). git-paw requires tmux, which is not natively available on Windows. See the [Installation](installation.md) chapter for WSL setup instructions.
+Inside WSL. git-paw relies on Unix process groups and signals.
 
-### Do I need tmux experience to use git-paw?
+### Which git does it need?
 
-No. git-paw creates and manages tmux sessions for you. Mouse mode is enabled by default, so you can click to switch panes and drag to resize. The only tmux shortcut you might need is `Ctrl-b d` to detach.
+git 2.38 or newer, for `git merge-tree --write-tree`. Every command refuses an older git and
+names the version it found.
 
-### Can I use git-paw with AI CLIs not in the supported list?
+## Moving a repository
 
-Yes! Use `git paw add-cli` to register any CLI binary. See [Custom CLIs](configuration/README.md#custom-clis).
+### I moved or renamed my clone. What happens to git-paw's records?
 
-## Sessions
+git-paw keeps its records per folder, so a clone at a new path starts without them. Take them along
+before you land or clean anything there, since the copy replaces what is new. When the folder
+kept its name, `git paw doctor` finds the old ones and prints the steps to keep them. After a rename it
+can't tell, so do the same by hand: run `git worktree repair`, copy the `branches` folder, `landed.json`,
+`starts.json` and `given-up.json`, those there are, from the old name's folder in `~/.local/state/git-paw/`
+into the new name's, and run `git paw provision <branch>` for each worktree.
 
-### What happens if I close my terminal?
+## Landing
 
-The tmux session keeps running in the background. Run `git paw attach` (or `git paw` again) to reattach.
+### Can I use a landed parent's branch name again?
 
-### What happens if tmux crashes or my machine reboots?
+Yes, once every branch that was stacked on it has landed. Before that, `land` takes the new branch for
+their parent.
 
-git-paw saves session state to disk. The next time you run `git paw`, it detects the saved state and automatically recovers: reuses existing worktrees, recreates the tmux session, and relaunches your AI CLIs.
+### Will `land` ever lose my work?
 
-### Why does git-paw say a session file "declares schema_version 2" and to upgrade?
+It is built not to. Before each rebase it writes a journal of the branch's old tip; a conflict, a
+failed check, Ctrl-C or a kill puts the branch back on that tip (a killed `land` is put back by
+the next `land` or `git paw doctor --fix`). A branch that gained commits or edits meanwhile is
+never put back: it stays as it is, and the output names both tips. The rebased commit a check failed
+on is kept under `refs/paw/held/<branch>`. The target only moves by fast-forward. On the remote,
+commits your local branch lacks are never overwritten, and other commits git-paw didn't push are
+rewritten only with your yes or `--rewrite-remote`.
 
-A newer git-paw wrote that repository's session file, in a format this binary does not know. Rather than misread the file or treat the session as gone and overwrite it, git-paw stops with an error naming the file, the version it declares, and the version it supports. Upgrade git-paw to the version that wrote it (or newer). Session files from older git-paw releases always load.
+### Why did `land` skip my branch?
 
-### Can I run multiple git-paw sessions?
+Its worktree looked in use: a process working in it, changes in the last two minutes or git's
+index lock. The skip says which; `git paw land <branch>` lands it once you know its agent is done
+(with an index lock, once that git command has ended). A rebase or bisect stopped halfway skips it
+too: finish or abort it first.
 
-One session per repository. To work with multiple repos, open separate terminals and run `git paw` in each repo directory.
+Uncommitted changes are different: the branch is held naming the files until they are committed or
+discarded. Untracked files hold it too, unless git ignores them; `git paw land <branch> --force`
+lands it without them.
 
-### How do I switch between branches in a session?
+### Does it work with a bare repository and worktrees?
 
-Click the pane you want (mouse mode is on by default), or use `Ctrl-b` followed by arrow keys to navigate between panes. Each pane's border label shows its pane index and branch.
+Yes. All its worktrees share git-paw's records. The worktree that has the default branch checked out,
+the one the bare repository's `HEAD` names, does what the main checkout does elsewhere: git-paw reads
+and writes `.git-paw/config.toml` there, runs commands from there, and `land` moves it. New worktrees go in
+`.git-paw/worktrees/` in the bare repository's folder, or beside it when it is called `.bare` or
+`.git`. Without such a worktree git-paw refuses; add one with `git worktree add`.
+
+### Why did a bare `land` leave my branch out?
+
+The plan says why on its `left out:` line. The usual reasons: it failed on this very commit before,
+you gave it up with `git paw clean`, someone else opened its request, or it follows a copy on the remote that git-paw didn't push first,
+which is also how a branch you pushed yourself looks. Name it to land it. In local mode, one that git-paw can't say was all
+made on it waits for your answer also when you name it: see
+[whose commits land](user-guide/landing.md#whose-commits-land).
+
+### Why is a branch held when its tests passed in the worktree?
+
+The gate runs on the commit that will land: the branch rebased onto today's target. That commit
+can fail where the agent's commit passed. `git paw verify <branch>` runs the same checks, and
+tells you when the target already fails them (`base broken`).
+
+### Can I land without a gate?
+
+Yes, but then git-paw only lands a branch that needs no rebase: one already on its target's tip.
+Anything else is held with `no gate configured`. Set `gate = []` to land without checks on purpose.
+
+### Does git-paw merge requests on the host?
+
+No. In host mode it pushes, opens one request per branch and follows it; a person or the host's
+merge queue merges. Run `land` again after a merge and git-paw records it and restacks what was
+built on it.
 
 ## Worktrees
 
-### What are git worktrees?
+### Where are worktrees made?
 
-Git worktrees let you check out multiple branches simultaneously in separate directories. Each worktree is a fully functional working copy of the repository sharing the same `.git` data. Changes in one worktree don't affect others.
+Under `[worktree] location`, by default `.git-paw/worktrees/<id>` inside the repository, kept out
+of `git status` through `.git/info/exclude`. Set `location = "../{repo}-{id}"` to put them beside
+the repository instead.
 
-### Where does git-paw create worktrees?
+### Can I use worktrees git-paw didn't make?
 
-It depends on `worktree_placement`. `git paw init` writes `"child"`, which keeps worktrees inside the repo; with no `worktree_placement` set, they are created as siblings of the repo. For a project at `~/projects/my-app` with branch `feat/auth`:
+Yes. `land` rebases a branch where it is checked out, and `git paw provision <branch>` adopts an
+existing worktree, adding git-paw's setup to it without moving it.
 
-```
-~/projects/my-app/                                ← your repo
-~/projects/my-app/.git-paw/worktrees/feat-auth/   ← "child" (written by git paw init)
-~/projects/my-app-feat-auth/                      ← "sibling" (field absent)
-```
+## Configuration and state
 
-See [Worktree Placement](user-guide/worktree-placement.md).
+### Where is the config?
 
-### Does stopping a session delete my worktrees?
+Three layers, later ones winning field by field: your user file
+(`~/.config/git-paw/config.toml`, or under `XDG_CONFIG_HOME`), the repository's
+`.git-paw/config.toml` as committed on the base branch, and this clone's local file
+(`~/.config/git-paw/repos/<repo>.toml`). `git paw config check` shows where each value came from.
 
-No. `git paw stop` kills the tmux session but keeps worktrees and any uncommitted work intact. Only `git paw purge` (or `git paw remove <branch>` for a single agent) removes worktrees.
+### Why does my edit to `.git-paw/config.toml` not take effect?
 
-### Can I manually work in a git-paw worktree?
+The repository's file is read from the base branch, so a change counts once it is committed
+there. Until then git-paw notes the uncommitted file, and a real `land` refuses; a file git ignores
+counts as uncommitted. To try settings without committing, put them in this clone's local file, which
+`git paw init --local` writes, and undo the edit to a file that is already committed.
 
-Yes. Worktrees are regular git working directories. You can `cd` into them, edit files, commit, push — anything you'd do in a normal repo. When you restart the session, git-paw reuses the existing worktrees.
+### Where does git-paw keep its state?
 
-## Configuration
+Outside the repository, in `$XDG_STATE_HOME/git-paw/<repo>/` (`~/.local/state` by default):
+records of worktrees and branches, holds, check results and logs, landings, the requests it follows
+with who opened them, and your own login on the host. Nothing is written
+to the repository's tracked files except what you ask `init` to write and, after v0.23.0, what
+`doctor --fix` removes.
 
-### Where are config files stored?
+Deleted a clone for good? Delete its folder there too: nothing else removes it.
 
-| Level | Path |
-|-------|------|
-| Global | `~/.config/git-paw/config.toml` |
-| Per-repo | `.git-paw/config.toml` (in repo root) |
+### Does the saved check output pile up?
 
-Both are optional. See [Configuration](configuration/README.md).
+`git paw clean` drops check results and their output once they are 30 days old, except those of the
+last gate of a branch git-paw follows.
 
-### How do I set a default CLI?
+### My tests run once per worktree. Why?
 
-Add to your global or repo config:
+The worktrees are inside the repository, under `.git-paw/worktrees/`. git ignores that folder, but some
+test runners and linters don't look at git's ignore rules and walk into it. Leave the folder out in
+the tool's own settings, or set `[worktree] location = "../{repo}-{id}"`.
 
-```toml
-default_cli = "my-cli"
-```
+### git-paw says my config is version 2
 
-It pre-selects that CLI in the interactive picker; the picker still appears, so
-you can pick another. Pass `--cli` to skip the prompt entirely.
-
-### How do I disable mouse mode?
-
-```toml
-mouse = false
-```
-
-This only affects git-paw's tmux sessions, not your other tmux usage.
-
-## Troubleshooting
-
-### "Not a git repository"
-
-Run git-paw from inside a git repository. It needs to be anywhere within a repo's working tree.
-
-### "tmux is required but not installed"
-
-Install tmux:
-- macOS: `brew install tmux`
-- Ubuntu/Debian: `sudo apt install tmux`
-- Fedora: `sudo dnf install tmux`
-
-### "No AI CLIs found on PATH"
-
-Install at least one AI coding CLI (see [Supported AI CLIs](supported-clis.md)), or register a custom one:
-
-```bash
-git paw add-cli my-tool /path/to/my-tool
-```
-
-### "no space for new pane" in tmux
-
-This happens when the agent grid has more panes than the window can hold. git-paw lays a new session out on a fixed 480x140 canvas (it resizes to your terminal when you attach), so a larger terminal does not help at launch. Select fewer branches, or change `[layout] agents_per_row`: fewer panes per row when a row is too wide, more when there are too many rows. A bigger terminal does help `git paw add`, which splits the live window. git-paw caps each agent row at `agents_per_row` panes (default 5) and rebalances every row to equal width, so panes stay as wide as the layout allows; a session holds at most `[layout] max_agents` agents (default 25, or `git paw start --max-agents <N>`). When tmux finds no room for a pane, the launch fails with an error naming both settings.
-
-### Session state seems stale
-
-git-paw checks tmux liveness to determine effective status. `git paw status` shows a session whose receipt claims it is active but whose tmux session is gone as 🔴 stale, and `git paw start` recovers such a session on its existing worktrees, keeping any uncommitted work. To clear stale receipts without touching a live session (a stale session with uncommitted changes is skipped unless you add `--force`):
-
-```bash
-git paw purge --stale
-```
-
-### Repository names with dots or spaces, and install paths with spaces
-
-Supported. git-paw derives the tmux session name from your repository's
-directory name, and it sanitizes that name to a valid tmux target: everything
-outside `A-Z a-z 0-9 _ -` becomes `-`, runs collapse, and leading or trailing
-runs are dropped. So a repo in `my.app` gets the session `paw-my-app`, and
-`My Project` gets `paw-My-Project`. Sanitizing matters because tmux reads `.`
-and `:` as its own window and pane separators — left alone, a dotted name made
-tmux parse `paw-my.app` as session `paw-my` plus pane `app`, and pane commands
-failed with `can't find pane`. A name already made only of safe characters is
-used unchanged, so existing sessions keep the names they have.
-
-Paths with spaces are handled too: the per-pane log path passed to tmux's
-`pipe-pane` and the dashboard command typed into its pane are both
-shell-quoted, so a repository under `/Users/My User/code` logs and launches
-normally.
+That file is from v0.23.0. Run `git paw doctor` to see what v0.23.0 left and `git paw doctor --fix` to
+clear it, then `git paw init`, which keeps the old file as `config.v2.toml` and lists what to carry
+over. Commit the new file on the base branch and run `git paw doctor --fix` once more. See
+[Moving from v0.23.0](user-guide/migration.md).

@@ -1,204 +1,125 @@
 # Tiered-Model Workflow
 
-A **smart orchestrator running a fleet of cheaper workers** is the workflow git-paw
-is built for: one capable model supervises, and several lower-cost models do the
-implementation in parallel worktrees, with little-to-no human babysitting. This
-chapter is the *process* — how to set a run up so the cheap fleet actually
-succeeds. For the mechanics of how the orchestrator drives the wave, see
-[Coordinated mode → the loop is a pump, the orchestrator is the brain](supervisor.md#the-loop-is-a-pump-the-orchestrator-is-the-brain).
+One capable model plans and lands. Several cheaper ones build, each in its own worktree. This page is
+about the process: how to set up a batch so the cheaper models succeed.
+
+git-paw starts no agents in this release. Your harness starts them and picks their models; git-paw
+sets up their worktrees, runs your checks and lands the branches. Roles and agents configured in
+git-paw come in v0.25.0.
 
 ## The two roles
 
-git-paw already gives you both halves:
+- **The orchestrator** is the session you talk to, in the main checkout, on your most capable model.
+  Its work is judgment: writing the plan, choosing what runs side by side, reading `git paw land`'s
+  plan, and passing each hold on to the right agent.
+- **A worker** is a session in one worktree, on a cheaper model. Its work is execution: one task from
+  a concrete task list, committed on its own branch.
 
-- **Orchestrator** — your own agent session outside the tmux session, reading the
-  context a `--coordinated` launch renders into `.git-paw/AGENTS.local.md`
-  (`[orchestrator] cli` names its CLI). Its job is judgment: spawn order, answering cross-agent questions, sequencing merges,
-  and deciding when a worker is unrecoverable. Give it your most capable model.
-- **Worker** — an ordinary CLI in a worktree (`default_spec_cli` / `--cli`). Its job
-  is execution: implement one change against a concrete task list. This is where a
-  cheaper model earns its keep — *if* the task list is concrete enough (see below).
+You bring two things before the workers start: a plan, and a definition of "verified".
 
-Two things make the cheap fleet viable rather than a prompt-storm: the orchestrator
-[handles the judgment calls the loop can't](supervisor.md#the-loop-is-a-pump-the-orchestrator-is-the-brain)
-instead of parking them in an inbox nobody reads, and the
-[self-healing correction loop](supervisor.md#unattended-correction-loop) turns a
-gate failure into an automatic re-engagement rather than a human hop. Both ship in
-v0.14.0. What *you* bring is the two pre-steps this chapter is about: a plan, and a
-definition of "verified."
+## Step 1: plan first
 
-### Choosing each worker's model
+git-paw doesn't write your plan. Write it before any worker starts, in whatever form your project
+uses: a spec tool's change folder, a plan document or a markdown file. Commit it on the base branch, so
+every worktree has it.
 
-The model is a launch argument of the worker's CLI, so give each tier a
-**worker profile** (`[profiles.<name>]`, see [Agent Profiles](agent-profiles.md))
-on one CLI, each with its own `args`:
+Planning rewards a capable model more than any other step. Do it with your best one, and hand only the
+result to the cheaper ones.
 
-```toml
-[profiles.cheap]
-kind = "worker"
-description = "Routine implementation on the small model"
-cli = "claude"
-args = "--model sonnet"
+Split the plan so tasks touch different files where they can. git-paw forecasts which branches
+collide and restacks them in order, but two agents that rewrite the same function still end in a
+conflict somebody has to resolve.
 
-[profiles.deep]
-kind = "worker"
-description = "Hard tasks on the large model"
-cli = "claude"
-args = "--model opus"
+## Step 2: make each task concrete
 
-default_profile = "cheap"
-```
+This step decides whether the batch works. **A cheaper model does well when the task is concrete, and
+guesses when it is vague.** A vague task costs more in rounds of fixing than a better model would have
+cost in the first place.
 
-Then launch with `--profile cheap`, set `paw_profile: deep` in a spec's
-frontmatter, or let the picker start on `default_profile`. The profile's
-arguments follow the CLI's own on every launch path — start, `git paw add`,
-and session recovery alike — so a recovered worker keeps its model, and the
-worker keeps its CLI's operator isolation. A profile may also set its own
-`approval` and a role skill. One `[clis.*]` entry per model (each with
-`args`, `family = "claude"` and the same `command`) still works and is what
-earlier releases needed; profiles replace those per-model shims. No wrapper
-script on `PATH` is needed; see
-[Provider families](../supported-clis.md#provider-families).
+Concrete means each task names the files to touch, the command that verifies it, and what counts as
+done:
 
-### Reading per-tier usage
-
-`git paw status --json` groups usage by profile in `usage_by_profile`, so
-the `cheap` workers' spend shows against the `deep` ones (each worktree also
-carries its `profile`, `cli` and `usage`). With per-model `[clis.*]` shims
-instead, group by `cli`. The
-unattended drive loop's exit summary prints the same split (workers by CLI
-id, then the orchestrator invocations it started), and a `[drive]`
-`budget_max_tokens` cap stops the loop dispatching once the known total —
-every token kind, cache reads included, the formula `usage_total.tokens` uses —
-reaches it. A custom tier pointing at Claude Code needs `family = "claude"`
-for its usage to be read. Usage a CLI cannot report reads as unknown, never as zero, and
-your own session is never included; see
-[Usage and the budget guardrail](supervisor.md#usage-and-the-budget-guardrail).
-
-To watch the split live, open the [dashboard](dashboard.md) with
-`git paw start --dashboard` (or `[dashboard] enabled = true`; it needs the
-broker). Its usage panel shows each worker's tier (the CLI id it was launched
-with) and a subtotal per tier, with fresh input, cache reads, cache writes and
-output in separate columns, an orchestrator row for the drive loop's headless
-invocations, and progress against `budget_max_tokens` / `budget_max_cost`. So
-per-model `[clis.*]` shims such as `sonnet` and `opus` read as tiers directly.
-The dashboard only displays the caps; the unattended drive loop enforces them.
-
-## Step 1 — Plan first; planning is not a git-paw command
-
-git-paw does not author your change set — it *executes* one. Author the plan
-**before** `git paw start`, in any [supported spec format](spec-driven-launch.md):
-OpenSpec (`openspec/changes/<name>/`), Spec Kit, Superpowers plan documents, or
-plain Markdown-with-frontmatter. git-paw starts once those artifacts exist and turns
-each into a worker session.
-
-Because planning is the one step that most rewards a capable model, do it with your
-**smart** model — a planning pass, or an `/opsx` authoring session — and only then
-hand the result to the cheap fleet.
-
-## Step 2 — Make the tasks task-level concrete (the rule that decides success)
-
-This is the central rule of the whole workflow: **a cheaper worker executes reliably
-only when the tasks artifact is concrete.** Vague tasks are where cheap models
-diverge; concrete tasks are where they succeed — and an under-specified plan costs
-*more* in orchestrator correction cycles than a smart worker would have cost in the
-first place.
-
-Concrete means, per task: the exact files to touch, the per-step verification
-command, and an explicit acceptance criterion.
-
-```
-# Too vague — a cheap worker will guess, and guess differently each run:
+```text
+# Too vague: every run guesses something else
 - [ ] Add validation for the config
 
-# Concrete — a cheap worker can execute it deterministically:
-- [ ] In src/config/supervisor.rs, reject max_cycles = 0 at load with an
-      actionable error (mirror the invalid on_exhausted handling); add a unit
-      test asserting 0 fails and 1 is accepted. Verify: cargo test --lib
-      config::supervisor.
+# Concrete: there is one way to read it
+- [ ] In src/config/limits.rs, reject max_retries = 0 at load with an error that names
+      the key and the smallest allowed value. Add a unit test: 0 fails, 1 is accepted.
+      Verify: cargo test config::limits
 ```
 
-The OpenSpec/Superpowers task shape (a checkbox list where each item names its file,
-its verification, and maps back to a spec scenario) is the exemplar. If you find the
-orchestrator burning correction cycles on a worker, the fix is almost always a
-sharper task, not a smarter worker.
+When a worker needs a third round of corrections, look at its task before you change its model.
 
-## Step 3 — Define "verified" in your `AGENTS.md`, not in git-paw
+Workers can tick their boxes in one shared `tasks.md`. When two branches change nothing in it but
+checkbox ticks, git-paw keeps every tick; `[land] ticks` names the files this holds for.
 
-What "verified" *means* — the exact test/lint/build commands, the acceptance
-criteria, the definition of done — is a **per-project convention**, so it lives in
-your repo's injected instructions (`AGENTS.md` / `CLAUDE.md`), never baked into
-git-paw. This is the [export-agnosticism](../architecture.md) principle: git-paw
-ships only the generic five-gate *scaffold* — testing → regression → spec audit →
-doc audit → security — and the orchestrator follows *your* concrete gates when it
-verifies a worker's branch. Spell them out, or the orchestrator falls back to the
-scaffold and guesses at your commands.
+## Step 3: define "verified"
 
-Wire the gate commands into `[orchestrator.gates]` (`test_command`, `lint_command`,
-`build_command`, `doc_build_command`, `spec_validate_command`, `fmt_check_command`,
-`security_audit_command`) and write the definition of done into `AGENTS.md`.
-git-paw's own `AGENTS.md` — its "Change Checklist" and "Supervisor verification is a
-five-gate framework" sections — is the exemplar to model yours on.
+What "verified" means belongs to your project, in two places:
 
-## Step 4 — Launch, and let the orchestrator drive
+- **The checks**, in `.git-paw/config.toml`. `quick` is what a worker runs before it stops; `gate` is
+  what must pass on the exact commit that lands:
 
-With the plan authored and "verified" defined:
+  ```toml
+  [verify]
+  quick = ["lint", "unit"]
+  gate  = ["lint", "unit", "integration"]
 
-```bash
-# Attended: you watch the panes and answer the permission prompts yourself.
-git paw start --specs my-change --coordinated
+  [verify.checks]
+  lint        = ["npm", "run", "lint"]
+  unit        = ["npm", "test"]
+  integration = ["npm", "run", "test:integration"]
+  ```
 
-# Unattended: the in-process loop drives to completion, escalating every
-# permission prompt to you rather than answering it.
-git paw start --specs my-change --coordinated --unattended
+- **Everything a command can't check**, in `AGENTS.md` or the file your agents read: conventions, what
+  needs a test, which docs to update, when to stop and ask.
+
+The gate matters more with cheaper models. It is what stands between a plausible commit and your base
+branch, so put in it what you would otherwise check by hand.
+
+## Step 4: start the workers
+
+Set up a worktree per task, and start one worker in each. The model is an argument or a setting of
+your harness. With Claude Code, for example:
+
+```sh
+wt=$(git paw provision --name "config limits" --type feature --json | jq -r '.path')
+cd "$wt" && claude --model sonnet
 ```
 
-Turn on the self-healing loop so a gate failure re-engages the worker automatically
-instead of waiting for you:
+Many harnesses can make the worktree themselves; run `git paw provision` inside it, and git-paw adopts
+it. [Harness Hooks](harness-hooks.md) shows both ways, and how to run the quick checks before a worker
+stops.
 
-```toml
-[drive.correction]
-auto_loopback = true      # re-engage a gate-failed worker's pane with the feedback
-max_cycles = 5            # give up on a branch after this many verify-fix rounds
-on_exhausted = "escalate" # escalate | abandon
+Give each worker its task and the plan's path, not a summary of the plan. Start with two or three
+workers, and add more once those land cleanly.
+
+## Step 5: land, and pass holds back
+
+The orchestrator lands from the main checkout:
+
+```sh
+git paw status                 # where each branch stands
+git paw land --dry-run         # order, collisions, parents
+git paw land feat/config-limits feat/retry
 ```
 
-### Sandboxed full-auto cheap workers
+When a check fails or a branch conflicts, git-paw holds that branch, puts it back on its old tip and
+lands the rest. The hold has a prompt written for the branch's agent. Show it again with
+`git paw status <branch>`, give it to the worker that built the branch, and land the branch by name
+once the worker has committed.
 
-`--unattended` escalates every permission prompt to you, so a wave of cheap
-workers at `auto` still waits on you for each command their CLI asks about.
-To keep that wave moving, confine the workers and run them at `full-auto`:
-declare the sandbox on the worker profile and set the level explicitly —
-declaring a sandbox never raises the level on its own.
+Only when the worker fails twice on the same hold is it worth moving that one branch to the capable
+model.
 
-```toml
-[workers]
-approval = "full-auto"
+`git paw help agents` tells an orchestrating session the same, with the exit codes and the JSON it
+should read instead of the text.
 
-[clis.sonnet]
-command = "/home/me/bin/claude-sandboxed"   # your FS-sandbox wrapper
-family = "claude"
-args = "--model sonnet"
-sandbox = "wrapper"
-```
+## Where you still come in
 
-`git paw doctor` warns before the run if a worker CLI at `full-auto` declares
-no sandbox. A sandboxed full-auto worker puts no command to you at all, and the
-FS sandbox does not confine network, secret reads, branch refs in the shared
-repository or pushes made with your credentials — read
-[Sandboxed full-auto workers](security-posture.md#sandboxed-full-auto-workers)
-before you rely on it, and see the [sandbox guide](sandbox.md#sandboxed-full-auto-workers)
-for the `native` form.
-
-From here the orchestrator answers questions, sequences merges, and re-engages
-failing workers on its own; see [the correction loop](supervisor.md#unattended-correction-loop)
-and [the pump-to-brain hand-off](supervisor.md#the-loop-is-a-pump-the-orchestrator-is-the-brain)
-for exactly what it handles.
-
-## Where the human still comes in
-
-You are the **exception handler**, not the operator. A human is re-engaged only for
-what the orchestrator genuinely cannot decide, plus one structural case: a run with **no orchestrator session at all** (a pure
-`--unattended` run nobody orchestrates leaves every judgment call as a broker review
-item for you, exactly as it did before). Everything the fleet can resolve — safe approvals, cross-agent
-questions, verify-fix cycles, merge sequencing — resolves without you.
+- You approve the plan before the workers start, and say when to land.
+- In host mode, you or your team review and merge the requests.
+- You decide what the plan doesn't say. Tell workers to stop and ask rather than guess.
+- You watch what it costs, and whether your plan allows this many sessions at once: git-paw doesn't see
+  your agents' usage. See [your agents' terms of use](../configuration/README.md).

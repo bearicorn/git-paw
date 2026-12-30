@@ -64,19 +64,9 @@ install:
 clean:
     cargo clean
 
-# Cold-start integration tests on the host (refuses if a paw-* tmux session is live)
+# Integration tests on the host
 smoke:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if tmux ls 2>/dev/null | grep -q '^paw-'; then
-        offending=$(tmux ls 2>/dev/null | grep '^paw-' | head -3 | sed 's/$/  (run: tmux kill-session -t <name>)/')
-        echo "error: dogfood paw-* session detected on default tmux socket:" >&2
-        printf '  %s\n' "$offending" >&2
-        echo "" >&2
-        echo "Kill it or pause it before running cold-start smoke." >&2
-        exit 2
-    fi
-    env TMUX="" cargo test --tests
+    cargo test --tests
 
 # Cold-start integration tests inside an Ubuntu 24.04 container (podman → docker)
 smoke-container:
