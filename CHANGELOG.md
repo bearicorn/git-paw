@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.24.0] - Unreleased
+## [0.24.0] - 2026-12-30
 
 git-paw is rebuilt around landing the branches agents built. It no longer starts or drives AI
 CLIs: v0.23.0's tmux layer was most of the code and most of the upkeep, and every major harness
@@ -27,17 +27,24 @@ replaces each removed part and what became of each config key.
   Conflicts made only of `tasks.md` checkbox ticks keep every tick. `--dry-run` shows the plan with
   each branch's old tip and changes nothing; a bare `land` leaves out branches and requests that
   aren't yours until you name them
+- *(land)* The plan lists the commits each branch brings. When git's log and git-paw's notes don't show
+  that all of them were made on that branch, `land` asks at a terminal, and otherwise leaves the branch
+  out and prints the `--base <commit>` commands to choose from; host mode says so in the plan. Work
+  copied in as files, as `git merge --squash` does, leaves no trace and counts as the branch's own
 - *(verify)* `git paw verify` runs named checks where `land` would, runs every gate check after a
   failure, keeps results per commit, stops a check past its time limit with its process group,
   and reports `base broken` when the target fails the same check
 - *(provision)* `git paw provision` sets up a worktree: env files copied, shared folders linked, a
   port slot and `on_create` values in a managed `.env.local` block, optional guards against
-  pushes and foreign-branch commits; the path is printed last. Many can run at once
+  pushes and foreign-branch commits; the path is printed last. `--from <branch>` stacks
+  a new branch on another one. Many can run at once
 - *(status)* `git paw status` and bare `git paw` list held branches first, each branch's gate,
   request and next command; `git paw status <branch>` shows a hold's steps, the prompt for its agent
   and each check's last result and output
 - *(clean)* `git paw clean` removes worktrees of landed branches, the branches git-paw created and,
-  in host mode, the remote copies it pushed; saved check output goes after 30 days
+  in host mode, the remote copies it pushed. It prints the command that brings a deleted branch back,
+  good for `[land] keep_deleted_days` (30), and keeps a branch that has only landed on, say, `staging`
+  unless `[land] keep_until_target = false`; saved check output goes after 30 days
 - *(doctor)* `git paw doctor` checks git, every config layer, configured commands, the host login,
   the worktree folder and git-paw's records; `--fix` repairs git-paw's own and clears what
   v0.23.0 left (session records, hook blocks, marker and helper files, `AGENTS.md` sections and
